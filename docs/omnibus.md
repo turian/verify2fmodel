@@ -48,4 +48,13 @@ or Torch. The Lean statements concern complete publication windows. Connecting
 the extracted Rust semantics to a theorem requires a separate replay. The [research preview](https://github.com/turian/verify2fmodel/issues/17)
 will use frozen evidence and stay private until cleared for publication.
 
+## Software citation
+
+We read the suite version from the optional top-level `version` in `CITATION.cff`.
+The Rust example has its own version.
+Run `uv run --script scripts/citation.py --write` to refresh the citation.
+CI runs the same command with `--check` and leaves the checkout untouched.
+Until we set `date-released` in the citation file, the entry describes a
+development snapshot. Include a top-level `doi` only for that release.
+
 [Back to the project](../README.md)

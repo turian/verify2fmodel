@@ -14,6 +14,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.8"
+          checksum: 5acfd9177cfecf0bf87578f059728215ccc884388988f55f7a65041b57387d91
+          enable-cache: false
+      - name: Check the software citation
+        run: |
+          uv run --no-build --script scripts/citation.py --check
+          uv run --offline --script scripts/citation.py --bibtex | grep -F "/tree/$(git rev-parse HEAD)"
       - name: Check the offline ODAQ comparison controls
         run: python3 -B adapters/odaq/test_checks.py
       - name: Install pinned Rust and Lean
