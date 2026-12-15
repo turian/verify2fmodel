@@ -1,7 +1,8 @@
 # Research guide
 
 Start with the [verification roadmap](https://github.com/turian/verify2fmodel/issues/1) for the current scope and
-the [product release tracker](https://github.com/turian-2027/2f-model/issues/138) for the installation and release gates.
+the [product release tracker](https://github.com/turian/torch2fmodel/issues/138) for the installation and release gates.
+Our [release runbook](release.md) links the product’s exact-artifact gates and qualifies citable verifier snapshots.
 The issue links below connect each task to its original observations.
 
 ## Reproduce a result
