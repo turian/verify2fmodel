@@ -1,4 +1,5 @@
 """Replay the pinned ODAQ stage. Only aggregate evidence leaves the worker."""
+import argparse
 from array import array
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
@@ -15,12 +16,13 @@ from torch2fmodel import batch, waveform
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from progress import progress
+from receipt import candidate_receipt, write_receipt
 from checks import LIMITS, Divergence, check, compare, controls, identity
 
 PIN = "42ad571d4e6d04da2bc067e900d860efbe989fd999d06a306703d695ffc5ab6d"
 PILOT = {"DE_ElephantsDream_LD0": 0, "LP_11_guitar": 2,
          "PE_39_clapping": 4, "SH_13_glockenspiel": 6}
-WHEEL = "19126c1f2ed3f1234b8dc9b3a1c62950b2cd8d7abffdfbf6da223501e9086c19"
+DEVELOPMENT_WHEEL = "19126c1f2ed3f1234b8dc9b3a1c62950b2cd8d7abffdfbf6da223501e9086c19"
 
 
 def save_wav(path, signal):
@@ -94,20 +96,33 @@ def report(rows, expected, actual, name):
                 peaks[field] = max(peaks[field], error)
         total += len(baseline["stored"])
         counts[key.split("_")[0]] += 1
-    print(name, json.dumps(dict(trials=len(rows), unique=len(expected), frames=total,
-                                by_condition=counts, max_abs=peaks)), flush=True)
+    summary = dict(trials=len(rows), unique=len(expected), references=len({key[0] for key in expected}),
+                   frames=total, by_condition=counts, max_abs=peaks)
+    print(name, json.dumps(summary), flush=True)
+    return summary
 
 
-def run(product):
+def run(product, candidate_dir=None, check_wheel_only=False):
     # Import the experiment adapters explicitly. Never add the source package to sys.path.
     experiments = product / "experiments"
     sys.path[:0] = [str(experiments / "odaq"), str(experiments / "frozen-challenge")]
     import score_stage as tool
+    if candidate_dir is None:
+        identity_record = None
+        wheel_dir, expected_wheel = product / "dist", DEVELOPMENT_WHEEL
+    else:
+        identity_record = json.loads((candidate_dir / "identity.json").read_text())
+        wheel_dir, expected_wheel = candidate_dir, identity_record["wheel_sha256"]
+    wheel, = wheel_dir.glob("*.whl")
+    observed_wheel = tool.wheel_hash(wheel)  # Checks every installed Python module against the wheel.
+    check(observed_wheel == expected_wheel and tool.LIMITS == LIMITS, "candidate lock")
+    print("Installed wheel verified", observed_wheel, flush=True)
+    if check_wheel_only:
+        return
+    if candidate_dir is not None:
+        check(os.environ.get("EXTEND") == "true", "candidate requires the full original replay")
     from evaluate import observe, prepare_observer
     from trace import ARCHIVES
-
-    wheel, = (product / "dist").glob("*.whl")
-    check(tool.wheel_hash(wheel) == WHEEL and tool.LIMITS == LIMITS, "candidate lock")
     stage = Path.cwd() / "stage"
     reader = tool.load_reader(Path("reader.py"))
     pairs = reader.inventory(stage, PIN)
@@ -116,9 +131,13 @@ def run(product):
     pilot = [sorted((p for p in pairs if p["id"].startswith(trial + "/")),
                     key=lambda p: p["id"])[index] for trial, index in PILOT.items()]
     check(len({identity(p)[0] for p in pilot}) == 4, "pilot references")
-    print("Inputs", PIN, WHEEL, ARCHIVES["mcgill"][0], sys.version.split()[0], torch.__version__,
-          subprocess.check_output(["octave", "--version"], text=True).splitlines()[0],
-          json.loads((stage / "manifest.json").read_text())["ffmpeg"], flush=True)
+    runtime = dict(python=sys.version.split()[0], torch=torch.__version__,
+                   octave=subprocess.check_output(["octave", "--version"], text=True).splitlines()[0],
+                   ffmpeg=json.loads((stage / "manifest.json").read_text())["ffmpeg"],
+                   mcgill_archive_sha256=ARCHIVES["mcgill"][0],
+                   observer_revision=subprocess.check_output(
+                       ["git", "-C", str(product), "rev-parse", "HEAD"], text=True).strip())
+    print("Inputs", PIN, observed_wheel, json.dumps(runtime), flush=True)
 
     def pcm(pair, role):
         return tool.pcm(reader, stage, pair, role)
@@ -158,12 +177,20 @@ def run(product):
                 report(group, {identity(p): expected[identity(p)] for p in group}, actual,
                        f"McGill through {len(expected)}")
             check(expected.keys() == unique.keys(), "original coverage")
-            report(pairs, expected, actual, "McGill full")
+            full = report(pairs, expected, actual, "McGill full")
+            if identity_record is not None:
+                receipt = candidate_receipt(identity_record, observed_wheel, PIN, runtime, full, maxima)
+                write_receipt(receipt, os.environ["GITHUB_STEP_SUMMARY"], os.environ["GITHUB_OUTPUT"])
 
 
 if __name__ == "__main__":
     try:
-        run(Path(sys.argv[1]).resolve())
+        parser = argparse.ArgumentParser(description=__doc__)
+        parser.add_argument("product", type=Path, help="pinned experiment helpers and reference driver")
+        parser.add_argument("--candidate-dir", type=Path, help="authenticated qualified-dist handoff")
+        parser.add_argument("--check-wheel-only", action="store_true")
+        args = parser.parse_args()
+        run(args.product.resolve(), args.candidate_dir, args.check_wheel_only)
     except Divergence as error:
         raise SystemExit(str(error)) from None
     except Exception as error:
