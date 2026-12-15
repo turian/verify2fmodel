@@ -15,10 +15,16 @@ on:
         description: SHA-256 of the independent JSON receipt line including its LF
         value: ${{ jobs.verify.outputs.receipt_sha256 }}
   pull_request:
-    paths: ['.github/workflows/verify-candidate.yml', 'adapters/release/**']
+    paths: &inputs
+      - .github/workflows/verify-candidate.yml
+      - .github/producer-uv.toml
+      - adapters/release/**
+      - rust-toolchain.toml
+      - formal/inputs.sha256
+      - formal/rust/src/lib.rs
   push:
     branches: [main]
-    paths: ['.github/workflows/verify-candidate.yml', 'adapters/release/**']
+    paths: *inputs
 
 permissions:
   contents: read

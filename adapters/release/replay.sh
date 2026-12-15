@@ -15,7 +15,10 @@ reject() {
   grep -F "$2" difference
 }
 
+(cd "$GITHUB_WORKSPACE/verifier" && sha256sum --check formal/inputs.sha256 && \
+  rustc --edition=2024 adapters/release/gate.rs -o "$RUNNER_TEMP/replay/gate")
 install "$wheel"
+python3 -B "$suite/replay_gate.py" "$python" "$wheel"
 observe original.tsv
 ./check original.tsv
 

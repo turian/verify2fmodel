@@ -8,15 +8,12 @@ import sys
 import zipfile
 
 
-def faulty_wheel(source, dest):
+def rewrite_wheel(source, dest, package, change):
     dest.mkdir()
     with zipfile.ZipFile(source) as wheel:
         contents = {name: wheel.read(name) for name in wheel.namelist()}
     record, = (name for name in contents if name.endswith(".dist-info/RECORD"))
-    package = "torch2fmodel/__init__.py"
-    contents[package] += (b"\n_recorded_score = score\n"
-                          b"def score(reference, test, *, sample_rate=48000):\n"
-                          b"    return _recorded_score(reference, reference, sample_rate=sample_rate)\n")
+    contents[package] = change(contents[package])
     rows = io.StringIO(newline="")
     writer = csv.writer(rows, lineterminator="\n")
     for name, data in contents.items():
@@ -28,6 +25,16 @@ def faulty_wheel(source, dest):
     with zipfile.ZipFile(dest / source.name, "w", zipfile.ZIP_DEFLATED) as out:
         for name, data in contents.items():
             out.writestr(name, data)
+    return dest / source.name
+
+
+def faulty_wheel(source, dest):
+    def wrong_score(data):
+        return data + (b"\n_recorded_score = score\n"
+                       b"def score(reference, test, *, sample_rate=48000):\n"
+                       b"    return _recorded_score(reference, reference, sample_rate=sample_rate)\n")
+
+    rewrite_wheel(source, dest, "torch2fmodel/__init__.py", wrong_score)
 
 
 if __name__ == "__main__":
