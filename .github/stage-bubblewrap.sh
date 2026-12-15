@@ -28,4 +28,6 @@ profile lean-check-bwrap /opt/lean-check/bin/bwrap flags=(unconfined) {
 PROFILE
 fi
 /opt/lean-check/bin/bwrap --version
+# Exercise the per-binary namespace grant with a read-only view before Lake.
+/opt/lean-check/bin/bwrap --unshare-user --unshare-pid --ro-bind / / -- /usr/bin/true
 echo 'COMPARATOR_BWRAP=/opt/lean-check/bin/bwrap' >> "$GITHUB_ENV"

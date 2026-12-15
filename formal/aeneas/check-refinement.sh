@@ -23,7 +23,7 @@ compile_magnitude() {
 compile_magnitude "$original"
 if ! check_proof "$original" "$here/GateRefinement.lean" > "$work/proof.log" 2>&1; then
   cat "$work/proof.log" >&2
-  python3 - "$work/proof.log" <<'PYFAIL'
+  python3 -I -B - "$work/proof.log" <<'PYFAIL'
 from pathlib import Path
 import sys
 s = Path(sys.argv[1]).read_text()[:8000]
@@ -41,7 +41,7 @@ done
 mkdir -p "$work/mutant/aeneas"
 cp "$here/extract.sh" "$work/mutant/aeneas/"
 cp -R "$here/../rust" "$work/mutant/rust"
-python3 - "$work/mutant/rust/src/lib.rs" <<'PY'
+python3 -I -B - "$work/mutant/rust/src/lib.rs" <<'PY'
 from pathlib import Path
 import sys
 source = Path(sys.argv[1])
@@ -70,24 +70,79 @@ if ! check_proof "$changed" "$here/EqualityMutant.lean" > "$work/witness.log" 2>
 fi
 
 cat "$work/witness.log"
-grep -F "'inclusive_equality_hit' depends on axioms: [propext, Classical.choice, Quot.sound]" "$work/witness.log"
-grep -F "'independent_equality_miss' does not depend on any axioms" "$work/witness.log"
-if check_proof "$changed" --json "$here/GateRefinement.lean" > "$work/mutant-errors.jsonl"; then
-  echo 'The original refinement unexpectedly passed against the non-strict gate' >&2
+grep -Fx "'inclusive_equality_hit' depends on axioms: [propext, Classical.choice, Quot.sound]" "$work/witness.log"
+grep -Fx "'independent_equality_miss' does not depend on any axioms" "$work/witness.log"
+status=0
+check_proof "$changed" --json "$here/GateRefinement.lean" > "$work/mutant-errors.jsonl" 2>&1 || status=$?
+if [[ $status != 1 ]]; then
+  cat "$work/mutant-errors.jsonl" >&2
+  echo "Expected Lean to reject the non-strict gate with exit 1, got $status" >&2
   exit 1
 fi
-python3 - "$work/mutant-errors.jsonl" "$here/GateRefinement.lean" <<'PY'
+python3 -I -B - "$work/mutant-errors.jsonl" "$here/GateRefinement.lean" <<'PY'
 import json
 from pathlib import Path
+import re
 import sys
-rows = [json.loads(line) for line in Path(sys.argv[1]).read_text().splitlines()]
-source = Path(sys.argv[2]).read_text().splitlines()
-begin = next(i for i, line in enumerate(source, 1) if line.startswith("theorem five_sample_hit_refines"))
-end = next(i for i, line in enumerate(source, 1) if i > begin and line.startswith("#print axioms"))
-errors = [row for row in rows if row.get("severity") == "error"]
-if not errors or any(not begin <= row["pos"]["line"] < end for row in errors):
-    raise SystemExit("Mutation caused an unexpected diagnostic: " + repr(errors))
-print("The regenerated non-strict Rust gate returns true at equality; the original refinement fails.")
+
+proof = Path(sys.argv[2]).resolve()
+source = proof.read_text().splitlines()
+name = "five_sample_hit_refines"
+start, = (i for i, line in enumerate(source) if line.startswith(f"theorem {name} "))
+body, = (i for i in range(start, source.index("", start)) if source[i].endswith(":= by"))
+position = {"line": body + 1, "column": source[body].rindex("by")}
+
+
+def gate_failure(messages):
+    # Lean also reports the two #print commands after a failed elaboration.
+    # These messages are diagnostics only. We check axioms on the successful runs.
+    reports = {"pcm_magnitude_refines", name}
+    error = None
+    for row in messages:
+        if Path(row["fileName"]).resolve() != proof:
+            return None
+        data = row["data"]
+        if row["severity"] == "information":
+            report = re.fullmatch(
+                r"'FirstSlice\.Extracted\.(\w+)' depends on axioms: \[[\w.,\s]+\]\n?", data
+            )
+            if not report or report[1] not in reports:
+                return None
+            if row["pos"]["line"] != source.index("#print axioms " + report[1]) + 1:
+                return None
+            reports.remove(report[1])
+            continue
+        if row["severity"] != "error" or error is not None or row["pos"] != position:
+            return None
+        if not data.startswith("unsolved goals\n") or re.search(r"timeout|timed out|heartbeats", data, re.I):
+            return None
+        goal = data.partition("⊢")[2]
+        if data.count("⊢") != 1 or "natAbs" not in data or not re.search(r"\b200\b", goal):
+            return None
+        error = row
+    return error
+
+
+transcript = Path(sys.argv[1]).read_text()
+rows = [json.loads(line) for line in transcript.splitlines()]
+error = gate_failure(rows)
+if error is None:
+    raise SystemExit("Unexpected Lean mutant transcript:\n" + transcript)
+for wrong in (
+    [],
+    [*rows, error],
+    [dict(error, fileName="Other.lean")],
+    [dict(error, pos={"line": start + 1, "column": 0})],
+    [dict(error, data="unsolved goals\n⊢ 200 = 201")],
+    [dict(error, data=error["data"].replace("200", "201"))],
+    [dict(error, data="(deterministic) timeout at 'whnf'")],
+    [dict(error, data=error["data"] + "\n(deterministic) timeout")],
+    [*rows, dict(error, data="unknown identifier")],
+):
+    if gate_failure(wrong) is not None:
+        raise SystemExit("Accepted a missing, unrelated or duplicate proof failure")
+print(f"Rejected FirstSlice.Extracted.{name} at {proof.name}:{body + 1}:{position['column']}")
+print(error["data"])
 PY
 
 # Regenerate into a new directory even if the translator left files behind.
