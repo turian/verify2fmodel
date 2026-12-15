@@ -1,0 +1,71 @@
+name: ODAQ waveform replication
+on:
+  workflow_dispatch:
+    inputs:
+      noncommercial_research:
+        description: Run on the ephemeral worker for permitted noncommercial research
+        type: boolean
+        required: true
+        default: false
+      extend:
+        description: Extend the original-driver pilot to every distinct PCM pair
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    if: inputs.noncommercial_research
+    runs-on: ubuntu-24.04
+    timeout-minutes: ${{ inputs.extend && 355 || 65 }}
+    env:
+      OMP_NUM_THREADS: '1'
+      MKL_NUM_THREADS: '1'
+      OPENBLAS_NUM_THREADS: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: turian/torch2fmodel
+          ref: 491f4d35d0210c5cdd0daead2003980547bd8a46
+          path: product
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d
+        with:
+          version: '0.13.8'
+          enable-cache: false
+      - name: Reproduce the pinned development wheel and install it in isolation
+        working-directory: product
+        run: |
+          export UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/env"
+          uv sync --locked --no-default-groups --no-install-project --python 3.12.12
+          uv build --no-sources --no-create-gitignore
+          echo '19126c1f2ed3f1234b8dc9b3a1c62950b2cd8d7abffdfbf6da223501e9086c19  dist/torch2fmodel-0.9.0-py3-none-any.whl' | sha256sum -c -
+          uv pip install --python "$RUNNER_TEMP/env/bin/python" --no-deps --no-index dist/*.whl
+      - name: Fetch the original programs and stage the same full-length recordings as Zimtohrli
+        run: |
+          umask 077
+          cd "$RUNNER_TEMP"
+          sudo apt-get -qq update
+          sudo apt-get -qy install --no-install-recommends ffmpeg octave
+          mkdir extras
+          fetch() { curl --proto '=https' -fsSL -o "$1" "$2"; }
+          fetch prepare.py https://raw.githubusercontent.com/turian/verifyzimtohrli/917b503ec04293dfcba449989b3929c828a42d9c/adapters/odaq/stage.py
+          echo 'bc670a4788caaf0b81de3788fde2794a0ece854aa354fc31cb07424bfdcac24d  prepare.py' | sha256sum -c -
+          fetch reader.py https://raw.githubusercontent.com/turian/torchzimtohrli/ece944926a161d2cd4dab900d4e70b8ee0d942d8/benchmarks/odaq.py
+          fetch extras/mcgill.tar.gz https://www.mmsp.ece.mcgill.ca/Documents/Downloads/PQevalAudio/PQevalAudio-v1r0.tar.gz
+          fetch ODAQ.zip https://zenodo.org/api/records/10405774/files/ODAQ.zip/content
+          fetch BSU.zip https://zenodo.org/api/records/13377284/files/ODAQ_v1_BSU.zip/content
+          python3 -I prepare.py ODAQ.zip BSU.zip stage
+      - name: Replay joint-stereo CPU scoring against the original McGill driver
+        env:
+          EXTEND: ${{ inputs.extend }}
+        run: |
+          umask 077
+          cd "$RUNNER_TEMP"
+          export DEVBOX_DATA_DIR="$PWD" DEVBOX_OUT_DIR="$PWD"
+          env/bin/python -I "$GITHUB_WORKSPACE/adapters/odaq/replay.py" "$GITHUB_WORKSPACE/product"

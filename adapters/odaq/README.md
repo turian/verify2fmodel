@@ -1,0 +1,39 @@
+# Check the installed 2f scorer on real stereo audio
+
+We reproduce the [ODAQ v1 and BSU selection](https://github.com/turian/verifyzimtohrli/blob/917b503ec04293dfcba449989b3929c828a42d9c/docs/odaq.md)
+used in [the Zimtohrli study](https://github.com/turian/verifyzimtohrli/issues/6#issuecomment-7726921328).
+We thank Torcoli et al., Fraunhofer IIS and Netflix for [ODAQ](https://zenodo.org/records/10405774)
+and Dick et al. for [the BSU addendum](https://zenodo.org/records/13377284).
+We compare numerical outputs. Listening grades play no part in our verdict.
+
+## Reproduce the check
+
+Run the [ODAQ workflow](../../.github/workflows/odaq.yml) manually for
+permitted noncommercial research only. Each processed file inherits its
+source terms, including noncommercial restrictions. We keep the original
+credits and notices with the stage. The worker discards all recordings,
+individual results, grades and traces. We publish only aggregate measurements.
+
+We pin the manifest SHA-256 independently from [the previous rollup](https://github.com/turian/verifyzimtohrli/actions/runs/49482834679/job/152330316932).
+The pinned decoder performs the WAV to FLAC conversion and 48 kHz PCM16
+decoding. We require every normalized sample to recover an exact int16
+count. We reproduce the [development wheel](https://github.com/turian/torch2fmodel/issues/141#issuecomment-7727091275)
+and check its SHA-256 before installation. The comparison uses the installed
+code outside the source tree. A change to any pinned bytes needs a new review.
+
+The default run checks all 210 trial pairs in scalar and equal-length
+batched mode and runs four independent original-driver comparisons.
+The [preregistration](https://github.com/turian/verify2fmodel/issues/30#issuecomment-7727462981)
+fixes the pilot selection and tolerances. With `extend` enabled, the worker
+continues after the pilot passes, reusing original-driver results only for
+bit-identical decoded pairs. The final report accounts for 194 distinct
+pairs, 22 distinct references and 210 trial entries. These recordings
+have already been used in development.
+
+We run pristine and observed McGill PQevalAudio Basic v1r0 in separate
+Octave processes with the same compatibility adapter. We require exact
+agreement of their two feature words. We compare the installed scorer’s
+bounds, retained frames, reads, warmup, EOF padding, detection masks and
+clipping decisions, plus both features and both scores. We derive padding
+from the original read coordinates and file length. Run
+`python3 adapters/odaq/test_checks.py` for the offline comparison controls.
