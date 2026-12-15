@@ -28,6 +28,8 @@ jobs:
           UV_OFFLINE=1 make check-deps
       - name: Check the offline ODAQ comparison controls
         run: python3 -B adapters/odaq/test_checks.py
+      - name: Check the read-only release evidence reader
+        run: python3 -B scripts/test_release.py
       - name: Install pinned Rust and Lean
         run: |
           rustup show active-toolchain
