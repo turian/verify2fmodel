@@ -2,8 +2,10 @@
 """Print selected audit sources together as UTF-8 text for private review."""
 
 import argparse
+from fnmatch import fnmatchcase
 import hashlib
 import io
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -37,12 +39,33 @@ def pdf(data):
     return text.decode().replace("\f", "\n\n")
 
 
-def archive(data, suffixes=""):
+def notebook(text):
+    """Keep cell sources in order, without executing code or copying saved outputs."""
+    cells = []
+    for cell in json.loads(text)["cells"]:
+        source = "".join(cell["source"])
+        if cell["cell_type"] == "code":
+            cells.append("# %%\n" + source)
+        else:
+            cells.append("# %% [" + cell["cell_type"] + "]\n# " + source.replace("\n", "\n# "))
+    return "\n\n".join(cells)
+
+
+def archive(data, *patterns):
+    files = []
     with tarfile.open(fileobj=io.BytesIO(data)) as tar:
-        return "\n\n".join(
-            f"===== {item.name} =====\n{tar.extractfile(item).read().decode()}"
-            for item in tar if item.isfile() and item.name.endswith(suffixes)
-        )
+        for item in tar:
+            if not item.isfile():
+                continue
+            if patterns and not any(fnmatchcase(item.name, p) for p in patterns):
+                continue
+            name = item.name
+            text = tar.extractfile(item).read().decode()
+            if patterns and name.endswith(".ipynb"):
+                name += " (Python cells)"
+                text = notebook(text)
+            files.append(f"===== {name} =====\n{text}")
+    return "\n\n".join(files)
 
 
 def section(title, url, digest, render):
@@ -66,7 +89,9 @@ def main():
     parser.add_argument("--paper", "--kabal", action="store_true", help="Kabal report v2 (needs pdftotext)")
     parser.add_argument("--standard", action="store_true", help="ITU-R BS.1387-1 (needs pdftotext)")
     parser.add_argument("--reference", "--mcgill", action="store_true", help="McGill PQevalAudio Basic v1r0")
-    parser.add_argument("--sources", action="store_true", help="model, both public PDFs and McGill source")
+    parser.add_argument("--study", action="store_true", help="Torcoli et al. (2021) PDF text")
+    parser.add_argument("--comparisons", action="store_true", help="audioeval-rs 2f and PyEvalAudio")
+    parser.add_argument("--sources", action="store_true", help="model, three public PDFs and all three implementations")
     parser.add_argument("--repo", action="store_true", help="verifier files at the local Git HEAD")
     parser.add_argument("--all", action="store_true", help="combine --sources and --repo")
     args = parser.parse_args()
@@ -88,6 +113,12 @@ Original model (2019) https://doi.org/10.1109/WASPAA.2019.8937179
 x = -0.0282 * AvgModDiff1 - 0.8628
 raw = 56.1345 / (1 + x*x) - 27.1451 * ADB + 86.3515
 score = min(100, max(0, raw))""")
+    if args.study or sources:
+        parts.append(section(
+            "Torcoli, Kastner and Herre (2021) · arXiv v1 · extracted PDF text",
+            "https://arxiv.org/pdf/2110.11438v1",
+            "bde62f73c1691db494b9499662eb08a47c4e239d7002e775e624d3d6c9df8b61", pdf,
+        ))
     if args.paper or sources:
         parts.append(section(
             "Peter Kabal · Interpretation of ITU-R BS.1387 · report v2 · extracted PDF text",
@@ -105,7 +136,20 @@ score = min(100, max(0, raw))""")
             "Peter Kabal · McGill PQevalAudio Basic v1r0",
             "https://www.mmsp.ece.mcgill.ca/Documents/Downloads/PQevalAudio/PQevalAudio-v1r0.tar.gz",
             "3ea1d0d6edc72ca5a13566369e011c35a485c81d72b0d4812e6025252a175b7a",
-            lambda data: archive(data, (".m", "/README")),
+            lambda data: archive(data, "*.m", "*/README"),
+        ))
+    if args.comparisons or sources:
+        parts.append(section(
+            "Comparison · audioeval-rs · 2f crate and power table generators",
+            "https://codeload.github.com/valadaptive/audioeval-rs/tar.gz/bc70c427edd30b88ae4ff166aed37781fc072e0b",
+            "a0b9039afc338dea57c79b9850fea98060fdad5579be79ab629079d64be14929",
+            lambda data: archive(data, "*/crates/2f/*", "*/scripts/pow_two_f*"),
+        ))
+        parts.append(section(
+            "Comparison · PyEvalAudio · Python port of McGill",
+            "https://codeload.github.com/peladeaucome/PyEvalAudio/tar.gz/f6850b207a15d5722ae988b1eb169e2f8a7ba68e",
+            "aa21afdb88f9538f18dcb3a7977bac4c5d2bcdc4bd8403ae20b54cd61903bd57",
+            lambda data: archive(data, "*.py", "*.ipynb", "*.md", "*.toml"),
         ))
     sections = []
     if parts:

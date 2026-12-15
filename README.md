@@ -70,6 +70,7 @@ files. We can add individual sources or use `--sources` for all of them.
 
 ```sh
 ./context --model --reference   # April 2020 calibration and McGill MATLAB
+./context --study --comparisons # 2021 paper, audioeval-rs 2f and PyEvalAudio
 ./context --paper --standard    # Kabal v2 and ITU-R BS.1387-1
 ./context --repo --model --mcgill # Full verifier and selected sources
 ./context --pdf paper.pdf --all # Include our local copy of a paper
@@ -77,7 +78,11 @@ files. We can add individual sources or use `--sources` for all of them.
 
 We transcribed the [adapted model](https://www.audiolabs-erlangen.de/resources/2019-WASPAA-SEBASS#NewModelParams).
 For [Kastner and Herre (2019)](https://doi.org/10.1109/WASPAA.2019.8937179)
-we supply our own PDF. We check formulas against the typeset originals.
+we supply our own PDF. The [2021 study](https://arxiv.org/abs/2110.11438v1)
+is a separate paper. For the [comparisons](docs/comparison.md) we include
+the Rust 2f crate, its table generators and the Python port with its notebook
+cells. We omit saved cell outputs and audio. We check formulas against the
+typeset originals.
 
 We use Git, Python 3, curl and, for PDF text, Poppler’s `pdftotext`. We check
 SHA-256 on every read and cache downloads in `$XDG_CACHE_HOME/verify2fmodel`
