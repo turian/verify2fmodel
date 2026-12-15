@@ -1,0 +1,20 @@
+name: Probe visibility before step completion
+on:
+  push:
+    branches: [trial/live-progress]
+permissions: {}
+jobs:
+  progress:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Generated work
+        run: |
+          echo '::notice title=Progress::Synthetic phase 1/3'
+          sleep 18
+          echo '::notice title=Progress::Synthetic phase 2/3'
+          sleep 18
+      - name: Check step completion visibility
+        run: |
+          echo '::notice title=Progress::Synthetic phase 3/3'
+          sleep 18
