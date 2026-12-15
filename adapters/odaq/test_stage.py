@@ -30,6 +30,16 @@ def synthetic_stage(stage, pairs):
         yield
 
 
+class InventoryTests(unittest.TestCase):
+    def test_original_notice_digests(self):
+        # Check the unpatched pins against the ODAQ v1 inventory.
+        # https://github.com/turian/verifyzimtohrli/issues/6#issuecomment-7725892925
+        self.assertEqual(check_stage.NOTICES, {
+            "_detailed_license.csv": "b5092654bd141993f4209853c2378d67bac1bc67443ad2e5d5db19d653ec4608",
+            "_license_disclaimer.txt": "15ec5b9ef55238eb137c61de1f45e1408f064a4cfb4adfbbd625848e166bfdb0",
+        })
+
+
 class StageTests(unittest.TestCase):
     def setUp(self):
         self.stage = Path(self.enterContext(TemporaryDirectory())) / "private-stage"
