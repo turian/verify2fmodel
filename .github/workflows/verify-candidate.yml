@@ -19,6 +19,9 @@ on:
       - .github/workflows/verify-candidate.yml
       - .github/producer-uv.toml
       - adapters/release/**
+      - verification/fixtures.json
+      - verification/check.py
+      - verification/compare.rs
       - rust-toolchain.toml
       - formal/inputs.sha256
       - formal/rust/src/lib.rs
@@ -94,7 +97,7 @@ jobs:
           cp dist/*.whl "$RUNNER_TEMP/replay/"
           cd "$RUNNER_TEMP/replay"
           echo '19126c1f2ed3f1234b8dc9b3a1c62950b2cd8d7abffdfbf6da223501e9086c19  torch2fmodel-0.9.0-py3-none-any.whl' | sha256sum --check
-          python3 -c 'import json, os; print(json.dumps(dict(mode="development-control", wheel_sha256="19126c1f2ed3f1234b8dc9b3a1c62950b2cd8d7abffdfbf6da223501e9086c19", source_sha="491f4d35d0210c5cdd0daead2003980547bd8a46", verifier_sha=os.environ["VERIFIER_SHA"])))' > identity.json
+          python3 -I -c 'import json, os; print(json.dumps(dict(mode="development-control", wheel_sha256="19126c1f2ed3f1234b8dc9b3a1c62950b2cd8d7abffdfbf6da223501e9086c19", source_sha="491f4d35d0210c5cdd0daead2003980547bd8a46", verifier_sha=os.environ["VERIFIER_SHA"])))' > identity.json
       - name: Replay synthetic McGill observations, substitute a wrong wheel and restore
         id: replay
         env:

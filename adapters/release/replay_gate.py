@@ -8,6 +8,7 @@ import sys
 
 from bundle import expect_sha, require_equal
 from controls import rewrite_wheel
+from portable import compare
 
 SUITE = Path(__file__).resolve().parent
 FAULTS = {
@@ -27,6 +28,17 @@ def check(result, wheel_sha, hashes, error=""):
     verdict = subprocess.run(["./gate", "check"], input=values, text=True, stderr=subprocess.PIPE)
     require_equal("gate differences", verdict.stderr, error)
     require_equal("gate status", verdict.returncode, 1 if error else 0)
+
+
+def reject_wrong_row_counts(original):
+    values = [json.dumps([row["bounds"], row["frames"]], separators=(",", ":"))
+              for row in original["rows"]]
+    for rows, error in [(values[:-1], "sum=32768: expected [[0,4],[]], observed <missing>"),
+                        (values + values[:1], "unexpected trailing observation [[0,0],[]]")]:
+        result = subprocess.run(["./gate", "check"], input="\n".join(rows) + "\n", text=True,
+                                stderr=subprocess.PIPE)
+        require_equal("gate row count diagnostic", result.stderr, error + "\n")
+        require_equal("gate row count rejection", result.returncode, 1)
 
 
 def reject_stale_rows(original, approved, hashes):
@@ -65,6 +77,8 @@ def main():
     original = observe(wheel)
     check(original, approved, hashes)
     reject_stale_rows(original, approved, hashes)
+    reject_wrong_row_counts(original)
+    portable = {"original": compare(python, wheel, "original")}
     controls = {}
     try:
         for fault, (old, new, error) in FAULTS.items():
@@ -77,6 +91,8 @@ def main():
             install(path, digest)
             changed = observe(path)
             check(changed, digest, hashes, error)
+            if fault == "inclusive":
+                portable[fault] = compare(python, path, fault)
             controls[fault] = dict(wheel_sha256=digest, module_sha256=changed["module_sha256"],
                                    difference=error.strip())
     finally:
@@ -84,12 +100,17 @@ def main():
         restored = observe(wheel)
         check(restored, approved, hashes)
         require_equal("restored gate", restored, original)
+        portable["restored"] = compare(python, wheel, "restored")
+        require_equal("restored portable results", portable["restored"], portable["original"])
 
-    receipt = dict(schema_version=1, call="torch2fmodel.mcgill_frames", shape=[1, 5], dtype="PCM16LE",
+    receipt = dict(schema_version=2, portable_jsonl_sha256=portable,
+                   replay='bash "$GITHUB_WORKSPACE/verifier/adapters/release/replay.sh"',
+                   call="torch2fmodel.mcgill_frames", shape=[1, 5], dtype="PCM16LE",
                    source_sha=candidate["source_sha"], verifier_sha=candidate["verifier_sha"],
                    checker_sha256=sha256((SUITE / "gate.rs").read_bytes()).hexdigest(),
                    **original, controls=controls, restored=True)
     line = json.dumps(receipt, sort_keys=True, separators=(",", ":"))
+    Path("gate.json").write_bytes((line + "\n").encode())
     print("Five-sample gate", line)
     with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
         print(f"Verified four mono CPU windows and restored the wheel.\n\n```json\n{line}\n```\n", file=summary)
