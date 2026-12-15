@@ -161,15 +161,36 @@ fn maxima(label: &str, errors: &Value) -> Result<[f64; 4], Verdict> {
         let Some(value) = errors.get(key) else {
             return Err((BLOCKED, format!("missing {label} {key} maximum")));
         };
-        peaks[i] = value
-            .as_f64()
-            .filter(|x| (0.0..=limit).contains(x))
-            .ok_or_else(|| (FAIL, format!("invalid {label} {key} maximum")))?;
+        let Some(observed) = value.as_f64() else {
+            return Err((FAIL, format!("invalid {label} {key} maximum")));
+        };
+        if !(0.0..=limit).contains(&observed) {
+            return Err((
+                FAIL,
+                format!("invalid {label} {key} maximum {observed:e} outside 0..={limit:e}"),
+            ));
+        }
+        peaks[i] = observed;
     }
     if errors.len() != LIMITS.len() {
         return Err((FAIL, format!("unexpected {label} error fields")));
     }
     Ok(peaks)
+}
+
+fn match_maxima(label: &str, observed: [f64; 4], expected: [f64; 4]) -> Result<(), Verdict> {
+    for (i, (key, _)) in LIMITS.into_iter().enumerate() {
+        if observed[i] != expected[i] {
+            return Err((
+                FAIL,
+                format!(
+                    "inconsistent {label} {key} maximum {:e}, expected {:e}",
+                    observed[i], expected[i]
+                ),
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn study_totals(
@@ -210,8 +231,16 @@ fn study_totals(
     let between = maxima("CPU", cpu)?;
     let subset = maxima("McGill pilot", &pilot["max_abs"])?;
     let overall = maxima("McGill full", &full["max_abs"])?;
-    if subset.iter().zip(&overall).any(|(p, f)| p > f) {
-        return Err((FAIL, "McGill pilot exceeds full maximum".into()));
+    for (i, (key, _)) in LIMITS.into_iter().enumerate() {
+        if subset[i] > overall[i] {
+            return Err((
+                FAIL,
+                format!(
+                    "McGill pilot {key} maximum {:e} exceeds full maximum {:e}",
+                    subset[i], overall[i]
+                ),
+            ));
+        }
     }
     if legacy
         && groups.is_none()
@@ -224,11 +253,11 @@ fn study_totals(
     if groups.get("by_condition").is_none() {
         return Err((BLOCKED, "missing CPU condition coverage".into()));
     }
-    if groups["by_condition"] != counts
-        || maxima("CPU by condition", &groups["max_abs"])? != between
-    {
+    if groups["by_condition"] != counts {
         return Err((FAIL, "inconsistent CPU totals".into()));
     }
+    let grouped = maxima("CPU by condition", &groups["max_abs"])?;
+    match_maxima("CPU by condition", grouped, between)?;
     for (label, row, expected) in [("CPU", groups, between), ("McGill", full, overall)] {
         let Some(map) = row["max_abs_by_condition"].as_object() else {
             return Err((BLOCKED, format!("missing {label} condition maxima")));
@@ -245,14 +274,25 @@ fn study_totals(
                 *peak = peak.max(value);
             }
         }
-        if peaks != expected {
-            return Err((FAIL, format!("inconsistent {label} condition maxima")));
-        }
+        match_maxima(&format!("{label} condition"), peaks, expected)?;
     }
-    if full.get("cpu_max_abs_by_condition").is_none() {
+    let Some(copied) = full.get("cpu_max_abs_by_condition") else {
         return Err((BLOCKED, "missing McGill CPU condition maxima".into()));
-    }
-    if full["cpu_max_abs_by_condition"] != groups["max_abs_by_condition"] {
+    };
+    let original = &groups["max_abs_by_condition"];
+    if copied != original {
+        for condition in counts.as_object().unwrap().keys() {
+            for (key, _) in LIMITS {
+                let value = &copied[condition][key];
+                if *value != original[condition][key] {
+                    let detail = format!("inconsistent McGill CPU {condition} {key} maximum");
+                    return Err(match value.as_f64() {
+                        Some(observed) => (FAIL, format!("{detail} {observed:e}")),
+                        None => (FAIL, detail),
+                    });
+                }
+            }
+        }
         return Err((FAIL, "inconsistent CPU condition maxima".into()));
     }
     Ok(())
@@ -807,8 +847,16 @@ mod tests {
         assert!(maxima("CPU", &limits).is_ok());
         for (key, value) in limits.as_object().unwrap() {
             let mut changed = limits.clone();
-            changed[key.as_str()] = json!(value.as_f64().unwrap().next_up());
-            assert_eq!(maxima("CPU", &changed).unwrap_err().0, FAIL, "{key}");
+            let limit = value.as_f64().unwrap();
+            let observed = limit.next_up();
+            changed[key.as_str()] = json!(observed);
+            let detail = format!("invalid CPU {key} maximum {observed:e} outside 0..={limit:e}");
+            assert_eq!(maxima("CPU", &changed).unwrap_err(), (FAIL, detail));
+            changed[key.as_str()] = json!({"private": "row"});
+            assert_eq!(
+                maxima("CPU", &changed).unwrap_err(),
+                (FAIL, format!("invalid CPU {key} maximum"))
+            );
         }
     }
 
@@ -888,7 +936,8 @@ mod tests {
             "McGill through 194 {}".into(),
             format!("McGill full {full}"),
         ];
-        let verdict = |text: &str| full_odaq(text, (SHA, 7, 2, 9)).unwrap().0;
+        let read_log = |text: &str| full_odaq(text, (SHA, 7, 2, 9)).unwrap();
+        let verdict = |text: &str| read_log(text).0;
         assert_eq!(verdict(&log(&lines)), BLOCKED);
         full["references"] = json!(22);
         lines[5] = format!("McGill full {full}");
@@ -918,6 +967,9 @@ mod tests {
         ] {
             assert_eq!(verdict(&complete.replace(from, to)), FAIL);
         }
+        let replace_row = |row: &Value, changed: &Value| {
+            read_log(&complete.replace(&row.to_string(), &changed.to_string()))
+        };
         for (row, key) in [
             (&groups, "max_abs_by_condition"),
             (&full, "max_abs_by_condition"),
@@ -925,31 +977,52 @@ mod tests {
         ] {
             let mut missing = row.clone();
             missing.as_object_mut().unwrap().remove(key).unwrap();
-            assert_eq!(
-                verdict(&complete.replace(&row.to_string(), &missing.to_string())),
-                BLOCKED,
-                "{key}"
-            );
+            assert_eq!(replace_row(row, &missing).0, BLOCKED, "{key}");
         }
-        let mut substituted = full["max_abs_by_condition"].clone();
-        let conditions = substituted.as_object_mut().unwrap();
-        let lp = conditions.remove("LP").unwrap();
-        conditions.insert("XX".into(), lp);
+        for (label, row) in [("CPU", &groups), ("McGill", &full)] {
+            let mut changed = row.clone();
+            let conditions = changed["max_abs_by_condition"].as_object_mut().unwrap();
+            let lp = conditions.remove("LP").unwrap();
+            conditions.insert("XX".into(), lp);
+            assert_eq!(
+                replace_row(row, &changed),
+                (FAIL, format!("wrong {label} condition keys"))
+            );
+
+            let mut changed = row.clone();
+            changed["max_abs_by_condition"]["LP"]["raw"] = json!(1e-9);
+            let expected = row["max_abs"]["raw"].as_f64().unwrap();
+            let detail = format!(
+                "inconsistent {label} condition raw maximum 1e-9, expected {expected:e}"
+            );
+            assert_eq!(replace_row(row, &changed), (FAIL, detail));
+        }
+        let mut changed = pilot.clone();
+        changed["max_abs"]["adb_b"] = json!(1e-10);
+        let detail = "McGill pilot adb_b maximum 1e-10 exceeds full maximum 4.440892098500626e-16";
+        assert_eq!(replace_row(&pilot, &changed), (FAIL, detail.into()));
+        let mut changed = groups.clone();
+        changed["max_abs"]["clipped"] = json!(1e-9);
+        let detail =
+            "inconsistent CPU by condition clipped maximum 1e-9, expected 1.4210854715202004e-14";
+        assert_eq!(replace_row(&groups, &changed), (FAIL, detail.into()));
+        let mut changed = full.clone();
+        changed["cpu_max_abs_by_condition"]["LP"]["raw"] = json!(0);
+        let detail = "inconsistent McGill CPU LP raw maximum 0e0";
+        assert_eq!(replace_row(&full, &changed), (FAIL, detail.into()));
+        changed["cpu_max_abs_by_condition"]["LP"]["raw"] = json!("private");
+        assert_eq!(
+            replace_row(&full, &changed),
+            (FAIL, "inconsistent McGill CPU LP raw maximum".into())
+        );
         for (path, value, code) in [
-            ("/max_abs_by_condition", substituted, FAIL),
-            ("/max_abs_by_condition/LP/raw", json!(1e-9), FAIL),
-            ("/cpu_max_abs_by_condition/LP/raw", json!(0), FAIL),
             ("/max_abs_by_condition/LP/adb_b", json!(-1e-16), FAIL),
             ("/max_abs", json!({}), BLOCKED),
             ("/max_abs/raw", Value::Null, FAIL),
         ] {
             let mut changed = full.clone();
             *changed.pointer_mut(path).unwrap() = value;
-            assert_eq!(
-                verdict(&complete.replace(&full.to_string(), &changed.to_string())),
-                code,
-                "{path}"
-            );
+            assert_eq!(replace_row(&full, &changed).0, code, "{path}");
         }
         let empty = "CPU scalar/batch 210 pairs, 22 references, 194 distinct pairs, {}";
         assert_eq!(verdict(&complete.replace(CPU, empty)), BLOCKED);
