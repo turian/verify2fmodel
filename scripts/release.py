@@ -42,6 +42,8 @@ def full_odaq(log):
     if len(inputs) != 1 or len(inputs[0]) != 3:
         return BLOCKED, "missing unique ODAQ input record"
     manifest, wheel, runtime = inputs[0]
+    if not runtime.strip():
+        return BLOCKED, "missing McGill input digest"
     # Older runs put the McGill hash first. The newer record names it in JSON.
     mcgill = (json.loads(runtime)["mcgill_archive_sha256"] if runtime.startswith("{")
               else runtime.split()[0])

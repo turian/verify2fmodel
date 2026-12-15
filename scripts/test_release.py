@@ -45,10 +45,21 @@ class ReleaseTest(unittest.TestCase):
         manifest, wheel, mcgill = ODAQ_INPUTS
         lines[0] = f"Inputs {manifest} {wheel} " + json.dumps({"mcgill_archive_sha256": mcgill})
         self.assertEqual(full_odaq(log())[0], PASS)
+        self.run.update(path=".github/workflows/odaq.yml", event="workflow_dispatch")
+        self.job.update(name="ODAQ original-driver comparison",
+                        steps=[dict(name=s, conclusion="success") for s in STEPS["odaq-full"]])
+        def read_study(path, *, raw=False):
+            if raw:
+                self.assertEqual(path, "jobs/9/logs")
+                return log()
+            return self.read(path)
+        self.assertEqual(check(self.ref, 7, "odaq-full", read_study)[0], PASS)
         lines[-1] = "McGill full " + json.dumps(dict(trials=210, unique=193))
         self.assertEqual(full_odaq(log())[0], FAIL)
         lines[0] = lines[0].replace(wheel, "b" * 64)
         self.assertEqual(full_odaq(log())[0], FAIL)
+        lines[0] = f"Inputs {manifest} {wheel}   "
+        self.assertEqual(full_odaq(log())[0], BLOCKED)
 
 
 if __name__ == "__main__":
