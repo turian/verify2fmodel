@@ -57,6 +57,29 @@ individual scores and traces stay on the temporary worker. A standalone developm
 keeps its original wheel and its choice of pilot or extended replay.
 [Candidate acceptance criteria](https://github.com/turian/verify2fmodel/issues/54)
 
+## Timing the original driver
+
+The hosted workflow keeps four workers. With an approved host and the same
+authenticated candidate, locked environment and private working directory,
+we can compare 16 and 24 single-threaded workers. We set OpenMP, MKL and
+OpenBLAS to one thread before importing Torch. Each worker runs pristine
+and instrumented Octave in sequence.
+
+```sh
+env -u EXTEND "$PYTHON" -I "$VERIFY/adapters/odaq/replay.py" "$PRODUCT" --candidate-dir "$CANDIDATE" --workers 16 --timing-only
+env -u EXTEND "$PYTHON" -I "$VERIFY/adapters/odaq/replay.py" "$PRODUCT" --candidate-dir "$CANDIDATE" --workers 24 --timing-only
+```
+
+We keep the [prespecified selection](https://github.com/turian/verify2fmodel/issues/32#issuecomment-7732379364)
+fixed. We check 52 pairs on both CPU paths and require the four original
+pilot comparisons to pass. We time the 48 remaining McGill comparisons
+in groups of the requested size. The `ODAQ TIMING ONLY` line reports
+the selection digest, elapsed seconds and throughput. Compare only
+matching selections, wheel hashes and environments. The second run
+may benefit from warm caches. Timing writes no release summary or output.
+For a full replay we omit `--timing-only`, set `EXTEND=true` and preserve
+the normal candidate handoff and output paths. We repeat the entire study.
+
 ## When will the replay finish?
 
 Open the live Actions log and expand the replay step. We print the count,

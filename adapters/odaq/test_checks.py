@@ -8,12 +8,66 @@ from tempfile import TemporaryDirectory
 import unittest
 
 from progress import progress
-from receipt import candidate_receipt, write_receipt
+from receipt import candidate_receipt, timing_receipt, write_receipt
 
-from checks import LIMITS, Divergence, compare, controls
+from checks import (LIMITS, Divergence, compare, controls, identity, replay_plan, validate_mode,
+                    worker_groups)
 
 
 class Checks(unittest.TestCase):
+    def test_worker_modes(self):
+        base = dict(extend=False, timing_only=False, wheel_only=False, candidate=True)
+        for workers in (4, 16, 24):
+            validate_mode(workers, **(base | dict(extend=True)))
+        validate_mode(4, **(base | dict(wheel_only=True)))
+        validate_mode(4, **(base | dict(candidate=False)))
+        for workers, options in [(4, {}), (8, dict(extend=True)), (4, dict(timing_only=True)),
+                                 (16, dict(timing_only=True, extend=True)),
+                                 (24, dict(timing_only=True, wheel_only=True))]:
+            with self.subTest(workers=workers, options=options), self.assertRaises(Divergence):
+                validate_mode(workers, **(base | options))
+        for workers in (16, 24):
+            validate_mode(workers, **(base | dict(timing_only=True)))
+
+    def test_worker_selection_and_partial_receipt(self):
+        pairs = [dict(id=f"private-{i}", reference_sha256=f"ref-{i % 22}", estimate_sha256=str(i))
+                 for i in range(194)]
+        pairs += [p | {"id": "repeat-" + p["id"]} for p in pairs[:16]]
+        pilot = [pairs[i] for i in (0, 5, 90, 193)]
+        full, rest = replay_plan(pairs, pilot, False)
+        self.assertEqual(full, pairs)
+        self.assertEqual(len(rest), 190)
+        self.assertEqual(rest[0], pairs[195])
+        self.assertFalse(set(map(identity, rest)) & set(map(identity, pilot)))
+        for workers, last in [(4, 2), (16, 14), (24, 22)]:
+            groups = list(worker_groups(rest, workers))
+            self.assertEqual([p for group in groups for p in group], rest)
+            self.assertEqual(list(map(len, groups)), [workers] * (190 // workers) + [last])
+        selected, timed = replay_plan(pairs, pilot, True)
+        self.assertEqual(selected, pilot + timed)
+        self.assertEqual(timed, [rest[i * 190 // 48] for i in range(48)])
+        self.assertEqual(len(set(map(identity, selected))), 52)
+        digests = []
+        for workers in (16, 24):
+            groups = list(worker_groups(timed, workers))
+            self.assertEqual(list(map(len, groups)), [workers] * (48 // workers))
+            record = timing_receipt("wheel", "manifest", {"workers": workers}, timed, 120)
+            self.assertFalse(record["qualifies_release"])
+            self.assertEqual(record["pairs_per_minute"], 24)
+            self.assertNotIn("private-", json.dumps(record))
+            self.assertNotIn("ref-", json.dumps(record))
+            digests.append(record["selection_sha256"])
+        self.assertEqual(digests[0], digests[1])
+        self.assertNotEqual(digests[0], timing_receipt("wheel", "manifest", {"workers": 16},
+                                                       timed[::-1], 120)["selection_sha256"])
+        for wrong in (timed[:-1], timed[:-1] + timed[:1]):
+            with self.assertRaisesRegex(Divergence, "timing coverage"):
+                timing_receipt("wheel", "manifest", {"workers": 16}, wrong, 120)
+        with TemporaryDirectory() as folder, self.assertRaisesRegex(Divergence, "full replay"):
+            write_receipt(record, Path(folder) / "summary", Path(folder) / "outputs")
+        with self.assertRaisesRegex(Divergence, "unexpected PCM inventory"):
+            replay_plan(pairs[:-1], pilot, True)
+
     def test_full_candidate_receipt(self):
         identity = dict(source_sha="a" * 40, verifier_sha="b" * 40, run_id="12", run_attempt="2",
                         artifact_id="34", artifact_digest="c" * 64, wheel_sha256="d" * 64,

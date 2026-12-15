@@ -9,16 +9,22 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from time import monotonic
 from unittest.mock import patch
 import wave
+
+# Apply before importing Torch. The observer forwards the environment to each Octave process.
+THREAD_LIMITS = dict(OMP_NUM_THREADS="1", MKL_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1")
+os.environ.update(THREAD_LIMITS)
 
 import torch
 from torch2fmodel import batch, waveform
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from progress import progress
-from receipt import candidate_receipt, write_receipt
-from checks import LIMITS, Divergence, check, compare, controls, identity
+from receipt import candidate_receipt, timing_receipt, write_receipt
+from checks import (LIMITS, WORKERS, Divergence, check, compare, controls, identity, replay_plan,
+                    validate_mode, worker_groups)
 
 PIN = "42ad571d4e6d04da2bc067e900d860efbe989fd999d06a306703d695ffc5ab6d"
 PILOT = {"DE_ElephantsDream_LD0": 0, "LP_11_guitar": 2,
@@ -131,7 +137,10 @@ def report(rows, expected, actual, name):
     return summary
 
 
-def run(product, candidate_dir=None, check_wheel_only=False):
+def run(product, candidate_dir=None, check_wheel_only=False, *, workers=4, timing_only=False):
+    extend = os.environ.get("EXTEND") == "true"
+    validate_mode(workers, extend=extend, timing_only=timing_only, wheel_only=check_wheel_only,
+                  candidate=candidate_dir is not None)
     # Import the experiment adapters explicitly. Never add the source package to sys.path.
     experiments = product / "experiments"
     sys.path[:0] = [str(experiments / "odaq"), str(experiments / "frozen-challenge")]
@@ -150,19 +159,17 @@ def run(product, candidate_dir=None, check_wheel_only=False):
         from test_observation import check_observation
         check_observation(tool, observe_group, schedule)
         return
-    if candidate_dir is not None:
-        check(os.environ.get("EXTEND") == "true", "candidate requires the full original replay")
     from evaluate import observe, prepare_observer
     from trace import ARCHIVES
     stage = Path.cwd() / "stage"
     reader = tool.load_reader(Path("reader.py"))
     pairs = reader.inventory(stage, PIN)
-    unique = {identity(p): p for p in pairs}
-    check(len(unique) == 194 and len({k[0] for k in unique}) == 22, "unexpected PCM inventory")
     pilot = [sorted((p for p in pairs if p["id"].startswith(trial + "/")),
                     key=lambda p: p["id"])[index] for trial, index in PILOT.items()]
-    check(len({identity(p)[0] for p in pilot}) == 4, "pilot references")
+    pairs, remaining = replay_plan(pairs, pilot, timing_only)
+    identities = {identity(p) for p in pairs}
     runtime = dict(python=sys.version.split()[0], torch=torch.__version__,
+                   workers=workers, thread_limits=THREAD_LIMITS,
                    octave=subprocess.check_output(["octave", "--version"], text=True).splitlines()[0],
                    ffmpeg=json.loads((stage / "manifest.json").read_text())["ffmpeg"],
                    mcgill_archive_sha256=ARCHIVES["mcgill"][0],
@@ -173,7 +180,7 @@ def run(product, candidate_dir=None, check_wheel_only=False):
     def pcm(pair, role):
         return tool.pcm(reader, stage, pair, role)
 
-    with tempfile.TemporaryDirectory() as tmp, ThreadPoolExecutor(max_workers=4) as pool:
+    with tempfile.TemporaryDirectory() as tmp, ThreadPoolExecutor(max_workers=workers) as pool:
         source, shims = prepare_observer(Path(tmp))
 
         def original(pair):
@@ -192,25 +199,33 @@ def run(product, candidate_dir=None, check_wheel_only=False):
                 for field in LIMITS:
                     delta = abs(row["scalar"][field] - row["batch"][field])
                     maxima[field] = max(maxima[field], delta)
-        check(len(actual) == len(pairs) == 210, "candidate coverage")
-        print("CPU scalar/batch", len(actual), "pairs, 22 references, 194 distinct pairs,",
+        check(len(actual) == len(pairs) and actual.keys() == {p["id"] for p in pairs},
+              "candidate coverage")
+        print("CPU scalar/batch", len(actual), "pairs,", len({k[0] for k in identities}),
+              "references,", len(identities), "distinct pairs,",
               json.dumps(maxima), flush=True)
         expected = {identity(p): task.result() for p, task in zip(pilot, pending, strict=True)}
         controls(*list(expected.values())[:2])
         report(pilot, expected, actual, "McGill pilot")
-        if os.environ.get("EXTEND") == "true":
-            remaining = [p for k, p in unique.items() if k not in expected]
-            groups = (remaining[i:i + 4] for i in range(0, len(remaining), 4))
-            for group in progress(groups, "McGill pairs", parallel=True, completed=len(expected)):
-                for p, row in zip(group, pool.map(original, group), strict=True):
-                    expected[identity(p)] = row
-                report(group, {identity(p): expected[identity(p)] for p in group}, actual,
-                       f"McGill through {len(expected)}")
-            check(expected.keys() == unique.keys(), "original coverage")
-            full = report(pairs, expected, actual, "McGill full")
-            if identity_record is not None:
-                receipt = candidate_receipt(identity_record, observed_wheel, PIN, runtime, full, maxima)
-                write_receipt(receipt, os.environ["GITHUB_STEP_SUMMARY"], os.environ["GITHUB_OUTPUT"])
+        if not (extend or timing_only):
+            return
+        start = monotonic()
+        groups = worker_groups(remaining, workers)
+        for group in progress(groups, "McGill pairs", parallel=True, completed=len(expected)):
+            for p, row in zip(group, pool.map(original, group), strict=True):
+                expected[identity(p)] = row
+            report(group, {identity(p): expected[identity(p)] for p in group}, actual,
+                   f"McGill through {len(expected)}")
+        elapsed = monotonic() - start
+        check(expected.keys() == identities, "original coverage")
+        aggregate = report(pairs, expected, actual, "McGill timing sample" if timing_only else "McGill full")
+    if timing_only:
+        timing = timing_receipt(observed_wheel, PIN, runtime, remaining, elapsed)
+        print("ODAQ TIMING ONLY", json.dumps(timing, sort_keys=True, allow_nan=False), flush=True)
+        return
+    if identity_record is not None:
+        receipt = candidate_receipt(identity_record, observed_wheel, PIN, runtime, aggregate, maxima)
+        write_receipt(receipt, os.environ["GITHUB_STEP_SUMMARY"], os.environ["GITHUB_OUTPUT"])
 
 
 if __name__ == "__main__":
@@ -219,8 +234,13 @@ if __name__ == "__main__":
         parser.add_argument("product", type=Path, help="pinned experiment helpers and reference driver")
         parser.add_argument("--candidate-dir", type=Path, help="authenticated qualified-dist handoff")
         parser.add_argument("--check-wheel-only", action="store_true")
+        parser.add_argument("--workers", type=int, choices=WORKERS, default=4,
+                            help="maximum parallel original-driver comparisons (default 4)")
+        parser.add_argument("--timing-only", action="store_true",
+                            help="after the pilot, time 48 pairs on 16 or 24 workers without qualifying")
         args = parser.parse_args()
-        run(args.product.resolve(), args.candidate_dir, args.check_wheel_only)
+        run(args.product.resolve(), args.candidate_dir, args.check_wheel_only,
+            workers=args.workers, timing_only=args.timing_only)
     except Divergence as error:
         raise SystemExit(str(error)) from None
     except Exception as error:
