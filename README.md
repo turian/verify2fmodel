@@ -1,17 +1,20 @@
 # verify2fmodel
 
-We compare the PyTorch 2f-model with McGill’s auditory model and use
-Lean to verify the five-sample activity test extracted from Rust.
+We combine numerical tests of the PyTorch 2f-model with a Lean proof
+of the five-sample activity test extracted from Rust.
 
-- The 2f-model predicts perceptual audio quality from an estimate and an
-  aligned reference. We test [torch2fmodel](https://github.com/turian/torch2fmodel)
-  empirically at the level of frames, features and scores.
-- The [Rust checker](#rust) reports the first differing field in a submission.
-  The [two example windows](docs/omnibus.md#try-a-window-submission)
-  distinguish a strict threshold from an inclusive one.
-- For every five signed PCM16 samples, the [extracted function](docs/omnibus.md#the-extracted-five-sample-gate)
-  returns true exactly when their absolute values sum to more than 200.
-  The [Lean examples](#lean) illustrate the boundary at 200 and 201.
+- The 2f-model predicts how listeners would rate an audio estimate against
+  an aligned reference, such as a separated vocal against the isolated
+  vocal track. Activity in the reference determines which intervals
+  contribute to the score.
+- We compare [torch2fmodel](https://github.com/turian/torch2fmodel) with
+  McGill’s auditory model at the level of frames, features and scores.
+  The [Rust checker](#rust) lets other implementations submit intermediate
+  results and locate the first mismatch.
+- Recordings exercise a subset of possible inputs. Our [Lean proof](docs/omnibus.md#the-extracted-five-sample-gate)
+  covers all 2⁸⁰ five-sample PCM16 inputs to the extracted Rust function.
+  It returns true exactly when the sum of absolute values exceeds 200.
+  The [examples](#lean) check both sides of this boundary.
 
 ## Use the verifier
 
