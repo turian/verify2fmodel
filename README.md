@@ -57,6 +57,28 @@ establishes no claim about listener preference or training effectiveness.
 
 [Research guide](docs/omnibus.md) · [All issues](https://github.com/turian/verify2fmodel/issues) · [Product evidence record](https://github.com/turian/torch2fmodel/issues/141)
 
+## Read the sources together
+
+We use [`./context`](context) for a private audit. It prints one text stream
+with source headings and file names. We can combine flags or pipe the result
+to `pbcopy` on macOS.
+
+```sh
+./context --model --reference   # April 2020 calibration and McGill MATLAB
+./context --paper --standard    # Kabal v2 and ITU-R BS.1387-1
+./context --all                 # All four sources
+./context --pdf paper.pdf --all # Include our local copy of a paper
+```
+
+We transcribed the [adapted model](https://www.audiolabs-erlangen.de/resources/2019-WASPAA-SEBASS#NewModelParams).
+For [Kastner and Herre (2019)](https://doi.org/10.1109/WASPAA.2019.8937179)
+we supply our own PDF. We check formulas against the typeset originals.
+
+We need Python 3, curl and, for PDF text, Poppler’s `pdftotext`. We check
+SHA-256 on every read and cache downloads in `$XDG_CACHE_HOME/verify2fmodel`
+(default `~/.cache/verify2fmodel`). We keep the output local and
+respect each source’s terms.
+
 ## Citation and license
 
 We cite the [verification suite](CITATION.cff) separately from the scorer we evaluate.
