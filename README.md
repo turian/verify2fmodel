@@ -57,6 +57,38 @@ establishes no claim about listener preference or training effectiveness.
 
 [Research guide](docs/omnibus.md) · [All issues](https://github.com/turian/verify2fmodel/issues) · [Product evidence record](https://github.com/turian/torch2fmodel/issues/141)
 
+## Read the sources together
+
+For a private audit we run [`./context --all`](context). It prints the reference
+material first, then the verifier under review, with explicit boundaries, the
+Git revision and file names. We can pipe stdout to `pbcopy` on macOS. The
+character count goes to stderr.
+
+We use `--repo` for the regular text files in the local HEAD archive, including
+docs, tests and fixtures. We omit symlinks, uncommitted edits and untracked
+files. We can add individual sources or use `--sources` for all of them.
+
+```sh
+./context --model --reference   # April 2020 calibration and McGill MATLAB
+./context --study --comparisons # 2021 paper, audioeval-rs 2f and PyEvalAudio
+./context --paper --standard    # Kabal v2 and ITU-R BS.1387-1
+./context --repo --model --mcgill # Full verifier and selected sources
+./context --pdf paper.pdf --all # Include our local copy of a paper
+```
+
+We transcribed the [adapted model](https://www.audiolabs-erlangen.de/resources/2019-WASPAA-SEBASS#NewModelParams).
+For [Kastner and Herre (2019)](https://doi.org/10.1109/WASPAA.2019.8937179)
+we supply our own PDF. The [2021 study](https://arxiv.org/abs/2110.11438v1)
+is a separate paper. For the [comparisons](docs/comparison.md) we include
+the Rust 2f crate and its table generators. We include the eight modules
+behind PyEvalAudio’s 2f entry point and its SASSEC notebook cells. We omit
+saved outputs and audio. We check formulas against the typeset originals.
+
+We use Git, Python 3, curl and, for PDF text, Poppler’s `pdftotext`. We check
+SHA-256 on every read and cache downloads in `$XDG_CACHE_HOME/verify2fmodel`
+(default `~/.cache/verify2fmodel`). We keep the output local and
+respect each source’s terms.
+
 ## Citation and license
 
 We cite the [verification suite](CITATION.cff) separately from the scorer we evaluate.
