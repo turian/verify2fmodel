@@ -28,6 +28,18 @@ def stage_observer(saved, root):
         path.write_bytes(data)
 
 
+def cpu_limits():
+    # The cgroup v2 root can omit cpu.max. Check the job and its parents.
+    root = Path("/sys/fs/cgroup")
+    for line in Path("/proc/self/cgroup").read_text().splitlines():
+        if line.startswith("0::/"):
+            group = root / line[4:]
+            if ".." not in group.parts:
+                return [p.read_text().strip() for folder in (group, *group.parents)
+                        if folder.is_relative_to(root) and (p := folder / "cpu.max").is_file()]
+    return []
+
+
 def benchmark(root, smoke):
     stage_observer(Path(os.environ["DEVBOX_DATA_DIR"]), root)
     sys.path.insert(0, str(root / "experiments/frozen-challenge"))
@@ -57,7 +69,7 @@ def benchmark(root, smoke):
     return dict(study="synthetic-octave", qualifies_release=False, smoke=smoke,
                 observer=OBSERVER, mcgill_sha256=ARCHIVES["mcgill"][0], wav_manifest=MANIFEST,
                 octave=subprocess.check_output(["octave", "--version"], text=True).splitlines()[0],
-                affinity=len(os.sched_getaffinity(0)), cpu_max=Path("/sys/fs/cgroup/cpu.max").read_text().strip(),
+                affinity=len(os.sched_getaffinity(0)), cpu_max=cpu_limits() or None,
                 cpu=next(line.split(":", 1)[1].strip() for line in Path("/proc/cpuinfo").read_text().splitlines()
                          if line.startswith("model name")), threads=THREADS, runs=runs)
 

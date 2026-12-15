@@ -176,6 +176,7 @@ op-agent run --env-file="$HOME/dev/devbox/op.cloud.env" -- devbox -release run \
 ```
 
 We retain the aggregate `octave.json` with the devbox receipt for the
-tested commit, host type and teardown. Check CPU affinity and quota before
+tested commit, host type and teardown. A null CPU quota means unmeasured.
+Check CPU affinity and quota before
 interpreting the timings. The hosted pilot uses only case A and two
 concurrent repeats. Neither command qualifies a release.
