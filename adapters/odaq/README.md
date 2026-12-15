@@ -38,6 +38,25 @@ clipping decisions, plus both features and both scores. We derive padding
 from the original read coordinates and file length. Run
 `python3 adapters/odaq/test_checks.py` for the offline comparison controls.
 
+## Qualifying a release candidate
+
+We also expose this workflow to the [product qualification build](https://github.com/turian/torch2fmodel/pull/235)
+as a separate, opt-in job. The caller pins both verifier workflows to the same commit, enables
+permitted noncommercial research and passes its source revision, run ID and attempt,
+artifact ID, ZIP digest and both distribution hashes. We check that handoff with the
+[shared archive reader](../release/bundle.py). We install the exact wheel from the archive
+and compare its Python files with the installed modules before fetching any recordings.
+The observer and numerical environment stay at the development study’s separate pins.
+
+We require the full original-driver replay for the candidate. The job returns
+`receipt_sha256` only after all 210 trial entries, 194 distinct PCM pairs and 22 references
+pass. The Actions summary records the digest and an aggregate JSON record with both
+archive hashes, source and verifier revisions, dataset and McGill hashes, runtime and maximum
+errors. The digest covers the serialized JSON line, including its trailing LF. Audio,
+individual scores and traces stay on the temporary worker. A standalone development run
+keeps its original wheel and its choice of pilot or extended replay.
+[Candidate acceptance criteria](https://github.com/turian/verify2fmodel/issues/54)
+
 ## When will the replay finish?
 
 Open the live Actions log and expand the replay step. We print the count,
