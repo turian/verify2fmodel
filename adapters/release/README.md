@@ -76,6 +76,8 @@ to [the observer](observe_gate.py). We hash the actual input bytes in stereo
 PCM16 or binary64 feature order. The observer calls `score_from_features`
 and `mcgill_frames`. We leave the two publication-only window decisions
 unmeasured because the public selector returns historical endpoints.
+The sum-200 and sum-201 expectations are predictions from the historical
+rules. We have no direct McGill observations for those two cases.
 
 The workflow compiles the checker, installs the original wheel and runs
 `bash "$GITHUB_WORKSPACE/verifier/adapters/release/replay.sh"` in the
@@ -91,3 +93,22 @@ and separator. It covers the input hashes, two faulty wheel digests, restoration
 and three portable submission hashes. The version 1 receipt linked above
 predates these additions. A newer verifier run on the development control
 does not extend the coverage of that earlier qualification.
+
+### Recover the synthetic submissions
+
+We record the SHA-256 of the fixture manifest, Python decoder and Rust
+comparator source in `portable_files_sha256`. In the same job we print each
+JSONL row, including the header with the installed wheel digest. To check
+`portable_jsonl_sha256`, we save the raw job log and remove the timestamp
+and label from each line, preserving row order and one LF per row.
+
+```sh
+set -eu
+gh api "repos/${repo:?owner/repo}/actions/jobs/${job:?replay job ID}/logs" > replay.log
+for name in original inclusive restored; do
+  sed -n "s/^.*Z Portable JSONL $name //p" replay.log > "$name.jsonl"
+  test "$(wc -l < "$name.jsonl")" -eq 8
+  shasum -a 256 "$name.jsonl"
+done
+cmp original.jsonl restored.jsonl
+```

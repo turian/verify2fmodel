@@ -8,7 +8,7 @@ import sys
 
 from bundle import expect_sha, require_equal
 from controls import rewrite_wheel
-from portable import compare
+from portable import KIT, compare
 
 SUITE = Path(__file__).resolve().parent
 FAULTS = {
@@ -104,6 +104,8 @@ def main():
         require_equal("restored portable results", portable["restored"], portable["original"])
 
     receipt = dict(schema_version=2, portable_jsonl_sha256=portable,
+                   portable_files_sha256={name: sha256((KIT / name).read_bytes()).hexdigest()
+                                          for name in ("fixtures.json", "check.py", "compare.rs")},
                    replay='bash "$GITHUB_WORKSPACE/verifier/adapters/release/replay.sh"',
                    call="torch2fmodel.mcgill_frames", shape=[1, 5], dtype="PCM16LE",
                    source_sha=candidate["source_sha"], verifier_sha=candidate["verifier_sha"],
