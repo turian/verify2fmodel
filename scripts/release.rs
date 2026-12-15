@@ -548,6 +548,13 @@ fn main() -> ExitCode {
 }
 
 #[cfg(test)]
+#[path = "../adapters/odaq"]
+mod odaq {
+    type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+    pub mod checks;
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
@@ -794,8 +801,9 @@ mod tests {
     const FULL: &str = r#"McGill full {"trials": 210, "unique": 194, "frames": 121191, "by_condition": {"DE": 70, "LP": 28, "PE": 28, "SH": 28, "TM": 28, "UN": 28}, "max_abs": {"avg_mod_diff_1b": 2.842170943040401e-14, "adb_b": 4.440892098500626e-16, "raw": 2.1316282072803006e-14, "clipped": 2.1316282072803006e-14}}"#;
 
     #[test]
-    fn absolute_error_limits_are_inclusive() {
+    fn absolute_error_limits_are_inclusive_and_match_replay() {
         let limits = json!({"avg_mod_diff_1b":1e-8, "adb_b":1e-9, "raw":4e-8, "clipped":4e-8});
+        assert_eq!(odaq::checks::limits(), limits);
         assert!(maxima("CPU", &limits).is_ok());
         for (key, value) in limits.as_object().unwrap() {
             let mut changed = limits.clone();
@@ -910,7 +918,25 @@ mod tests {
         ] {
             assert_eq!(verdict(&complete.replace(from, to)), FAIL);
         }
+        for (row, key) in [
+            (&groups, "max_abs_by_condition"),
+            (&full, "max_abs_by_condition"),
+            (&full, "cpu_max_abs_by_condition"),
+        ] {
+            let mut missing = row.clone();
+            missing.as_object_mut().unwrap().remove(key).unwrap();
+            assert_eq!(
+                verdict(&complete.replace(&row.to_string(), &missing.to_string())),
+                BLOCKED,
+                "{key}"
+            );
+        }
+        let mut substituted = full["max_abs_by_condition"].clone();
+        let conditions = substituted.as_object_mut().unwrap();
+        let lp = conditions.remove("LP").unwrap();
+        conditions.insert("XX".into(), lp);
         for (path, value, code) in [
+            ("/max_abs_by_condition", substituted, FAIL),
             ("/max_abs_by_condition/LP/raw", json!(1e-9), FAIL),
             ("/cpu_max_abs_by_condition/LP/raw", json!(0), FAIL),
             ("/max_abs_by_condition/LP/adb_b", json!(-1e-16), FAIL),
