@@ -32,7 +32,7 @@ also checks portable calibration and historical boundaries.
 
 ## Check the threshold in Lean
 
-In a fresh directory with the [pinned toolchain and Lake manifest](../README.md#use-the-verifier),
+In a fresh directory with the [pinned toolchain and Lake configuration](../README.md#use-the-verifier),
 we save these two threshold examples as `Check.lean`.
 
 ```lean

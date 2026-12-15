@@ -1,14 +1,23 @@
 # verify2fmodel
 
-We check the **2f-model** against McGill’s historical implementation.
-For scoring, see [torch2fmodel](https://github.com/turian/torch2fmodel/tree/v0.9.0),
-its [PyPI distributions](https://pypi.org/project/torch2fmodel/0.9.0/) and
-the [qualified evidence](https://github.com/turian/verify2fmodel/tree/v0.9.0/results/torch2fmodel/0.9.0).
+We compare the PyTorch 2f-model with McGill’s auditory model and use
+Lean to verify the five-sample activity test extracted from Rust.
+
+- The 2f-model predicts perceptual audio quality from an estimate and an
+  aligned reference. We test [torch2fmodel](https://github.com/turian/torch2fmodel)
+  empirically at the level of frames, features and scores.
+- The [Rust checker](#rust) reports the first differing field in a submission.
+  The [two example windows](docs/omnibus.md#try-a-window-submission)
+  distinguish a strict threshold from an inclusive one.
+- For every five signed PCM16 samples, the [extracted function](docs/omnibus.md#the-extracted-five-sample-gate)
+  returns true exactly when their absolute values sum to more than 200.
+  The [Lean examples](#lean) illustrate the boundary at 200 and 201.
 
 ## Use the verifier
 
-With Rust 1.100.1 we install just the checker from the public
-[v0.9.0 tag](https://github.com/turian/verify2fmodel/releases/tag/v0.9.0).
+### Rust
+
+With Rust 1.100.1 we install the [v0.9.0 checker](https://github.com/turian/verify2fmodel/releases/tag/v0.9.0).
 Save the [passing example](docs/omnibus.md#try-a-window-submission) as `results.jsonl`.
 
 ```sh
@@ -19,6 +28,8 @@ portable-check --results results.jsonl
 The checker embeds expectations. For other implementations we use the matching
 [input recipes](https://github.com/turian/verify2fmodel/blob/v0.9.0/verification/fixtures.json)
 and [JSONL format](https://github.com/turian/verify2fmodel/blob/v0.9.0/verification/README.md#submit-observations).
+
+### Lean
 
 For Lean 4.36.0 we put `leanprover/lean4:v4.36.0` in `lean-toolchain` and
 use this `lakefile.toml`. Existing projects need only the `[[require]]` table.
@@ -46,12 +57,12 @@ See the [release runbook](docs/release.md) and [research guide](docs/omnibus.md)
 
 ## What did we test?
 
-**The published torch2fmodel 0.9.0 wheel passed the CPU score comparisons**,
+**The [published torch2fmodel 0.9.0 wheel](https://pypi.org/project/torch2fmodel/0.9.0/) passed the CPU score comparisons**,
 including [the full ODAQ comparison](https://github.com/turian/torch2fmodel/actions/runs/49541653586/job/152536615932).
 Strict CUDA branch and sustained gradient checks failed. We distinguish
 this product evidence from qualification of the verifier source tag.
 
-The [torch2fmodel 0.9.0 qualification record](results/torch2fmodel/0.9.0/README.md)
+The [torch2fmodel 0.9.0 qualification record](https://github.com/turian/verify2fmodel/tree/v0.9.0/results/torch2fmodel/0.9.0)
 links the source, both distribution hashes, test environments, numerical
 differences and failures. We checked the two features used by the April 2020
 AudioLabs regression against McGill PQevalAudio Basic v1r0. The remaining
