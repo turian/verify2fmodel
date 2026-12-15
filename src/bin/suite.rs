@@ -1,6 +1,9 @@
 //! Adapted from turian/verifyzimtohrli at 71a6c41 (Apache-2.0).
 //! Keep this receipt reader dependency-free. Only the hosted job runs Cargo and Lean.
+use std::io::Write;
 use std::process::{Command, ExitCode, Stdio};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 const RUNS: &str = "https://github.com/turian/verify2fmodel/actions/runs/";
 const LABELS: [&str; 4] = ["PASS", "FAIL", "BLOCKED", "PENDING"];
@@ -23,6 +26,29 @@ fn clean_head() -> Option<String> {
             .bytes()
             .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()))
     .then(|| head.to_owned())
+}
+
+// Heartbeat and test adapted from turian/verifyzimtohrli at 650e66b (Apache-2.0).
+// Bakery owns CI polling. Dropping the sender stops the timer without a final sleep.
+fn with_heartbeat<T>(
+    interval: Duration,
+    work: impl FnOnce() -> T,
+    mut tick: impl FnMut(Duration) + Send,
+) -> T {
+    let start = Instant::now();
+    tick(start.elapsed());
+    std::thread::scope(|scope| {
+        let (done, timer) = mpsc::channel::<()>();
+        // A failed timer spawn must still let the wait run.
+        let _ = std::thread::Builder::new().spawn_scoped(scope, move || {
+            while let Err(mpsc::RecvTimeoutError::Timeout) = timer.recv_timeout(interval) {
+                tick(start.elapsed());
+            }
+        });
+        let result = work();
+        drop(done);
+        result
+    })
 }
 
 fn wait(workflow: &str) -> Option<(i32, String)> {
@@ -84,7 +110,20 @@ fn main() -> ExitCode {
         eprintln!("BLOCKED expected a single target");
         return BLOCKED.into();
     };
-    match receipt(target.to_str().unwrap_or_default(), clean_head, wait) {
+    let follow = |workflow: &str| {
+        with_heartbeat(
+            Duration::from_secs(30),
+            || wait(workflow),
+            |elapsed| {
+                let _ = writeln!(
+                    std::io::stderr(),
+                    "Waiting for {workflow} | elapsed {}s | ETA unavailable",
+                    elapsed.as_secs()
+                );
+            },
+        )
+    };
+    match receipt(target.to_str().unwrap_or_default(), clean_head, follow) {
         Ok((code, line)) => {
             println!("{line}");
             code.into()
@@ -105,6 +144,23 @@ mod tests {
 
     fn clean() -> Option<String> {
         Some(HEAD.into())
+    }
+
+    #[test]
+    fn heartbeat_repeats_during_one_wait() {
+        let (send, receive) = mpsc::channel();
+        let mut ticks = 0;
+        let elapsed = with_heartbeat(
+            Duration::from_millis(1),
+            || receive.recv_timeout(Duration::from_secs(2)).unwrap(),
+            |elapsed| {
+                ticks += 1;
+                if ticks == 3 {
+                    send.send(elapsed).unwrap();
+                }
+            },
+        );
+        assert!(!elapsed.is_zero());
     }
 
     #[test]
