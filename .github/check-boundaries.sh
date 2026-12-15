@@ -41,3 +41,30 @@ grep -Fq 'right: Ok(None)' "$work/rejection"
 grep -Fq '0 passed; 1 failed' "$work/rejection"
 echo "The equality witness rejected the inclusive threshold."
 fixtures
+
+# The archive records the inclusive end, even for an empty frame range.
+reverse() {
+  cargo test --offline --locked --manifest-path formal/rust/Cargo.toml \
+    --test reverse -- --format pretty --test-threads=1 | tee "$work/reverse"
+  grep -Fxq 'test nine_sample_reverse_endpoint ... ok' "$work/reverse"
+  grep -Fxq 'test complete_window_endpoints ... ok' "$work/reverse"
+  grep -Fxq 'test short_and_mismatched_inputs ... ok' "$work/reverse"
+}
+reverse
+cp formal/rust/src/lib.rs "$work/src/lib.rs"
+sed 's/return Ok(Some(upper));/return Ok(Some(upper + 1));/' \
+  formal/rust/tests/reverse.rs > "$work/tests/reverse.rs"
+if cargo test --offline --locked --manifest-path "$work/Cargo.toml" \
+    --test reverse -- --exact nine_sample_reverse_endpoint > "$work/off-by-one" 2>&1; then
+  cat "$work/off-by-one" >&2
+  echo "An exclusive endpoint passed the inclusive comparison" >&2
+  exit 1
+fi
+cat "$work/off-by-one"
+grep -Fq 'prefix-9 inclusive upper endpoint' "$work/off-by-one"
+grep -Fq 'left: Ok(Some(9))' "$work/off-by-one"
+grep -Fq 'right: Ok(Some(8))' "$work/off-by-one"
+grep -Fq '0 passed; 1 failed' "$work/off-by-one"
+reverse
+lean -DwarningAsError=true formal/lean/ReverseEndpoint.lean
+lean -DwarningAsError=true Challenge.lean

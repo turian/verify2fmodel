@@ -9,7 +9,9 @@ source_file=formal/lean/PcmBounds.lean
 # solution cache or generated challenge from the candidate.
 cp lean-toolchain lakefile.toml lake-manifest.json comparator.json Challenge.lean "$work/"
 mkdir -p "$work/formal/lean"
-cp "$source_file" "$work/$source_file"
+reverse=formal/lean/ReverseEndpoint.lean
+cp "$source_file" "$reverse" formal/lean/Model.lean "$work/formal/lean/"
+sha256sum Challenge.lean comparator.json "$reverse"
 
 check_kernels() {
     local phase=$1
@@ -55,5 +57,13 @@ sed '/^private theorem pcm16MagnitudeBound /,/^  cases x /{
 require_rejection "Illegal axiom detected: 'FirstSlice.PcmBounds.pcm16MagnitudeBound'"
 
 cp "$source_file" "$work/$source_file"
+
+# Restrict the reverse theorem to identical channels. The proof still
+# elaborates, but can no longer cover the nine-sample stereo case.
+sed 's/^theorem reverse_correct (l r : Channel)/theorem reverse_correct (l r : Channel) (_mono : l = r)/' \
+    "$reverse" > "$work/$reverse"
+(cd "$work" && lake build Model)
+require_rejection "Challenge and solution theorem statement do not match: 'FirstSlice.Historical.reverse_correct'"
+cp "$reverse" "$work/$reverse"
 check_kernels restored
-echo "We rejected the weaker statement and the unapproved axiom, then rechecked the original."
+echo "We rejected two weaker statements and the unapproved axiom, then rechecked the originals."

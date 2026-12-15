@@ -1,8 +1,16 @@
 name = "verify2fmodel"
-defaultTargets = ["PcmBounds"]
+defaultTargets = ["Model"]
 
 [[lean_lib]]
 name = "PcmBounds"
+srcDir = "formal/lean"
+
+[[lean_lib]]
+name = "ReverseEndpoint"
+srcDir = "formal/lean"
+
+[[lean_lib]]
+name = "Model"
 srcDir = "formal/lean"
 
 [[lean_lib]]
