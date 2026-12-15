@@ -73,6 +73,7 @@ lean -DwarningAsError=true Challenge.lean
 mkdir "$work/consumer" "$work/source"
 git archive HEAD | tar -x -C "$work/source"
 (cd "$work/source/results/torch2fmodel/0.9.0" && sha256sum --strict --check record.sha256)
+cp "$work/source/lean-toolchain" "$work/consumer/"
 cat > "$work/consumer/lakefile.toml" <<'TOML'
 name = "consumer"
 [[require]]
@@ -87,4 +88,4 @@ open FirstSlice.PcmBounds
 example : fiveSampleHit 40 40 40 40 40 = false := by decide
 example : fiveSampleHit 40 40 40 40 41 = true := by decide
 LEAN
-(cd "$work/consumer" && lake update && lake build Check)
+(cd "$work/consumer" && lake --keep-toolchain update && lake build Check)
