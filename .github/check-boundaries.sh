@@ -70,13 +70,16 @@ lean -DwarningAsError=true formal/lean/ReverseEndpoint.lean
 lean -DwarningAsError=true Challenge.lean
 
 # Import the public Lean model from a separate package pinned to this checkout.
-mkdir "$work/consumer"
-cat > "$work/consumer/lakefile.toml" <<TOML
+mkdir "$work/consumer" "$work/source"
+git archive HEAD | tar -x -C "$work/source"
+(cd "$work/source/results/torch2fmodel/0.9.0" && sha256sum --strict --check record.sha256)
+cat > "$work/consumer/lakefile.toml" <<'TOML'
 name = "consumer"
 [[require]]
 name = "verify2fmodel"
-git = "file://$PWD"
-rev = "$(git rev-parse HEAD)"
+path = "../source"
+[[lean_lib]]
+name = "Check"
 TOML
 cat > "$work/consumer/Check.lean" <<'LEAN'
 import Model
@@ -84,4 +87,4 @@ open FirstSlice.PcmBounds
 example : fiveSampleHit 40 40 40 40 40 = false := by decide
 example : fiveSampleHit 40 40 40 40 41 = true := by decide
 LEAN
-(cd "$work/consumer" && lake update && lake build Model && lake env lean Check.lean)
+(cd "$work/consumer" && lake update && lake build Check)

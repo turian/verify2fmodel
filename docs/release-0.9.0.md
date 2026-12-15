@@ -2,7 +2,7 @@
 
 We check how the [torch2fmodel 0.9.0 scorer](https://pypi.org/project/torch2fmodel/0.9.0/)
 selects frames and computes the two features used by the AudioLabs calibration.
-We release the verifier as source. [The evidence and instructions](https://github.com/turian/verify2fmodel/tree/f9a58b4e4c980e4d9d8265991d5bdb4483dcd257/results/torch2fmodel/0.9.0)
+We provide the verifier as source alongside the [scorer source tag](https://github.com/turian/torch2fmodel/tree/v0.9.0). [The evidence and instructions](https://github.com/turian/verify2fmodel/tree/f9a58b4e4c980e4d9d8265991d5bdb4483dcd257/results/torch2fmodel/0.9.0)
 identify the input hashes, toolchains, controls and measured differences.
 
 The [original wheel replay](https://github.com/turian/torch2fmodel/actions/runs/49541653586/job/152536616022)
@@ -13,7 +13,7 @@ includes later changes. We identify the tested product by its [archive hashes](h
 - On CPU, all 182 published SASSEC scores matched. Across 210 ODAQ trials
   the largest raw and clipped score errors were below 2.85 × 10⁻¹⁴ points.
 - On the A100, final scores matched on the SASSEC cases. The detector made
-  141 different branch decisions in the detailed comparison. The sustained
+  141 different branch decisions in a separate five-case comparison. The sustained
   samplewise gradient comparison failed on both CPU and A100.
 - Rust and Lean cover selected discrete computations. The PyTorch evidence
   comes from numerical tests. Agreement does not establish perceptual validity.
