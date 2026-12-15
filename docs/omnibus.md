@@ -48,6 +48,33 @@ or Torch. The Lean statements concern complete publication windows. Connecting
 the extracted Rust semantics to a theorem requires a separate replay. The [research preview](https://github.com/turian/verify2fmodel/issues/17)
 will use frozen evidence and stay private until cleared for publication.
 
+## The extracted five-sample gate
+
+We replay [the original gate study](https://github.com/turian/torch2fmodel/tree/bf981afc7336bdd32d0acafd50b7644786ef12f1/experiments/first-slice/aeneas)
+without a package checkout. The four inputs in the manifest above also
+match that revision. The [workflow](../.github/workflows/extraction.yml)
+checks the [paired pins](../extraction.toml) before translating
+`five_sample_hit`. Run `make verify-extraction` to read the hosted result
+on a revision that touches these inputs. The job logs give each command,
+its time, source and translation hashes and the declared axioms.
+
+For any five signed 16-bit samples, [the extracted gate](../formal/aeneas/GateRefinement.lean)
+must succeed and agree with an unbounded sum of magnitudes strictly
+greater than 200. We [run the native gate](../formal/rust/tests/scalar.rs)
+at 199, 200 and 201 and on the signed minimum. We change only the Rust
+comparison to include equality. We require a native false-to-true change,
+a fresh translation, a [successful counterexample](../formal/aeneas/EqualityMutant.lean)
+and rejection of the unchanged refinement at its own declaration. We
+restore the Rust bytes, regenerate into an empty directory and require the
+original Lean module and proof report again.
+
+We trust compilation to MIR, Charon, Aeneas, its primitive models, the
+Lean kernel and the stated axioms. We do not infer decoder, partial-window,
+historical scanner or PyTorch behavior from this theorem. The
+[independent kernel comparison](#independent-statement-check) covers the
+model bound separately. We track [the rest of the scanner catalogue](https://github.com/turian/verify2fmodel/issues/4)
+and [the installed gate](https://github.com/turian/torch2fmodel/issues/220) separately.
+
 ## Independent statement check
 
 We pin [Rust](../rust-toolchain.toml) for executable checks and

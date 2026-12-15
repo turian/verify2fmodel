@@ -8,6 +8,7 @@ We run the [boundary checks](.github/workflows/boundaries.yml) on hosted Linux.
 From a clean checkout with Rust and `bakery` installed, `make verify` reads
 the result for that commit. For reproduction and publication, use the
 [release runbook](docs/release.md) and [research guide](docs/omnibus.md).
+The [independent installed-wheel replay](adapters/release/README.md) uses a known synthetic stereo input.
 
 ## What has been tested?
 
@@ -19,6 +20,7 @@ artifact, input set and hardware in its linked record.
 | Check | Evidence and limits |
 | --- | --- |
 | Rust and Lean, CPU | The verifier checked the Rust threshold and stereo-onset witnesses, rejected the inclusive-threshold mutation, and checked the five-sample PCM magnitude bound against a separately frozen Lean statement. The comparison rejected a weakened statement. These checks apply to the discrete models. [Hosted run](https://github.com/turian/verify2fmodel/actions/runs/49513976837/job/152435687630) |
+| Extracted Rust, CPU | Charon and Aeneas extracted the Rust five-sample PCM16 gate. Lean checked its equality with the independent magnitude predicate and a regenerated wrong-threshold control exposed the equality case. This covers the scalar gate. [Merged extraction replay](https://github.com/turian/verify2fmodel/actions/runs/49517757849) · [Reproduction instructions](docs/omnibus.md#the-extracted-five-sample-gate) |
 | CPU forward, development wheel | The product reproduced all 182 SASSEC scores across 14 references, on CPU. The independent verifier's synthetic PR control reproduced 64 reads, 63 retained frames and both unrounded features. New release bytes need their own receipt. [Corpus and wheel digests](https://github.com/turian/torch2fmodel/issues/141#issuecomment-7727091275) · [Independent synthetic replay](https://github.com/turian/verify2fmodel/issues/7#issuecomment-7731039436) |
 | CPU backward, product study | The installed-wheel study matched directional derivatives on fixed branches and gradients through a carried state. Scalar and batched forward scores agreed on a sustained fixture whose raw gradients differed at 41,495 of 131,072 coordinates. The study did not establish training utility. [Gradient measurements](https://github.com/turian/torch2fmodel/issues/144#issuecomment-7731137501) |
 | CUDA forward and backward, historical product build | An A100 run compared 182 forward scores and exercised batched backward on prescribed inputs. A new wheel, GPU model or runtime needs a separate qualification. [A100 configuration and results](https://github.com/turian/torch2fmodel/issues/127#issuecomment-7715522929) · [Candidate CUDA work](https://github.com/turian/torch2fmodel/pull/222) |
