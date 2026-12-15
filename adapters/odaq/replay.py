@@ -9,6 +9,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from unittest.mock import patch
 import wave
 
 import torch
@@ -60,24 +61,52 @@ def schedule(pair, ref, plan, detected):
                 padding=2048 - last.physical_samples)
 
 
-@torch.inference_mode()
-def decisions(pairs, reader, pcm):
-    result = {}
-    for group in reader.batches(pairs):
-        refs, tests = (torch.stack([pcm(p, k) for p in group]) for k in ("reference", "estimate"))
-        multi = batch._batch_precursors(refs, tests)
-        for i, (pair, ref, test) in enumerate(zip(group, refs, tests, strict=True)):
-            single = waveform._precursors(ref, test)
-            plan = single.plan
-            check(plan == multi.plans[i], "batch read plan")
-            mask = multi.retained_mask[i]
-            check(mask.nonzero().flatten().tolist() == list(plan.retained), "batch retained")
-            check(multi.eligible_mask[i].nonzero().flatten().tolist()
-                  == [f for f in plan.retained if f >= 24], "batch warmup")
-            check(torch.equal(single.probability > .5, multi.probability[i, mask] > .5),
-                  "batch detections")
-            result[pair["id"]] = schedule(pair, ref, plan, single.probability > .5)
-    return result
+def observe_group(tool, reader, stage, group):
+    """Observe one public batch followed by its scalar calls. Only the main thread scores."""
+    batched, scalar = batch._batch_precursors, waveform._precursors
+    captured = None
+    gates = []
+
+    def observe_batch(reference, test, **options):
+        nonlocal captured
+        check(captured is None and len(reference) == len(test) == len(group), "batch call count")
+        rows = batched(reference, test, **options)
+        check(len(rows.plans) == len(group), "batch plan count")
+        shape = (len(group), max(plan.retained.stop for plan in rows.plans))
+        check(rows.retained_mask.dtype == rows.eligible_mask.dtype == torch.bool
+              and rows.retained_mask.shape == rows.eligible_mask.shape == rows.probability.shape == shape,
+              "batch mask layout")
+        captured = reference, test, rows
+        return rows
+
+    def observe_scalar(reference, test, **options):
+        i = len(gates)
+        check(captured is not None and i < len(group), "scalar call order")
+        refs, tests, multi = captured
+        pair = group[i]
+        # The pinned comparison iterates views of the batch in order, even for repeated PCM.
+        for role, signal, lane in (("reference", reference, refs[i]), ("estimate", test, tests[i])):
+            check(signal.is_set_to(lane), "scalar lane order")
+            check(signal.dtype == torch.int16 and signal.device.type == "cpu"
+                  and torch.equal(signal, tool.pcm(reader, stage, pair, role)), "staged " + role)
+        single = scalar(reference, test, **options)
+        plan = single.plan
+        check(plan == multi.plans[i], "batch read plan")
+        mask = multi.retained_mask[i]
+        check(mask.nonzero().flatten().tolist() == list(plan.retained), "batch retained")
+        check(multi.eligible_mask[i].nonzero().flatten().tolist()
+              == [f for f in plan.retained if f >= 24], "batch warmup")
+        detected = single.probability > .5
+        check(torch.equal(detected, multi.probability[i, mask] > .5), "batch detections")
+        gates.append(schedule(pair, reference, plan, detected))
+        return single
+
+    # Return each original object unchanged and always restore both functions, including on error.
+    with patch.object(batch, "_batch_precursors", observe_batch), \
+            patch.object(waveform, "_precursors", observe_scalar):
+        rows = tool.compare(reader, stage, group, "cpu")
+    check(captured is not None and len(gates) == len(group) == len(rows), "precursor coverage")
+    return [row | {"decisions": gate} for row, gate in zip(rows, gates, strict=True)]
 
 
 def report(rows, expected, actual, name):
@@ -118,6 +147,8 @@ def run(product, candidate_dir=None, check_wheel_only=False):
     check(observed_wheel == expected_wheel and tool.LIMITS == LIMITS, "candidate lock")
     print("Installed wheel verified", observed_wheel, flush=True)
     if check_wheel_only:
+        from test_observation import check_observation
+        check_observation(tool, observe_group, schedule)
         return
     if candidate_dir is not None:
         check(os.environ.get("EXTEND") == "true", "candidate requires the full original replay")
@@ -149,16 +180,15 @@ def run(product, candidate_dir=None, check_wheel_only=False):
             return reference(pair, pcm, source, shims, observe)
 
         pending = [pool.submit(original, p) for p in pilot]
-        # Use the public installed paths for both CPU outputs. Capture masks separately.
+        # The pilot threads run Octave. Only this thread invokes the installed Torch scorer.
         actual = {}
         maxima = dict.fromkeys(LIMITS, 0.0)
         for group in progress(reader.batches(pairs), "CPU trials"):
-            gates = decisions(group, reader, pcm)
-            rows = tool.compare(reader, stage, group, "cpu")
+            rows = observe_group(tool, reader, stage, group)
             for pair, row in zip(group, rows, strict=True):
                 key = pair["id"]
                 check(row["id"] == key and identity(row) == identity(pair), "row order")
-                actual[key] = row | {"decisions": gates[key]}
+                actual[key] = row
                 for field in LIMITS:
                     delta = abs(row["scalar"][field] - row["batch"][field])
                     maxima[field] = max(maxima[field], delta)
