@@ -5,8 +5,9 @@ We compare supplied features and synthetic reference signals with the
 exposes. We check the unrounded score before clipping, distinguish an absent
 window from a start at sample zero and compare every retained frame in order.
 This covers part of [the compatibility study](https://github.com/turian/verify2fmodel/issues/6).
-We have no installed-wheel export, read plan, detection masks or end-to-end
-waveform verdict in this format yet.
+The [installed Torch adapter](../adapters/release/README.md#compare-portable-results-from-the-installed-wheel)
+submits calibration and historical boundaries. Read plans, detection masks
+and end-to-end waveforms still use separate checks outside this format.
 
 ## Replay on a worker
 

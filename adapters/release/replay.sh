@@ -16,7 +16,8 @@ reject() {
 }
 
 (cd "$GITHUB_WORKSPACE/verifier" && sha256sum --check formal/inputs.sha256 && \
-  rustc --edition=2024 adapters/release/gate.rs -o "$RUNNER_TEMP/replay/gate")
+  rustc --edition=2024 adapters/release/gate.rs -o "$RUNNER_TEMP/replay/gate" && \
+  rustc --edition=2024 verification/compare.rs -o "$RUNNER_TEMP/replay/compare")
 install "$wheel"
 python3 -B "$suite/replay_gate.py" "$python" "$wheel"
 observe original.tsv
@@ -28,7 +29,7 @@ sed '/^ADBB[[:space:]]/d' original.tsv > missing.tsv
 reject missing.tsv 'expected field ADBB, observed raw'
 
 python3 "$suite/controls.py" "$wheel" wrong
-if python3 -B - "$suite" "wrong/$wheel" "$WHEEL_SHA" 2> difference <<'PYHASH'
+if python3 -IB - "$suite" "wrong/$wheel" "$WHEEL_SHA" 2> difference <<'PYHASH'
 import pathlib, sys
 sys.path.insert(0, sys.argv[1])
 from bundle import expect_sha
@@ -50,10 +51,11 @@ cmp original.tsv restored.tsv
 cat runtime.json
 tail -n 4 restored.tsv
 
-python3 - "$suite" <<'PY'
+python3 -I - "$suite" <<'PY'
 import hashlib, json, os, pathlib, sys
 p = pathlib.Path
-receipt = dict(schema_version=1, profile="mcgill-v1r0-basic", candidate=json.loads(p("identity.json").read_text()),
+receipt = dict(schema_version=2, gate_sha256=hashlib.sha256(p("gate.json").read_bytes()).hexdigest(),
+               profile="mcgill-v1r0-basic", candidate=json.loads(p("identity.json").read_text()),
                fixture="sustained-early-distortion", runtime=json.loads(p("runtime.json").read_text()),
                checker_sha256=hashlib.sha256((p(sys.argv[1]) / "check.rs").read_bytes()).hexdigest(),
                observations_sha256=hashlib.sha256(p("restored.tsv").read_bytes()).hexdigest(),

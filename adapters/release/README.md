@@ -66,3 +66,28 @@ Every frame list is empty, so we compare the inclusive bounds. We require
 an inclusive threshold to change only the sum of 200 and absolute value
 before widening to change only the sum of 32,768. We log this finite check
 separately. The 0.9.0 stereo receipt above predates it.
+
+## Compare portable results from the installed wheel
+
+Our [version 2 replay](replay.sh) uses the same isolated installation and
+[portable comparator](../../verification/README.md) for two calibrations and
+five historical boundary cases. We pass only the recipes and their identifiers
+to [the observer](observe_gate.py). We hash the actual input bytes in stereo
+PCM16 or binary64 feature order. The observer calls `score_from_features`
+and `mcgill_frames`. We leave the two publication-only window decisions
+unmeasured because the public selector returns historical endpoints.
+
+The workflow compiles the checker, installs the original wheel and runs
+`bash "$GITHUB_WORKSPACE/verifier/adapters/release/replay.sh"` in the
+prepared replay directory. With the inclusive-threshold mutation the only
+portable mismatch must be the end of the 200-count example, 4 instead of 0.
+After we restore the wheel the two successful JSONL files must be identical.
+Separately, we feed missing and trailing observations directly to the Rust
+mono gate and require its specific error messages.
+
+The resulting `gate_sha256` authenticates the compact JSON on the
+`Five-sample gate` log line, including the final LF and excluding the label
+and separator. It covers the input hashes, two faulty wheel digests, restoration
+and three portable submission hashes. The version 1 receipt linked above
+predates these additions. A newer verifier run on the development control
+does not extend the coverage of that earlier qualification.
