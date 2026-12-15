@@ -2,7 +2,7 @@
 .PHONY: help test verify verify-extraction check deploy
 
 help:
-	@echo "make odaq-release compares 16 and 24 workers offline on native-audio. See adapters/odaq/README.md."
+	@echo "make odaq-release compares 16 and 24 workers offline on the Octave profile. See adapters/odaq/README.md."
 	@echo "make test and make verify (alias check) read the same hosted Rust, Lean and offline ODAQ checks for a clean HEAD."
 	@echo "make verify-extraction reads the separate hosted proof when extraction inputs change."
 	@echo "The receipt reader requires rustc and bakery. Full ODAQ replay is a separate manual workflow. Deployment is unavailable."

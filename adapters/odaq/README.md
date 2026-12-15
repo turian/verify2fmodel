@@ -155,7 +155,7 @@ detection mask. Each call runs pristine and instrumented Octave. We generate
 and verify the WAVs once, outside the timer. The second pass may benefit
 from warm caches. We cannot infer real ODAQ throughput from these timings.
 
-We use the [managed native-audio target](https://github.com/turian-2027/devbox/pull/1293)
+We use the [dedicated Octave profile](https://github.com/turian-2027/devbox/pull/1305)
 only after admission. From the verifier checkout, stage the files from a
 local product clone and a permitted copy of the McGill archive.
 
@@ -170,7 +170,7 @@ done
 manifest=$PWD/adapters/odaq/observer.sha256
 (cd "$SEED" && shasum -a 256 -c "$manifest")
 op-agent run --env-file="$HOME/dev/devbox/op.cloud.env" -- devbox -release run \
-  -src . -workload native-audio -size 8xlarge -warm 0 -timeout 45m \
+  -src . -workload octave -size 8xlarge -warm 0 -timeout 45m \
   -expect os=debian-13,tool=octave -data-in "$SEED" -data-out "$RESULT" \
   "turian/verify2fmodel@$(git rev-parse HEAD)" -- make odaq-release
 ```

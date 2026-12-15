@@ -1,4 +1,4 @@
-"""Offline synthetic throughput on native-audio. No release verdict."""
+"""Offline synthetic throughput on the Octave profile. No release verdict."""
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
@@ -69,6 +69,7 @@ def benchmark(root, smoke):
     return dict(study="synthetic-octave", qualifies_release=False, smoke=smoke,
                 observer=OBSERVER, mcgill_sha256=ARCHIVES["mcgill"][0], wav_manifest=MANIFEST,
                 octave=subprocess.check_output(["octave", "--version"], text=True).splitlines()[0],
+                memory_bytes=os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE"),
                 affinity=len(os.sched_getaffinity(0)), cpu_max=cpu_limits() or None,
                 cpu=next(line.split(":", 1)[1].strip() for line in Path("/proc/cpuinfo").read_text().splitlines()
                          if line.startswith("model name")), threads=THREADS, runs=runs)
