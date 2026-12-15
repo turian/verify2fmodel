@@ -1,0 +1,98 @@
+# Which decision differs?
+
+We compare supplied features and synthetic reference signals with the
+[portable fixtures](fixtures.json). A caller can submit only the stages it
+exposes. We check the unrounded score before clipping, distinguish an absent
+window from a start at sample zero and compare every retained frame in order.
+This covers part of [the compatibility study](https://github.com/turian/verify2fmodel/issues/6).
+We have no installed-wheel export, read plan, detection masks or end-to-end
+waveform verdict in this format yet.
+
+## Replay on a worker
+
+We use the [pinned Rust compiler](../rust-toolchain.toml) and Python 3's
+standard library. From the repository root on a hosted runner we can generate
+a passing submission, exercise the controls and check our own JSONL file with
+the same command the controls use.
+
+```sh
+work=$(mktemp -d)
+python3 -B verification/controls.py --example "$work/results.jsonl"
+rustc --edition=2024 verification/compare.rs -o "$work/compare"
+python3 -B verification/check.py --comparator "$work/compare" --results "$work/results.jsonl"
+```
+
+The [JSON reader](check.py) checks identity, order, types, input digests and
+completeness. The [Rust comparator](compare.rs) receives the two sets of
+operands and reports the first differing field in each failing row. Exit 0
+requires all requested cases to pass. We report each omitted stage's cases as
+`NOT MEASURED`. A mismatch exits 1. An incomplete or invalid submission exits
+2 before numerical comparison. We trust the checkout, compiler and comparator
+path. The submission supplies data only.
+
+## Construct the inputs
+
+We use `verify2fmodel-fixtures-v1`. Each stage lists its cases in order.
+Look up the recipe by case `id` in `inputs`. We encode `input_sha256` as the
+64 lowercase hexadecimal digits of SHA-256 over the following bytes.
+
+- For calibration we concatenate AvgModDiff1B and ADBB as little-endian
+  IEEE 754 binary64 values. The four input numbers are exact integers.
+- For the other stages we start with `samples` zeros per channel at 48 kHz.
+  A triple `[start, stop, count]` sets the half-open range `[start, stop)`.
+  We interleave left then right at each instant, using signed little-endian
+  PCM16 counts without normalization, padding or a WAV header.
+
+## Submit observations
+
+We use UTF-8 JSONL with one object per line. The first line has exactly these
+four fields. The two identifying strings describe the producer and its revision.
+
+```json
+{"schema":"verify2fmodel-results-v1","implementation":"example","revision":"v1","stages":["window"]}
+```
+
+Select at least one distinct stage. In fixture order, skipping unrequested
+stages, emit one object per case with `stage`, `id`, `profile`, `input_sha256`
+and the fields inside that case's `expected` object at the top level. Use the
+actual observations. The example header therefore requires `sum-200` and
+`sum-201` in that order, each with a `start` field. Duplicate keys, extra
+fields, skipped or repeated rows, booleans as numbers and nonfinite values
+are invalid. We use zero-based integer coordinates below 2⁵³, inclusive sample
+endpoints and ordered arrays of absolute frame IDs. We compare them exactly.
+
+| Stage and profile | Decision and budget |
+| --- | --- |
+| `calibration` · `audiolabs-2020` | We read `raw` and `clipped` as finite binary64 score points rounded to nearest, ties to even. We allow absolute error ≤ 5.1 × 10⁻¹⁰ on the nine-decimal raw predictions. Clipping to 0 or 100 is exact here. |
+| `window` · `publication-complete-window` | We report the first complete five-sample window whose magnitude sum exceeds 200 on either channel. Only `start: null` means absence. |
+| `boundary` · `mcgill-basic-v1r0` | We take the later qualifying channel start in the first active 2,048-sample block, advancing by 2,044. For these lengths `end` is the latest qualifying complete-window end. We use `[0,0]` for no hit. We retain frames from ⌊start/1024⌋ up to but excluding ⌊(end+1)/1024⌋. |
+
+## Evidence for the expected fields
+
+The `source` on each case applies to every expected field in that row.
+We use the following records from one pinned source revision.
+
+- **decimal** uses the [independent decimal evaluations](https://github.com/turian/torch2fmodel/blob/bf981afc7336bdd32d0acafd50b7644786ef12f1/experiments/first-slice/torch_smoke.py#L75-L88)
+  of the April 2020 mapping and the associated raw-score budget.
+- **predicate** uses the [publication interpretation](https://github.com/turian/torch2fmodel/blob/bf981afc7336bdd32d0acafd50b7644786ef12f1/research/publications-only/spec.md).
+  Both channel sums equal 200. Changing the last right count from −40 to
+  −41 raises that sum to 201. **prediction** applies the historical rule
+  above to these same inputs. We have no original-driver measurements here.
+  The [regenerated threshold mutation](https://github.com/turian/verify2fmodel/issues/4)
+  uses a separate positive equality witness.
+- **staggered-driver** uses the [measured McGill interval and relative frames](https://github.com/turian/torch2fmodel/blob/bf981afc7336bdd32d0acafd50b7644786ef12f1/experiments/first-slice/results/blacksmith-49215899305.json)
+  for `later-block-4096`. The first absolute frame is zero. A whole-file
+  maximum gives 4092 while the first block already qualifies at zero.
+- **block-driver** uses the [two original-driver comparisons](https://github.com/turian/torch2fmodel/blob/bf981afc7336bdd32d0acafd50b7644786ef12f1/experiments/frame-pilot/README.md#a-one-sample-change-at-the-historical-block-boundary).
+  Delaying the right onset one sample moves its first qualifying window from
+  4087 to 4088, outside the winning block. The selected start jumps back to
+  2044. Both inclusive upper endpoints remain 12291.
+
+Our [example submitter](observe.rs) receives only stage and input bytes. It
+uses the [existing scanner](../formal/rust/src/lib.rs) and a binary64
+calibration formula. The [controls](controls.py) share the recipe decoder
+with the checker and independently check the staggered WAV against its
+archived hash. We change the raw score while leaving clipping unchanged,
+substitute the whole-file maximum and repeat a frame without changing the
+array length. We require each failure at its expected field and then replay
+the original. This checks compatibility on these cases only.

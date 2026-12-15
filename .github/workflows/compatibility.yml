@@ -1,0 +1,37 @@
+name: Portable fixtures and historical margins
+on:
+  workflow_dispatch:
+  pull_request:
+    paths: &inputs
+      - .github/workflows/compatibility.yml
+      - verification/**
+      - adapters/margins/**
+      - formal/rust/src/lib.rs
+      - formal/inputs.sha256
+      - rust-toolchain.toml
+  push:
+    branches: [main]
+    paths: *inputs
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      RUSTUP_AUTO_INSTALL: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the pinned observer and compiler
+        run: |
+          sha256sum --strict --check formal/inputs.sha256
+          rust=$(python3 -I -B -c 'import tomllib; print(tomllib.load(open("rust-toolchain.toml", "rb"))["toolchain"]["channel"])')
+          [[ "$rust" =~ ^[0-9]+[.][0-9]+[.][0-9]+$ ]]
+          rustup toolchain install "$rust" --profile minimal --no-self-update
+          rustc --version --verbose | grep -Fx "release: $rust"
+      - name: Exercise complete, partial and wrong JSONL submissions
+        run: python3 -B verification/controls.py
+      - name: Check detection and clipping margins in six pinned traces
+        run: bash adapters/margins/check.sh --pinned
