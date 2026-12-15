@@ -65,7 +65,8 @@ We use [Rust 1.100.1](../rust-toolchain.toml) for the boundary examples and
 [Lean 4.36.0](../lean-toolchain) for the model. The [hosted script](../scripts/check_statement.sh)
 builds from source in a fresh directory with `Std` and [no external Lake packages](../lake-manifest.json).
 We run `lake check` and `lake comparator --paranoid` with
-[Bubblewrap 0.13.1](../.github/stage-bubblewrap.sh). The [configuration](../comparator.json)
+[Bubblewrap 0.13.1](../.github/stage-bubblewrap.sh), following the per-binary
+namespace policy in Lean Eval’s `scripts/install_bwrap.sh`. The [configuration](../comparator.json)
 permits only `propext`, `Quot.sound` and `Classical.choice`.
 
 Adding the assumption that the first two samples agree leaves a provable
@@ -75,6 +76,22 @@ Lean’s default and paranoid kernels, lean4lean, nanoda, con-leche and con-ron
 accepted the original and restored proofs. A [separate control run](https://github.com/turian/verify2fmodel/actions/runs/49538025204/job/152519421359)
 required all six outcomes twice and rejected an undeclared axiom replacing
 the proof of the one-sample bound.
+
+### Where does the final active window end?
+
+For aligned decoded PCM16 stereo with at least five samples,
+[`reverse_correct`](../formal/lean/ReverseEndpoint.lean) states that the
+reverse scan returns the greatest inclusive end of any complete five-sample
+window whose magnitudes sum to more than 200 on either channel. If none
+qualifies it returns no endpoint. We distinguish absence from sample zero.
+
+In the [nine-sample example](../formal/rust/tests/reverse.rs), impulses
+at opposite ends give a final sample of 8. Reflecting the forward rule
+gives 4. Both choices retain zero frames. The [hosted check](https://github.com/turian/verify2fmodel/actions/runs/49541470646/job/152531497259)
+rejected an exclusive endpoint of 9 in Rust and a weaker Lean theorem
+that assumed identical channels. All six kernel checks accepted the
+original and restored statements. We have not proved equivalence between
+this scan and the block traversal in Rust or the PyTorch implementation.
 
 ## The extracted five-sample gate
 

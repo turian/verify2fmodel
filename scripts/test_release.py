@@ -1,8 +1,77 @@
 """Check that partial ODAQ studies and unrelated jobs cannot qualify a revision."""
+import hashlib
 import json
+from pathlib import Path
 import unittest
 
 from release import BLOCKED, FAIL, ODAQ_INPUTS, PASS, PENDING, REPO, STEPS, check, full_odaq
+
+
+class CandidateRecord(unittest.TestCase):
+    def test_records_describe_the_same_candidate(self):
+        folder = Path(__file__).resolve().parents[1] / "results/torch2fmodel/0.9.0"
+        names = ["checksums.sha256", "cuda.json", "evidence.json", "independent.json",
+                 "matrix.json", "odaq.json", "qualification.json"]
+        expected = "".join(f"{hashlib.sha256((folder / n).read_bytes()).hexdigest()}  {n}\n"
+                           for n in names)
+        self.assertEqual((folder / "record.sha256").read_text(), expected)
+        manifest = json.loads((folder / "qualification.json").read_bytes())
+        cpu_bytes = (folder / "evidence.json").read_bytes()
+        self.assertEqual(hashlib.sha256(cpu_bytes).hexdigest(), manifest["evidence_sha256"])
+        self.assertEqual(manifest["evidence_sha256"],
+                         "afe34760369fa79780e31b0d25786f7836aca6909d3a218b8347ada77ca12224")
+        self.assertEqual(hashlib.sha256((folder / "independent.json").read_bytes()).hexdigest(),
+                         "f9e8b89899e0503c03eb85b7158be9d882d55bf4c27e277e3b6a7a2c1ba46f89")
+        cpu = json.loads(cpu_bytes)
+        self.assertEqual(cpu["commit"], manifest["source_sha"])
+        self.assertEqual(cpu["reference_cpu"]["status"], "passed")
+        wheel = "torch2fmodel-0.9.0-py3-none-any.whl"
+        sdist = "torch2fmodel-0.9.0.tar.gz"
+        hashes = {n: manifest["artifacts"][n]["sha256"] for n in (sdist, wheel)}
+        self.assertEqual(cpu["artifacts"], hashes)
+        self.assertEqual((folder / "checksums.sha256").read_text(),
+                         "".join(f"{value}  {name}\n" for name, value in hashes.items()))
+        matrix = json.loads((folder / "matrix.json").read_bytes())
+        self.assertEqual(matrix["wheel_sha256"], hashes[wheel])
+        for field in ("run_id", "run_attempt", "source_sha"):
+            self.assertEqual(matrix[field], manifest[field])
+        tests = matrix["passing_tests_in_each_job"]
+        self.assertEqual(len(tests), 26)
+        self.assertEqual(len(set(tests)), 26)
+        rows = matrix["installations"]
+        self.assertCountEqual([(r["python"], r["torch"]) for r in rows],
+                              [(v, "2.13.0+cpu") for v in ("3.11.14", "3.12.12", "3.13.9",
+                                                           "3.14.0", "3.15.0")]
+                              + [("3.13.18", "2.15.0+cpu")])
+        self.assertEqual(len({r["job"] for r in rows}), 6)
+        for row in rows:
+            self.assertEqual((row["tests"], row["examples"], row["modules"]), (len(tests), 37, 15))
+            self.assertIs(row["checkout_rejected_and_restored"], True)
+        replay = json.loads((folder / "independent.json").read_bytes())
+        study = json.loads((folder / "odaq.json").read_bytes())
+        identity = dict(replay["candidate"])
+        self.assertIs(identity.pop("include_odaq"), True)
+        self.assertEqual(study["candidate"], identity)
+        self.assertEqual(identity["mode"], "public")
+        self.assertEqual(identity["wheel_sha256"], hashes[wheel])
+        self.assertEqual(identity["sdist_sha256"], hashes[sdist])
+        self.assertEqual(identity["source_sha"], manifest["source_sha"])
+        self.assertEqual(identity["verifier_sha"], manifest["verifier"]["revision"])
+        for field in ("run_id", "run_attempt"):
+            self.assertEqual(identity[field], str(manifest[field]))
+        self.assertEqual((replay["reads"], replay["retained"]), (64, 63))
+        self.assertEqual(study["study"], "ODAQ-v1-BSU-full")
+        self.assertEqual(study["runtime"]["mcgill_archive_sha256"], ODAQ_INPUTS[2])
+        self.assertEqual(study["manifest_sha256"], ODAQ_INPUTS[0])
+        self.assertEqual((study["trials"], study["references"], study["distinct_pcm_pairs"]),
+                         (210, 22, 194))
+        gpu = json.loads((folder / "cuda.json").read_bytes())
+        self.assertEqual(gpu["runtime"]["sha256"], hashes[wheel])
+        # The A100 job ran on this wheel before the CPU compatibility matrix changed.
+        self.assertEqual(gpu["runtime"]["commit"], "7d41aacdf1c23d6891f7e429d2929910298824c2")
+        self.assertEqual(gpu["runtime"]["sha256"],
+                         "391fed8fa1bcb22439f8a30185ad85dbd3b9905523fa1c79abef211e6c847da3")
+        self.assertEqual(gpu["qualification"]["verdict"], "FAIL")
 
 
 class ReleaseTest(unittest.TestCase):

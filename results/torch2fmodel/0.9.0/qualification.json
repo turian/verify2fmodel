@@ -1,0 +1,27 @@
+{
+  "artifacts": {
+    "torch2fmodel-0.9.0-py3-none-any.whl": {
+      "sha256": "391fed8fa1bcb22439f8a30185ad85dbd3b9905523fa1c79abef211e6c847da3",
+      "size": 28340
+    },
+    "torch2fmodel-0.9.0.tar.gz": {
+      "sha256": "051fba38d0fe7a51f2e591411d7d7477cc75ae368a9059ebc7f1a915af916751",
+      "size": 22444
+    }
+  },
+  "distribution": "torch2fmodel",
+  "evidence_sha256": "afe34760369fa79780e31b0d25786f7836aca6909d3a218b8347ada77ca12224",
+  "mode": "public",
+  "repository": "turian/torch2fmodel",
+  "run_attempt": 1,
+  "run_id": 49541653586,
+  "schema_version": 1,
+  "source_sha": "db8aaf3b7fcc9f891ed99d7ac1905360dbef516f",
+  "verifier": {
+    "job": "Independent verifier",
+    "repository": "turian/verify2fmodel",
+    "revision": "ad8246a21c2c8f405012b760e1a99446313bfd60",
+    "workflow": ".github/workflows/verify-candidate.yml"
+  },
+  "version": "0.9.0"
+}

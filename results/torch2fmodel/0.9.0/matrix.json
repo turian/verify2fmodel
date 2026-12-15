@@ -1,0 +1,92 @@
+{
+  "source_sha": "db8aaf3b7fcc9f891ed99d7ac1905360dbef516f",
+  "run_id": 49541653586,
+  "run_attempt": 1,
+  "wheel_sha256": "391fed8fa1bcb22439f8a30185ad85dbd3b9905523fa1c79abef211e6c847da3",
+  "platform": "Linux x86_64",
+  "torch_threads": 1,
+  "installations": [
+    {
+      "job": "https://github.com/turian/torch2fmodel/actions/runs/49541653586/job/152532374015",
+      "python": "3.11.14",
+      "torch": "2.13.0+cpu",
+      "tests": 26,
+      "examples": 37,
+      "modules": 15,
+      "checkout_rejected_and_restored": true
+    },
+    {
+      "job": "https://github.com/turian/torch2fmodel/actions/runs/49541653586/job/152532373894",
+      "python": "3.12.12",
+      "torch": "2.13.0+cpu",
+      "tests": 26,
+      "examples": 37,
+      "modules": 15,
+      "checkout_rejected_and_restored": true
+    },
+    {
+      "job": "https://github.com/turian/torch2fmodel/actions/runs/49541653586/job/152532373898",
+      "python": "3.13.18",
+      "torch": "2.15.0+cpu",
+      "tests": 26,
+      "examples": 37,
+      "modules": 15,
+      "checkout_rejected_and_restored": true
+    },
+    {
+      "job": "https://github.com/turian/torch2fmodel/actions/runs/49541653586/job/152532373946",
+      "python": "3.13.9",
+      "torch": "2.13.0+cpu",
+      "tests": 26,
+      "examples": 37,
+      "modules": 15,
+      "checkout_rejected_and_restored": true
+    },
+    {
+      "job": "https://github.com/turian/torch2fmodel/actions/runs/49541653586/job/152532373906",
+      "python": "3.14.0",
+      "torch": "2.13.0+cpu",
+      "tests": 26,
+      "examples": 37,
+      "modules": 15,
+      "checkout_rejected_and_restored": true
+    },
+    {
+      "job": "https://github.com/turian/torch2fmodel/actions/runs/49541653586/job/152532373940",
+      "python": "3.15.0",
+      "torch": "2.13.0+cpu",
+      "tests": 26,
+      "examples": 37,
+      "modules": 15,
+      "checkout_rejected_and_restored": true
+    }
+  ],
+  "passing_tests_in_each_job": [
+    "test_api.PublicScorer.test_empty_analysis_and_unread_input_validation",
+    "test_api.PublicScorer.test_empty_pcm_batch",
+    "test_api.PublicScorer.test_pcm_input_contract",
+    "test_api.PublicScorer.test_quiet_float_estimate_uses_count_units",
+    "test_api.PublicScorer.test_scalar_features_batch_and_gradient",
+    "test_api.PublicScorer.test_wav_example",
+    "test_batch.BatchReduction.test_detection_threshold_and_empty_branches",
+    "test_batch.BatchReduction.test_short_active_lanes",
+    "test_metric.AudioMetric.test_invalid_inputs",
+    "test_metric.AudioMetric.test_joint_channels_argument_order_and_backward",
+    "test_metric.AudioMetric.test_leading_dimensions_and_weighted_mean",
+    "test_metric.AudioMetric.test_parent_cast_preserves_running_precision",
+    "test_metric.AudioMetric.test_quantization_endpoints_and_fractional_counts",
+    "test_reducers.SuppliedReducers.test_adb_requires_representable_detected_total_and_mean",
+    "test_reducers.SuppliedReducers.test_adb_threshold_and_exceptional_results",
+    "test_reducers.SuppliedReducers.test_modulation_preserves_eligibility_and_zero_weight",
+    "test_reducers.SuppliedReducers.test_modulation_rejects_overflow_in_eligible_operands",
+    "test_reducers.SuppliedReducers.test_rounded_complement_before_detection",
+    "test_release_evidence.ReleaseEvidence.test_backward_record_keeps_tie_disagreement",
+    "test_release_evidence.ReleaseEvidence.test_changed_summary",
+    "test_release_evidence.ReleaseEvidence.test_published_rows_and_mutations",
+    "test_release_evidence.ReleaseEvidence.test_substituted_build_outputs",
+    "test_score.Calibration.test_nonfinite_features_and_overflow_before_clipping",
+    "test_score.Calibration.test_raw_and_clipped_gradients_at_both_limits",
+    "test_timing.TimingReceipt.test_reject_mismatched_wheel",
+    "test_timing.TimingReceipt.test_warmed_measurements_and_input_identity"
+  ]
+}
