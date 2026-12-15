@@ -22,7 +22,7 @@ func check(verify bool) error {
 	if err := run("sha256sum", "--strict", "--check", "formal/inputs.sha256"); err != nil {
 		return err
 	}
-	if err := run("cargo", "test", "--locked", "--offline", "--manifest-path", "formal/rust/Cargo.toml", "--test", "boundaries"); err != nil {
+	if err := fixtures(); err != nil {
 		return err
 	}
 	if !verify {
@@ -32,6 +32,21 @@ func check(verify bool) error {
 		return err
 	}
 	return rejectEqualityMutant()
+}
+
+func fixtures() error {
+	cmd := exec.Command("cargo", "test", "--locked", "--offline", "--manifest-path", "formal/rust/Cargo.toml", "--test", "boundaries", "--", "--format", "pretty", "--test-threads=1")
+	out, err := cmd.CombinedOutput()
+	fmt.Print(string(out))
+	if err != nil {
+		return err
+	}
+	for _, name := range []string{"strict_equality", "later_hit_in_the_first_active_block"} {
+		if !bytes.Contains(out, []byte("test "+name+" ... ok")) {
+			return fmt.Errorf("missing passing witness %s", name)
+		}
+	}
+	return nil
 }
 
 // A broken build or unrelated failed test cannot satisfy the negative control.
@@ -47,11 +62,12 @@ func rejectEqualityMutant() error {
 			return err
 		}
 		if file == "src/lib.rs" {
-			old := []byte("sum > THRESHOLD")
+			// The separate short-prefix branch also compares the sum. Leave it intact.
+			old := []byte("\n    sum > THRESHOLD\n")
 			if bytes.Count(data, old) != 1 {
 				return fmt.Errorf("expected exactly one strict threshold")
 			}
-			data = bytes.Replace(data, old, []byte("sum >= THRESHOLD"), 1)
+			data = bytes.Replace(data, old, []byte("\n    sum >= THRESHOLD\n"), 1)
 		}
 		dest := filepath.Join(dir, file)
 		if err := os.MkdirAll(filepath.Dir(dest), 0700); err != nil {
@@ -68,7 +84,7 @@ func rejectEqualityMutant() error {
 		return fmt.Errorf("expected equality witness to reject the mutant, got %v\n%s", err, out)
 	}
 	fmt.Println("The equality witness rejected the inclusive threshold.")
-	return run("cargo", "test", "--offline", "--locked", "--manifest-path", "formal/rust/Cargo.toml", "--test", "boundaries", "--", "--exact", "strict_equality")
+	return fixtures()
 }
 
 func main() {
