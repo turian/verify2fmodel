@@ -16,6 +16,9 @@
 
 ## Development and review
 
+- **DO: Keep Python observers for paired verification in the Torch repository, outside the package.**
+  Pin the observer independently of the installed wheel. Give it inputs only.
+  Keep independent expectations, tolerances, mutations and verdicts in the verifier.
 - **DO: Match release versions within each pair.** Use the same release version for the PyTorch package and its companion verifier.
 - **DO: Name the authority for each claim.** Keep McGill v1r0 behavior distinct from the
   publication-derived reading. Keep the reference revision, input hashes and configuration
