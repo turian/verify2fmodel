@@ -48,12 +48,28 @@ or Torch. The Lean statements concern complete publication windows. Connecting
 the extracted Rust semantics to a theorem requires a separate replay. The [research preview](https://github.com/turian/verify2fmodel/issues/17)
 will use frozen evidence and stay private until cleared for publication.
 
+## Checking dependencies
+
+We run `make check-deps` in CI to check weekly Dependabot coverage, the
+14-day cooldown for routine proposals and consistent GitHub Action pins.
+We review security updates separately.
+
+Run `make audit` in a trusted checkout with uv and the GitHub CLI. We look
+up release tags for action commits and send package names, ecosystems and
+versions to [OSV](https://osv.dev/). The [audit script](../scripts/dependencies.py)
+checks registry entries in uv and Cargo locks, pinned experiment requirements,
+citation tools and Actions. A match makes the command fail so we can review
+the affected code. An empty result applies only to the versions we queried
+that day. System packages, toolchain binaries and vendored sources require
+separate checks.
+
 ## Software citation
 
 We read the suite version from the optional top-level `version` in `CITATION.cff`.
 The Rust example has its own version.
-Run `uv run --script scripts/citation.py --write` to refresh the citation.
-Use `--check` to detect drift without writing files. CI also validates the file
+Run `make update-citation` to refresh the citation and `make cite` to print
+BibTeX for a clean checkout.
+CI checks for drift, validates the file
 against the [CFF 1.2.0 schema](https://github.com/citation-file-format/citation-file-format/blob/396f738fb025b1d8acdb02a56ffc923f95dc8999/schema.json) and rejects a numeric family name.
 Until we set `date-released` in the citation file, the entry describes a
 development snapshot. Include a top-level `doi` only for that release.
