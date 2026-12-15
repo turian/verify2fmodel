@@ -33,18 +33,46 @@ class ReleaseTest(unittest.TestCase):
         self.run.update(status="in_progress", conclusion=None)
         self.assertEqual(check(self.ref, 7, "suite", self.read)[0], PENDING)
 
+    def test_extraction_requires_merged_revision_attempt_and_restoration(self):
+        self.run.update(path=".github/workflows/extraction.yml")
+        self.job.update(name="Check the extracted PCM16 gate and its mutation in Lean",
+                        steps=[dict(name=s, conclusion="success") for s in STEPS["extraction"]])
+        self.assertEqual(check(self.ref, 7, "extraction", self.read)[0], PASS)
+        self.run.update(event="workflow_dispatch")
+        self.assertEqual(check(self.ref, 7, "extraction", self.read, expected_attempt=2)[0], PASS)
+        self.assertEqual(check(self.ref, 7, "extraction", self.read, expected_attempt=1)[0], FAIL)
+        self.assertEqual(check("b" * 40, 7, "extraction", self.read)[0], FAIL)
+        self.job["steps"][-1]["conclusion"] = "skipped"
+        self.assertEqual(check(self.ref, 7, "extraction", self.read)[0], BLOCKED)
+        self.run.update(event="pull_request")
+        self.assertEqual(check(self.ref, 7, "extraction", self.read)[0], FAIL)
+
     def test_full_requires_pilot_and_final_aggregate_from_the_pinned_inputs(self):
-        lines = ["Inputs " + " ".join(ODAQ_INPUTS),
+        # Aggregate fields from run 49491634987, attempt 1. The legacy driver
+        # recorded reference coverage on the CPU line alone.
+        study = ("5ccaf2414549b6d84f10cae45512e2d865388735", 49491634987, 1, 152359485312)
+        lines = ["Inputs " + " ".join(ODAQ_INPUTS) + " 3.12.12 2.13.0+cpu",
                  "CPU scalar/batch 210 pairs, 22 references, 194 distinct pairs, {}",
-                 "McGill pilot " + json.dumps(dict(trials=4, unique=4))]
+                 "McGill pilot " + json.dumps(dict(trials=4, unique=4, frames=1814)),
+                 "McGill through 194 {}"]
         def log():
             return "\n".join("2026-12-15T00:00:00Z " + line for line in lines)
-        self.assertEqual(full_odaq(log())[0], BLOCKED)
-        lines.append("McGill full " + json.dumps(dict(trials=210, unique=194)))
-        self.assertEqual(full_odaq(log())[0], PASS)
+        self.assertEqual(full_odaq(log(), study=study)[0], BLOCKED)
+        lines.append("McGill full " + json.dumps(dict(trials=210, unique=194, frames=121191)))
+        self.assertEqual(full_odaq(log(), study=study)[0], PASS)
+        self.assertEqual(full_odaq(log(), study=(self.ref, *study[1:]))[0], BLOCKED)
+        self.assertEqual(full_odaq(log()[:-1], study=study)[0], BLOCKED)
+        self.assertEqual(full_odaq(log().replace("22 references", "21 references"), study=study)[0], FAIL)
         manifest, wheel, mcgill = ODAQ_INPUTS
         lines[0] = f"Inputs {manifest} {wheel} " + json.dumps({"mcgill_archive_sha256": mcgill})
+        lines[2] = "McGill pilot " + json.dumps(dict(trials=4, unique=4, references=4))
+        self.assertEqual(full_odaq(log())[0], BLOCKED)
+        lines[-1] = "McGill full " + json.dumps(dict(trials=210, unique=194, references=22))
         self.assertEqual(full_odaq(log())[0], PASS)
+        self.assertEqual(full_odaq(log().replace('"references": 22', '"references": 21'))[0], FAIL)
+        self.assertEqual(full_odaq(log().replace('"unique": 194', '"unique": 193'))[0], FAIL)
+        self.assertEqual(full_odaq(log().replace('"trials": 210', '"trials": 209'))[0], FAIL)
+        self.assertEqual(full_odaq(log().replace(wheel, "b" * 64))[0], FAIL)
         self.run.update(path=".github/workflows/odaq.yml", event="workflow_dispatch")
         self.job.update(name="ODAQ original-driver comparison",
                         steps=[dict(name=s, conclusion="success") for s in STEPS["odaq-full"]])
@@ -54,15 +82,12 @@ class ReleaseTest(unittest.TestCase):
                 return log()
             return self.read(path)
         self.assertEqual(check(self.ref, 7, "odaq-full", read_study)[0], PASS)
+        self.assertEqual(check("b" * 40, 7, "odaq-full", read_study)[0], FAIL)
         self.job["steps"][-1]["conclusion"] = "skipped"
         self.assertEqual(check(self.ref, 7, "odaq-full", read_study)[0], BLOCKED)
         cpu = lines.pop(1)
         self.assertEqual(full_odaq(log())[0], BLOCKED)
         lines.insert(1, cpu)
-        lines[-1] = "McGill full " + json.dumps(dict(trials=210, unique=193))
-        self.assertEqual(full_odaq(log())[0], FAIL)
-        lines[0] = lines[0].replace(wheel, "b" * 64)
-        self.assertEqual(full_odaq(log())[0], FAIL)
         lines[0] = f"Inputs {manifest} {wheel}   "
         self.assertEqual(full_odaq(log())[0], BLOCKED)
 
