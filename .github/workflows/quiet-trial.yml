@@ -1,0 +1,51 @@
+name: Quiet reference comparison
+on:
+  push:
+    branches: [trial/quiet-reference]
+permissions:
+  contents: read
+jobs:
+  quiet:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      OMP_NUM_THREADS: '1'
+      OPENBLAS_NUM_THREADS: '1'
+      MKL_NUM_THREADS: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: turian/torch2fmodel
+          ref: db8aaf3b7fcc9f891ed99d7ac1905360dbef516f
+          persist-credentials: false
+          path: product
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d
+        with:
+          version: "0.13.10"
+          checksum: bf65ac1a0af10f92c522d91ac096c7c0a39657647b155577e7836c2cbbb4526c
+          enable-cache: false
+      - name: Install the matching wheel
+        working-directory: product
+        run: |
+          export UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/env"
+          uv sync --locked --no-default-groups --no-install-project --python 3.12.12
+          uv build --no-sources --sdist
+          uv build --no-sources --wheel dist/*.tar.gz
+          echo '391fed8fa1bcb22439f8a30185ad85dbd3b9905523fa1c79abef211e6c847da3  dist/torch2fmodel-0.9.0-py3-none-any.whl' | sha256sum -c -
+          uv pip install --python "$RUNNER_TEMP/env/bin/python" --no-index --no-deps dist/*.whl
+      - name: Stage McGill v1r0
+        run: |
+          sudo apt-get -qq update
+          sudo apt-get -qy install --no-install-recommends octave
+          cd "$RUNNER_TEMP"
+          mkdir extras
+          curl -fsSL --proto '=https' -o extras/mcgill.tar.gz https://www.mmsp.ece.mcgill.ca/Documents/Downloads/PQevalAudio/PQevalAudio-v1r0.tar.gz
+          echo '3ea1d0d6edc72ca5a13566369e011c35a485c81d72b0d4812e6025252a175b7a  extras/mcgill.tar.gz' | sha256sum -c -
+      - name: Check rounding, boundaries and original features
+        run: |
+          cd "$RUNNER_TEMP"
+          export DEVBOX_DATA_DIR="$PWD" DEVBOX_OUT_DIR="$PWD"
+          env/bin/python -IBu "$GITHUB_WORKSPACE/verification/quiet.py" "$GITHUB_WORKSPACE/product"
