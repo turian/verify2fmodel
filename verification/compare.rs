@@ -11,11 +11,21 @@ pub fn compare(label: &str, expected: &str, actual: &str) -> Result<(), String> 
         let ([raw, clip, atol], [observed, clipped]) = (want.as_slice(), got.as_slice()) else {
             return Err("invalid calibration operands".into());
         };
-        if (number(observed)? - number(raw)?).abs() > number(atol)? {
+        let tolerance = number(atol)?;
+        let submitted = number(observed)?;
+        if (submitted - number(raw)?).abs() > tolerance {
             return Err(format!("raw: expected {raw} ± {atol}, observed {observed}"));
         }
-        if number(clipped)? != number(clip)? {
+        // Both predictions are rounded to nine decimal places. Clamping
+        // the submitted binary64 value itself requires no rounding.
+        let score = number(clipped)?;
+        if (score - number(clip)?).abs() > tolerance {
             return Err(format!("clipped: expected {clip}, observed {clipped}"));
+        }
+        if score != submitted.clamp(0.0, 100.0) {
+            return Err(format!(
+                "clipped: expected clamp({observed}, 0, 100), observed {clipped}"
+            ));
         }
         return Ok(());
     }

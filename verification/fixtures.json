@@ -4,11 +4,27 @@
   "inputs": {
     "clip-high": {"AvgModDiff1B": 0, "ADBB": 0},
     "clip-low": {"AvgModDiff1B": 100, "ADBB": 4},
+    "interior": {"AvgModDiff1B": 23.6545, "ADBB": 1.92561},
+    "zero-adb": {"AvgModDiff1B": 100, "ADBB": 0},
+    "above-100": {"AvgModDiff1B": 932.807, "ADBB": -0.5},
+    "below-100": {"AvgModDiff1B": 932.808, "ADBB": -0.5},
+    "above-0": {"AvgModDiff1B": 100, "ADBB": 3.323107782},
+    "below-0": {"AvgModDiff1B": 100, "ADBB": 3.323107783},
     "sum-200": {"samples": 5, "left": [[0, 5, -40]], "right": [[0, 5, -40]]},
     "sum-201": {"samples": 5, "left": [[0, 5, -40]], "right": [[0, 4, -40], [4, 5, -41]]},
     "staggered": {"samples": 32768, "left": [[0, 32768, 400]], "right": [[4096, 32768, 400]]},
     "right-4091": {"samples": 16384, "left": [[2048, 12288, 400]], "right": [[4091, 12288, 400]]},
-    "right-4092": {"samples": 16384, "left": [[2048, 12288, 400]], "right": [[4092, 12288, 400]]}
+    "right-4092": {"samples": 16384, "left": [[2048, 12288, 400]], "right": [[4092, 12288, 400]]},
+    "four-way": {"samples": 33792, "left": [[1504, 1505, 400], [8192, 32768, 400]], "right": [[4096, 32768, 400]]},
+    "four-way-swap": {"samples": 33792, "left": [[4096, 32768, 400]], "right": [[1504, 1505, 400], [8192, 32768, 400]]},
+    "last-200": {"samples": 25605, "left": [[0, 25605, 400]], "right": [[25604, 25605, 200]]},
+    "last-200-swap": {"samples": 25605, "left": [[25604, 25605, 200]], "right": [[0, 25605, 400]]},
+    "last-201": {"samples": 25605, "left": [[0, 25605, 400]], "right": [[25604, 25605, 201]]},
+    "last-201-swap": {"samples": 25605, "left": [[25604, 25605, 201]], "right": [[0, 25605, 400]]},
+    "reverse-hop": {"samples": 32768, "left": [[0, 31739, 400]], "right": [[0, 31740, 400]]},
+    "reverse-hop-swap": {"samples": 32768, "left": [[0, 31740, 400]], "right": [[0, 31739, 400]]},
+    "reverse-nine": {"samples": 9, "left": [[0, 1, 400]], "right": [[8, 9, 400]]},
+    "reverse-nine-swap": {"samples": 9, "left": [[8, 9, 400]], "right": [[0, 1, 400]]}
   },
   "stages": [
     {
@@ -17,7 +33,13 @@
       "raw_atol": 5.1e-10,
       "cases": [
         {"id": "clip-high", "source": "decimal", "expected": {"raw": 118.530892825, "clipped": 100}},
-        {"id": "clip-low", "source": "decimal", "expected": {"raw": -18.374306926, "clipped": 0}}
+        {"id": "clip-low", "source": "decimal", "expected": {"raw": -18.374306926, "clipped": 0}},
+        {"id": "interior", "source": "april-2020-decimal", "expected": {"raw": 50.885035397, "clipped": 50.885035397}},
+        {"id": "zero-adb", "source": "april-2020-decimal", "expected": {"raw": 90.206093074, "clipped": 90.206093074}},
+        {"id": "above-100", "source": "april-2020-decimal", "expected": {"raw": 100.000000019, "clipped": 100}},
+        {"id": "below-100", "source": "april-2020-decimal", "expected": {"raw": 99.999999861, "clipped": 99.999999861}},
+        {"id": "above-0", "source": "april-2020-decimal", "expected": {"raw": 0.000000021, "clipped": 0.000000021}},
+        {"id": "below-0", "source": "april-2020-decimal", "expected": {"raw": -0.000000006, "clipped": 0}}
       ]
     },
     {
@@ -44,6 +66,36 @@
         }},
         {"id": "right-4092", "source": "block-driver", "expected": {
           "start": 2044, "end": 12291, "retained": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+        }},
+        {"id": "four-way", "source": "prediction", "expected": {
+          "start": 1500, "end": 32771, "retained": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31]
+        }},
+        {"id": "four-way-swap", "source": "prediction", "expected": {
+          "start": 1500, "end": 32771, "retained": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31]
+        }},
+        {"id": "last-200", "source": "prediction", "expected": {
+          "start": 0, "end": 25604, "retained": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24]
+        }},
+        {"id": "last-200-swap", "source": "prediction", "expected": {
+          "start": 0, "end": 25604, "retained": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24]
+        }},
+        {"id": "last-201", "source": "prediction", "expected": {
+          "start": 0, "end": 25604, "retained": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24]
+        }},
+        {"id": "last-201-swap", "source": "prediction", "expected": {
+          "start": 0, "end": 25604, "retained": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24]
+        }},
+        {"id": "reverse-hop", "source": "prediction", "expected": {
+          "start": 0, "end": 31743, "retained": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30]
+        }},
+        {"id": "reverse-hop-swap", "source": "prediction", "expected": {
+          "start": 0, "end": 31743, "retained": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30]
+        }},
+        {"id": "reverse-nine", "source": "prediction", "expected": {
+          "start": 4, "end": 8, "retained": []
+        }},
+        {"id": "reverse-nine-swap", "source": "prediction", "expected": {
+          "start": 4, "end": 8, "retained": []
         }}
       ]
     }
