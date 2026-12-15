@@ -49,7 +49,11 @@ pub fn candidate_receipt(
     if identity["wheel_sha256"] != observed_wheel {
         return Err("installed wheel digest".into());
     }
-    if aggregate["trials"] != 210 || aggregate["unique"] != 194 || aggregate["references"] != 22 {
+    if aggregate["trials"].as_u64() != Some(210)
+        || aggregate["unique"].as_u64() != Some(194)
+        || aggregate["references"].as_u64() != Some(22)
+        || aggregate["frames"].as_u64() != Some(121_191)
+    {
         return Err("full original coverage".into());
     }
     let limits = limits();
@@ -90,7 +94,7 @@ pub fn candidate_receipt(
         "schema_version": 1, "profile": "mcgill-v1r0-basic", "study": FULL,
         "candidate": candidate, "manifest_sha256": manifest, "runtime": runtime,
         "trials": aggregate["trials"], "distinct_pcm_pairs": aggregate["unique"],
-        "references": aggregate["references"], "retained_frames": aggregate.get("frames").ok_or("retained frames")?,
+        "references": aggregate["references"], "retained_frames": aggregate["frames"],
         "maximum_absolute_error_from_original": aggregate["max_abs"],
         "maximum_absolute_error_between_cpu_modes": cpu_errors,
     }))
@@ -226,38 +230,52 @@ mod tests {
 
     #[test]
     fn full_candidate_receipt() {
-        let identity = json!({
-            "source_sha":"a".repeat(40), "verifier_sha":"b".repeat(40), "run_id":"12", "run_attempt":"2",
-            "artifact_id":"34", "artifact_digest":"c".repeat(64), "wheel_sha256":"d".repeat(64),
-            "sdist_sha256":"e".repeat(64), "mode":"private", "unrelated":"withheld row"
-        });
+        let archived = include_str!("../../results/torch2fmodel/0.9.0/odaq.json");
+        let study: Value = serde_json::from_str(archived).unwrap();
+        let mut identity = study["candidate"].clone();
+        identity["unrelated"] = json!("withheld row");
         let wheel = identity["wheel_sha256"].as_str().unwrap();
-        let mut errors = limits();
-        for value in errors.as_object_mut().unwrap().values_mut() {
-            *value = json!(0.0);
-        }
-        let counts =
-            json!({"trials":210,"unique":194,"references":22,"frames":100,"max_abs":errors});
+        let errors = &study["maximum_absolute_error_between_cpu_modes"];
+        let counts = json!({
+            "trials": study["trials"], "unique": study["distinct_pcm_pairs"],
+            "references": study["references"], "frames": study["retained_frames"],
+            "max_abs": study["maximum_absolute_error_from_original"],
+        });
         let receipt = |observed: &str, aggregate: &Value, cpu: &Value| {
             candidate_receipt(
                 &identity,
                 observed,
-                &"f".repeat(64),
-                &json!({"python":"3.12"}),
+                study["manifest_sha256"].as_str().unwrap(),
+                &study["runtime"],
                 aggregate,
                 cpu,
             )
         };
-        for (key, value) in [("trials", 4), ("unique", 193), ("references", 21)] {
+        for key in ["trials", "unique", "references", "frames"] {
+            let expected = counts[key].as_u64().unwrap();
+            let reject = |changed: &Value| {
+                assert_eq!(
+                    receipt(wheel, changed, errors).unwrap_err().to_string(),
+                    "full original coverage",
+                    "{key} = {}",
+                    changed[key]
+                );
+            };
             let mut changed = counts.clone();
-            changed[key] = json!(value);
-            assert_eq!(
-                receipt(wheel, &changed, &errors).unwrap_err().to_string(),
-                "full original coverage"
-            );
+            changed.as_object_mut().unwrap().remove(key);
+            reject(&changed);
+            for value in [
+                json!(expected - 1),
+                json!(expected + 1),
+                json!(expected as f64),
+                json!(expected.to_string()),
+            ] {
+                changed[key] = value;
+                reject(&changed);
+            }
         }
         assert_eq!(
-            receipt("other", &counts, &errors).unwrap_err().to_string(),
+            receipt("other", &counts, errors).unwrap_err().to_string(),
             "installed wheel digest"
         );
         for (value, expected) in [
@@ -273,7 +291,7 @@ mod tests {
                 changed["max_abs"]["raw"] = value;
             }
             assert_eq!(
-                receipt(wheel, &changed, &errors).unwrap_err().to_string(),
+                receipt(wheel, &changed, errors).unwrap_err().to_string(),
                 expected
             );
             assert_eq!(
@@ -284,7 +302,7 @@ mod tests {
             );
         }
 
-        let record = receipt(wheel, &counts, &errors).unwrap();
+        let record = receipt(wheel, &counts, errors).unwrap();
         let dir = std::env::temp_dir().join(format!("odaq-receipt-{}", std::process::id()));
         fs::create_dir(&dir).unwrap();
         let summary = dir.join("summary");
@@ -301,6 +319,7 @@ mod tests {
             .strip_suffix("```\n")
             .unwrap();
         assert_eq!(serde_json::from_str::<Value>(line).unwrap(), record);
+        assert_eq!(line, archived);
         assert!(!line.contains("withheld row"));
         assert!(line.ends_with('\n'));
         let digest = format!("{:x}", Sha256::digest(line.as_bytes()));
