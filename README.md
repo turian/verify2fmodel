@@ -69,9 +69,11 @@ material first, then the verifier under review, with explicit boundaries, the
 Git revision and file names. We can pipe stdout to `pbcopy` on macOS. The
 character count goes to stderr.
 
-We use `--repo` for the regular text files in the local HEAD archive, including
-docs, tests and fixtures. We omit symlinks, uncommitted edits and untracked
-files. We can add individual sources or use `--sources` for all of them.
+We include every regular text file in the local Git HEAD archive with
+`--repo`. New paths and extensions appear automatically. We list the path
+and byte count for files containing a NUL byte or invalid UTF-8. We omit
+symlinks, uncommitted edits and untracked files. We can add individual
+references or use `--sources` for all of them.
 
 ```sh
 ./context --model --reference   # April 2020 calibration and McGill MATLAB
@@ -89,7 +91,8 @@ the Rust 2f crate and its table generators. We include the eight modules
 behind PyEvalAudio’s 2f entry point and its SASSEC notebook cells. We omit
 saved outputs and audio. We check formulas against the typeset originals.
 
-We use Git, Python 3, curl and, for PDF text, Poppler’s `pdftotext`. We check
+We compile the reader on first use with Make and the pinned Rust compiler.
+We use Git, curl, tar, jq, shasum and, for PDF text, Poppler’s `pdftotext`. We check
 SHA-256 on every read and cache downloads in `$XDG_CACHE_HOME/verify2fmodel`
 (default `~/.cache/verify2fmodel`). We keep the output local and
 respect each source’s terms.
@@ -97,7 +100,7 @@ respect each source’s terms.
 ## Citation and license
 
 We cite the [verification suite](CITATION.cff) separately from the scorer we evaluate.
-For an exact revision, run `uv run --script scripts/citation.py --bibtex`
+For an exact revision, run `make cite`
 from the clean checkout used in the study.
 
 <!-- citation:start -->

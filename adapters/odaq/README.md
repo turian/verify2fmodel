@@ -92,7 +92,7 @@ We also expose this workflow to the [product qualification build](https://github
 as a separate, opt-in job. The caller pins both verifier workflows to the same commit, enables
 permitted noncommercial research and passes its source revision, run ID and attempt,
 artifact ID, ZIP digest and both distribution hashes. We check that handoff with the
-[shared archive reader](../release/bundle.py). We install the exact wheel from the archive
+[shared archive reader](../release/bundle.rs). We install the exact wheel from the archive
 and compare its Python files with the installed modules before fetching any recordings.
 The observer and numerical environment stay at the development study’s separate pins.
 

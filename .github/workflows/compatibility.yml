@@ -4,6 +4,8 @@ on:
   pull_request:
     paths: &inputs
       - .github/workflows/compatibility.yml
+      - Cargo.toml
+      - Cargo.lock
       - verification/**
       - adapters/margins/**
       - formal/rust/src/lib.rs
@@ -24,14 +26,18 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Check the pinned observer and compiler
-        run: |
-          sha256sum --strict --check formal/inputs.sha256
-          rust=$(python3 -I -B -c 'import tomllib; print(tomllib.load(open("rust-toolchain.toml", "rb"))["toolchain"]["channel"])')
-          [[ "$rust" =~ ^[0-9]+[.][0-9]+[.][0-9]+$ ]]
-          rustup toolchain install "$rust" --profile minimal --no-self-update
+      - name: Check the pinned observer
+        run: sha256sum --strict --check formal/inputs.sha256
+      - name: Install and verify the pinned compiler
+        run: >-
+          rust=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml) &&
+          [[ "$rust" =~ ^[0-9]+[.][0-9]+[.][0-9]+$ ]] &&
+          rustup toolchain install "$rust" --profile minimal --no-self-update &&
           rustc --version --verbose | grep -Fx "release: $rust"
+      - run: cargo build --locked --bin portable-controls --bin observe --bin margins
+      - name: Install the standalone checker outside the checkout
+        run: cargo install --locked --offline --debug --path . --bin portable-check --root "$RUNNER_TEMP/kit"
       - name: Exercise complete, partial and wrong JSONL submissions
-        run: python3 -B verification/controls.py
+        run: target/debug/portable-controls "$RUNNER_TEMP/kit/bin/portable-check"
       - name: Check detection and clipping margins in six pinned traces
-        run: bash adapters/margins/check.sh --pinned
+        run: target/debug/margins --pinned

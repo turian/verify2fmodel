@@ -11,25 +11,27 @@ and end-to-end waveforms still use separate checks outside this format.
 
 ## Replay on a worker
 
-We use the [pinned Rust compiler](../rust-toolchain.toml) and Python 3's
-standard library. From the repository root on a hosted runner we can generate
+We use the [pinned Rust compiler](../rust-toolchain.toml).
+From the repository root on a hosted runner we can generate
 a passing submission, exercise the controls and check our own JSONL file with
 the same command the controls use.
 
 ```sh
 work=$(mktemp -d)
-python3 -B verification/controls.py --example "$work/results.jsonl"
-rustc --edition=2024 verification/compare.rs -o "$work/compare"
-python3 -B verification/check.py --comparator "$work/compare" --results "$work/results.jsonl"
+cargo build --locked --bin portable-controls --bin observe
+cargo install --locked --offline --debug --path . --bin portable-check --root "$work"
+target/debug/portable-controls "$work/bin/portable-check" --example "$work/results.jsonl"
+"$work/bin/portable-check" --results "$work/results.jsonl"
 ```
 
-The [JSON reader](check.py) checks identity, order, types, input digests and
+The [JSON reader](check.rs) checks identity, order, types, input digests and
 completeness. The [Rust comparator](compare.rs) receives the two sets of
 operands and reports the first differing field in each failing row. Exit 0
 requires all requested cases to pass. We report each omitted stage's cases as
 `NOT MEASURED`. A mismatch exits 1. An incomplete or invalid submission exits
-2 before numerical comparison. We trust the checkout, compiler and comparator
-path. The submission supplies data only.
+2 before numerical comparison. The installed checker embeds the fixtures and
+comparator. We run the positive, changed and restored cases outside the checkout.
+The submission supplies data only.
 
 ## Construct the inputs
 
@@ -91,7 +93,7 @@ We use the following records from one pinned source revision.
 
 Our [example submitter](observe.rs) receives only stage and input bytes. It
 uses the [existing scanner](../formal/rust/src/lib.rs) and a binary64
-calibration formula. The [controls](controls.py) share the recipe decoder
+calibration formula. The [controls](controls.rs) share the recipe decoder
 with the checker and independently check the staggered WAV against its
 archived hash. We change the raw score while leaving clipping unchanged,
 substitute the whole-file maximum and repeat a frame without changing the

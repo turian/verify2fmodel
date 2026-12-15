@@ -1,0 +1,827 @@
+//! Read a verifier revision's hosted proof checks or full development-wheel ODAQ study.
+use serde_json::Value;
+use std::io::Read;
+use std::process::{Command, ExitCode, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
+
+const REPO: &str = "turian/verify2fmodel";
+const PASS: u8 = 0;
+const FAIL: u8 = 1;
+const BLOCKED: u8 = 2;
+const PENDING: u8 = 3;
+const LABELS: [&str; 4] = ["PASS", "FAIL", "BLOCKED", "PENDING"];
+type Verdict = (u8, String);
+type Evidence<T> = Result<T, &'static str>;
+
+struct Workflow {
+    scope: &'static str,
+    file: &'static str,
+    events: &'static [&'static str],
+    jobs: &'static [&'static str],
+    steps: &'static [&'static str],
+}
+
+const SUITE: Workflow = Workflow {
+    scope: "suite",
+    file: "boundaries.yml",
+    events: &["push"],
+    jobs: &["boundaries"],
+    steps: &[
+        "Check the software citation and update policy",
+        "Check the read-only release evidence reader",
+        "Check the offline ODAQ comparison controls",
+        "Check the source digests, Rust fixtures, Lean statements and threshold mutation",
+        "Replay the model and reject a weaker theorem in a clean sandbox",
+    ],
+};
+const EXTRACTION: Workflow = Workflow {
+    scope: "extraction",
+    file: "extraction.yml",
+    events: &["push", "workflow_dispatch"],
+    jobs: &["Check the extracted PCM16 gate and its mutation in Lean"],
+    steps: &[
+        "Read the extraction pins separately from the core toolchains",
+        "Stage the paired Charon and Aeneas binaries",
+        "Check the compiler used by Charon",
+        "Build the release's Lean backend in the temporary directory",
+        "Replay the source, extraction, equality counterexample and restoration",
+    ],
+};
+const ODAQ: Workflow = Workflow {
+    scope: "odaq-full",
+    file: "odaq.yml",
+    events: &["workflow_dispatch"],
+    jobs: &["compare", "ODAQ original-driver comparison"],
+    steps: &[
+        "Fetch the original programs and stage the same full-length recordings as Zimtohrli",
+        "Replay joint-stereo CPU scoring against the original McGill driver",
+    ],
+};
+
+// Manifest, installed development wheel, historical McGill release, in Inputs-line order.
+const ODAQ_INPUTS: [&str; 3] = [
+    "42ad571d4e6d04da2bc067e900d860efbe989fd999d06a306703d695ffc5ab6d",
+    "19126c1f2ed3f1234b8dc9b3a1c62950b2cd8d7abffdfbf6da223501e9086c19",
+    "3ea1d0d6edc72ca5a13566369e011c35a485c81d72b0d4812e6025252a175b7a",
+];
+// Only this driver reported the reference inventory on the CPU line alone.
+type Study<'a> = (&'a str, u64, u64, u64);
+const LEGACY_STUDY: Study<'static> = (
+    "5ccaf2414549b6d84f10cae45512e2d865388735",
+    49491634987,
+    1,
+    152359485312,
+);
+
+fn github(path: &str, raw: bool) -> Evidence<String> {
+    let mut command = Command::new("gh");
+    command.arg("api");
+    if raw {
+        // gh 2.107.0 requires this for the original job log. Never echo the log.
+        command.arg("--allow-escape-sequences");
+    }
+    let mut child = command
+        .arg(format!("repos/{REPO}/actions/{path}"))
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| match e.kind() {
+            std::io::ErrorKind::NotFound => "FileNotFoundError",
+            std::io::ErrorKind::PermissionDenied => "PermissionError",
+            _ => "OSError",
+        })?;
+    // Drain large logs while waiting, with a deadline for both the pipe and gh.
+    let mut stdout = child.stdout.take().unwrap();
+    let reader = thread::spawn(move || {
+        let mut bytes = Vec::new();
+        stdout.read_to_end(&mut bytes).map(|_| bytes)
+    });
+    let start = Instant::now();
+    loop {
+        if reader.is_finished()
+            && let Some(status) = child.try_wait().map_err(|_| "OSError")?
+        {
+            if !status.success() {
+                return Err("CalledProcessError");
+            }
+            let bytes = reader
+                .join()
+                .map_err(|_| "OSError")?
+                .map_err(|_| "OSError")?;
+            return String::from_utf8(bytes).map_err(|_| "UnicodeDecodeError");
+        }
+        if start.elapsed() >= Duration::from_secs(60) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("TimeoutExpired");
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn json(text: &str) -> Evidence<Value> {
+    serde_json::from_str(text).map_err(|_| "JSONDecodeError")
+}
+
+// Missing keys must block the read. Value indexing would silently return null.
+fn field<'a>(record: &'a Value, key: &str) -> Evidence<&'a Value> {
+    record
+        .as_object()
+        .ok_or("TypeError")?
+        .get(key)
+        .ok_or("KeyError")
+}
+
+fn rows<'a>(record: &'a Value, key: &str) -> Evidence<&'a [Value]> {
+    field(record, key)?
+        .as_array()
+        .map(Vec::as_slice)
+        .ok_or("TypeError")
+}
+
+fn number(record: &Value, key: &str) -> Evidence<u64> {
+    field(record, key)?.as_u64().ok_or("TypeError")
+}
+
+fn full_odaq(log: &str, study: Study<'_>) -> Evidence<Verdict> {
+    // Strip the timestamp and read only aggregate stdout records.
+    let lines = log
+        .split([
+            '\n', '\r', '\x0b', '\x0c', '\x1c', '\x1d', '\x1e', '\u{85}', '\u{2028}', '\u{2029}',
+        ])
+        .filter_map(|row| row.split_once(' ').map(|(_, line)| line));
+    let mut inputs = lines
+        .clone()
+        .filter_map(|line| line.strip_prefix("Inputs "));
+    let missing = "missing unique ODAQ input record";
+    let Some(input) = inputs.next() else {
+        return Ok((BLOCKED, missing.into()));
+    };
+    let parts: Vec<_> = input.splitn(3, ' ').collect();
+    if inputs.next().is_some() || parts.len() != 3 {
+        return Ok((BLOCKED, missing.into()));
+    }
+    let runtime = parts[2];
+    if runtime.trim().is_empty() {
+        return Ok((BLOCKED, "missing McGill input digest".into()));
+    }
+    // Older runs put the McGill hash first. New runs name it in JSON.
+    let mcgill = if runtime.starts_with('{') {
+        field(&json(runtime)?, "mcgill_archive_sha256")? == ODAQ_INPUTS[2]
+    } else {
+        runtime.split_whitespace().next() == Some(ODAQ_INPUTS[2])
+    };
+    if parts[..2] != ODAQ_INPUTS[..2] || !mcgill {
+        return Ok((FAIL, "ODAQ input digests differ or are missing".into()));
+    }
+
+    let mut cpu = lines
+        .clone()
+        .filter(|line| line.starts_with("CPU scalar/batch "));
+    let Some(coverage) = cpu.next() else {
+        return Ok((BLOCKED, "missing 210-trial CPU aggregate".into()));
+    };
+    if cpu.next().is_some() {
+        return Ok((FAIL, "duplicate 210-trial CPU aggregate".into()));
+    }
+    if !coverage.starts_with("CPU scalar/batch 210 pairs, 22 references, 194 distinct pairs,") {
+        return Ok((FAIL, "wrong CPU coverage".into()));
+    }
+    for (label, trials, unique, references) in
+        [("McGill pilot", 4, 4, 4), ("McGill full", 210, 194, 22)]
+    {
+        let prefix = format!("{label} ");
+        let mut records = lines.clone().filter_map(|line| line.strip_prefix(&prefix));
+        let Some(row) = records.next() else {
+            return Ok((BLOCKED, format!("missing {label} aggregate")));
+        };
+        if records.next().is_some() {
+            return Ok((FAIL, format!("duplicate {label} aggregate")));
+        }
+        let Ok(record) = json(row) else {
+            return Ok((BLOCKED, format!("incomplete {label} aggregate")));
+        };
+        let actual = (field(&record, "trials")?, field(&record, "unique")?);
+        if actual.0 != trials || actual.1 != unique {
+            return Ok((FAIL, format!("wrong {label} coverage")));
+        }
+        match record.get("references") {
+            None if study != LEGACY_STUDY => {
+                return Ok((BLOCKED, format!("missing {label} reference count")));
+            }
+            Some(count) if count != references => {
+                return Ok((FAIL, format!("wrong {label} reference count")));
+            }
+            _ => {}
+        }
+    }
+    Ok((
+        PASS,
+        "development wheel, 210 trials, 22 references and 194 original-driver pairs".into(),
+    ))
+}
+
+struct Options<'a> {
+    revision: &'a str,
+    run: Option<u64>,
+    attempt: Option<u64>,
+    workflow: &'static Workflow,
+}
+
+fn check(options: &Options<'_>, api: impl Fn(&str, bool) -> Evidence<String>) -> Evidence<Verdict> {
+    let workflow = options.workflow;
+    let scope = workflow.scope;
+    let file = workflow.file;
+    let revision = options.revision;
+    let get = |path: &str| json(&api(path, false)?);
+    let run_id = if let Some(id) = options.run {
+        id
+    } else {
+        let filter = match workflow.events {
+            [event] => format!("&event={event}"),
+            _ => String::new(),
+        };
+        let page = get(&format!(
+            "workflows/{file}/runs?branch=main{filter}&head_sha={revision}&per_page=1"
+        ))?;
+        let Some(run) = rows(&page, "workflow_runs")?.first() else {
+            return Ok((BLOCKED, format!("no {file} run for {revision}")));
+        };
+        number(run, "id")?
+    };
+    let run = get(&format!("runs/{run_id}"))?;
+    let event = field(&run, "event")?;
+    let path = format!(".github/workflows/{file}");
+    if !workflow.events.iter().any(|&name| event == name)
+        || field(&run, "id")? != run_id
+        || field(&run, "head_sha")? != revision
+        || field(&run, "path")? != path.as_str()
+        || field(&run, "head_branch")? != "main"
+        || field(field(&run, "repository")?, "full_name")? != REPO
+        || field(field(&run, "head_repository")?, "full_name")? != REPO
+    {
+        return Ok((
+            FAIL,
+            "run ID, repository, revision, branch, event or workflow differs".into(),
+        ));
+    }
+    let attempt = number(&run, "run_attempt")?;
+    let url = format!("https://github.com/{REPO}/actions/runs/{run_id}/attempts/{attempt}");
+    if let Some(expected) = options.attempt
+        && expected != attempt
+    {
+        return Ok((FAIL, format!("expected attempt {expected}, found {url}")));
+    }
+    if field(&run, "status")? != "completed" {
+        return Ok((PENDING, url));
+    }
+    match field(&run, "conclusion")?.as_str() {
+        Some("success") => {}
+        Some(reason @ ("failure" | "timed_out")) => return Ok((FAIL, format!("{reason} {url}"))),
+        other => return Ok((BLOCKED, format!("{} {url}", other.unwrap_or("None")))),
+    }
+
+    let page = get(&format!(
+        "runs/{run_id}/attempts/{attempt}/jobs?per_page=100"
+    ))?;
+    let jobs = rows(&page, "jobs")?;
+    if field(&page, "total_count")? != jobs.len() {
+        return Ok((BLOCKED, format!("incomplete job inventory {url}")));
+    }
+    let mut matches = Vec::new();
+    for job in jobs {
+        let name = field(job, "name")?;
+        if workflow.jobs.iter().any(|&expected| name == expected) {
+            matches.push(job);
+        }
+    }
+    let [job] = matches.as_slice() else {
+        return Ok((BLOCKED, format!("expected exactly one {scope} job {url}")));
+    };
+    if field(job, "run_id")? != run_id
+        || field(job, "run_attempt")? != attempt
+        || field(job, "head_sha")? != revision
+    {
+        return Ok((FAIL, format!("job identity differs {url}")));
+    }
+    if field(job, "status")? != "completed" || field(job, "conclusion")? != "success" {
+        return Ok((BLOCKED, format!("missing successful {scope} job {url}")));
+    }
+    let steps = rows(job, "steps")?;
+    for &name in workflow.steps {
+        let mut verdicts = Vec::new();
+        for step in steps {
+            if field(step, "name")? == name {
+                verdicts.push(field(step, "conclusion")?.as_str());
+            }
+        }
+        if verdicts != [Some("success")] {
+            return Ok((BLOCKED, format!("missing successful step '{name}' {url}")));
+        }
+    }
+    let (code, detail) = match scope {
+        "odaq-full" => {
+            let id = number(job, "id")?;
+            let log = api(&format!("jobs/{id}/logs"), true)?;
+            full_odaq(&log, (revision, run_id, attempt, id))?
+        }
+        "extraction" => (
+            PASS,
+            "extracted PCM16 gate, mutation and restoration".into(),
+        ),
+        _ => (
+            PASS,
+            "verifier Rust/Lean and offline ODAQ checks only".into(),
+        ),
+    };
+    Ok((code, format!("{detail} {url}")))
+}
+
+const USAGE: &str = "usage: release [-h] --ref REF [--run RUN] [--attempt ATTEMPT] [--scope {suite,extraction,odaq-full}]";
+const HELP: &str =
+    "Read a verifier revision's hosted proof checks or full development-wheel ODAQ study.
+
+options:
+  -h, --help            show this help message and exit
+  --ref REF             full verifier commit SHA on main
+  --run RUN             exact verifier Actions run ID
+  --attempt ATTEMPT     require this to remain the current attempt of --run
+  --scope {suite,extraction,odaq-full}";
+
+fn parse<'a>(args: impl IntoIterator<Item = &'a str>) -> Result<Option<Options<'a>>, String> {
+    let mut args = args.into_iter();
+    let mut revision = None;
+    let mut run = None;
+    let mut attempt = None;
+    let mut workflow = &SUITE;
+    let invalid_ref = "provide a full lowercase commit SHA and positive run ID";
+    let invalid_attempt = "--attempt requires --run and a positive attempt number";
+    while let Some(arg) = args.next() {
+        if matches!(arg, "-h" | "--help") {
+            return Ok(None);
+        }
+        let (flag, inline) = arg
+            .split_once('=')
+            .map_or((arg, None), |(f, v)| (f, Some(v)));
+        if !matches!(flag, "--ref" | "--run" | "--attempt" | "--scope") {
+            return Err(format!("unrecognized arguments: {arg}"));
+        }
+        let value = inline
+            .or_else(|| args.next().filter(|v| !v.starts_with("--")))
+            .ok_or_else(|| format!("argument {flag}: expected one argument"))?;
+        match flag {
+            "--ref" => revision = Some(value),
+            "--run" => run = Some(value.parse::<u64>().map_err(|_| invalid_ref)?),
+            "--attempt" => attempt = Some(value.parse::<u64>().map_err(|_| invalid_attempt)?),
+            "--scope" => {
+                workflow = match value {
+                    "suite" => &SUITE,
+                    "extraction" => &EXTRACTION,
+                    "odaq-full" => &ODAQ,
+                    _ => return Err(format!("argument --scope: invalid choice: '{value}'")),
+                }
+            }
+            _ => unreachable!(),
+        }
+    }
+    let revision = revision.ok_or("the following arguments are required: --ref")?;
+    if revision.len() != 40
+        || !revision
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        || run == Some(0)
+    {
+        return Err(invalid_ref.into());
+    }
+    if attempt.is_some() && (run.is_none() || attempt == Some(0)) {
+        return Err(invalid_attempt.into());
+    }
+    Ok(Some(Options {
+        revision,
+        run,
+        attempt,
+        workflow,
+    }))
+}
+
+fn main() -> ExitCode {
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    let options = match parse(args.iter().map(String::as_str)) {
+        Ok(Some(options)) => options,
+        Ok(None) => {
+            println!("{USAGE}\n\n{HELP}");
+            return ExitCode::SUCCESS;
+        }
+        Err(message) => {
+            eprintln!("{USAGE}\nrelease: error: {message}");
+            return BLOCKED.into();
+        }
+    };
+    let (code, message) = check(&options, github)
+        .unwrap_or_else(|error| (BLOCKED, format!("cannot read required evidence ({error})")));
+    println!(
+        "{} {} {} {message}",
+        LABELS[code as usize], options.workflow.scope, options.revision
+    );
+    code.into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use sha2::{Digest, Sha256};
+    use std::collections::HashSet;
+    use std::fs;
+    use std::path::Path;
+
+    #[test]
+    fn records_describe_the_same_candidate() {
+        let folder = Path::new("results/torch2fmodel/0.9.0");
+        let read = |name: &str| fs::read(folder.join(name)).unwrap();
+        let record = |name: &str| serde_json::from_slice::<Value>(&read(name)).unwrap();
+        let digest = |name: &str| {
+            Sha256::digest(read(name))
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
+        };
+        let names = [
+            "checksums.sha256",
+            "cuda.json",
+            "evidence.json",
+            "independent.json",
+            "matrix.json",
+            "odaq.json",
+            "qualification.json",
+        ];
+        let expected: String = names
+            .iter()
+            .map(|n| format!("{}  {n}\n", digest(n)))
+            .collect();
+        assert_eq!(read("record.sha256"), expected.as_bytes());
+        let manifest = record("qualification.json");
+        assert_eq!(manifest["evidence_sha256"], digest("evidence.json"));
+        assert_eq!(
+            manifest["evidence_sha256"],
+            "afe34760369fa79780e31b0d25786f7836aca6909d3a218b8347ada77ca12224"
+        );
+        assert_eq!(
+            digest("independent.json"),
+            "f9e8b89899e0503c03eb85b7158be9d882d55bf4c27e277e3b6a7a2c1ba46f89"
+        );
+        let cpu = record("evidence.json");
+        assert_eq!(cpu["commit"], manifest["source_sha"]);
+        assert_eq!(cpu["reference_cpu"]["status"], "passed");
+        let wheel = "torch2fmodel-0.9.0-py3-none-any.whl";
+        let sdist = "torch2fmodel-0.9.0.tar.gz";
+        let artifacts = &manifest["artifacts"];
+        let hashes = json!({
+            (sdist): artifacts[sdist]["sha256"].as_str().unwrap(),
+            (wheel): artifacts[wheel]["sha256"].as_str().unwrap(),
+        });
+        assert_eq!(cpu["artifacts"], hashes);
+        let checksums: String = [sdist, wheel]
+            .iter()
+            .map(|&name| format!("{}  {name}\n", hashes[name].as_str().unwrap()))
+            .collect();
+        assert_eq!(read("checksums.sha256"), checksums.as_bytes());
+
+        let matrix = record("matrix.json");
+        assert_eq!(matrix["wheel_sha256"], hashes[wheel]);
+        for key in ["run_id", "run_attempt", "source_sha"] {
+            assert_eq!(matrix.get(key).unwrap(), manifest.get(key).unwrap());
+        }
+        let tests = rows(&matrix, "passing_tests_in_each_job").unwrap();
+        assert_eq!(tests.len(), 26);
+        assert_eq!(
+            tests
+                .iter()
+                .map(|v| v.as_str().unwrap())
+                .collect::<HashSet<_>>()
+                .len(),
+            26
+        );
+        let installs = rows(&matrix, "installations").unwrap();
+        let mut environments = Vec::new();
+        let mut jobs = HashSet::new();
+        for row in installs {
+            environments.push((
+                row["python"].as_str().unwrap(),
+                row["torch"].as_str().unwrap(),
+            ));
+            jobs.insert(row["job"].as_str().unwrap());
+            assert_eq!(row["tests"], tests.len());
+            assert_eq!(row["examples"], 37);
+            assert_eq!(row["modules"], 15);
+            assert_eq!(row["checkout_rejected_and_restored"], true);
+        }
+        environments.sort_unstable();
+        assert_eq!(
+            environments,
+            [
+                ("3.11.14", "2.13.0+cpu"),
+                ("3.12.12", "2.13.0+cpu"),
+                ("3.13.18", "2.15.0+cpu"),
+                ("3.13.9", "2.13.0+cpu"),
+                ("3.14.0", "2.13.0+cpu"),
+                ("3.15.0", "2.13.0+cpu"),
+            ]
+        );
+        assert_eq!(jobs.len(), 6);
+
+        let replay = record("independent.json");
+        assert_eq!(
+            digest("odaq.json"),
+            "5663bf174ebcff21782e5b32408b3cef890a138bde0e1b7477364c72ef4cee36"
+        );
+        let study = record("odaq.json");
+        assert_eq!(study["retained_frames"], 121191);
+        let mut identity = replay["candidate"].clone();
+        assert_eq!(
+            identity.as_object_mut().unwrap().remove("include_odaq"),
+            Some(json!(true))
+        );
+        assert_eq!(study["candidate"], identity);
+        assert_eq!(identity["mode"], "public");
+        assert_eq!(identity["wheel_sha256"], hashes[wheel]);
+        assert_eq!(identity["sdist_sha256"], hashes[sdist]);
+        assert_eq!(identity["source_sha"], manifest["source_sha"]);
+        assert_eq!(identity["verifier_sha"], manifest["verifier"]["revision"]);
+        for key in ["run_id", "run_attempt"] {
+            assert_eq!(identity[key], manifest[key].to_string());
+        }
+        assert_eq!(replay["reads"], 64);
+        assert_eq!(replay["retained"], 63);
+        assert_eq!(study["study"], "ODAQ-v1-BSU-full");
+        assert_eq!(study["runtime"]["mcgill_archive_sha256"], ODAQ_INPUTS[2]);
+        assert_eq!(study["manifest_sha256"], ODAQ_INPUTS[0]);
+        assert_eq!(study["trials"], 210);
+        assert_eq!(study["references"], 22);
+        assert_eq!(study["distinct_pcm_pairs"], 194);
+        let gpu = record("cuda.json");
+        assert_eq!(gpu["runtime"]["sha256"], hashes[wheel]);
+        // The A100 job used this wheel before the CPU compatibility matrix changed.
+        assert_eq!(
+            gpu["runtime"]["commit"],
+            "7d41aacdf1c23d6891f7e429d2929910298824c2"
+        );
+        assert_eq!(
+            gpu["runtime"]["sha256"],
+            "391fed8fa1bcb22439f8a30185ad85dbd3b9905523fa1c79abef211e6c847da3"
+        );
+        assert_eq!(gpu["qualification"]["verdict"], "FAIL");
+    }
+
+    const SHA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const OTHER: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+    fn fixture(workflow: &'static Workflow) -> (Options<'static>, Value, Value) {
+        let options = Options {
+            revision: SHA,
+            run: Some(7),
+            attempt: None,
+            workflow,
+        };
+        let run = json!({
+            "id":7, "head_sha":SHA, "path":format!(".github/workflows/{}", workflow.file),
+            "head_branch":"main", "event":workflow.events[0], "repository":{"full_name":REPO},
+            "head_repository":{"full_name":REPO}, "run_attempt":2,
+            "status":"completed", "conclusion":"success",
+        });
+        let steps: Vec<_> = workflow
+            .steps
+            .iter()
+            .map(|s| json!({"name":s,"conclusion":"success"}))
+            .collect();
+        let page = json!({"total_count":1, "jobs":[{
+            "id":9, "name":workflow.jobs.last().unwrap(), "run_id":7, "run_attempt":2,
+            "head_sha":SHA, "status":"completed", "conclusion":"success", "steps":steps,
+        }]});
+        (options, run, page)
+    }
+
+    fn read(options: &Options<'_>, run: &Value, page: &Value, log: Option<&str>) -> u8 {
+        check(options, |path, raw| {
+            Ok(match (path, raw) {
+                ("runs/7", false) => run.to_string(),
+                ("runs/7/attempts/2/jobs?per_page=100", false) => page.to_string(),
+                ("jobs/9/logs", true) => log.expect("unexpected log read").into(),
+                _ => panic!("unexpected API path {path}, raw={raw}"),
+            })
+        })
+        .unwrap()
+        .0
+    }
+
+    #[test]
+    fn exact_revision_and_mandatory_steps() {
+        let (mut options, mut run, mut page) = fixture(&SUITE);
+        assert_eq!(read(&options, &run, &page, None), PASS);
+        options.revision = OTHER;
+        assert_eq!(read(&options, &run, &page, None), FAIL);
+        options.revision = SHA;
+        for i in 0..SUITE.steps.len() {
+            let mut changed = page.clone();
+            changed["jobs"][0]["steps"][i]["conclusion"] = json!("skipped");
+            assert_eq!(read(&options, &run, &changed, None), BLOCKED);
+            changed["jobs"][0]["steps"]
+                .as_array_mut()
+                .unwrap()
+                .remove(i);
+            assert_eq!(read(&options, &run, &changed, None), BLOCKED);
+        }
+        page["jobs"][0]["run_attempt"] = json!(1);
+        assert_eq!(read(&options, &run, &page, None), FAIL);
+        run["status"] = json!("in_progress");
+        run["conclusion"] = Value::Null;
+        assert_eq!(read(&options, &run, &page, None), PENDING);
+    }
+
+    #[test]
+    fn extraction_requires_merged_revision_attempt_and_restoration() {
+        let (mut options, mut run, mut page) = fixture(&EXTRACTION);
+        assert_eq!(read(&options, &run, &page, None), PASS);
+        run["event"] = json!("workflow_dispatch");
+        options.attempt = Some(2);
+        assert_eq!(read(&options, &run, &page, None), PASS);
+        options.attempt = Some(1);
+        assert_eq!(read(&options, &run, &page, None), FAIL);
+        options.attempt = None;
+        options.revision = OTHER;
+        assert_eq!(read(&options, &run, &page, None), FAIL);
+        options.revision = SHA;
+        page["jobs"][0]["steps"][4]["conclusion"] = json!("skipped");
+        assert_eq!(read(&options, &run, &page, None), BLOCKED);
+        run["event"] = json!("pull_request");
+        assert_eq!(read(&options, &run, &page, None), FAIL);
+    }
+
+    fn log(lines: &[String]) -> String {
+        lines
+            .iter()
+            .map(|line| format!("2026-12-15T00:00:00Z {line}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    const CPU: &str = "CPU scalar/batch 210 pairs, 22 references, 194 distinct pairs, {}";
+
+    #[test]
+    fn only_the_original_job_can_omit_mcgill_reference_counts() {
+        let study = (
+            "5ccaf2414549b6d84f10cae45512e2d865388735",
+            49491634987,
+            1,
+            152359485312,
+        );
+        let mut lines = vec![
+            format!("Inputs {} 3.12.12 2.13.0+cpu", ODAQ_INPUTS.join(" ")),
+            CPU.into(),
+            r#"McGill pilot {"trials":4,"unique":4,"frames":1814}"#.into(),
+            "McGill through 194 {}".into(),
+        ];
+        assert_eq!(full_odaq(&log(&lines), study).unwrap().0, BLOCKED);
+        lines.push(r#"McGill full {"trials":210,"unique":194,"frames":121191}"#.into());
+        let complete = log(&lines);
+        assert_eq!(full_odaq(&complete, study).unwrap().0, PASS);
+        let (sha, run, attempt, job) = study;
+        for other in [
+            (SHA, run, attempt, job),
+            (sha, run + 1, attempt, job),
+            (sha, run, attempt + 1, job),
+            (sha, run, attempt, job + 1),
+        ] {
+            assert_eq!(full_odaq(&complete, other).unwrap().0, BLOCKED);
+        }
+        assert_eq!(
+            full_odaq(&complete[..complete.len() - 1], study).unwrap().0,
+            BLOCKED
+        );
+        let wrong = complete.replace("22 references", "21 references");
+        assert_eq!(full_odaq(&wrong, study).unwrap().0, FAIL);
+    }
+
+    #[test]
+    fn full_requires_pilot_and_final_aggregate_from_the_pinned_inputs() {
+        let [manifest, wheel, mcgill] = ODAQ_INPUTS;
+        let runtime = json!({"mcgill_archive_sha256":mcgill});
+        let mut lines = vec![
+            format!("Inputs {manifest} {wheel} {runtime}"),
+            CPU.into(),
+            r#"McGill pilot {"trials":4,"unique":4,"references":4}"#.into(),
+            "McGill through 194 {}".into(),
+            r#"McGill full {"trials":210,"unique":194,"frames":121191}"#.into(),
+        ];
+        let verdict = |text: &str| full_odaq(text, (SHA, 7, 2, 9)).unwrap().0;
+        assert_eq!(verdict(&log(&lines)), BLOCKED);
+        lines[4] = r#"McGill full {"trials":210,"unique":194,"references":22}"#.into();
+        let complete = log(&lines);
+        assert_eq!(verdict(&complete), PASS);
+        for index in [0, 1, 2, 4] {
+            lines.push(lines[index].clone());
+            assert_eq!(
+                verdict(&log(&lines)),
+                if index == 0 { BLOCKED } else { FAIL }
+            );
+            lines.pop();
+            assert_eq!(verdict(&log(&lines)), PASS);
+            let mut missing = lines.clone();
+            missing.remove(index);
+            assert_eq!(verdict(&log(&missing)), BLOCKED);
+        }
+        for (from, to) in [
+            (r#""references":4"#, r#""references":3"#),
+            (r#""references":22"#, r#""references":21"#),
+            (r#""unique":194"#, r#""unique":193"#),
+            (r#""trials":210"#, r#""trials":209"#),
+        ] {
+            assert_eq!(verdict(&complete.replace(from, to)), FAIL);
+        }
+        for digest in ODAQ_INPUTS {
+            assert_eq!(verdict(&complete.replace(digest, &"b".repeat(64))), FAIL);
+        }
+        let (mut options, run, mut page) = fixture(&ODAQ);
+        assert_eq!(read(&options, &run, &page, Some(&complete)), PASS);
+        page["jobs"][0]["name"] = json!("compare");
+        assert_eq!(read(&options, &run, &page, Some(&complete)), PASS);
+        options.revision = OTHER;
+        assert_eq!(read(&options, &run, &page, None), FAIL);
+        options.revision = SHA;
+        page["jobs"][0]["steps"][1]["conclusion"] = json!("skipped");
+        assert_eq!(read(&options, &run, &page, None), BLOCKED);
+        lines[0] = format!("Inputs {manifest} {wheel}   ");
+        assert_eq!(verdict(&log(&lines)), BLOCKED);
+    }
+
+    #[test]
+    fn refuses_incomplete_or_ambiguous_evidence() {
+        let (options, mut run, mut page) = fixture(&SUITE);
+        for (conclusion, status) in [
+            ("failure", FAIL),
+            ("timed_out", FAIL),
+            ("cancelled", BLOCKED),
+        ] {
+            run["conclusion"] = json!(conclusion);
+            assert_eq!(read(&options, &run, &page, None), status);
+        }
+        run["conclusion"] = json!("success");
+        for key in ["repository", "head_repository"] {
+            run[key]["full_name"] = json!("other/verify2fmodel");
+            assert_eq!(read(&options, &run, &page, None), FAIL);
+            run[key]["full_name"] = json!(REPO);
+        }
+        page["total_count"] = json!(2);
+        assert_eq!(read(&options, &run, &page, None), BLOCKED);
+        let job = page["jobs"][0].clone();
+        page["jobs"].as_array_mut().unwrap().push(job);
+        assert_eq!(read(&options, &run, &page, None), BLOCKED);
+        page["jobs"][1]["name"] = json!("unrelated");
+        assert_eq!(read(&options, &run, &page, None), PASS);
+        let steps = page["jobs"][0]["steps"].as_array_mut().unwrap();
+        steps.push(steps[0].clone());
+        assert_eq!(read(&options, &run, &page, None), BLOCKED);
+        assert_eq!(check(&options, |_, _| Ok("{}".into())), Err("KeyError"));
+        assert_eq!(
+            check(&options, |_, _| Ok("{".into())),
+            Err("JSONDecodeError")
+        );
+    }
+
+    #[test]
+    fn discovery_filters() {
+        for (scope, query) in [
+            ("suite", "boundaries.yml/runs?branch=main&event=push"),
+            ("extraction", "extraction.yml/runs?branch=main"),
+            (
+                "odaq-full",
+                "odaq.yml/runs?branch=main&event=workflow_dispatch",
+            ),
+        ] {
+            let options = parse(["--ref", SHA, "--scope", scope]).unwrap().unwrap();
+            let result = check(&options, |path, raw| {
+                assert!(!raw);
+                assert_eq!(path, format!("workflows/{query}&head_sha={SHA}&per_page=1"));
+                Ok(json!({"workflow_runs":[]}).to_string())
+            });
+            assert_eq!(result.unwrap().0, BLOCKED);
+        }
+    }
+
+    #[test]
+    fn flags() {
+        let args = parse(["--ref", SHA, "--run=7", "--attempt", "2"])
+            .unwrap()
+            .unwrap();
+        assert_eq!(args.workflow.scope, "suite");
+        assert_eq!((args.run, args.attempt), (Some(7), Some(2)));
+        assert!(parse(["--help"]).unwrap().is_none());
+        assert!(parse(["--ref", "abc"]).is_err());
+        assert!(parse(["--ref", &SHA.to_uppercase()]).is_err());
+        assert!(parse(["--ref", SHA, "--run", "0"]).is_err());
+        assert!(parse(["--ref", SHA, "--attempt", "1"]).is_err());
+        assert!(parse(["--ref", SHA, "--run", "1", "--attempt=0"]).is_err());
+        assert!(parse(["--ref", SHA, "--scope", "other"]).is_err());
+    }
+}

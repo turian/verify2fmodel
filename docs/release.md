@@ -50,8 +50,8 @@ on PENDING. Review new evidence if the SHA or attempt changes.
 ```sh
 (
   set -eu
-  python3 scripts/release.py --ref "$ref" --run "$suite_run" --attempt "$suite_attempt"
-  python3 scripts/release.py --scope extraction --ref "$ref" \
+  cargo run --locked --bin release -- --ref "$ref" --run "$suite_run" --attempt "$suite_attempt"
+  cargo run --locked --bin release -- --scope extraction --ref "$ref" \
     --run "$extraction_run" --attempt "$extraction_attempt"
 )
 ```
@@ -83,7 +83,7 @@ To read an existing study, substitute its saved SHA, run and attempt in this
 [example](https://github.com/turian/verify2fmodel/actions/runs/49491634987/attempts/1).
 
 ```sh
-python3 scripts/release.py --scope odaq-full --ref 5ccaf2414549b6d84f10cae45512e2d865388735 \
+cargo run --locked --bin release -- --scope odaq-full --ref 5ccaf2414549b6d84f10cae45512e2d865388735 \
   --run 49491634987 --attempt 1
 ```
 
@@ -114,9 +114,9 @@ Cite any study under its own SHA and attempt. Recheck both verifier results befo
   test -s "$notes"
   test -z "$(git status --porcelain)"
   test "$(git rev-parse HEAD)" = "$ref"
-  uv run --no-build --script scripts/citation.py --check --tag "${tag:?approved version}"
-  python3 scripts/release.py --ref "$ref" --run "$suite_run" --attempt "$suite_attempt"
-  python3 scripts/release.py --scope extraction --ref "$ref" \
+  cargo run --locked --bin citation -- --check --tag "${tag:?approved version}"
+  cargo run --locked --bin release -- --ref "$ref" --run "$suite_run" --attempt "$suite_attempt"
+  cargo run --locked --bin release -- --scope extraction --ref "$ref" \
     --run "$extraction_run" --attempt "$extraction_attempt"
   git tag -a "$tag" "$ref" -m "$tag"
   git push origin "refs/tags/$tag"

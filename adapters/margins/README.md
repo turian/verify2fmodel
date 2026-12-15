@@ -11,8 +11,8 @@ We check their positions and exclude them from the historical comparisons.
 ## Hosted replay
 
 From the verifier root on hosted Linux we run
-`bash adapters/margins/check.sh --pinned`. We read four size-limited
-files at one revision, verify the [Git blob IDs](records.py) and require
+`cargo run --locked --bin margins -- --pinned`. We read four size-limited
+files at one revision, verify the [Git blob IDs](records.rs) and require
 six ordered pairs and 2,748 retained frames. We fetch no audio or scoring
 software. With an existing product checkout we use
 `--checkout /absolute/path/to/torch2fmodel` in place of `--pinned`.

@@ -29,7 +29,7 @@ We hash that UTF-8 line including its final LF to obtain `receipt_sha256`.
 
 The product pins [our workflow](../../.github/workflows/verify-candidate.yml)
 to a commit and supplies `qualified-dist` in the same manual run.
-We [check](bundle.py) the run, attempt, source, artifact ID, ZIP digest,
+We [check](bundle.rs) the run, attempt, source, artifact ID, ZIP digest,
 wheel and sdist digests, and the identity of the accompanying CPU evidence.
 We install only the supplied wheel. The product checks its sdist build and
 any later download from a package index separately.
@@ -69,7 +69,7 @@ separately. The 0.9.0 stereo receipt above predates it.
 
 ## Compare portable results from the installed wheel
 
-Our [version 2 replay](replay.sh) uses the same isolated installation and
+Our [version 2 replay](replay.rs) uses the same isolated installation and
 [portable comparator](../../verification/README.md) for two calibrations and
 five historical boundary cases. We pass only the recipes and their identifiers
 to [the observer](observe_gate.py). We hash the actual input bytes in stereo
@@ -80,7 +80,7 @@ The sum-200 and sum-201 expectations are predictions from the historical
 rules. We have no direct McGill observations for those two cases.
 
 The workflow compiles the checker, installs the original wheel and runs
-`bash "$GITHUB_WORKSPACE/verifier/adapters/release/replay.sh"` in the
+`"$GITHUB_WORKSPACE/verifier/target/debug/replay"` in the
 prepared replay directory. With the inclusive-threshold mutation the only
 portable mismatch must be the end of the 200-count example, 4 instead of 0.
 After we restore the wheel the two successful JSONL files must be identical.

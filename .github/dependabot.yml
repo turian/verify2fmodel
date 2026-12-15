@@ -24,3 +24,16 @@ updates:
       timezone: "Asia/Bangkok"
     cooldown:
       default-days: 14
+  - package-ecosystem: "cargo"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "06:00"
+      timezone: "Asia/Bangkok"
+    cooldown:
+      default-days: 14
+    groups:
+      cargo-updates:
+        applies-to: version-updates
+        patterns: ["*"]

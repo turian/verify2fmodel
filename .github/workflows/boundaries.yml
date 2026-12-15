@@ -10,6 +10,9 @@ jobs:
   boundaries:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
     env:
       RUSTUP_AUTO_INSTALL: "0"
     steps:
@@ -21,45 +24,49 @@ jobs:
           version: "0.13.10"
           checksum: bf65ac1a0af10f92c522d91ac096c7c0a39657647b155577e7836c2cbbb4526c
           enable-cache: false
+      - name: Install pinned Rust and build the verifier tools
+        run: |
+          rust=$(grep -Ex 'channel = "[0-9]+[.][0-9]+[.][0-9]+"' rust-toolchain.toml | cut -d'"' -f2)
+          rustup toolchain install "$rust" --profile minimal --no-self-update
+          rustup --version
+          rustup show active-toolchain
+          rustc --version --verbose | tee "$RUNNER_TEMP/compiler.txt"
+          grep -Fx "release: $rust" "$RUNNER_TEMP/compiler.txt"
+          cargo --version
+          cargo build --locked --bins
+      - name: Check the read-only release evidence reader
+        run: |
+          cargo test --locked --bins
+          target/debug/release --help
       - name: Check the software citation and update policy
         run: |
-          curl -fsSL --retry 2 -o "$RUNNER_TEMP/cff.json" \
-            https://raw.githubusercontent.com/citation-file-format/citation-file-format/396f738fb025b1d8acdb02a56ffc923f95dc8999/schema.json
-          uv run --no-build --with fastjsonschema==2.22.3 --script scripts/citation.py --check --schema "$RUNNER_TEMP/cff.json"
+          curl --proto '=https' --proto-redir '=https' -fsSL --retry 2 -o "$RUNNER_TEMP/validator.tar.gz" https://github.com/Stranger6667/jsonschema/releases/download/cli-v0.61.2/jsonschema-cli-x86_64-unknown-linux-gnu.tar.gz
+          echo "098f94604d32a7ef063079ea72b32e2c635b2929202dc69d827f8b0debf27640  $RUNNER_TEMP/validator.tar.gz" | sha256sum -c -
+          mkdir "$RUNNER_TEMP/validator"
+          tar -xzf "$RUNNER_TEMP/validator.tar.gz" -C "$RUNNER_TEMP/validator" jsonschema-cli
+          curl -fsSL --retry 2 -o "$RUNNER_TEMP/cff.json" https://raw.githubusercontent.com/citation-file-format/citation-file-format/396f738fb025b1d8acdb02a56ffc923f95dc8999/schema.json
+          PATH="$RUNNER_TEMP/validator:$PATH" target/debug/citation --check --schema "$RUNNER_TEMP/cff.json"
           UV_OFFLINE=1 make cite | grep -F "/tree/$(git rev-parse HEAD)"
           UV_OFFLINE=1 make check-deps
+      - name: Check the source context and repository export
+        run: |
+          ./context --repo >/dev/null
+          rustc --edition=2024 --test "$PWD/scripts/context.rs" -o "$RUNNER_TEMP/context-test" && "$RUNNER_TEMP/context-test"
+      - name: Check detection and clipping margins in six pinned traces
+        run: target/debug/margins --pinned
       - name: Check the offline ODAQ comparison controls
         run: |
           python3 -B adapters/odaq/test_stage.py
           python3 -B adapters/odaq/test_checks.py
           python3 -B adapters/odaq/test_conditions.py
-      - name: Check the read-only release evidence reader
-        run: python3 -B scripts/test_release.py
-      - name: Install pinned Rust and Lean
+      - name: Install pinned Lean and stage Bubblewrap
         run: |
-          rust=$(python3 -I -B -c 'import tomllib; print(tomllib.load(open("rust-toolchain.toml", "rb"))["toolchain"]["channel"])')
-          [[ "$rust" =~ ^[0-9]+[.][0-9]+[.][0-9]+$ ]]
-          rustup toolchain install "$rust" --profile minimal --no-self-update
-          rustup --version
-          rustup show active-toolchain
-          compiler=$(rustc --version --verbose)
-          echo "$compiler"
-          grep -Fxq "release: $rust" <<< "$compiler"
-          cargo --version
-          bash .github/stage-bubblewrap.sh
-          version=$(sed -n 's/^leanprover\/lean4:v//p' lean-toolchain)
-          [[ "$version" =~ ^4[.][0-9]+[.][0-9]+$ ]]
-          archive="lean-$version-linux.tar.zst"
-          cd "$RUNNER_TEMP"
-          curl --proto '=https' --proto-redir '=https' -fsSL --retry 2 -o "$archive" \
-            "https://github.com/leanprover/lean4/releases/download/v$version/$archive"
-          echo "2b7ab1ed8b92d2e6abfaf41344823b510064dbc9c0260cac73eb496ab2dea6eb  $archive" | sha256sum -c -
-          tar --zstd -xf "$archive"
-          echo "$RUNNER_TEMP/lean-$version-linux/bin" >> "$GITHUB_PATH"
+          target/debug/stage-bubblewrap
+          target/debug/toolchains lean
       - name: Check the source digests, Rust fixtures, Lean statements and threshold mutation
         run: |
           make help
           lean --version
-          bash .github/check-boundaries.sh
+          target/debug/check-boundaries
       - name: Replay the model and reject a weaker theorem in a clean sandbox
-        run: bash scripts/check_statement.sh
+        run: target/debug/check_statement
