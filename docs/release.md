@@ -27,16 +27,18 @@ For candidate handoff, save producer run/attempt, source/verifier SHAs, artifact
 
 ## Decide
 
-0 PASS, 1 FAIL, 2 BLOCKED, 3 PENDING. Save the URL and SHA. Resume with the same IDs. Hold the claim on failure, missing evidence, changed bytes or untested hardware.
+0 PASS, 1 FAIL, 2 BLOCKED, 3 PENDING. Save each workflow’s run ID and executed SHA. If a dispatch is still registering, retry its read. Resume from those IDs. Hold any claim with missing or failed evidence.
 
 ## Publish and verify
 
-On approval, use the qualified merged verifier SHA, new version tag and reviewed aggregate notes.
+Use the approved new version for `tag`, the reviewed aggregate Markdown file for `notes`, and the suite’s merged SHA and run ID for `ref` and `run`. Cite ODAQ under its own `study_ref` and `study_run`.
 ```sh
 set -eu
 python3 scripts/release.py --ref "$ref" --run "$run"
-git tag -a "$tag" "$ref" -m "$tag" && git push origin "refs/tags/$tag"
+git tag -a "$tag" "$ref" -m "$tag"
+git push origin "refs/tags/$tag"
+git fetch origin "refs/tags/$tag"
+test "$(git rev-parse 'FETCH_HEAD^{commit}')" = "$ref"
 gh release create "$tag" --verify-tag --title "$tag" --notes-file "$notes"
-git fetch origin "refs/tags/$tag" && test "$(git rev-parse 'FETCH_HEAD^{commit}')" = "$ref"
 gh release view "$tag" --json url,isDraft,publishedAt,assets
 ```

@@ -54,6 +54,11 @@ class ReleaseTest(unittest.TestCase):
                 return log()
             return self.read(path)
         self.assertEqual(check(self.ref, 7, "odaq-full", read_study)[0], PASS)
+        self.job["steps"][-1]["conclusion"] = "skipped"
+        self.assertEqual(check(self.ref, 7, "odaq-full", read_study)[0], BLOCKED)
+        cpu = lines.pop(1)
+        self.assertEqual(full_odaq(log())[0], BLOCKED)
+        lines.insert(1, cpu)
         lines[-1] = "McGill full " + json.dumps(dict(trials=210, unique=193))
         self.assertEqual(full_odaq(log())[0], FAIL)
         lines[0] = lines[0].replace(wheel, "b" * 64)
