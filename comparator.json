@@ -1,8 +1,9 @@
 {
   "challenge_module": "Challenge",
-  "solution_module": "PcmBounds",
+  "solution_module": "Model",
   "theorem_names": [
-    "FirstSlice.PcmBounds.fiveMagnitudeSum_le"
+    "FirstSlice.PcmBounds.fiveMagnitudeSum_le",
+    "FirstSlice.Historical.reverse_correct"
   ],
   "permitted_axioms": [
     "propext",
