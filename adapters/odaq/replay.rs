@@ -1,4 +1,5 @@
 //! Replay the installed wheel against McGill. Only aggregates leave the worker.
+mod answers;
 mod checks;
 mod progress;
 mod receipt;
@@ -22,7 +23,7 @@ type Expected = HashMap<(String, String), Value>;
 
 const DEVELOPMENT_WHEEL: &str = "19126c1f2ed3f1234b8dc9b3a1c62950b2cd8d7abffdfbf6da223501e9086c19";
 const THREADS: [&str; 3] = ["OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"];
-const USAGE: &str = "replay_odaq PRODUCT [--candidate-dir DIR] [--check-wheel-only | --stage DIR] [--workers 4|16|24] [--timing-only]";
+const USAGE: &str = "replay_odaq PRODUCT [--candidate-dir DIR] [--check-wheel-only | --stage DIR] [--workers 4|16|24] [--timing-only | --save-answers | --reuse-answers SHA256]";
 const PILOT: [(&str, usize); 4] = [
     ("DE_ElephantsDream_LD0/", 0),
     ("LP_11_guitar/", 2),
@@ -51,11 +52,13 @@ struct Options {
     wheel_only: bool,
     timing: bool,
     extend: bool,
+    answers: Option<answers::Mode>,
 }
 
 fn options(mut args: impl Iterator<Item = String>) -> Result<Options> {
     let (mut product, mut candidate, mut stage) = (None, None, None);
     let (mut wheel_only, mut timing, mut workers) = (false, false, 4);
+    let mut answers = None;
     while let Some(arg) = args.next() {
         let (flag, inline) = arg
             .split_once('=')
@@ -72,6 +75,12 @@ fn options(mut args: impl Iterator<Item = String>) -> Result<Options> {
             "--workers" => workers = value()?.parse().map_err(|_| USAGE)?,
             "--check-wheel-only" if inline.is_none() => wheel_only = true,
             "--timing-only" if inline.is_none() => timing = true,
+            "--save-answers" if answers.is_none() && inline.is_none() => {
+                answers = Some(answers::Mode::Save)
+            }
+            "--reuse-answers" if answers.is_none() => {
+                answers = Some(answers::Mode::Reuse(value()?))
+            }
             _ if !arg.starts_with('-') && product.is_none() => product = Some(PathBuf::from(arg)),
             _ => return Err(USAGE.into()),
         }
@@ -79,6 +88,16 @@ fn options(mut args: impl Iterator<Item = String>) -> Result<Options> {
     require(!wheel_only || stage.is_none(), USAGE)?;
     let extend = env::var("EXTEND").as_deref() == Ok("true");
     checks::validate_mode(workers, extend, timing, wheel_only, candidate.is_some())?;
+    if answers.is_some() {
+        require(
+            extend
+                && !timing
+                && !wheel_only
+                && stage.is_some()
+                && env::var_os("GITHUB_ACTIONS").is_none(),
+            USAGE,
+        )?;
+    }
     Ok(Options {
         product: product.ok_or(USAGE)?,
         candidate,
@@ -87,6 +106,7 @@ fn options(mut args: impl Iterator<Item = String>) -> Result<Options> {
         timing,
         stage: stage.unwrap_or_else(|| "stage".into()),
         extend,
+        answers,
     })
 }
 
@@ -97,6 +117,14 @@ struct Observer {
     output: Option<BufReader<ChildStdout>>,
 }
 
+fn observer_root() -> PathBuf {
+    env::var_os("GITHUB_WORKSPACE")
+        .map(|p| PathBuf::from(p).join("observers"))
+        .unwrap_or_else(|| {
+            env::var_os("OBSERVERS").map_or_else(|| "observers".into(), PathBuf::from)
+        })
+}
+
 impl Observer {
     fn start(product: &Path, wheel: &Path) -> Result<Self> {
         let python = env::var_os("RUNNER_TEMP")
@@ -104,14 +132,9 @@ impl Observer {
             .unwrap_or_else(|| {
                 env::var_os("PYTHON").map_or_else(|| "env/bin/python".into(), PathBuf::from)
             });
-        let observers = env::var_os("GITHUB_WORKSPACE")
-            .map(|p| PathBuf::from(p).join("observers"))
-            .unwrap_or_else(|| {
-                env::var_os("OBSERVERS").map_or_else(|| "observers".into(), PathBuf::from)
-            });
         let mut child = Command::new(python)
             .arg("-I")
-            .arg(observers.join("experiments/verification/odaq.py"))
+            .arg(observer_root().join("experiments/verification/odaq.py"))
             .arg(product)
             .arg(wheel)
             .envs(THREADS.map(|k| (k, "1")))
@@ -534,6 +557,41 @@ fn report(
     Ok(summary)
 }
 
+fn complete_originals(
+    mut expected: Expected,
+    saved: Option<Expected>,
+    remaining: &[Value],
+    workers: usize,
+    actual: &Actual,
+    mut observe: impl FnMut(&[Value]) -> Result<Value>,
+) -> Result<Expected> {
+    if let Some(saved) = saved {
+        answers::check_pilot(&saved, &expected)?;
+        println!("Private comparison only. McGill originals: 4 fresh, 190 reused.");
+        return Ok(saved);
+    }
+    let mut progress = Progress::new(
+        "McGill pairs",
+        expected.len() + remaining.len(),
+        true,
+        expected.len(),
+    );
+    progress.plan(remaining.chunks(workers));
+    for group in remaining.chunks(workers) {
+        let rows = originals(group, observe(group)?)?;
+        report(
+            group,
+            &rows,
+            actual,
+            &format!("McGill through {}", expected.len() + rows.len()),
+            None,
+        )?;
+        expected.extend(rows);
+        progress.update(expected.len());
+    }
+    Ok(expected)
+}
+
 fn study(
     args: Options,
     mut observer: Observer,
@@ -578,6 +636,17 @@ fn study(
         runtime[field] = info.get(field).ok_or("runtime provenance")?.clone();
     }
     println!("Inputs {pin} {wheel} {runtime}");
+    let provenance = args
+        .answers
+        .as_ref()
+        .map(|_| answers::source(&args.product, &observer_root(), pin, &runtime, inventory))
+        .transpose()?;
+    let saved = match (&args.answers, &provenance) {
+        (Some(answers::Mode::Reuse(digest)), Some(source)) => {
+            Some(answers::load(&args.stage, digest, source, &pairs)?)
+        }
+        _ => None,
+    };
     let groups = batches(&pairs)?;
     observer.send(json!({"pilot":pilot,"pairs":pairs}))?;
     let mut actual = Actual::new();
@@ -598,7 +667,7 @@ fn study(
     if !args.timing {
         println!("CPU by condition {cpu}");
     }
-    let mut expected = originals(&pilot, observer.read()?)?;
+    let expected = originals(&pilot, observer.read()?)?;
     checks::controls(
         &expected[&identity(&pilot[0])],
         &expected[&identity(&pilot[1])],
@@ -609,27 +678,25 @@ fn study(
     }
 
     let start = Instant::now();
-    let mut progress = Progress::new("McGill pairs", identities.len(), true, expected.len());
-    progress.plan(remaining.chunks(args.workers));
-    for group in remaining.chunks(args.workers) {
-        observer.send(json!(group))?;
-        let rows = originals(group, observer.read()?)?;
-        report(
-            group,
-            &rows,
-            &actual,
-            &format!("McGill through {}", expected.len() + rows.len()),
-            None,
-        )?;
-        expected.extend(rows);
-        progress.update(expected.len());
-    }
+    let expected = complete_originals(
+        expected,
+        saved,
+        &remaining,
+        args.workers,
+        &actual,
+        |group| {
+            observer.send(json!(group))?;
+            observer.read()
+        },
+    )?;
     let elapsed = start.elapsed().as_secs_f64();
     require(
         expected.len() == identities.len() && identities.iter().all(|k| expected.contains_key(k)),
         "original coverage",
     )?;
-    let name = if args.timing {
+    let name = if args.answers.is_some() {
+        "Private comparison"
+    } else if args.timing {
         "McGill timing sample"
     } else {
         "McGill full"
@@ -642,7 +709,15 @@ fn study(
         (!args.timing).then_some(&cpu),
     )?;
     observer.finish()?;
-    if args.timing {
+    if let Some(mode) = args.answers {
+        if let answers::Mode::Save = mode {
+            let source = provenance.as_ref().ok_or("McGill answer provenance")?;
+            let digest = answers::save(&args.stage, source, &expected)?;
+            println!(
+                "Private comparison only. McGill originals: 194 fresh. Answer SHA-256 {digest}"
+            );
+        }
+    } else if args.timing {
         let timing = receipt::timing_receipt(wheel, pin, &runtime, &remaining, elapsed)?;
         println!("ODAQ TIMING ONLY {timing}");
     } else if let Some(candidate) = candidate {
@@ -656,6 +731,9 @@ fn study(
 }
 
 fn run(args: Options) -> Result<()> {
+    if let Some(mode) = &args.answers {
+        answers::preflight(&args.stage, mode)?;
+    }
     let directory = args
         .candidate
         .clone()

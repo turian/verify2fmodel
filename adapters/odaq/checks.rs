@@ -305,4 +305,4 @@ pub fn original_summary(
 
 #[cfg(test)]
 #[path = "checks_tests.rs"]
-mod tests;
+pub(crate) mod tests;
