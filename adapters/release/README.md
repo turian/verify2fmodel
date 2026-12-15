@@ -104,7 +104,7 @@ and label from each line, preserving row order and one LF per row.
 
 ```sh
 set -eu
-gh api "repos/${repo:?owner/repo}/actions/jobs/${job:?replay job ID}/logs" > replay.log
+gh api "repos/${repo:?owner/repo}/actions/jobs/${job:?replay job ID}/logs" --allow-escape-sequences > replay.log
 for name in original inclusive restored; do
   sed -n "s/^.*Z Portable JSONL $name //p" replay.log > "$name.jsonl"
   test "$(wc -l < "$name.jsonl")" -eq 8
