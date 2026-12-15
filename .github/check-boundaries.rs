@@ -141,7 +141,7 @@ fn mutations(work: &Path) -> Result<()> {
     Ok(())
 }
 
-fn consumer(work: &Path) -> Result<()> {
+fn consumer(work: &Path, dependency: &str) -> Result<()> {
     let source = work.join("source");
     let consumer = work.join("consumer");
     fs::create_dir(&source)?;
@@ -165,13 +165,15 @@ fn consumer(work: &Path) -> Result<()> {
     )?;
     fs::write(
         consumer.join("lakefile.toml"),
-        r#"name = "consumer"
+        format!(
+            r#"name = "consumer"
 [[require]]
 name = "verify2fmodel"
-path = "../source"
+{dependency}
 [[lean_lib]]
 name = "Check"
-"#,
+"#
+        ),
     )?;
     fs::write(
         consumer.join("Check.lean"),
@@ -190,9 +192,27 @@ example : fiveSampleHit 40 40 40 40 41 = true := by decide
 }
 
 fn check(work: &Path) -> Result<()> {
+    if env::args().nth(1).as_deref() == Some("--git-consumer") {
+        let sha = env::var("GITHUB_SHA")?;
+        if sha.len() != 40 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err("Expected a full Git commit".into());
+        }
+        consumer(
+            work,
+            &format!("git = \"https://github.com/turian/verify2fmodel.git\"\nrev = \"{sha}\""),
+        )?;
+        let resolved = Command::new("git")
+            .current_dir(work.join("consumer/.lake/packages/verify2fmodel"))
+            .args(["rev-parse", "HEAD"])
+            .output()?;
+        if !resolved.status.success() || String::from_utf8(resolved.stdout)?.trim() != sha {
+            return Err("Lake resolved a different verifier revision".into());
+        }
+        return Ok(());
+    }
     run(Command::new("sha256sum").args(["--strict", "--check", "formal/inputs.sha256"]))?;
     mutations(work)?;
-    consumer(work)
+    consumer(work, r#"path = "../source""#)
 }
 
 fn main() -> Result<()> {

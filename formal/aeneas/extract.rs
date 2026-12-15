@@ -117,18 +117,8 @@ fn main() -> Result<()> {
         return Err("empty generated Lean module".into());
     }
     run(Command::new("sha256sum").arg(&llbc).arg(&lean))?;
-    let text = fs::read_to_string(lean)?;
-    println!("::group::Generated Lean for {entry}");
-    print!("{text}");
-    println!("::endgroup::");
-    if entry == "five_sample_hit" {
-        let notice = text
-            .trim_end_matches('\n')
-            .replace('%', "%25")
-            .replace('\r', "%0D")
-            .replace('\n', "%0A");
-        println!("::notice title=Generated five_sample_hit::{notice}");
-    }
+    // Validate the generated text locally. Only its digest belongs in the log.
+    fs::read_to_string(lean)?;
     Ok(())
 }
 

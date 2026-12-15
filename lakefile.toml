@@ -1,4 +1,5 @@
 name = "verify2fmodel"
+version = "0.9.0"
 defaultTargets = ["Model"]
 
 [[lean_lib]]
