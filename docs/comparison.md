@@ -86,6 +86,28 @@ and PyEvalAudio kept 7–11, and Seabass kept 7–10](https://github.com/turian/
 Frames 6, 11 and 12 fit inside the file. End padding cannot explain
 this difference.
 
+## What does the reverse scan establish?
+
+For fewer than five samples per channel, McGill v1r0 behavior remains
+**unmeasured**. The shortest [helper observation](https://github.com/turian/torch2fmodel/blob/caae23d0e2046f1e86032c62e6b5f87d99bfbe46/experiments/first-slice/results/blacksmith-49215899305.json#L305-L327)
+has eight samples and the shortest [pilot case](https://github.com/turian/torch2fmodel/blob/caae23d0e2046f1e86032c62e6b5f87d99bfbe46/experiments/frame-pilot/reference.jsonl) has 4,093.
+
+In our [synthetic Rust examples](../formal/rust/tests/reverse.rs#L90-L101),
+we reject unequal lengths and return no hit for two empty channels. For
+lengths 1–4 we use each whole channel as one window. With a silent left
+channel and right PCM16 samples `[201, 0]`, the inclusive end is 1 even
+though the impulse is at 0. Two channels of four 50s give no hit because
+neither magnitude sum exceeds 200 counts.
+
+For nine samples, the McGill helper recorded inclusive bounds `[4, 8]`.
+Reflecting the forward rule gives `[4, 4]`. Both retain zero frames, so we
+compare the upper sample directly. The [post-merge run](https://github.com/turian/verify2fmodel/actions/runs/49541470646/job/152531497259)
+at [`dd16a0c`](https://github.com/turian/verify2fmodel/commit/dd16a0cd87759bd3c31034a2a7d5f907393aae28)
+also rejected the exclusive end 9. The [Lean theorem](../formal/lean/ReverseEndpoint.lean)
+covers aligned channels of length at least five. It gives the greatest
+qualifying complete window end or no hit. Equivalence to the Rust block
+scan remains open.
+
 We curated these historical records by hand. [Generating and checking the
 table](https://github.com/turian/verify2fmodel/issues/9) remains open. We welcome
 corrections and newer results there with the revision, input hashes and

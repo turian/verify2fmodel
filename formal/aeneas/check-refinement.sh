@@ -91,6 +91,10 @@ name = "five_sample_hit_refines"
 start, = (i for i, line in enumerate(source) if line.startswith(f"theorem {name} "))
 body, = (i for i in range(start, source.index("", start)) if source[i].endswith(":= by"))
 position = {"line": body + 1, "column": source[body].rindex("by")}
+expected_goal = (
+    "decide (sum ≥ 200#i32) = decide (200 < "
+    "(↑a).natAbs + (↑b).natAbs + (↑c).natAbs + (↑d).natAbs + (↑e).natAbs)"
+)
 
 
 def gate_failure(messages):
@@ -117,7 +121,7 @@ def gate_failure(messages):
         if not data.startswith("unsolved goals\n") or re.search(r"timeout|timed out|heartbeats", data, re.I):
             return None
         goal = data.partition("⊢")[2]
-        if data.count("⊢") != 1 or "natAbs" not in data or not re.search(r"\b200\b", goal):
+        if data.count("⊢") != 1 or " ".join(goal.split()) != expected_goal:
             return None
         error = row
     return error
@@ -134,6 +138,8 @@ for wrong in (
     [dict(error, fileName="Other.lean")],
     [dict(error, pos={"line": start + 1, "column": 0})],
     [dict(error, data="unsolved goals\n⊢ 200 = 201")],
+    [dict(error, data=error["data"].replace("≥", ">"))],
+    [dict(error, data=re.sub(r"200\s+<", "200 ≤", error["data"]))],
     [dict(error, data=error["data"].replace("200", "201"))],
     [dict(error, data="(deterministic) timeout at 'whnf'")],
     [dict(error, data=error["data"] + "\n(deterministic) timeout")],
