@@ -56,7 +56,7 @@ jobs:
         run: target/debug/margins --pinned
       - name: Check the offline ODAQ comparison controls
         run: |
-          python3 -B adapters/odaq/test_stage.py
+          cargo test --locked --offline --bin check_stage
           python3 -B adapters/odaq/test_checks.py
           python3 -B adapters/odaq/test_conditions.py
       - name: Install pinned Lean and stage Bubblewrap

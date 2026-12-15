@@ -73,11 +73,12 @@ echo "bc670a4788caaf0b81de3788fde2794a0ece854aa354fc31cb07424bfdcac24d  $decoder
 python3 -I "$decoder" "$DATA/ODAQ.zip" "$DATA/ODAQ_v1_BSU.zip" "$STAGE"
 ```
 
-Before reserving compute and again on the scoring worker, check the whole
-directory with Python 3.11 or newer. Set `VERIFY` to this repository.
+We build the reader in the verifier checkout on the worker. We check the
+whole directory before a study and again when the scoring adapter starts.
 
 ```sh
-python3 -I "$VERIFY/adapters/odaq/check_stage.py" "$STAGE"
+cargo build --locked --bin check_stage
+target/debug/check_stage "$STAGE"
 ```
 
 We check the pinned manifest, size and SHA-256 of every distinct PCM file

@@ -4,46 +4,16 @@ from io import StringIO
 import hashlib
 import json
 from pathlib import Path
-from struct import pack
 from tempfile import TemporaryDirectory
 import unittest
 
-from check_stage import verify_stage
 from checks import (LIMITS, Divergence, compare, controls, identity, replay_plan, validate_mode,
                     worker_groups)
 from progress import progress
 from receipt import candidate_receipt, timing_receipt, write_receipt
-from test_stage import synthetic_stage
 
 
 class Checks(unittest.TestCase):
-    def test_swapped_pcm_under_unchanged_ids(self):
-        with TemporaryDirectory() as d:
-            stage = Path(d)
-
-            def store(count):
-                payload = pack("<4f", 0, -0.5, 0.5, count / 32768)
-                digest = hashlib.sha256(payload).hexdigest()
-                (stage / f"{digest}.f32le").write_bytes(payload)
-                return digest
-
-            pairs = [dict(id=f"trial-{i}", samples_per_channel=2,
-                          reference_sha256=store(i), estimate_sha256=store(-i)) for i in (1, 2)]
-            with synthetic_stage(stage, pairs):
-                self.assertEqual(verify_stage(stage), 4)
-                # We keep both filenames, lengths and the complete set of PCM bytes intact.
-                for role in ("reference_sha256", "estimate_sha256"):
-                    left, right = (stage / f"{p[role]}.f32le" for p in pairs)
-                    a, b = left.read_bytes(), right.read_bytes()
-                    left.write_bytes(b)
-                    right.write_bytes(a)
-                    with self.subTest(role=role):
-                        with self.assertRaisesRegex(ValueError, "^unexpected PCM payload$"):
-                            verify_stage(stage)
-                    left.write_bytes(a)
-                    right.write_bytes(b)
-                    self.assertEqual(verify_stage(stage), 4)
-
     def test_worker_modes(self):
         base = dict(extend=False, timing_only=False, wheel_only=False, candidate=True)
         for workers in (4, 16, 24):
