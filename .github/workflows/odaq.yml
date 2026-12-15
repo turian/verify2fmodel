@@ -55,7 +55,12 @@ jobs:
         run: |
           case "$GITHUB_REPOSITORY" in
             turian/verify2fmodel) test -z "$PRODUCER_SHA" ;;
-            turian/torch2fmodel) test -n "$PRODUCER_SHA" && test "$PERMITTED" = true ;;
+            turian/torch2fmodel)
+              if [[ "$GITHUB_EVENT_NAME" != workflow_dispatch || -z "$PRODUCER_SHA" || "$PERMITTED" != true ]]; then
+                echo "Candidate ODAQ requires a manual product dispatch with explicit research confirmation." >&2
+                exit 2
+              fi
+              ;;
             *) exit 1 ;;
           esac
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
