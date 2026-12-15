@@ -168,7 +168,7 @@ fn inclusive_limits_and_clip_endpoints() {
     assert_eq!(compare(&first, &changed).unwrap_err().to_string(), "reads");
 }
 
-fn fixture() -> (Vec<Value>, Expected, Actual) {
+pub(crate) fn fixture() -> (Vec<Value>, Expected, Actual) {
     let rows = pairs();
     let mut expected = Expected::new();
     let mut actual = Actual::new();

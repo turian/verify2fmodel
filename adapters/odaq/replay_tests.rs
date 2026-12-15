@@ -139,3 +139,117 @@ fn shorter_lane_ignores_batch_padding() {
     let gates = decisions(&[pair, shorter], &trace).unwrap();
     assert_eq!(gates[1]["detected"], json!([false]));
 }
+
+#[test]
+fn private_answers_reuse_only_mcgill_and_keep_every_trial() {
+    use crate::checks::{replay_plan, tests::fixture};
+    use sha2::{Digest, Sha256};
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    let (mut rows, expected, mut actual) = fixture();
+    for row in &mut rows {
+        row["samples_per_channel"] = json!(2048);
+    }
+    let pilot = [0, 5, 90, 193].map(|i| rows[i].clone());
+    let (_, rest) = replay_plan(&rows, &pilot, false).unwrap();
+    let mut fresh: Expected = pilot
+        .iter()
+        .map(identity)
+        .map(|k| (k.clone(), expected[&k].clone()))
+        .collect();
+    let mut calls = 0;
+    let mut cold = complete_originals(fresh.clone(), None, &rest, 24, &actual, |group| {
+        calls += group.len();
+        Ok(Value::Array(
+            group
+                .iter()
+                .map(|p| expected[&identity(p)].clone())
+                .collect(),
+        ))
+    })
+    .unwrap();
+    assert_eq!(calls, 190);
+    assert_eq!(cold, expected);
+    let dir = std::env::temp_dir().join(format!("odaq-private-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let file = dir.join("mcgill-answers.json");
+    let source = json!({"runtime":"pinned"});
+    answers::preflight(&dir, &answers::Mode::Save).unwrap();
+    cold.get_mut(&identity(&rows[0])).unwrap()["unneeded"] = json!("discarded");
+    let pin = answers::save(&dir, &source, &cold).unwrap();
+    assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+    assert!(answers::save(&dir, &source, &cold).is_err());
+    assert!(answers::preflight(&dir, &answers::Mode::Save).is_err());
+    assert!(answers::load(&dir, &"0".repeat(64), &source, &rows).is_err());
+    assert!(answers::load(&dir, &pin, &json!({"runtime":"changed"}), &rows).is_err());
+    let saved = answers::load(&dir, &pin, &source, &rows).unwrap();
+    assert_eq!(saved, expected);
+    let warm = complete_originals(fresh.clone(), Some(saved), &rest, 24, &actual, |_| {
+        panic!("recomputed a nonpilot")
+    })
+    .unwrap();
+    let cpu = cpu_summary(&rows, &actual, true).unwrap();
+    let summary = original_summary(&rows, &cold, &actual, "cold", Some(&cpu)).unwrap();
+    assert_eq!(
+        original_summary(&rows, &warm, &actual, "warm", Some(&cpu)).unwrap(),
+        summary
+    );
+    fresh.get_mut(&identity(&rows[0])).unwrap()["raw"] = json!(102.0_f64.next_up());
+    assert!(
+        complete_originals(fresh, Some(warm.clone()), &rest, 24, &actual, |_| panic!(
+            "fell back on disagreement"
+        ))
+        .is_err()
+    );
+    // Matching errors in both CPU paths would escape a scalar-vs-batch check.
+    for i in [100, 195] {
+        let id = rows[i]["id"].as_str().unwrap();
+        let original = actual[id].clone();
+        for mode in ["scalar", "batch"] {
+            actual.get_mut(id).unwrap()[mode]["raw"] = json!(51.0);
+        }
+        let cpu = cpu_summary(&rows, &actual, true).unwrap();
+        for refs in [&cold, &warm] {
+            assert!(original_summary(&rows, refs, &actual, "bad", Some(&cpu)).is_err());
+        }
+        actual.insert(id.into(), original);
+        assert_eq!(
+            original_summary(&rows, &warm, &actual, "restored", Some(&cpu)).unwrap(),
+            summary
+        );
+    }
+    let doc: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    for change in ["duplicate", "missing", "unknown"] {
+        let mut bad = doc.clone();
+        match change {
+            "duplicate" => bad["rows"][0] = doc["rows"][1].clone(),
+            "missing" => {
+                bad["rows"].as_array_mut().unwrap().pop();
+            }
+            _ => bad["rows"][0]["pair"][0] = json!("other"),
+        }
+        let bytes = serde_json::to_vec(&bad).unwrap();
+        fs::write(&file, &bytes).unwrap();
+        let changed = format!("{:x}", Sha256::digest(&bytes));
+        assert!(answers::load(&dir, &changed, &source, &rows).is_err());
+    }
+    fs::remove_file(&file).unwrap();
+    std::os::unix::fs::symlink("other", &file).unwrap();
+    assert!(answers::preflight(&dir, &answers::Mode::Reuse(pin)).is_err());
+    fs::remove_file(file).unwrap();
+    fs::remove_dir(dir).unwrap();
+}
+
+#[test]
+fn answers_require_a_dedicated_mode_and_explicit_stage() {
+    for args in [
+        "product --save-answers",
+        "product --check-wheel-only --save-answers",
+        "product --stage data --timing-only --save-answers",
+        "product --stage data --save-answers --reuse-answers pin",
+        "product --stage data --reuse-answers",
+    ] {
+        assert!(options(args.split_whitespace().map(String::from)).is_err());
+    }
+}

@@ -158,6 +158,38 @@ may benefit from warm caches. Timing writes no release summary or output.
 For a full replay we omit `--timing-only`, set `EXTEND=true` and preserve
 the normal candidate handoff and output paths. We repeat the entire study.
 
+## Reuse private McGill answers offline
+
+The original 0.9.0 comparison retained aggregates. We need a new full run to
+save individual answers. Before using this option we require a private stage,
+permission to retain the derived data there, an expiry and a separate trusted
+record of the digest. Keep the file out of Git, Actions, caches and artifacts.
+Use the same setup as the timing study with clean, pinned product and observer
+checkouts. We use a dedicated working directory outside both checkouts.
+
+```sh
+EXTEND=true "$VERIFY/target/debug/replay_odaq" "$PRODUCT" --candidate-dir "$CANDIDATE" --stage "$STAGE" --workers 24 --save-answers
+```
+
+After the full comparison passes, we create `mcgill-answers.json` in the
+stage with owner-only access and print its SHA-256. For a later run, set
+`ANSWER_SHA256` from the trusted record of that successful run. Computing
+it from the file being checked would defeat the integrity check.
+
+```sh
+EXTEND=true "$VERIFY/target/debug/replay_odaq" "$PRODUCT" --candidate-dir "$CANDIDATE" --stage "$STAGE" --workers 24 --reuse-answers "$ANSWER_SHA256"
+```
+
+We revalidate the stage, ordered inputs, reader, historical source, observer,
+driver, comparison code and runtime. We always recompute both CPU paths for
+all 210 trials. We rerun four McGill pairs and require exact agreement with
+the saved pilot before using the other 190. A mismatch stops the comparison.
+A new wheel alone does not invalidate the references. Delete the file at expiry.
+
+These modes emit no release receipt. Before relying on reuse for qualification,
+we need [a matched full comparison and retention agreement](https://github.com/turian/verify2fmodel/issues/94).
+The ordinary hosted path still computes all 194 originals.
+
 ## When will the replay finish?
 
 Open the live Actions log and expand the replay step. We print the count,
