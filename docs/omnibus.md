@@ -24,8 +24,19 @@ separately. Google’s [external 2f comparator](https://github.com/turian/verify
 
 ## What is available
 
-Run `make help` for the current entry points. The executable suite is still
-planned. Unsupported targets return an error. The [research preview](https://github.com/turian/verify2fmodel/issues/17)
+Run `make help` for the entry points. In [the boundary workflow](../.github/workflows/boundaries.yml),
+`make test` checks the pinned sources and runs two Rust fixtures offline.
+`make verify` also checks the Lean statements, rejects the inclusive-threshold
+mutation on the equality fixture and reruns the original. We install Rust
+1.96.0 and Lean 4.36.0 on the runner before these checks.
+
+The [manifest](../formal/inputs.sha256) pins four project-authored files
+from [the original source tree](https://github.com/turian-2027/2f-model/tree/8cc7ebf8492bcc21d8666a0f827bbbcfbb6be525/experiments/first-slice).
+Replace the original prefix `experiments/first-slice/` with `formal/` to find
+the corresponding local path. The Rust crate retains its internal version.
+The job runs without a product checkout, private credentials, external audio
+or Torch. The Lean statements concern complete publication windows. Connecting
+the extracted Rust semantics to a theorem requires a separate replay. The [research preview](https://github.com/turian/verify2fmodel/issues/17)
 will use frozen evidence and stay private until cleared for publication.
 
 [Back to the project](../README.md)

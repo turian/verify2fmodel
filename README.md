@@ -8,7 +8,11 @@ The [verification roadmap](https://github.com/turian/verify2fmodel/issues/1) tra
 [0.9.0 milestone](https://github.com/turian/verify2fmodel/milestone/1).
 The existing experiments and proofs live in the
 [original research tree](https://github.com/turian-2027/2f-model/tree/008de9ea6da4a4afdd303e5996e224ace29841c0/experiments).
-We have not yet replayed them from this repository.
+Our [boundary replay](.github/workflows/boundaries.yml) checks a pinned Rust
+scanner and a separate Lean specification on GitHub-hosted Linux. We test
+the strict activity threshold and a stereo onset discontinuity, then change
+one comparison to confirm that the equality case fails. The broader
+extraction and installed-wheel checks remain planned.
 
 ## What we check
 
