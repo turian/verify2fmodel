@@ -1,0 +1,57 @@
+name: TorchLean PCM capture trial
+on:
+  push:
+    branches: [trial/torchlean-pcm]
+permissions:
+  contents: read
+jobs:
+  capture:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        revision: [41562cf021e8419ecc57f18065d2d4485a5444a6, 4f43acc1bd285397f721579fff52185afc554df2]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: lean-dojo/TorchLean
+          ref: ${{ matrix.revision }}
+          persist-credentials: false
+          path: upstream
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: turian/torch2fmodel
+          ref: db8aaf3b7fcc9f891ed99d7ac1905360dbef516f
+          persist-credentials: false
+          path: product
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d
+        with:
+          version: "0.13.10"
+          checksum: bf65ac1a0af10f92c522d91ac096c7c0a39657647b155577e7836c2cbbb4526c
+          enable-cache: false
+      - name: Check PyTorch and export
+        run: |
+          bash adapters/release/sync-runtime.sh product
+          "$RUNNER_TEMP/env/bin/python" -I adapters/torchlean/probe.py
+      - name: Build the table without linking the native checker
+        working-directory: upstream
+        run: |
+          cmp lean-toolchain ../lean-toolchain
+          df -h .
+          curl -fsSL --retry 2 -o lean.tar.zst https://github.com/leanprover/lean4/releases/download/v4.36.0/lean-4.36.0-linux.tar.zst
+          echo '2b7ab1ed8b92d2e6abfaf41344823b510064dbc9c0260cac73eb496ab2dea6eb  lean.tar.zst' | sha256sum -c -
+          tar -xf lean.tar.zst
+          rm lean.tar.zst
+          export PATH="$PWD/lean-4.36.0-linux/bin:$PATH"
+          scripts/lake.sh exe cache get TorchLean/NN/IR/Table.lean
+          scripts/lake.sh build TorchLean.NN.IR.Table
+          scripts/lake.sh env lean --run ../adapters/torchlean/Table.lean > ../table.json
+          sha256sum ../table.json python/torchlean/_artifact.py
+      - name: Observe strict capture for each operation
+        run: |
+          export TORCHLEAN_OP_TABLE="$PWD/table.json" PYTHONPATH="$PWD/upstream/python"
+          "$RUNNER_TEMP/env/bin/python" adapters/torchlean/probe.py
