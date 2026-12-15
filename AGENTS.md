@@ -25,6 +25,12 @@
 - **DO: Read the theorem statement first.** Identify the model, assumptions and link to
   executable code. A scanner theorem applies to that model. Numerical agreement and local
   derivative checks establish no claim about listener preferences or training effectiveness.
+- **DO: Check the statement independently.** Freeze the intended theorem and its definitions
+  separately from the proof. Use Lean Comparator to check the statement and allow only
+  `propext`, `Quot.sound` and `Classical.choice`. Require rejection of a provable weakening.
+- **DO: Replay the proof with an independent kernel.** Record the pinned tools, imported
+  dependencies and verdict of each checker. For extracted Rust, also change a source
+  branch, demonstrate the wrong result, regenerate and restore. State what remains trusted.
 
 ## Where things run
 
