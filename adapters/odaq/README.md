@@ -13,6 +13,9 @@ For a synthetic check without recordings we dispatch the
 `noncommercial_research=false` and `extend=false`. We run the Rust driver
 [`replay_odaq`](replay.rs) with `--check-wheel-only` to check the installation,
 scalar and batch calls, regrouping and rejection of altered observations.
+On verifier PRs touching the installed replay or ODAQ code, the [archive
+job](../../.github/workflows/verify-candidate.yml) runs the same synthetic
+controls on the restored development wheel. This step needs no ODAQ audio.
 
 For permitted noncommercial research we set `noncommercial_research=true`
 and `wheel_only=false`. Each processed file inherits its
@@ -44,10 +47,15 @@ have already been used in development.
 
 We run pristine and observed McGill PQevalAudio Basic v1r0 in separate
 Octave processes with the same compatibility adapter. We require exact
-agreement of their two feature words. We compare the installed scorer’s
-bounds, retained frames, reads, warmup, EOF padding, detection masks and
-clipping decisions, plus both features and both scores. We derive padding
-from the original read coordinates and file length. For a complete 210-trial comparison we also report maximum absolute differences
+agreement of their two feature words. We compare both features, raw and clipped scores, bounds, warmup and
+retained indices. The [observer](https://github.com/turian/torch2fmodel/blob/7e606e1f1a0d11b3a67bdff795806cea9f3db9db/experiments/verification/odaq.py)
+captures the batch retention and eligibility masks. We reconstruct both
+read offsets from the reference plan and check its final padding. We infer
+detection from finite retained probabilities in [0, 1] using a strict
+threshold of 0.5. These checks leave the samples consumed by each stream
+and the mask used inside the reducer unobserved.
+
+For a complete 210-trial comparison we also report maximum absolute differences
 within each source group (DE, LP, PE, SH, TM and UN). We count repeated PCM
 pairs at their actual trial positions. Partial replays omit group maxima.
 The aggregate candidate receipt keeps its original schema.
