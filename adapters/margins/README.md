@@ -31,7 +31,7 @@ lies in [2^k, 2^(k+1)). We use the same buckets for `d0` and `d100`,
 in score points, from the archived AudioLabs raw calibration to each
 clipping endpoint. Equality appears as `tie`.
 
-We flag Pc distances at most 1e-10 (`near_pc`, a count) and raw
+We count only positive Pc distances at most 1e-10 in `near_pc` and flag raw
 distances at most 4e-8 points from either endpoint (`near_clip`).
 We use these [CPU replay budgets](https://github.com/turian/torch2fmodel/blob/bf981afc7336bdd32d0acafd50b7644786ef12f1/experiments/first-slice/waveform/preregistration.md)
 to prioritize further checks. They supply no bound on a new implementation.

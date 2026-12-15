@@ -63,7 +63,10 @@ fn main() {
         };
         let first_tie = pc.iter().position(|&p| p == 0.5)
             .map(|i| (first + i).to_string()).unwrap_or_else(|| "-".into());
-        let near = pc.iter().filter(|&&p| (p - 0.5).abs() <= 1e-10).count();
+        let near = pc
+            .iter()
+            .filter(|&&p| p != 0.5 && (p - 0.5).abs() <= 1e-10)
+            .count();
         let d0 = raw.abs();
         let d100 = (raw - 100.0).abs();
         println!(
@@ -94,6 +97,22 @@ mod tests {
         assert_eq!(nearest(&p, true), Some((4, 2_f64.powi(-53))));
         assert_eq!(nearest(&[half, 0.0], true), None);
         assert!(detected(p[4].next_up())); // One more step preserves the branch.
+    }
+
+    #[test]
+    fn probability_buckets_use_the_rounded_distance() {
+        // At half the gap below 0.5, subtraction rounds back to 0.5.
+        let midpoint = 2_f64.powi(-55);
+        for (p, expected) in [
+            (0.0_f64.next_up(), "-1"),
+            (midpoint, "-1"),
+            (midpoint.next_up(), "-2"),
+            (0.25_f64.next_down(), "-2"),
+            (0.25_f64.next_up(), "-3"),
+        ] {
+            let (_, distance) = nearest(&[p], false).unwrap();
+            assert_eq!(bucket(distance), expected, "Pc = {p:?}");
+        }
     }
 
     #[test]
