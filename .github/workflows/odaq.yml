@@ -80,7 +80,7 @@ jobs:
           ref: 491f4d35d0210c5cdd0daead2003980547bd8a46
           path: product
           persist-credentials: false
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d
+      - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e
         with:
           version: "0.13.10"
           checksum: bf65ac1a0af10f92c522d91ac096c7c0a39657647b155577e7836c2cbbb4526c
