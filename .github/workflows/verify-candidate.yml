@@ -1,0 +1,88 @@
+name: Verify the installed release candidate
+on:
+  workflow_call:
+    inputs:
+      source_sha: {type: string, required: true}
+      run_id: {type: string, required: true}
+      run_attempt: {type: string, required: true}
+      artifact_id: {type: string, required: true}
+      artifact_digest: {type: string, required: true}
+      wheel_sha256: {type: string, required: true}
+      sdist_sha256: {type: string, required: true}
+      verifier_sha: {type: string, required: true}
+    outputs:
+      receipt_sha256:
+        description: SHA-256 of the independent JSON receipt line including its LF
+        value: ${{ jobs.verify.outputs.receipt_sha256 }}
+  pull_request:
+    paths: ['.github/workflows/verify-candidate.yml', 'adapters/release/**']
+  push:
+    branches: [main]
+    paths: ['.github/workflows/verify-candidate.yml', 'adapters/release/**']
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  verify:
+    name: Replay installed archives
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    outputs:
+      receipt_sha256: ${{ steps.replay.outputs.receipt_sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: turian/verify2fmodel
+          ref: ${{ job.workflow_sha }}
+          path: verifier
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: turian/torch2fmodel
+          ref: ${{ inputs.source_sha || '491f4d35d0210c5cdd0daead2003980547bd8a46' }}
+          path: product
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d
+        with:
+          version: "0.13.10"
+          checksum: bf65ac1a0af10f92c522d91ac096c7c0a39657647b155577e7836c2cbbb4526c
+          enable-cache: false
+      - name: Prepare the reader and locked CPU runtime
+        env:
+          UV_CONFIG_FILE: ${{ github.workspace }}/verifier/.github/producer-uv.toml
+        run: |
+          python3 -B verifier/adapters/release/test_bundle.py
+          mkdir "$RUNNER_TEMP/replay"
+          (cd verifier && rustc --edition=2021 adapters/release/check.rs -o "$RUNNER_TEMP/replay/check")
+          cd product
+          UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/env" uv sync --locked --no-default-groups --no-install-project --python 3.12.12
+      - name: Verify the immutable qualified archives
+        if: github.repository == 'turian/torch2fmodel'
+        env:
+          CANDIDATE: ${{ toJSON(inputs) }}
+          GH_TOKEN: ${{ github.token }}
+          VERIFIER_SHA: ${{ job.workflow_sha }}
+        run: |
+          cd "$RUNNER_TEMP/replay"
+          python3 -I "$GITHUB_WORKSPACE/verifier/adapters/release/bundle.py"
+      - name: Exercise the verifier against the pinned development wheel
+        if: github.repository == 'turian/verify2fmodel'
+        env:
+          UV_CONFIG_FILE: ${{ github.workspace }}/verifier/.github/producer-uv.toml
+          VERIFIER_SHA: ${{ job.workflow_sha }}
+        run: |
+          cd product
+          uv build --no-sources --no-create-gitignore
+          cp dist/*.whl "$RUNNER_TEMP/replay/"
+          cd "$RUNNER_TEMP/replay"
+          echo '19126c1f2ed3f1234b8dc9b3a1c62950b2cd8d7abffdfbf6da223501e9086c19  torch2fmodel-0.9.0-py3-none-any.whl' | sha256sum --check
+          python3 -c 'import json, os; print(json.dumps(dict(mode="development-control", wheel_sha256="19126c1f2ed3f1234b8dc9b3a1c62950b2cd8d7abffdfbf6da223501e9086c19", source_sha="491f4d35d0210c5cdd0daead2003980547bd8a46", verifier_sha=os.environ["VERIFIER_SHA"])))' > identity.json
+      - name: Replay synthetic McGill observations, substitute a wrong wheel and restore
+        id: replay
+        env:
+          WHEEL_SHA: ${{ inputs.wheel_sha256 || '19126c1f2ed3f1234b8dc9b3a1c62950b2cd8d7abffdfbf6da223501e9086c19' }}
+        run: |
+          cd "$RUNNER_TEMP/replay"
+          bash "$GITHUB_WORKSPACE/verifier/adapters/release/replay.sh"

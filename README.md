@@ -11,8 +11,7 @@ The existing experiments and proofs live in the
 Our [boundary replay](.github/workflows/boundaries.yml) checks a pinned Rust
 scanner and a separate Lean specification on GitHub-hosted Linux. We test
 the strict activity threshold and a stereo onset discontinuity, then change
-one comparison to confirm that the equality case fails. The broader
-extraction and installed-wheel checks remain planned.
+one comparison to confirm that the equality case fails. We also [replay a stereo waveform against an identified wheel](adapters/release/README.md).
 
 ## What we check
 
