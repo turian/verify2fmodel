@@ -21,12 +21,12 @@ import torch
 from torch2fmodel import batch, waveform
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from check_stage import PIN, verify_stage
 from progress import progress
 from receipt import candidate_receipt, timing_receipt, write_receipt
 from checks import (LIMITS, WORKERS, Divergence, check, compare, controls, identity, replay_plan,
                     validate_mode, worker_groups)
 
-PIN = "42ad571d4e6d04da2bc067e900d860efbe989fd999d06a306703d695ffc5ab6d"
 PILOT = {"DE_ElephantsDream_LD0": 0, "LP_11_guitar": 2,
          "PE_39_clapping": 4, "SH_13_glockenspiel": 6}
 DEVELOPMENT_WHEEL = "19126c1f2ed3f1234b8dc9b3a1c62950b2cd8d7abffdfbf6da223501e9086c19"
@@ -137,7 +137,8 @@ def report(rows, expected, actual, name):
     return summary
 
 
-def run(product, candidate_dir=None, check_wheel_only=False, *, workers=4, timing_only=False):
+def run(product, candidate_dir=None, check_wheel_only=False, *, workers=4, timing_only=False,
+        stage=Path("stage")):
     extend = os.environ.get("EXTEND") == "true"
     validate_mode(workers, extend=extend, timing_only=timing_only, wheel_only=check_wheel_only,
                   candidate=candidate_dir is not None)
@@ -161,7 +162,7 @@ def run(product, candidate_dir=None, check_wheel_only=False, *, workers=4, timin
         return
     from evaluate import observe, prepare_observer
     from trace import ARCHIVES
-    stage = Path.cwd() / "stage"
+    verify_stage(stage)
     reader = tool.load_reader(Path("reader.py"))
     pairs = reader.inventory(stage, PIN)
     pilot = [sorted((p for p in pairs if p["id"].startswith(trial + "/")),
@@ -233,14 +234,17 @@ if __name__ == "__main__":
         parser = argparse.ArgumentParser(description=__doc__)
         parser.add_argument("product", type=Path, help="pinned experiment helpers and reference driver")
         parser.add_argument("--candidate-dir", type=Path, help="authenticated qualified-dist handoff")
-        parser.add_argument("--check-wheel-only", action="store_true")
+        inputs = parser.add_mutually_exclusive_group()
+        inputs.add_argument("--check-wheel-only", action="store_true")
+        inputs.add_argument("--stage", type=Path, default=Path("stage"),
+                            help="read a private prepared ODAQ directory in place (default ./stage)")
         parser.add_argument("--workers", type=int, choices=WORKERS, default=4,
                             help="maximum parallel original-driver comparisons (default 4)")
         parser.add_argument("--timing-only", action="store_true",
                             help="after the pilot, time 48 pairs on 16 or 24 workers without qualifying")
         args = parser.parse_args()
         run(args.product.resolve(), args.candidate_dir, args.check_wheel_only,
-            workers=args.workers, timing_only=args.timing_only)
+            workers=args.workers, timing_only=args.timing_only, stage=args.stage)
     except Divergence as error:
         raise SystemExit(str(error)) from None
     except Exception as error:

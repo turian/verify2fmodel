@@ -6,6 +6,9 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
+
+import check_stage
 
 from progress import progress
 from receipt import candidate_receipt, timing_receipt, write_receipt
@@ -15,6 +18,46 @@ from checks import (LIMITS, Divergence, compare, controls, identity, replay_plan
 
 
 class Checks(unittest.TestCase):
+    def test_private_stage(self):
+        with TemporaryDirectory() as d:
+            stage = Path(d)
+            ref, test = b"r" * 16, b"t" * 16
+            a, b = (hashlib.sha256(x).hexdigest() for x in (ref, test))
+            pair = dict(reference_sha256=a, estimate_sha256=b, samples_per_channel=2)
+            data = json.dumps({"pairs": [pair, pair]}).encode()
+            manifest = stage / "manifest.json"
+            manifest.write_bytes(data)
+            for name in check_stage.NOTICES:
+                (stage / name).write_bytes(b"notice")
+            first, second = (stage / f"{sha}.f32le" for sha in (a, b))
+            first.write_bytes(ref)
+            second.write_bytes(test)
+            with self.assertRaisesRegex(ValueError, "manifest"):
+                check_stage.verify_stage(stage)
+            with patch.object(check_stage, "PIN", hashlib.sha256(data).hexdigest()):
+                self.assertEqual(check_stage.verify_stage(stage), 2)
+                for payload in (ref, test[:-1], b""):
+                    second.write_bytes(payload)
+                    with self.assertRaisesRegex(ValueError, "PCM|audio"):
+                        check_stage.verify_stage(stage)
+                second.unlink()
+                with self.assertRaisesRegex(ValueError, "audio"):
+                    check_stage.verify_stage(stage)
+                saved = stage / "saved"
+                saved.write_bytes(test)
+                second.symlink_to(saved)
+                with self.assertRaisesRegex(ValueError, "audio"):
+                    check_stage.verify_stage(stage)
+                second.unlink()
+                saved.rename(second)
+                self.assertEqual(check_stage.verify_stage(stage), 2)
+                for name in check_stage.NOTICES:
+                    path = stage / name
+                    path.unlink()
+                    with self.assertRaisesRegex(ValueError, "license"):
+                        check_stage.verify_stage(stage)
+                    path.write_bytes(b"notice")
+
     def test_worker_modes(self):
         base = dict(extend=False, timing_only=False, wheel_only=False, candidate=True)
         for workers in (4, 16, 24):
