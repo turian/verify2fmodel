@@ -93,7 +93,8 @@ and the signed minimum. Replacing `>` with `>=` changes the native result at
 [five samples of 40](../formal/aeneas/EqualityMutant.lean) give true in the
 mutant and false in the model. The [extraction control](https://github.com/turian/verify2fmodel/actions/runs/49538025433/job/152519422129)
 identified the resulting unsolved goal at the proof of `five_sample_hit_refines`.
-We require the threshold in that goal and reject unrelated compiler failures.
+We match the full goal after normalizing whitespace. We require the mutant’s
+`sum ≥ 200#i32` against the model’s strict comparison with the five magnitudes.
 We restore the Rust bytes, rerun the native tests and reproduce the
 original Lean module and proof report.
 
@@ -107,8 +108,10 @@ primitive models. The Lean backend fetches precompiled files for
 [Mathlib `fc4f59e`](https://github.com/leanprover-community/mathlib4/tree/fc4f59e577feb1a4956671bc04ac18aaaf8cd842)
 with `lake exe cache get`. We trust this cache, the imported declarations,
 Lean’s kernel and the three axioms above. The [extraction log](https://github.com/turian/verify2fmodel/actions/runs/49517757849/job/152448821485)
-records step timings, intermediate and generated file hashes and axiom
-reports. The independent kernel results above concern the model bound.
+shows workflow commands and elapsed times per Actions step. The replay
+scripts print intermediate and generated file hashes and axiom reports.
+We do not time individual commands within the replay step.
+The independent kernel results above concern the model bound.
 We have no corresponding independent kernel replay of the extracted gate.
 
 ## Checking dependencies
