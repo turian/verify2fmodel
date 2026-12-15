@@ -35,8 +35,7 @@ any failed recipe.
 
 On GitHub Actions we check the pinned inputs, two Rust witnesses, the
 Lean statements and an inclusive-threshold mutation. We require the
-expected equality failure and rerun the original. We pin Rust 1.96.0 and
-Lean 4.36.0. We also check the offline ODAQ comparator. The [real ODAQ
+expected equality failure and rerun the original. We also check the offline ODAQ comparator. The [real ODAQ
 study](../adapters/odaq/README.md) runs separately by manual dispatch.
 
 The [manifest](../formal/inputs.sha256) pins four project-authored files
@@ -47,6 +46,31 @@ The job runs without a product checkout, private credentials, external audio
 or Torch. The Lean statements concern complete publication windows. Connecting
 the extracted Rust semantics to a theorem requires a separate replay. The [research preview](https://github.com/turian/verify2fmodel/issues/17)
 will use frozen evidence and stay private until cleared for publication.
+
+## Independent statement check
+
+We pin [Rust](../rust-toolchain.toml) for executable checks and
+[Lean](../lean-toolchain) for the model. The workflow verifies the Linux
+archive by SHA-256. We use the same stable releases in both audio verifiers.
+Charon requires a separate compiler nightly for extraction. We evaluate
+the compiler, Charon, Aeneas, Lean backend and Mathlib revisions together.
+Routine upgrades wait 14 days after publication of the required binaries.
+We expedite relevant security and kernel soundness fixes after review.
+
+On the hosted Linux worker we run `bash scripts/check_statement.sh` with
+Bubblewrap and Lean 4.36.0. We build the default model from source in a
+fresh directory and run `lake check`. We use `lake comparator --paranoid`
+to compare [FirstSlice.PcmBounds.fiveMagnitudeSum_le](../formal/lean/PcmBounds.lean) against the independent
+[challenge](../Challenge.lean), including the definitions in the statement.
+We restrict the [axioms](../comparator.json) to `propext`, `Quot.sound`
+and `Classical.choice`. We require all bundled checkers, including nanoda,
+to accept the proof.
+
+We restrict the first two samples to equality in a temporary copy.
+That valid proof still passes `lake check`. We require Comparator to
+reject the named statement, then replay the original. This checks the
+scope of one model theorem. The Rust implementation, translation and
+public PyTorch call each require separate evidence.
 
 ## Checking dependencies
 

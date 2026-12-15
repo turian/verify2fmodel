@@ -1,0 +1,12 @@
+{
+  "challenge_module": "Challenge",
+  "solution_module": "PcmBounds",
+  "theorem_names": [
+    "FirstSlice.PcmBounds.fiveMagnitudeSum_le"
+  ],
+  "permitted_axioms": [
+    "propext",
+    "Quot.sound",
+    "Classical.choice"
+  ]
+}
