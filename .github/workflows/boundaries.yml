@@ -63,3 +63,39 @@ jobs:
           bash .github/check-boundaries.sh
       - name: Replay the model and reject a weaker theorem in a clean sandbox
         run: bash scripts/check_statement.sh
+  resolve:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Resolve the reader dependencies for both hosted workers
+        run: |
+          mkdir -p "$RUNNER_TEMP/resolve/src"
+          touch "$RUNNER_TEMP/resolve/src/lib.rs"
+          cp rust-toolchain.toml "$RUNNER_TEMP/resolve/"
+          cd "$RUNNER_TEMP/resolve"
+          cat > Cargo.toml <<'MANIFEST'
+          [workspace]
+          resolver = "3"
+          [package]
+          name = "verify2fmodel"
+          version = "0.9.0-dev.0"
+          edition = "2024"
+          rust-version = "1.93"
+          publish = false
+          [dependencies]
+          serde = { version = "=1.0.228", features = ["derive"] }
+          serde_json = { version = "=1.0.157", features = ["float_roundtrip"] }
+          sha2 = "=0.10.9"
+          serde_yaml_ng = "=0.10.0"
+          toml = "=1.1.6"
+          zip = { version = "6", default-features = false, features = ["deflate"] }
+          MANIFEST
+          cargo tree
+          printf 'TWO_LOCK %s\n' "$(base64 -w0 Cargo.lock)"
+          sed -i 's/verify2fmodel/verifyzimtohrli/' Cargo.toml
+          printf '%s\n' 'tar = "0.4"' 'flate2 = "1"' >> Cargo.toml
+          cargo tree
+          printf 'ZIM_LOCK %s\n' "$(base64 -w0 Cargo.lock)"
