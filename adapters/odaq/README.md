@@ -144,3 +144,38 @@ at 4 of 194 and covers the remaining reference work. We time only the new
 groups and weight each by its longest recording, since up to four run in
 parallel. Early estimates can move as the workload changes. The last group
 still needs the final aggregate check before we can report a pass.
+
+## Dedicated CPU pilot
+
+Before a full study, we time the original McGill driver on five synthetic
+stereo pairs. We use the [earlier workload](https://github.com/turian/verify2fmodel/issues/32#issuecomment-7732589797)
+in cyclic ABCDE order for 48 calls at each of 16 and 24 workers. We check
+every result against its serial control, including the read schedule and
+detection mask. Each call runs pristine and instrumented Octave. We generate
+and verify the WAVs once, outside the timer. The second pass may benefit
+from warm caches. We cannot infer real ODAQ throughput from these timings.
+
+We use the [managed native-audio target](https://github.com/turian-2027/devbox/pull/1293)
+only after admission. From the verifier checkout, stage the files from a
+local product clone and a permitted copy of the McGill archive.
+
+```bash
+set -euo pipefail
+mkdir -p "$SEED/extras"
+cp "$MCGILL" "$SEED/extras/mcgill.tar.gz"
+cut -c67- adapters/odaq/observer.sha256 | while read -r file; do
+  mkdir -p "$SEED/$(dirname "$file")"
+  git -C "$PRODUCT" show "491f4d35d0210c5cdd0daead2003980547bd8a46:$file" > "$SEED/$file"
+done
+manifest=$PWD/adapters/odaq/observer.sha256
+(cd "$SEED" && shasum -a 256 -c "$manifest")
+op-agent run --env-file="$HOME/dev/devbox/op.cloud.env" -- devbox -release run \
+  -src . -workload native-audio -size 8xlarge -warm 0 -timeout 45m \
+  -expect os=debian-13,tool=octave -data-in "$SEED" -data-out "$RESULT" \
+  "turian/verify2fmodel@$(git rev-parse HEAD)" -- make odaq-release
+```
+
+We retain the aggregate `octave.json` with the devbox receipt for the
+tested commit, host type and teardown. Check CPU affinity and quota before
+interpreting the timings. The hosted pilot uses only case A and two
+concurrent repeats. Neither command qualifies a release.

@@ -1,0 +1,42 @@
+name: Offline Octave pilot
+on:
+  pull_request:
+    paths: &inputs
+      - adapters/odaq/octave.py
+      - adapters/odaq/observer.sha256
+      - .github/workflows/octave.yml
+  push:
+    branches: [main]
+    paths: *inputs
+permissions:
+  contents: read
+jobs:
+  pilot:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: turian/torch2fmodel
+          ref: 491f4d35d0210c5cdd0daead2003980547bd8a46
+          persist-credentials: false
+          path: product
+      - name: Check the pinned observer and two concurrent synthetic pairs
+        run: |
+          sudo apt-get -qq update
+          sudo apt-get -qy install --no-install-recommends octave
+          export DEVBOX_DATA_DIR="$PWD/product" DEVBOX_OUT_DIR="$RUNNER_TEMP"
+          mkdir -p product/extras
+          curl -fLsS --retry 2 -o product/extras/mcgill.tar.gz https://www.mmsp.ece.mcgill.ca/Documents/Downloads/PQevalAudio/PQevalAudio-v1r0.tar.gz
+          file=product/experiments/frozen-challenge/challenge.py
+          cp "$file" "$RUNNER_TEMP/original"
+          echo '# changed' >> "$file"
+          if python3 -IB adapters/odaq/octave.py --smoke 2>error; then exit 1; fi
+          grep -F 'observer digest' error
+          test ! -e "$RUNNER_TEMP/octave.json"
+          cp "$RUNNER_TEMP/original" "$file"
+          python3 -IB adapters/odaq/octave.py --smoke
+          jq -e '.smoke and (.qualifies_release == false) and .runs[0].jobs == 2' "$RUNNER_TEMP/octave.json"
