@@ -65,7 +65,7 @@ jobs:
           persist-credentials: false
       - name: Install the pinned Rust toolchain
         run: rustup toolchain install "$(grep -Ex 'channel = "[0-9]+[.][0-9]+[.][0-9]+"' rust-toolchain.toml | cut -d'"' -f2)" --profile minimal --no-self-update
-      - run: cargo build --locked --bin sync-runtime --bin bundle
+      - run: cargo build --locked --bin sync-runtime --bin bundle --bin check_stage
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: turian/torch2fmodel

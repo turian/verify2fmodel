@@ -44,7 +44,7 @@ and Dick et al. for the BSU addendum. The [study inventory](https://github.com/t
 records CC BY 4.0 for listening data. Each processed recording inherits its
 source terms. The full set includes noncommercial material. For permitted
 noncommercial research we use the [two publisher archives and pinned decoder](../adapters/odaq/README.md#reuse-private-inputs-offline).
-We keep credits and both notices with the private stage. Before reuse we [check the stage](../adapters/odaq/check_stage.py)
+We keep credits and both notices with the private stage. Before reuse we [check the stage](../adapters/odaq/check_stage.rs)
 and require both notices to match the [recorded digests](https://github.com/turian/verifyzimtohrli/issues/6#issuecomment-7725892925).
 [Testing the notices with synthetic files](https://github.com/turian/verify2fmodel/pull/68)
 does not establish that a complete private stage passed the new check.

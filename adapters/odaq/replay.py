@@ -20,7 +20,6 @@ import torch
 from torch2fmodel import batch, waveform
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from check_stage import PIN, verify_stage
 from progress import progress
 from receipt import candidate_receipt, timing_receipt, write_receipt
 from checks import (LIMITS, WORKERS, Divergence, check, controls, cpu_summary, identity,
@@ -146,9 +145,10 @@ def run(product, candidate_dir=None, check_wheel_only=False, *, workers=4, timin
         return
     from evaluate import observe, prepare_observer
     from trace import ARCHIVES
-    verify_stage(stage)
+    verifier = Path(__file__).resolve().parents[2] / "target/debug/check_stage"
+    pin = subprocess.check_output([verifier, "--manifest-sha256", stage], text=True).strip()
     reader = tool.load_reader(Path("reader.py"))
-    pairs = reader.inventory(stage, PIN)
+    pairs = reader.inventory(stage, pin)
     pilot = [sorted((p for p in pairs if p["id"].startswith(trial + "/")),
                     key=lambda p: p["id"])[index] for trial, index in PILOT.items()]
     pairs, remaining = replay_plan(pairs, pilot, timing_only)
@@ -160,7 +160,7 @@ def run(product, candidate_dir=None, check_wheel_only=False, *, workers=4, timin
                    mcgill_archive_sha256=ARCHIVES["mcgill"][0],
                    observer_revision=subprocess.check_output(
                        ["git", "-C", str(product), "rev-parse", "HEAD"], text=True).strip())
-    print("Inputs", PIN, observed_wheel, json.dumps(runtime), flush=True)
+    print("Inputs", pin, observed_wheel, json.dumps(runtime), flush=True)
 
     def pcm(pair, role):
         return tool.pcm(reader, stage, pair, role)
@@ -206,11 +206,11 @@ def run(product, candidate_dir=None, check_wheel_only=False, *, workers=4, timin
         aggregate = report(pairs, expected, actual, "McGill timing sample" if timing_only else "McGill full",
                            cpu=None if timing_only else cpu)
     if timing_only:
-        timing = timing_receipt(observed_wheel, PIN, runtime, remaining, elapsed)
+        timing = timing_receipt(observed_wheel, pin, runtime, remaining, elapsed)
         print("ODAQ TIMING ONLY", json.dumps(timing, sort_keys=True, allow_nan=False), flush=True)
         return
     if identity_record is not None:
-        receipt = candidate_receipt(identity_record, observed_wheel, PIN, runtime, aggregate, maxima)
+        receipt = candidate_receipt(identity_record, observed_wheel, pin, runtime, aggregate, maxima)
         write_receipt(receipt, os.environ["GITHUB_STEP_SUMMARY"], os.environ["GITHUB_OUTPUT"])
 
 
