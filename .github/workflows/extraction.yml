@@ -1,0 +1,119 @@
+name: Rust five-sample gate extraction
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths: &inputs
+      - .github/workflows/extraction.yml
+      - extraction.toml
+      - lean-toolchain
+      - formal/**
+      - rust-toolchain.toml
+  push:
+    branches: [main]
+    paths: *inputs
+
+permissions:
+  contents: read
+
+jobs:
+  extract:
+    name: Check the extracted PCM16 gate and its mutation in Lean
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+
+      - name: Read the extraction pins separately from the core toolchains
+        run: |
+          python3 -I -B - >> "$GITHUB_ENV" <<'PY'
+          import re, tomllib
+          from pathlib import Path
+
+          pins = tomllib.loads(Path("extraction.toml").read_text())
+          a, c, lean = pins["aeneas"], pins["charon"], pins["lean"]
+          if Path("lean-toolchain").read_text().strip() != "leanprover/lean4:v" + lean["version"]:
+              raise SystemExit("The extraction backend and model require different Lean versions")
+          if not a["release"].endswith("-" + a["revision"][:7]):
+              raise SystemExit("Aeneas release and source revision disagree")
+          for key, value, pattern in [
+              ("AENEAS_VERSION", a["release"], r"nightly-\d{4}\.\d{2}\.\d{2}-[0-9a-f]{7}"),
+              ("AENEAS_REVISION", a["revision"], r"[0-9a-f]{40}"),
+              ("AENEAS_SHA256", a["linux_x86_64_sha256"], r"[0-9a-f]{64}"),
+              ("CHARON_REVISION", c["revision"], r"[0-9a-f]{40}"),
+              ("RUSTUP_TOOLCHAIN", c["rust"], r"nightly-\d{4}-\d{2}-\d{2}"),
+              ("LEAN_VERSION", lean["version"], r"4\.\d+\.\d+"),
+              ("LEAN_SHA256", lean["linux_x86_64_sha256"], r"[0-9a-f]{64}"),
+              ("MATHLIB_REVISION", lean["mathlib_revision"], r"[0-9a-f]{40}"),
+          ]:
+              if not re.fullmatch(pattern, value, re.ASCII):
+                  raise SystemExit(f"Invalid {key} pin")
+              print(f"{key}={value}")
+          PY
+
+      - name: Stage the paired Charon and Aeneas binaries
+        run: |
+          release="$RUNNER_TEMP/aeneas-release"
+          mkdir "$release"
+          cd "$release"
+          curl --proto '=https' --proto-redir '=https' -fsSL --retry 2 -o charon-pin \
+            "https://raw.githubusercontent.com/AeneasVerif/aeneas/$AENEAS_REVISION/charon-pin"
+          grep -Fx "$CHARON_REVISION" charon-pin
+          curl --proto '=https' --proto-redir '=https' -fsSL --retry 2 -o aeneas.tar.gz \
+            "https://github.com/AeneasVerif/aeneas/releases/download/$AENEAS_VERSION/aeneas-linux-x86_64.tar.gz"
+          echo "$AENEAS_SHA256  aeneas.tar.gz" | sha256sum --check -
+          tar -xzf aeneas.tar.gz
+          for binary in aeneas charon charon-driver; do
+            test -x "$binary"
+          done
+          echo "$release" >> "$GITHUB_PATH"
+          echo "AENEAS_BACKEND=$release/backends/lean" >> "$GITHUB_ENV"
+
+      - name: Check the compiler used by Charon
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustc-dev,rust-src,llvm-tools-preview
+          rustc -vV
+          cargo --version
+          charon version
+          test "$(charon toolchain-version)" = "$RUSTUP_TOOLCHAIN"
+          test "$(aeneas -version)" = "aeneas $AENEAS_VERSION"
+
+      - name: Build the release's Lean backend in the temporary directory
+        run: |
+          cd "$RUNNER_TEMP"
+          curl --proto '=https' --proto-redir '=https' -fsSL --retry 2 -o lean.tar.zst \
+            "https://github.com/leanprover/lean4/releases/download/v$LEAN_VERSION/lean-$LEAN_VERSION-linux.tar.zst"
+          echo "$LEAN_SHA256  lean.tar.zst" | sha256sum --check -
+          tar --zstd -xf lean.tar.zst
+          rm lean.tar.zst
+          export PATH="$RUNNER_TEMP/lean-$LEAN_VERSION-linux/bin:$PATH"
+          echo "$RUNNER_TEMP/lean-$LEAN_VERSION-linux/bin" >> "$GITHUB_PATH"
+          cd "$AENEAS_BACKEND"
+          test "$(cat lean-toolchain)" = "leanprover/lean4:v$LEAN_VERSION"
+          lean --version | grep -F "version $LEAN_VERSION,"
+          jq -e --arg rev "$MATHLIB_REVISION" \
+            '[.packages[] | select(.name == "mathlib") | .rev] == [$rev]' lake-manifest.json
+          sha256sum lake-manifest.json > "$RUNNER_TEMP/backend.sha256"
+          lake exe cache get
+          lake build Aeneas
+          sha256sum --check "$RUNNER_TEMP/backend.sha256"
+
+      - name: Replay the source, extraction, equality counterexample and restoration
+        env:
+          CARGO_NET_OFFLINE: "true"
+        run: |
+          set -euo pipefail
+          sha256sum --strict --check formal/inputs.sha256
+          sha256sum formal/aeneas/* formal/rust/tests/scalar.rs
+          cargo test --locked --offline --manifest-path formal/rust/Cargo.toml --test scalar
+          bash formal/aeneas/extract.sh five_sample_hit
+          dir="$RUNNER_TEMP/pcm-aeneas/five_sample_hit"
+          cd "$AENEAS_BACKEND"
+          lake env lean -DwarningAsError=true --root="$dir" -o "$dir/PcmStart.olean" "$dir/PcmStart.lean"
+          lake env bash "$GITHUB_WORKSPACE/formal/aeneas/check-refinement.sh"
