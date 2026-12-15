@@ -1,0 +1,9 @@
+cff-version: 1.2.0
+message: "Please cite this software and the revision used in your work."
+title: "verify2fmodel"
+type: software
+authors:
+  - family-names: "Turian"
+    given-names: "Joseph"
+repository-code: "https://github.com/turian/verify2fmodel"
+license: Apache-2.0

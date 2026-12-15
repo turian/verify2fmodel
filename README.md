@@ -44,7 +44,9 @@ establishes no claim about listener preference or training effectiveness.
 
 [Research guide](docs/omnibus.md) · [All issues](https://github.com/turian/verify2fmodel/issues) · [Product evidence record](https://github.com/turian-2027/2f-model/issues/141)
 
-## License
+## Citation and license
+
+Cite [Joseph Turian’s verify2fmodel](CITATION.cff) and the revision used in your work.
 
 Our original code uses [Apache-2.0](LICENSE). Vendored verification code retains
 its own license. See [third-party notices](THIRD_PARTY_NOTICES.md).
