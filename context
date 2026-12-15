@@ -37,7 +37,7 @@ def pdf(data):
     return text.decode().replace("\f", "\n\n")
 
 
-def archive(data, suffixes):
+def archive(data, suffixes=""):
     with tarfile.open(fileobj=io.BytesIO(data)) as tar:
         return "\n\n".join(
             f"===== {item.name} =====\n{tar.extractfile(item).read().decode()}"
@@ -52,6 +52,13 @@ def section(title, url, digest, render):
     return f"===== {title} =====\n{url}\nSHA-256 {digest}\n\n{text}"
 
 
+ROOT = Path(__file__).resolve().parent
+
+
+def git(*args):
+    return subprocess.check_output(["git", *args], cwd=ROOT)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model", action="store_true", help="April 2020 McGill calibration")
@@ -59,13 +66,21 @@ def main():
     parser.add_argument("--paper", "--kabal", action="store_true", help="Kabal report v2 (needs pdftotext)")
     parser.add_argument("--standard", action="store_true", help="ITU-R BS.1387-1 (needs pdftotext)")
     parser.add_argument("--reference", "--mcgill", action="store_true", help="McGill PQevalAudio Basic v1r0")
-    parser.add_argument("--all", action="store_true", help="model, both public PDFs and McGill source")
+    parser.add_argument("--sources", action="store_true", help="model, both public PDFs and McGill source")
+    parser.add_argument("--repo", action="store_true", help="verifier files at the local Git HEAD")
+    parser.add_argument("--all", action="store_true", help="combine --sources and --repo")
     args = parser.parse_args()
+    sources = args.sources or args.all
+    revision = None
+    if args.repo or args.all:
+        if Path(git("rev-parse", "--show-toplevel").decode().strip()).resolve() != ROOT:
+            sys.exit("Run context from the verifier checkout")
+        revision = git("rev-parse", "HEAD").decode().strip()
     parts = []
     if args.pdf:
         data = args.pdf.read_bytes()
         parts.append(f"===== Reader-supplied PDF =====\nSHA-256 {hashlib.sha256(data).hexdigest()}\n\n{pdf(data)}")
-    if args.model or args.all:
+    if args.model or sources:
         parts.append("""===== AudioLabs · April 2020 McGill calibration · our transcription =====
 https://www.audiolabs-erlangen.de/resources/2019-WASPAA-SEBASS#NewModelParams
 Original model (2019) https://doi.org/10.1109/WASPAA.2019.8937179
@@ -73,29 +88,40 @@ Original model (2019) https://doi.org/10.1109/WASPAA.2019.8937179
 x = -0.0282 * AvgModDiff1 - 0.8628
 raw = 56.1345 / (1 + x*x) - 27.1451 * ADB + 86.3515
 score = min(100, max(0, raw))""")
-    if args.paper or args.all:
+    if args.paper or sources:
         parts.append(section(
             "Peter Kabal · Interpretation of ITU-R BS.1387 · report v2 · extracted PDF text",
             "https://www.mmsp.ece.mcgill.ca/Documents/Reports/2002/KabalR2002v2.pdf",
             "ec66459e9d49450420bb3624e073cb52939362b0a59cc6cd53f9465e9d23d722", pdf,
         ))
-    if args.standard or args.all:
+    if args.standard or sources:
         parts.append(section(
             "ITU-R BS.1387-1 (2001) · extracted PDF text",
             "https://www.itu.int/dms_pubrec/itu-r/rec/bs/R-REC-BS.1387-1-200111-S%21%21PDF-E.pdf",
             "1a5da5f3cf550ff01438530145ef1988c2fc01463f66d9355e868b35213655b1", pdf,
         ))
-    if args.reference or args.all:
+    if args.reference or sources:
         parts.append(section(
             "Peter Kabal · McGill PQevalAudio Basic v1r0",
             "https://www.mmsp.ece.mcgill.ca/Documents/Downloads/PQevalAudio/PQevalAudio-v1r0.tar.gz",
             "3ea1d0d6edc72ca5a13566369e011c35a485c81d72b0d4812e6025252a175b7a",
             lambda data: archive(data, (".m", "/README")),
         ))
-    if not parts:
+    sections = []
+    if parts:
+        sections.append(("REFERENCE MATERIAL", "\n\n".join(parts)))
+    if revision:
+        files = archive(git("archive", "--format=tar", revision))
+        sections.append((f"VERIFIER UNDER REVIEW · turian/verify2fmodel @ {revision}", files))
+    if not sections:
         parser.print_help()
         return
-    sys.stdout.buffer.write("\n\n".join(parts).encode())
+    output = "\n".join(
+        f"========== BEGIN {label} ==========\n\n{text}\n\n========== END {label} ==========\n"
+        for label, text in sections
+    )
+    print(f"{len(output):,} characters", file=sys.stderr)
+    sys.stdout.buffer.write(output.encode())
 
 
 if __name__ == "__main__":

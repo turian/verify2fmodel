@@ -59,14 +59,19 @@ establishes no claim about listener preference or training effectiveness.
 
 ## Read the sources together
 
-We use [`./context`](context) for a private audit. It prints one text stream
-with source headings and file names. We can combine flags or pipe the result
-to `pbcopy` on macOS.
+For a private audit we run [`./context --all`](context). It prints the reference
+material first, then the verifier under review, with explicit boundaries, the
+Git revision and file names. We can pipe stdout to `pbcopy` on macOS. The
+character count goes to stderr.
+
+We use `--repo` for the regular text files in the local HEAD archive, including
+docs, tests and fixtures. We omit symlinks, uncommitted edits and untracked
+files. We can add individual sources or use `--sources` for all of them.
 
 ```sh
 ./context --model --reference   # April 2020 calibration and McGill MATLAB
 ./context --paper --standard    # Kabal v2 and ITU-R BS.1387-1
-./context --all                 # All four sources
+./context --repo --model --mcgill # Full verifier and selected sources
 ./context --pdf paper.pdf --all # Include our local copy of a paper
 ```
 
@@ -74,7 +79,7 @@ We transcribed the [adapted model](https://www.audiolabs-erlangen.de/resources/2
 For [Kastner and Herre (2019)](https://doi.org/10.1109/WASPAA.2019.8937179)
 we supply our own PDF. We check formulas against the typeset originals.
 
-We need Python 3, curl and, for PDF text, Poppler’s `pdftotext`. We check
+We use Git, Python 3, curl and, for PDF text, Poppler’s `pdftotext`. We check
 SHA-256 on every read and cache downloads in `$XDG_CACHE_HOME/verify2fmodel`
 (default `~/.cache/verify2fmodel`). We keep the output local and
 respect each source’s terms.
