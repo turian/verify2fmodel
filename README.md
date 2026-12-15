@@ -8,7 +8,16 @@ We run the [boundary checks](.github/workflows/boundaries.yml) on hosted Linux.
 From a clean checkout with Rust and `bakery` installed, `make verify` reads
 the result for that commit. For reproduction and publication, use the
 [release runbook](docs/release.md) and [research guide](docs/omnibus.md).
-The [independent installed-wheel replay](adapters/release/README.md) uses a known synthetic stereo input.
+
+## Which run answers the question?
+
+- **Can we reproduce the synthetic example?** The [installed-wheel replay](adapters/release/README.md)
+  compares a stereo waveform with frozen original-driver observations and checks the archive digests.
+- **What did we measure on ODAQ?** The [development study](https://github.com/turian/verify2fmodel/actions/runs/49491634987/attempts/1)
+  covered 210 entries, 194 distinct pairs and 22 references. Its verdict belongs to that development wheel.
+- **Which files can we publish?** The [product qualification](https://github.com/turian/torch2fmodel/issues/140)
+  binds a separate full ODAQ replay, installation checks and the synthetic comparison to one build.
+  The verifier's own CI cannot authorize publication.
 
 ## What has been tested?
 

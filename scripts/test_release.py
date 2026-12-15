@@ -69,6 +69,13 @@ class ReleaseTest(unittest.TestCase):
         self.assertEqual(full_odaq(log())[0], BLOCKED)
         lines[-1] = "McGill full " + json.dumps(dict(trials=210, unique=194, references=22))
         self.assertEqual(full_odaq(log())[0], PASS)
+        for index in (1, 2, -1):
+            with self.subTest(duplicate=lines[index].split()[0:2]):
+                lines.append(lines[index])
+                self.assertEqual(full_odaq(log())[0], FAIL)
+                lines.pop()
+                self.assertEqual(full_odaq(log())[0], PASS)
+        self.assertEqual(full_odaq(log().replace('"references": 4', '"references": 3'))[0], FAIL)
         self.assertEqual(full_odaq(log().replace('"references": 22', '"references": 21'))[0], FAIL)
         self.assertEqual(full_odaq(log().replace('"unique": 194', '"unique": 193'))[0], FAIL)
         self.assertEqual(full_odaq(log().replace('"trials": 210', '"trials": 209'))[0], FAIL)

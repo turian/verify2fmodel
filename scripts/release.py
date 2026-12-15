@@ -67,8 +67,10 @@ def full_odaq(log, *, study=None):
     if (manifest, wheel, mcgill) != ODAQ_INPUTS:
         return FAIL, "ODAQ input digests differ or are missing"
     cpu = [row for row in lines if row.startswith("CPU scalar/batch ")]
+    if not cpu:
+        return BLOCKED, "missing 210-trial CPU aggregate"
     if len(cpu) != 1:
-        return BLOCKED, "missing unique 210-trial CPU aggregate"
+        return FAIL, "duplicate 210-trial CPU aggregate"
     if not cpu[0].startswith("CPU scalar/batch 210 pairs, 22 references, 194 distinct pairs,"):
         return FAIL, "wrong CPU coverage"
     for label, trials, unique, references in (("McGill pilot", 4, 4, 4), ("McGill full", 210, 194, 22)):
