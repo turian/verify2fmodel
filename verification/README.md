@@ -18,9 +18,10 @@ the same command the controls use.
 
 ```sh
 work=$(mktemp -d)
-cargo build --locked --bin portable-controls --bin portable-check --bin compare --bin observe
-target/debug/portable-controls --example "$work/results.jsonl"
-target/debug/portable-check --results "$work/results.jsonl"
+cargo build --locked --bin portable-controls --bin observe
+cargo install --locked --offline --debug --path . --bin portable-check --root "$work"
+target/debug/portable-controls "$work/bin/portable-check" --example "$work/results.jsonl"
+"$work/bin/portable-check" --results "$work/results.jsonl"
 ```
 
 The [JSON reader](check.rs) checks identity, order, types, input digests and
@@ -28,8 +29,9 @@ completeness. The [Rust comparator](compare.rs) receives the two sets of
 operands and reports the first differing field in each failing row. Exit 0
 requires all requested cases to pass. We report each omitted stage's cases as
 `NOT MEASURED`. A mismatch exits 1. An incomplete or invalid submission exits
-2 before numerical comparison. We trust the checkout, compiler and comparator
-path. The submission supplies data only.
+2 before numerical comparison. The installed checker embeds the fixtures and
+comparator. We run the positive, changed and restored cases outside the checkout.
+The submission supplies data only.
 
 ## Construct the inputs
 

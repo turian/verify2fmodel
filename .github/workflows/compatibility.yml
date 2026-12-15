@@ -34,8 +34,10 @@ jobs:
           [[ "$rust" =~ ^[0-9]+[.][0-9]+[.][0-9]+$ ]] &&
           rustup toolchain install "$rust" --profile minimal --no-self-update &&
           rustc --version --verbose | grep -Fx "release: $rust"
-      - run: cargo build --locked --bin portable-check --bin portable-controls --bin compare --bin observe --bin margins
+      - run: cargo build --locked --bin portable-controls --bin observe --bin margins
+      - name: Install the standalone checker outside the checkout
+        run: cargo install --locked --offline --debug --path . --bin portable-check --root "$RUNNER_TEMP/kit"
       - name: Exercise complete, partial and wrong JSONL submissions
-        run: target/debug/portable-controls
+        run: target/debug/portable-controls "$RUNNER_TEMP/kit/bin/portable-check"
       - name: Check detection and clipping margins in six pinned traces
         run: target/debug/margins --pinned

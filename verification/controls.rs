@@ -98,12 +98,11 @@ fn label(row: &Value) -> String {
     )
 }
 
-fn controls(rows: &[Value], checker: &Path, comparator: &Path, results: &Path) -> Result<()> {
+fn controls(rows: &[Value], checker: &Path, results: &Path) -> Result<()> {
     let require = |data: &str, status: i32, messages: &[&str]| -> Result<()> {
         fs::write(results, data)?;
         let run = Command::new(checker)
-            .arg("--comparator")
-            .arg(comparator)
+            .current_dir(results.parent().unwrap())
             .arg("--results")
             .arg(results)
             .output()?;
@@ -279,15 +278,17 @@ fn controls(rows: &[Value], checker: &Path, comparator: &Path, results: &Path) -
 }
 
 fn main() -> Result<()> {
-    let usage = "usage: portable-controls [--example FILE]";
+    let usage = "usage: portable-controls CHECKER [--example FILE]";
     let mut args = env::args_os().skip(1);
+    let checker = args.next().ok_or(usage)?;
+    if checker == "--help" || checker == "-h" {
+        println!("{usage}");
+        return Ok(());
+    }
+    let checker = PathBuf::from(checker).canonicalize()?;
     let example = match args.next().as_deref().and_then(|s| s.to_str()) {
         None => None,
         Some("--example") => Some(PathBuf::from(args.next().ok_or(usage)?)),
-        Some("--help" | "-h") => {
-            println!("{usage}");
-            return Ok(());
-        }
         _ => return Err(usage.into()),
     };
     if args.next().is_some() {
@@ -298,12 +299,7 @@ fn main() -> Result<()> {
     let dir = env::temp_dir().join(format!("verify2fmodel-{}", std::process::id()));
     fs::create_dir(&dir)?;
     let results = dir.join("results.jsonl");
-    let verdict = controls(
-        &rows,
-        &exe.with_file_name("portable-check"),
-        &exe.with_file_name("compare"),
-        &results,
-    );
+    let verdict = controls(&rows, &checker, &results);
     let cleanup = fs::remove_file(results).and_then(|_| fs::remove_dir(dir));
     verdict?;
     cleanup?;

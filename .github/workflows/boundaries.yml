@@ -34,7 +34,7 @@ jobs:
           grep -Fx "release: $rust" "$RUNNER_TEMP/compiler.txt"
           cargo --version
           cargo build --locked --bins
-      - name: Test the verifier tools and check the release reader
+      - name: Check the read-only release evidence reader
         run: |
           cargo test --locked --bins
           target/debug/release --help

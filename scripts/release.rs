@@ -28,6 +28,8 @@ const SUITE: Workflow = Workflow {
     events: &["push"],
     jobs: &["boundaries"],
     steps: &[
+        "Check the software citation and update policy",
+        "Check the read-only release evidence reader",
         "Check the offline ODAQ comparison controls",
         "Check the source digests, Rust fixtures, Lean statements and threshold mutation",
         "Replay the model and reject a weaker theorem in a clean sandbox",
@@ -620,8 +622,16 @@ mod tests {
         options.revision = OTHER;
         assert_eq!(read(&options, &run, &page, None), FAIL);
         options.revision = SHA;
-        page["jobs"][0]["steps"][0]["conclusion"] = json!("skipped");
-        assert_eq!(read(&options, &run, &page, None), BLOCKED);
+        for i in 0..SUITE.steps.len() {
+            let mut changed = page.clone();
+            changed["jobs"][0]["steps"][i]["conclusion"] = json!("skipped");
+            assert_eq!(read(&options, &run, &changed, None), BLOCKED);
+            changed["jobs"][0]["steps"]
+                .as_array_mut()
+                .unwrap()
+                .remove(i);
+            assert_eq!(read(&options, &run, &changed, None), BLOCKED);
+        }
         page["jobs"][0]["run_attempt"] = json!(1);
         assert_eq!(read(&options, &run, &page, None), FAIL);
         run["status"] = json!("in_progress");

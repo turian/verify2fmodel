@@ -64,10 +64,6 @@ name = "margins"
 path = "adapters/margins/records.rs"
 
 [[bin]]
-name = "compare"
-path = "verification/compare.rs"
-
-[[bin]]
 name = "observe"
 path = "verification/observe.rs"
 

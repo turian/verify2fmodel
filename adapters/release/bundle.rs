@@ -162,6 +162,24 @@ impl Request {
 
 type Archive<'a> = ZipArchive<Cursor<&'a [u8]>>;
 
+// Match both on-disk names against the indexed name, including when a ZIP
+// Unicode extra field overrides the name seen by the archive reader.
+fn check_header(data: &[u8], central: usize, local: usize, name: &str) -> Result<usize> {
+    let invalid = "artifact members: inconsistent ZIP names";
+    let header = data.get(central..central + 46).ok_or(invalid)?;
+    let local_header = data.get(local..local + 30).ok_or(invalid)?;
+    let length = |bytes: &[u8], i: usize| usize::from(u16::from_le_bytes([bytes[i], bytes[i + 1]]));
+    if length(header, 28) != name.len()
+        || length(local_header, 26) != name.len()
+        || data.get(central + 46..central + 46 + name.len()) != Some(name.as_bytes())
+        || data.get(local + 30..local + 30 + name.len()) != Some(name.as_bytes())
+    {
+        return Err(invalid.into());
+    }
+    // The extra field and comment follow the central directory name.
+    Ok(central + 46 + name.len() + length(header, 30) + length(header, 32))
+}
+
 fn check_members(zip: &mut Archive<'_>, data: &[u8]) -> Result<()> {
     let mut expected = [
         WHEEL,
@@ -189,12 +207,12 @@ fn check_members(zip: &mut Archive<'_>, data: &[u8]) -> Result<()> {
         if member.central_header_start() != pos as u64 {
             return Err(invalid.into());
         }
-        // The 46-byte central header gives byte lengths for name, extra data and comment.
-        let header = data.get(pos..pos + 46).ok_or(invalid)?;
-        pos += 46;
-        for offset in [28, 30, 32] {
-            pos += usize::from(u16::from_le_bytes([header[offset], header[offset + 1]]));
-        }
+        pos = check_header(
+            data,
+            pos,
+            usize::try_from(member.header_start())?,
+            member.name(),
+        )?;
     }
     let end = data.get(pos..).ok_or(invalid)?;
     if !end.starts_with(b"PK\x05\x06") && !end.starts_with(b"PK\x06\x06") {
@@ -507,6 +525,13 @@ mod tests {
             zip.write_all(WHEEL_BYTES)?;
         }
         let mut data = zip.finish()?.into_inner();
+        if changed == "local-name" {
+            let pos = data
+                .windows(WHEEL.len())
+                .position(|w| w == WHEEL.as_bytes())
+                .unwrap();
+            data[pos..pos + alias.len()].copy_from_slice(alias.as_bytes());
+        }
         if changed == "duplicate" {
             // ZipWriter forbids duplicate names. Rename both headers after writing.
             for _ in 0..2 {
@@ -543,9 +568,10 @@ mod tests {
             "checksums.sha256",
             "unexpected",
             "duplicate",
+            "local-name",
         ] {
             let reason = match field {
-                "unexpected" | "duplicate" => "artifact members",
+                "unexpected" | "duplicate" | "local-name" => "artifact members",
                 _ => field,
             };
             rejected(

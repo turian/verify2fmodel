@@ -1,8 +1,4 @@
-// Only the envelope reader supplies labels and the independent expected operands.
-// stdin: stage/id<TAB>expected operands<TAB>observed operands
-use std::{io, process::ExitCode};
-
-fn compare(label: &str, expected: &str, actual: &str) -> Result<(), String> {
+pub fn compare(label: &str, expected: &str, actual: &str) -> Result<(), String> {
     let want: Vec<_> = expected.split_ascii_whitespace().collect();
     let got: Vec<_> = actual.split_ascii_whitespace().collect();
     if label.starts_with("calibration/") {
@@ -38,29 +34,4 @@ fn compare(label: &str, expected: &str, actual: &str) -> Result<(), String> {
         }
     }
     Ok(())
-}
-
-fn main() -> ExitCode {
-    let mut checked = 0;
-    let mut failed = false;
-    for line in io::stdin().lines() {
-        let Ok(line) = line else { return ExitCode::from(2) };
-        let parts: Vec<_> = line.split('\t').collect();
-        let [label, expected, actual] = parts.as_slice() else { return ExitCode::from(2) };
-        match compare(label, expected, actual) {
-            Ok(()) => println!("PASS {label}"),
-            Err(reason) => {
-                println!("FAIL {label}.{reason}");
-                failed = true;
-            }
-        }
-        checked += 1;
-    }
-    if checked == 0 {
-        ExitCode::from(2)
-    } else if failed {
-        ExitCode::FAILURE
-    } else {
-        ExitCode::SUCCESS
-    }
 }

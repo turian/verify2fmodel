@@ -1,11 +1,11 @@
 //! Validate portable JSONL before handing any operands to the independent comparator.
+mod compare;
 mod fixtures;
 
 use fixtures::{Result, SCHEMA, fixture_bytes, pack, parse, sha256};
 use serde_json::Value;
-use std::io::{self, BufRead, Write};
-use std::path::PathBuf;
-use std::process::{Command, ExitCode, Stdio};
+use std::io::{self, BufRead};
+use std::process::ExitCode;
 use std::{env, fs};
 
 fn row(
@@ -73,7 +73,7 @@ fn values(stage: &str, row: &Value, label: &str) -> Result<String> {
     }
 }
 
-fn decode(input: impl BufRead, pack: &Value) -> Result<String> {
+fn decode(input: impl BufRead, pack: &Value) -> Result<Vec<(String, String, String)>> {
     let mut lines = input.lines();
     let header = row(
         &mut lines,
@@ -102,7 +102,7 @@ fn decode(input: impl BufRead, pack: &Value) -> Result<String> {
         return Err(format!("declare distinct stages from ['{}']", known.join("', '")).into());
     }
 
-    let mut operands = String::new();
+    let mut operands = Vec::new();
     for (group, stage) in groups.iter().zip(known) {
         for case in group["cases"].as_array().ok_or("missing cases")? {
             let id = case["id"].as_str().ok_or("missing case id")?;
@@ -144,7 +144,7 @@ fn decode(input: impl BufRead, pack: &Value) -> Result<String> {
                 want.push_str(&format!(" {atol:e}"));
             }
             let got = values(stage, &actual, &label)?;
-            operands.push_str(&format!("{label}\t{want}\t{got}\n"));
+            operands.push((label, want, got));
         }
     }
     if lines.next().is_some() {
@@ -154,14 +154,12 @@ fn decode(input: impl BufRead, pack: &Value) -> Result<String> {
 }
 
 fn run() -> Result<ExitCode> {
-    let usage = "usage: portable-check --results FILE [--comparator PATH]";
+    let usage = "usage: portable-check --results FILE";
     let mut args = env::args_os().skip(1);
     let mut results = None;
-    let mut comparator = env::current_exe()?.with_file_name("compare");
     while let Some(arg) = args.next() {
         match arg.to_str() {
             Some("--results") => results = Some(args.next().ok_or(usage)?),
-            Some("--comparator") => comparator = PathBuf::from(args.next().ok_or(usage)?),
             Some("--help" | "-h") => {
                 println!("{usage}");
                 return Ok(ExitCode::SUCCESS);
@@ -171,14 +169,20 @@ fn run() -> Result<ExitCode> {
     }
     let file = fs::File::open(results.ok_or(usage)?)?;
     let operands = decode(io::BufReader::new(file), &pack()?)?;
-    io::stdout().flush()?;
-    let mut child = Command::new(comparator.canonicalize()?)
-        .stdin(Stdio::piped())
-        .spawn()?;
-    let written = child.stdin.take().unwrap().write_all(operands.as_bytes());
-    let status = child.wait()?;
-    written?;
-    Ok(ExitCode::from(status.code().unwrap_or(2) as u8))
+    if operands.is_empty() {
+        return Err("no operands".into());
+    }
+    let mut status = ExitCode::SUCCESS;
+    for (label, want, got) in operands {
+        match compare::compare(&label, &want, &got) {
+            Ok(()) => println!("PASS {label}"),
+            Err(reason) => {
+                println!("FAIL {label}.{reason}");
+                status = ExitCode::FAILURE;
+            }
+        }
+    }
+    Ok(status)
 }
 
 fn main() -> ExitCode {

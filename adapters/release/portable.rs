@@ -54,7 +54,7 @@ pub fn compare(python: &Path, wheel: &Path, name: &str) -> Result<String> {
     let results = format!("{name}.jsonl");
     fs::write(&results, &data)?;
     let run = Command::new("./portable-check")
-        .args(["--comparator", "./compare", "--results", &results])
+        .args(["--results", &results])
         .stderr(std::process::Stdio::inherit())
         .output()?;
     let stdout = String::from_utf8(run.stdout)?;

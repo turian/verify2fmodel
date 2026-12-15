@@ -73,8 +73,8 @@ jobs:
       - name: Test the archive reader
         working-directory: verifier
         run: cargo test --locked --bin bundle
-      - name: Stage the portable checker and comparator for offline replay
-        run: install -D -t "$RUNNER_TEMP/replay" verifier/target/debug/portable-check verifier/target/debug/compare
+      - name: Stage the portable checker for offline replay
+        run: install -D -t "$RUNNER_TEMP/replay" verifier/target/debug/portable-check
       - name: Compile the installed-wheel reader
         working-directory: verifier
         run: rustc --edition=2021 adapters/release/check.rs -o "$RUNNER_TEMP/replay/check"
