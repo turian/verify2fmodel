@@ -80,9 +80,9 @@ We transcribed the [adapted model](https://www.audiolabs-erlangen.de/resources/2
 For [Kastner and Herre (2019)](https://doi.org/10.1109/WASPAA.2019.8937179)
 we supply our own PDF. The [2021 study](https://arxiv.org/abs/2110.11438v1)
 is a separate paper. For the [comparisons](docs/comparison.md) we include
-the Rust 2f crate, its table generators and the Python port with its notebook
-cells. We omit saved cell outputs and audio. We check formulas against the
-typeset originals.
+the Rust 2f crate and its table generators. We include the eight modules
+behind PyEvalAudio’s 2f entry point and its SASSEC notebook cells. We omit
+saved outputs and audio. We check formulas against the typeset originals.
 
 We use Git, Python 3, curl and, for PDF text, Poppler’s `pdftotext`. We check
 SHA-256 on every read and cache downloads in `$XDG_CACHE_HOME/verify2fmodel`

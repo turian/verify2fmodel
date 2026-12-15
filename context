@@ -146,10 +146,10 @@ score = min(100, max(0, raw))""")
             lambda data: archive(data, "*/crates/2f/*", "*/scripts/pow_two_f*"),
         ))
         parts.append(section(
-            "Comparison · PyEvalAudio · Python port of McGill",
+            "Comparison · PyEvalAudio · 2f package and SASSEC notebook",
             "https://codeload.github.com/peladeaucome/PyEvalAudio/tar.gz/f6850b207a15d5722ae988b1eb169e2f8a7ba68e",
             "aa21afdb88f9538f18dcb3a7977bac4c5d2bcdc4bd8403ae20b54cd61903bd57",
-            lambda data: archive(data, "*.py", "*.ipynb", "*.md", "*.toml"),
+            lambda data: archive(data, "*/Installation/PyEvalAudio/*.py", "*/test_csv.ipynb"),
         ))
     sections = []
     if parts:
