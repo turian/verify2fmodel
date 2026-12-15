@@ -13,7 +13,8 @@ SDIST = "torch2fmodel-0.9.0.tar.gz"
 
 
 def require_equal(field, actual, expected):
-    if actual != expected:
+    # JSON booleans and floats must not stand in for integer IDs or byte counts.
+    if type(actual) is not type(expected) or actual != expected:
         raise ValueError(f"{field}: expected {expected!r}, observed {actual!r}")
 
 
@@ -30,7 +31,17 @@ def gh(path, dest=None):
     return json.loads(subprocess.check_output(cmd))
 
 
-def unpack(archive, source, verifier, run, attempt, hashes):
+def check_caller(request, env):
+    require_equal("caller repository", env["GITHUB_REPOSITORY"], REPO)
+    require_equal("caller event", env["GITHUB_EVENT_NAME"], "workflow_dispatch")
+    if not env["GITHUB_REF"].startswith("refs/heads/"):
+        raise ValueError("Qualification requires a branch")
+    for field, key in (("source_sha", "GITHUB_SHA"), ("run_id", "GITHUB_RUN_ID"),
+                       ("run_attempt", "GITHUB_RUN_ATTEMPT"), ("verifier_sha", "VERIFIER_SHA")):
+        require_equal(field, request[field], env[key])
+
+
+def unpack(archive, source, verifier, run, attempt, hashes, ref):
     with zipfile.ZipFile(archive) as bundle:
         require_equal("artifact members", sorted(bundle.namelist()),
                       sorted([*hashes, "evidence.json", "qualification.json", "checksums.sha256"]))
@@ -46,10 +57,19 @@ def unpack(archive, source, verifier, run, attempt, hashes):
                            revision=verifier, job="Independent verifier"))
         if qual["mode"] not in ("private", "public"):
             raise ValueError("Unknown qualification mode")
-        expect_sha("evidence.json", bundle.read("evidence.json"), qual["evidence_sha256"])
+        if qual["mode"] == "public":
+            require_equal("public qualification ref", ref, "refs/heads/main")
+        evidence_bytes = bundle.read("evidence.json")
+        expect_sha("evidence.json", evidence_bytes, qual["evidence_sha256"])
+        evidence = json.loads(evidence_bytes)
+        require_equal("evidence commit", evidence["commit"], source)
+        require_equal("evidence version", evidence["version"], qual["version"])
+        require_equal("evidence archives", evidence["artifacts"], hashes)
+        require_equal("evidence profile", evidence["environment"]["private_rehearsal"], qual["mode"] == "private")
+        checksums = bundle.read("checksums.sha256")
+        expect_sha("checksums.sha256", checksums, evidence["build_manifest_sha256"])
         expected_checksums = sorted(f"{sha}  {name}" for name, sha in hashes.items())
-        require_equal("checksums.sha256", sorted(bundle.read("checksums.sha256").decode().splitlines()),
-                      expected_checksums)
+        require_equal("checksums.sha256", sorted(checksums.decode().splitlines()), expected_checksums)
         require_equal("declared archives", sorted(qual["artifacts"]), sorted(hashes))
         for name, expected in hashes.items():
             data = bundle.read(name)
@@ -71,18 +91,13 @@ def main():
     run, attempt, artifact = (request[k] for k in ("run_id", "run_attempt", "artifact_id"))
     if not all(re.fullmatch(r"[1-9][0-9]*", n) for n in (run, attempt, artifact)):
         raise ValueError("Invalid workflow run, attempt or artifact ID")
-    require_equal("verifier revision", os.environ["VERIFIER_SHA"], verifier)
-    if os.environ["GITHUB_REPOSITORY"] == REPO:
-        for field, actual, expected in [("product run", run, os.environ["GITHUB_RUN_ID"]),
-                                       ("attempt", attempt, os.environ["GITHUB_RUN_ATTEMPT"]),
-                                       ("product SHA", source, os.environ["GITHUB_SHA"])]:
-            require_equal(field, actual, expected)
+    check_caller(request, os.environ)
+    ref = os.environ["GITHUB_REF"]
     current = gh(f"runs/{run}/attempts/{attempt}")
     for key, expected in {"id": int(run), "head_sha": source, "run_attempt": int(attempt),
+                          "event": "workflow_dispatch", "head_branch": ref.removeprefix("refs/heads/"),
                           "path": ".github/workflows/release-qualification.yml"}.items():
         require_equal(key, current[key], expected)
-    if os.environ["GITHUB_REPOSITORY"] != REPO:
-        require_equal("completed original run", current["conclusion"], "success")
     require_equal("producer", current["head_repository"]["full_name"], REPO)
     info = gh(f"artifacts/{artifact}")
     for key, expected in {"id": int(artifact), "expired": False, "name": "qualified-dist",
@@ -94,7 +109,7 @@ def main():
     gh(f"artifacts/{artifact}/zip", archive)
     expect_sha("downloaded artifact", archive.read_bytes(), artifact_hash)
 
-    mode = unpack(archive, source, verifier, run, attempt, hashes)
+    mode = unpack(archive, source, verifier, run, attempt, hashes, ref)
     Path("identity.json").write_text(json.dumps({**request, "mode": mode}, sort_keys=True))
 
 
