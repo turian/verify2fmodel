@@ -1,10 +1,24 @@
-"""Serialize only aggregate observations from a complete qualified ODAQ replay."""
+"""Keep partial timing evidence separate from a complete qualified ODAQ replay."""
 import hashlib
 import json
 import math
 from pathlib import Path
 
-from checks import LIMITS, check
+from checks import LIMITS, TIMED_PAIRS, check, identity as pcm_identity
+
+
+def timing_receipt(observed_wheel, manifest, runtime, timed, seconds):
+    ordered = [pcm_identity(pair) for pair in timed]
+    check(len(ordered) == len(set(ordered)) == TIMED_PAIRS, "timing coverage")
+    check(runtime["workers"] in (16, 24) and math.isfinite(seconds) and seconds > 0, "timing run")
+    encoded = json.dumps(ordered, separators=(",", ":")).encode()
+    return {
+        "study": "ODAQ-v1-BSU-timing-only", "qualifies_release": False,
+        "manifest_sha256": manifest, "wheel_sha256": observed_wheel, "runtime": runtime,
+        "pilot_pairs_excluded": 4, "timed_pairs": len(ordered),
+        "selection_sha256": hashlib.sha256(encoded).hexdigest(),
+        "mcgill_seconds": seconds, "pairs_per_minute": len(ordered) * 60 / seconds,
+    }
 
 
 def candidate_receipt(identity, observed_wheel, manifest, runtime, aggregate, cpu_errors):
@@ -29,6 +43,7 @@ def candidate_receipt(identity, observed_wheel, manifest, runtime, aggregate, cp
 
 
 def write_receipt(receipt, summary, outputs):
+    check(receipt["study"] == "ODAQ-v1-BSU-full", "full replay receipt required")
     line = json.dumps(receipt, sort_keys=True, separators=(",", ":"), allow_nan=False)
     digest = hashlib.sha256((line + "\n").encode()).hexdigest()
     print("ODAQ release receipt", digest, line, flush=True)
