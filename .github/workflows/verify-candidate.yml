@@ -50,14 +50,24 @@ jobs:
           checksum: bf65ac1a0af10f92c522d91ac096c7c0a39657647b155577e7836c2cbbb4526c
           enable-cache: false
       - name: Prepare the reader and locked CPU runtime
-        env:
-          UV_CONFIG_FILE: ${{ github.workspace }}/verifier/.github/producer-uv.toml
         run: |
           python3 -B verifier/adapters/release/test_bundle.py
           mkdir "$RUNNER_TEMP/replay"
           (cd verifier && rustc --edition=2021 adapters/release/check.rs -o "$RUNNER_TEMP/replay/check")
-          cd product
-          UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/env" uv sync --locked --no-default-groups --no-install-project --python 3.12.12
+          bash verifier/adapters/release/sync-runtime.sh product
+      - name: Get the release checkout that requires the 14-day resolution cutoff
+        if: github.repository == 'turian/verify2fmodel'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: turian/torch2fmodel
+          ref: 10fde2bbe45e42e341e0e8c9216fad8e1d5759bf
+          path: candidate-runtime
+          persist-credentials: false
+      - name: Exercise the candidate's locked configuration independently of the development wheel
+        if: github.repository == 'turian/verify2fmodel'
+        run: |
+          mkdir "$RUNNER_TEMP/lock-control"
+          RUNNER_TEMP="$RUNNER_TEMP/lock-control" bash verifier/adapters/release/sync-runtime.sh candidate-runtime
       - name: Verify the immutable qualified archives
         if: github.repository == 'turian/torch2fmodel'
         env:
