@@ -35,8 +35,15 @@ Octave processes with the same compatibility adapter. We require exact
 agreement of their two feature words. We compare the installed scorer’s
 bounds, retained frames, reads, warmup, EOF padding, detection masks and
 clipping decisions, plus both features and both scores. We derive padding
-from the original read coordinates and file length. Run
-`python3 adapters/odaq/test_checks.py` for the offline comparison controls.
+from the original read coordinates and file length. For a complete 210-trial comparison we also report maximum absolute differences
+within each source group (DE, LP, PE, SH, TM and UN). We count repeated PCM
+pairs at their actual trial positions. Partial replays omit group maxima.
+The aggregate candidate receipt keeps its original schema.
+
+The [hosted offline checks](../../.github/workflows/boundaries.yml) exercise
+input integrity, an exchange of PCM payloads under unchanged identifiers,
+and mixed-group counts and errors. The wheel-only check exercises the actual
+scorer on synthetic inputs.
 
 ## Reuse private inputs offline
 
@@ -74,7 +81,8 @@ python3 -I "$VERIFY/adapters/odaq/check_stage.py" "$STAGE"
 ```
 
 We check the pinned manifest, size and SHA-256 of every distinct PCM file
-and the presence of both nonempty license files. This checks inputs only.
+and the SHA-256 of both original license notices against the [source inventory](https://github.com/turian/verifyzimtohrli/issues/6#issuecomment-7725892925).
+This checks inputs only.
 Keep the directory private, preserve the notices and remove temporary copies
 after use. We never upload it to Actions caches or artifacts.
 

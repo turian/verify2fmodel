@@ -1,7 +1,9 @@
 """Compare discrete observations and unrounded values without disclosing scores."""
+from collections import Counter
 import math
 
 LIMITS = {"avg_mod_diff_1b": 1e-8, "adb_b": 1e-9, "raw": 4e-8, "clipped": 4e-8}
+CONDITION_COUNTS = {"DE": 70, "LP": 28, "PE": 28, "SH": 28, "TM": 28, "UN": 28}
 WORKERS = (4, 16, 24)
 TIMED_PAIRS = 48
 
@@ -51,6 +53,10 @@ def worker_groups(pairs, workers):
 def compare(expected, actual):
     for field in ("pair", "bounds", "warmup", "stored", "reads", "padding", "detected"):
         check(expected[field] == actual[field], field)
+    return _value_errors(expected, actual)
+
+
+def _value_errors(expected, actual):
     errors = {}
     for name, tolerance in LIMITS.items():
         left, right = expected[name], actual[name]
@@ -60,6 +66,65 @@ def compare(expected, actual):
             check((left <= 0, left >= 100) == (right <= 0, right >= 100), "clip branch")
         errors[name] = delta
     return errors
+
+
+class _TrialErrors:
+    """Count each trial once, even when we compare two modes or reuse a PCM observation."""
+
+    def __init__(self):
+        self.counts = Counter()
+        self.peaks = {}
+
+    def add(self, key, *comparisons):
+        condition, separator, _ = key.partition("_")
+        check(separator and condition in CONDITION_COUNTS, "unexpected trial condition")
+        self.counts[condition] += 1
+        peaks = self.peaks.setdefault(condition, dict.fromkeys(LIMITS, 0.0))
+        for errors in comparisons:
+            for field, delta in errors.items():
+                peaks[field] = max(peaks[field], delta)
+
+    def summary(self, full):
+        overall = {field: max(p[field] for p in self.peaks.values()) for field in LIMITS}
+        result = dict(by_condition=dict(self.counts), max_abs=overall)
+        # A pilot or intermediate group can have only one trial in a condition.
+        if full:
+            check(self.counts == CONDITION_COUNTS, "condition coverage")
+            result["max_abs_by_condition"] = self.peaks
+        return result
+
+
+def cpu_summary(rows, actual, *, full):
+    totals = _TrialErrors()
+    for n, pair in enumerate(rows, 1):
+        key = pair["id"]
+        row = actual[key]
+        try:
+            totals.add(key, _value_errors(row["scalar"], row["batch"]))
+        except Divergence as exc:
+            raise Divergence(f"CPU row {n} scalar/batch {exc}") from None
+    return totals.summary(full)
+
+
+def original_summary(rows, expected, actual, name, *, cpu=None):
+    totals = _TrialErrors()
+    frames = 0
+    for n, pair in enumerate(rows, 1):
+        key = pair["id"]
+        baseline = expected[identity(pair)]
+        errors = []
+        for mode in ("scalar", "batch"):
+            try:
+                errors.append(compare(baseline, actual[key]["decisions"] | actual[key][mode]))
+            except Divergence as exc:
+                raise Divergence(f"{name} row {n} {mode} {exc}") from None
+        totals.add(key, *errors)
+        frames += len(baseline["stored"])
+    summary = totals.summary(full=cpu is not None)
+    if cpu is not None:
+        summary["cpu_max_abs_by_condition"] = cpu["max_abs_by_condition"]
+    return dict(trials=len(rows), unique=len(expected), references=len({k[0] for k in expected}),
+                frames=frames, **summary)
 
 
 def controls(first, second):
