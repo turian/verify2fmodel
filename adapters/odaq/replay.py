@@ -1,7 +1,6 @@
 """Replay the pinned ODAQ stage. Only aggregate evidence leaves the worker."""
 import argparse
 from array import array
-from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 import json
 import os
@@ -24,8 +23,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from check_stage import PIN, verify_stage
 from progress import progress
 from receipt import candidate_receipt, timing_receipt, write_receipt
-from checks import (LIMITS, WORKERS, Divergence, check, compare, controls, identity, replay_plan,
-                    validate_mode, worker_groups)
+from checks import (LIMITS, WORKERS, Divergence, check, controls, cpu_summary, identity,
+                    original_summary, replay_plan, validate_mode, worker_groups)
 
 PILOT = {"DE_ElephantsDream_LD0": 0, "LP_11_guitar": 2,
          "PE_39_clapping": 4, "SH_13_glockenspiel": 6}
@@ -115,24 +114,8 @@ def observe_group(tool, reader, stage, group):
     return [row | {"decisions": gate} for row, gate in zip(rows, gates, strict=True)]
 
 
-def report(rows, expected, actual, name):
-    total = 0
-    peaks = {key: 0.0 for key in LIMITS}
-    counts = defaultdict(int)
-    for n, pair in enumerate(rows, 1):
-        key = pair["id"]
-        baseline = expected[identity(pair)]
-        for mode in ("scalar", "batch"):
-            try:
-                errors = compare(baseline, actual[key]["decisions"] | actual[key][mode])
-            except Divergence as exc:
-                raise Divergence(f"{name} row {n} {mode} {exc}") from None
-            for field, error in errors.items():
-                peaks[field] = max(peaks[field], error)
-        total += len(baseline["stored"])
-        counts[key.split("_")[0]] += 1
-    summary = dict(trials=len(rows), unique=len(expected), references=len({key[0] for key in expected}),
-                   frames=total, by_condition=counts, max_abs=peaks)
+def report(rows, expected, actual, name, *, cpu=None):
+    summary = original_summary(rows, expected, actual, name, cpu=cpu)
     print(name, json.dumps(summary), flush=True)
     return summary
 
@@ -190,21 +173,21 @@ def run(product, candidate_dir=None, check_wheel_only=False, *, workers=4, timin
         pending = [pool.submit(original, p) for p in pilot]
         # The pilot threads run Octave. Only this thread invokes the installed Torch scorer.
         actual = {}
-        maxima = dict.fromkeys(LIMITS, 0.0)
         for group in progress(reader.batches(pairs), "CPU trials"):
             rows = observe_group(tool, reader, stage, group)
             for pair, row in zip(group, rows, strict=True):
                 key = pair["id"]
                 check(row["id"] == key and identity(row) == identity(pair), "row order")
                 actual[key] = row
-                for field in LIMITS:
-                    delta = abs(row["scalar"][field] - row["batch"][field])
-                    maxima[field] = max(maxima[field], delta)
         check(len(actual) == len(pairs) and actual.keys() == {p["id"] for p in pairs},
               "candidate coverage")
+        cpu = cpu_summary(pairs, actual, full=not timing_only)
+        maxima = cpu["max_abs"]
         print("CPU scalar/batch", len(actual), "pairs,", len({k[0] for k in identities}),
               "references,", len(identities), "distinct pairs,",
               json.dumps(maxima), flush=True)
+        if not timing_only:
+            print("CPU by condition", json.dumps(cpu), flush=True)
         expected = {identity(p): task.result() for p, task in zip(pilot, pending, strict=True)}
         controls(*list(expected.values())[:2])
         report(pilot, expected, actual, "McGill pilot")
@@ -219,7 +202,8 @@ def run(product, candidate_dir=None, check_wheel_only=False, *, workers=4, timin
                    f"McGill through {len(expected)}")
         elapsed = monotonic() - start
         check(expected.keys() == identities, "original coverage")
-        aggregate = report(pairs, expected, actual, "McGill timing sample" if timing_only else "McGill full")
+        aggregate = report(pairs, expected, actual, "McGill timing sample" if timing_only else "McGill full",
+                           cpu=None if timing_only else cpu)
     if timing_only:
         timing = timing_receipt(observed_wheel, PIN, runtime, remaining, elapsed)
         print("ODAQ TIMING ONLY", json.dumps(timing, sort_keys=True, allow_nan=False), flush=True)

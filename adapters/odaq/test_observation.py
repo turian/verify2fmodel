@@ -90,17 +90,36 @@ def faults(tool, stage, group, observe_group):
 
     def interrupted(*_):
         # Exercise real public calls with one change to the pinned caller's sequence.
+        references = refs.flip(0) if fault == "staged reference" else refs
         estimates = tests.flip(0) if fault == "staged estimate" else tests
-        tool.twof.features_batch(refs, estimates)
+        if fault == "early scalar":
+            tool.twof.features(references[0], estimates[0])
+        tool.twof.features_batch(references, estimates)
         if fault == "batch call count":
-            tool.twof.features_batch(refs, estimates)
-        if fault != "precursor coverage":
-            i = 1 if fault == "scalar lane order" else 0
-            tool.twof.features(refs[i], estimates[i])
-        return []
+            tool.twof.features_batch(references, estimates)
+        order = list(range(len(group)))
+        if fault == "missing scalar":
+            order.pop()
+        if fault == "extra scalar":
+            order.append(0)
+        if fault == "scalar lane order":
+            order[0], order[1] = order[1], order[0]
+        for i in order:
+            tool.twof.features(references[i], estimates[i])
+        # A full row count must not conceal an omitted precursor call.
+        return group
 
     def corrupt(*args, **kwargs):
         rows = batched(*args, **kwargs)
+        if fault == "batch plan count":
+            return rows._replace(plans=rows.plans[:-1])
+        if fault == "batch read plan":
+            # The delayed reference gives the first lane a different plan at the same width.
+            return rows._replace(plans=rows.plans[::-1])
+        if fault == "mask width":
+            return rows._replace(retained_mask=rows.retained_mask[:, :-1])
+        if fault == "mask dtype":
+            return rows._replace(eligible_mask=rows.eligible_mask.to(torch.uint8))
         if fault == "batch retained":
             return rows._replace(retained_mask=~rows.retained_mask)
         if fault == "batch warmup":
@@ -109,13 +128,29 @@ def faults(tool, stage, group, observe_group):
             return rows._replace(probability=(rows.probability <= .5).double())
         return rows
 
-    for fault in ("precursor coverage", "batch call count", "scalar lane order", "staged estimate",
-                  "batch retained", "batch warmup", "batch detections"):
+    cases = {
+        "early scalar": "scalar call order",
+        "missing scalar": "precursor coverage",
+        "extra scalar": "scalar call order",
+        "batch call count": "batch call count",
+        "scalar lane order": "scalar lane order",
+        "staged reference": "staged reference",
+        "staged estimate": "staged estimate",
+        "batch plan count": "batch plan count",
+        "batch read plan": "batch read plan",
+        "mask width": "batch mask layout",
+        "mask dtype": "batch mask layout",
+        "batch retained": "batch retained",
+        "batch warmup": "batch warmup",
+        "batch detections": "batch detections",
+    }
+    for fault, reason in cases.items():
         with patch.object(tool, "compare", interrupted), patch.object(batch, "_batch_precursors", corrupt):
-            with TestCase().assertRaisesRegex(Divergence, f"^{fault}$"):
+            with TestCase().assertRaisesRegex(Divergence, f"^{reason}$", msg=fault):
                 observe_group(tool, Synthetic, stage, group)
             check(batch._batch_precursors is corrupt and waveform._precursors is scalar,
                   "observer restoration")
+    return len(cases)
 
 
 @torch.inference_mode()
@@ -135,9 +170,9 @@ def check_observation(tool, observe_group, schedule):
             result, seconds = measure(runs[passes], passes)
             check(result == expected, "synthetic replay equivalence")
             times[passes].append(seconds)
-        faults(tool, stage, group, observe_group)
+        controls = faults(tool, stage, group, observe_group)
         check(measure(runs[1], 1)[0] == expected, "restored replay")
-        print("Synthetic stereo exact replay and seven controls passed.",
+        print(f"Synthetic stereo exact replay and {controls} controls passed.",
               f"CPU threads {torch.get_num_threads()}, four-run medians.",
               f"Two passes (2 batch, 6 scalar) {median(times[2]):.3f}s.",
               f"One pass (1 batch, 3 scalar) {median(times[1]):.3f}s.", flush=True)
