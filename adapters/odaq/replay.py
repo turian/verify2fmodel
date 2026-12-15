@@ -154,15 +154,12 @@ def run(product, candidate_dir=None, check_wheel_only=False, *, workers=4, timin
         from test_observation import check_observation
         check_observation(tool, observe_group, schedule)
         return
-    from evaluate import observe, prepare_observer
     from trace import ARCHIVES
     verify_stage(stage)
     reader = tool.load_reader(Path("reader.py"))
     pairs = reader.inventory(stage, PIN)
     pilot = [sorted((p for p in pairs if p["id"].startswith(trial + "/")),
                     key=lambda p: p["id"])[index] for trial, index in PILOT.items()]
-    pairs, remaining = replay_plan(pairs, pilot, timing_only)
-    identities = {identity(p) for p in pairs}
     runtime = dict(python=sys.version.split()[0], torch=torch.__version__,
                    workers=workers, thread_limits=THREAD_LIMITS,
                    octave=subprocess.check_output(["octave", "--version"], text=True).splitlines()[0],
@@ -172,12 +169,26 @@ def run(product, candidate_dir=None, check_wheel_only=False, *, workers=4, timin
                        ["git", "-C", str(product), "rev-parse", "HEAD"], text=True).strip())
     print("Inputs", PIN, observed_wheel, json.dumps(runtime), flush=True)
 
+    provenance = None
     if private:
         adapter = (getsource(save_wav) + getsource(reference)).encode()
         provenance = dict(runtime, manifest=PIN, adapter_sha256=sha256(adapter).hexdigest(),
                           reader_sha256=sha256(Path("reader.py").read_bytes()).hexdigest())
-        if reuse_answers is not None:
-            restored = answers.load(path, reuse_answers, provenance, identities)
+    compare_inventory(tool, reader, stage, pairs, pilot, runtime, observed_wheel, extend=extend,
+                      timing_only=timing_only, identity_record=identity_record,
+                      provenance=provenance, reuse_answers=reuse_answers)
+
+
+def compare_inventory(tool, reader, stage, pairs, pilot, runtime, observed_wheel, *, extend,
+                      timing_only=False, identity_record=None, provenance=None, reuse_answers=None):
+    from evaluate import observe, prepare_observer
+
+    workers = runtime["workers"]
+    pairs, remaining = replay_plan(pairs, pilot, timing_only)
+    identities = {identity(p) for p in pairs}
+    path = stage / "mcgill-answers.json"
+    if reuse_answers is not None:
+        restored = answers.load(path, reuse_answers, provenance, identities)
 
     def pcm(pair, role):
         return tool.pcm(reader, stage, pair, role)
@@ -213,9 +224,9 @@ def run(product, candidate_dir=None, check_wheel_only=False, *, workers=4, timin
             return
         if reuse_answers is not None:
             answers.check_pilot(restored, expected)
-            report(pairs, restored, actual, "McGill private replay", cpu=cpu)
+            aggregate = report(pairs, restored, actual, "McGill private replay", cpu=cpu)
             print("Private replay only. Fresh 4, reused 190.", reuse_answers)
-            return
+            return aggregate
         start = monotonic()
         groups = worker_groups(remaining, workers)
         for group in progress(groups, "McGill pairs", parallel=True, completed=len(expected)):
@@ -231,9 +242,9 @@ def run(product, candidate_dir=None, check_wheel_only=False, *, workers=4, timin
         timing = timing_receipt(observed_wheel, PIN, runtime, remaining, elapsed)
         print("ODAQ TIMING ONLY", json.dumps(timing, sort_keys=True, allow_nan=False), flush=True)
         return
-    if save_answers:
+    if provenance is not None:
         print("Private replay only. Fresh 194.", answers.save(path, provenance, expected))
-        return
+        return aggregate
     if identity_record is not None:
         receipt = candidate_receipt(identity_record, observed_wheel, PIN, runtime, aggregate, maxima)
         write_receipt(receipt, os.environ["GITHUB_STEP_SUMMARY"], os.environ["GITHUB_OUTPUT"])

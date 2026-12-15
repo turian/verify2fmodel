@@ -26,6 +26,10 @@ on:
         description: Check the pinned installation without fetching audio or running the study
         type: boolean
         default: false
+      synthetic_reuse:
+        description: Compare cold and warm replay on generated PCM only (requires wheel_only)
+        type: boolean
+        default: false
       extend:
         description: Extend the original-driver pilot to every distinct PCM pair
         type: boolean
@@ -122,6 +126,16 @@ jobs:
           args=()
           if [[ "$GITHUB_REPOSITORY" == turian/torch2fmodel ]]; then args+=(--candidate-dir "$RUNNER_TEMP/candidate"); fi
           env/bin/python -I "$GITHUB_WORKSPACE/adapters/odaq/replay.py" "$GITHUB_WORKSPACE/product" --check-wheel-only "${args[@]}"
+      - name: Check generated cold and warm replay without fetching recordings
+        if: github.repository == 'turian/verify2fmodel' && inputs.wheel_only && inputs.synthetic_reuse
+        run: |
+          cd "$RUNNER_TEMP"
+          sudo apt-get -qq update
+          sudo apt-get -qy install --no-install-recommends octave
+          mkdir extras
+          curl -fsSL --proto '=https' -o extras/mcgill.tar.gz https://www.mmsp.ece.mcgill.ca/Documents/Downloads/PQevalAudio/PQevalAudio-v1r0.tar.gz
+          export DEVBOX_DATA_DIR="$PWD" DEVBOX_OUT_DIR="$PWD"
+          env/bin/python -IB "$GITHUB_WORKSPACE/adapters/odaq/test_answer_replay.py" "$GITHUB_WORKSPACE/product"
       - name: Fetch the original programs and stage the same full-length recordings as Zimtohrli
         if: inputs.noncommercial_research && !inputs.wheel_only
         run: |
