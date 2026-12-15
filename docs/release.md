@@ -7,6 +7,11 @@ authenticated `gh`. Run each block separately. Stop on a failed command.
 
 ## Qualify a verifier revision
 
+Use the product release number for the verifier tag. Record the exact verifier
+revision used by the original qualification even if we release a later source
+snapshot. For [0.9.0](https://github.com/turian/torch2fmodel/tree/v0.9.0),
+review [the release notes](release-0.9.0.md) and [the export inventory](provenance.md).
+
 Set the version and date in `CITATION.cff`, run `make update-citation` on an approved worker
 and merge. From a clean checkout of the reviewed main revision, find both hosted runs.
 
@@ -107,6 +112,9 @@ Cite any study under its own SHA and attempt. Recheck both verifier results befo
 (
   set -eu
   test -s "$notes"
+  test -z "$(git status --porcelain)"
+  test "$(git rev-parse HEAD)" = "$ref"
+  uv run --no-build --script scripts/citation.py --check --tag "${tag:?approved version}"
   python3 scripts/release.py --ref "$ref" --run "$suite_run" --attempt "$suite_attempt"
   python3 scripts/release.py --scope extraction --ref "$ref" \
     --run "$extraction_run" --attempt "$extraction_attempt"

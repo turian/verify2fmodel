@@ -7,6 +7,7 @@ import argparse
 from datetime import date
 import hashlib
 import json
+import re
 from pathlib import Path
 import subprocess
 
@@ -37,8 +38,21 @@ def check_schema(path, text):
         raise SystemExit("The invalid author passed schema validation.")
 
 
-def citation(text, revision):
+def check_release(data, tag):
+    if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag) or data.get("version") != tag[1:]:
+        raise SystemExit("Expected the proposed vX.Y.Z tag to match the suite version in CITATION.cff.")
+    day = str(data.get("date-released", ""))
+    try:
+        if date.fromisoformat(day).isoformat() != day:
+            raise ValueError
+    except ValueError:
+        raise SystemExit("Expected a valid YYYY-MM-DD release date in CITATION.cff.") from None
+
+
+def citation(text, revision, tag=None):
     data = yaml.safe_load(text)
+    if tag is not None:
+        check_release(data, tag)
     name, url = data["title"], data["repository-code"]
     if data["type"] != "software" or url != f"https://github.com/turian/{name}":
         raise SystemExit("Expected a software citation with the project URL.")
@@ -79,11 +93,14 @@ def main():
     mode.add_argument("--check", action="store_true", help="fail on stale checked-in citations")
     mode.add_argument("--bibtex", action="store_true", help="cite the current committed revision")
     parser.add_argument("--schema", type=Path, help="validate against the pinned CFF schema in CI")
+    parser.add_argument("--tag", help="require release metadata for a proposed vX.Y.Z tag")
     args = parser.parse_args()
+    if args.tag is not None and not args.check:
+        parser.error("--tag requires --check")
     original = CFF.read_text(encoding="utf-8")
     if args.schema:
         check_schema(args.schema, original)
-    updated, bib = citation(original, args.bibtex)
+    updated, bib = citation(original, args.bibtex, args.tag)
     if args.bibtex:
         print(bib)
         return

@@ -1,7 +1,9 @@
 # torch2fmodel 0.9.0 qualification
 
 **The [public candidate passed qualification](https://github.com/turian/torch2fmodel/actions/runs/49541653586/attempts/1).**
-The verdict covers the two archives below. It does not establish publication.
+The [public reinstall](https://github.com/turian/torch2fmodel/actions/runs/49610755898/job/152780027081)
+checked both [PyPI downloads](https://pypi.org/project/torch2fmodel/0.9.0/#files)
+against the qualified hashes, installed the served wheel and ran 37 examples.
 
 We tested [one distribution build](https://github.com/turian/torch2fmodel/actions/runs/49541653586/attempts/1)
 from [commit `db8aaf3b7fcc`](https://github.com/turian/torch2fmodel/tree/db8aaf3b7fcc9f891ed99d7ac1905360dbef516f).

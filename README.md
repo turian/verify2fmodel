@@ -1,8 +1,10 @@
 # verify2fmodel
 
-We’re building a Rust and Lean verification suite for the **2f-model** and
-the parts of PEAQ Basic that produce its two inputs. We want to pinpoint
-where implementations diverge, even when they report the same rounded score.
+We check the **2f-model** against McGill’s historical implementation.
+For a PyTorch scorer, [install torch2fmodel](https://pypi.org/project/torch2fmodel/).
+For evidence about a particular build, start with the [0.9.0 report](results/torch2fmodel/0.9.0/README.md).
+Our Rust tests and Lean proofs identify where implementations can diverge
+even when their final scores agree.
 
 We run the [boundary checks](.github/workflows/boundaries.yml) on hosted Linux.
 From a clean checkout with Rust and `bakery` installed, `make verify` reads
@@ -11,7 +13,10 @@ the result for that commit. For reproduction and publication, use the
 
 ## What did we test?
 
-**0.9.0 passed the release checks**, including [the full ODAQ comparison](https://github.com/turian/torch2fmodel/actions/runs/49541653586/job/152536615932).
+**The published torch2fmodel 0.9.0 wheel passed the CPU comparisons**,
+including [the full ODAQ comparison](https://github.com/turian/torch2fmodel/actions/runs/49541653586/job/152536615932).
+Strict CUDA branch and sustained gradient checks failed. We distinguish
+this product evidence from qualification of the verifier source tag.
 
 The [torch2fmodel 0.9.0 qualification record](results/torch2fmodel/0.9.0/README.md)
 links the source, both distribution hashes, test environments, numerical

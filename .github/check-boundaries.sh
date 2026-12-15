@@ -68,3 +68,20 @@ grep -Fq '0 passed; 1 failed' "$work/off-by-one"
 reverse
 lean -DwarningAsError=true formal/lean/ReverseEndpoint.lean
 lean -DwarningAsError=true Challenge.lean
+
+# Import the public Lean model from a separate package pinned to this checkout.
+mkdir "$work/consumer"
+cat > "$work/consumer/lakefile.toml" <<TOML
+name = "consumer"
+[[require]]
+name = "verify2fmodel"
+git = "file://$PWD"
+rev = "$(git rev-parse HEAD)"
+TOML
+cat > "$work/consumer/Check.lean" <<'LEAN'
+import Model
+open FirstSlice.PcmBounds
+example : fiveSampleHit 40 40 40 40 40 = false := by decide
+example : fiveSampleHit 40 40 40 40 41 = true := by decide
+LEAN
+(cd "$work/consumer" && lake update && lake build Model && lake env lean Check.lean)
