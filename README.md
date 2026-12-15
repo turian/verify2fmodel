@@ -4,31 +4,25 @@ We’re building a Rust and Lean verification suite for the **2f-model** and
 the parts of PEAQ Basic that produce its two inputs. We want to pinpoint
 where implementations diverge, even when they report the same rounded score.
 
-The [verification roadmap](https://github.com/turian/verify2fmodel/issues/1) tracks the first
-[0.9.0 milestone](https://github.com/turian/verify2fmodel/milestone/1).
-The existing experiments and proofs live in the
-[original research tree](https://github.com/turian-2027/2f-model/tree/008de9ea6da4a4afdd303e5996e224ace29841c0/experiments).
-Our [boundary replay](.github/workflows/boundaries.yml) checks a pinned Rust
-scanner and a separate Lean specification on GitHub-hosted Linux. We test
-the strict activity threshold and a stereo onset discontinuity, then change
-one comparison to confirm that the equality case fails. The broader
-extraction and installed-wheel checks remain planned.
+We run the [boundary checks](.github/workflows/boundaries.yml) on hosted Linux.
+From a clean checkout with Rust and `bakery` installed, `make verify` reads
+the result for that commit. For reproduction and publication, use the
+[release runbook](docs/release.md) and [research guide](docs/omnibus.md).
 
-## What we check
+## What has been tested?
 
-We follow the signal from reference-based activity detection through frame
-selection, filtering and the two features, AvgModDiff1B and ADBB. We then
-check the April 2020 AudioLabs regression before and after clipping.
+We compare the April 2020 AudioLabs two-feature mapping with the historical
+McGill Basic v1r0 driver. We name the publication-derived interpretation
+separately wherever its frame choices differ. Each result belongs to the
+artifact, input set and hardware in its linked record.
 
-| Evidence | Scope |
+| Check | Evidence and limits |
 | --- | --- |
-| [Rust and Lean](https://github.com/turian/verify2fmodel/issues/4) | Selected discrete algorithms, independent statements and the assumptions connecting extracted code to those statements |
-| [Portable fixtures](https://github.com/turian/verify2fmodel/issues/6) | Reproducible inputs, intermediate values, decisions and negative controls |
-| [Installed wheel replay](https://github.com/turian/verify2fmodel/issues/7) | Numerical comparisons of a particular torch2fmodel artifact on a declared set of inputs and devices |
-
-We distinguish historical McGill PQevalAudio Basic v1r0 behavior from the
-publication-derived reading. The other PEAQ features, network, Objective
-Difference Grade and Advanced model are outside this project’s scope.
+| Rust and Lean, CPU | The verifier checked the Rust threshold and stereo-onset witnesses, rejected the inclusive-threshold mutation, and checked the five-sample PCM magnitude bound against a separately frozen Lean statement. The comparison rejected a weakened statement. These checks apply to the discrete models. [Hosted run](https://github.com/turian/verify2fmodel/actions/runs/49513976837/job/152435687630) |
+| CPU forward, development wheel | The product reproduced all 182 SASSEC scores across 14 references, on CPU. The independent verifier's synthetic PR control reproduced 64 reads, 63 retained frames and both unrounded features. New release bytes need their own receipt. [Corpus and wheel digests](https://github.com/turian/torch2fmodel/issues/141#issuecomment-7727091275) · [Independent synthetic replay](https://github.com/turian/verify2fmodel/issues/7#issuecomment-7731039436) |
+| CPU backward, product study | The installed-wheel study matched directional derivatives on fixed branches and gradients through a carried state. Scalar and batched forward scores agreed on a sustained fixture whose raw gradients differed at 41,495 of 131,072 coordinates. The study did not establish training utility. [Gradient measurements](https://github.com/turian/torch2fmodel/issues/144#issuecomment-7731137501) |
+| CUDA forward and backward, historical product build | An A100 run compared 182 forward scores and exercised batched backward on prescribed inputs. A new wheel, GPU model or runtime needs a separate qualification. [A100 configuration and results](https://github.com/turian/torch2fmodel/issues/127#issuecomment-7715522929) · [Candidate CUDA work](https://github.com/turian/torch2fmodel/pull/222) |
+| ODAQ waveform replication, CPU | The noncommercial study specifies 210 trial entries, a four-pair original-driver pilot, and an optional comparison on all 194 distinct decoded pairs. The wheel-only installation and offline controls passed. We have no completed full-corpus verdict for a release candidate. [Wheel-only run](https://github.com/turian/verify2fmodel/actions/runs/49507510524) · [Study record](https://github.com/turian/verify2fmodel/issues/30) · [Candidate gate](https://github.com/turian/verify2fmodel/issues/54) |
 
 ## Why the intermediate values matter
 
@@ -37,12 +31,12 @@ directly to the final averages. Dropping it before filtering changes the
 state seen by later frames. Our comparisons distinguish reads, state
 updates, retained frames and averaging eligibility.
 
-The [PyTorch package](https://github.com/turian-2027/2f-model/issues/138) has its own release process. Its scoring
+The [PyTorch package](https://github.com/turian/torch2fmodel/issues/138) has its own release process. Its scoring
 runtime stays independent of this suite. A proof about selected Rust
 semantics does not verify the PyTorch kernels. Numerical replication alone
 establishes no claim about listener preference or training effectiveness.
 
-[Research guide](docs/omnibus.md) · [All issues](https://github.com/turian/verify2fmodel/issues) · [Product evidence record](https://github.com/turian-2027/2f-model/issues/141)
+[Research guide](docs/omnibus.md) · [All issues](https://github.com/turian/verify2fmodel/issues) · [Product evidence record](https://github.com/turian/torch2fmodel/issues/141)
 
 ## Citation and license
 
