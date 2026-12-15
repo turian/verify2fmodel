@@ -8,6 +8,13 @@ mkdir -p "$out/generated"
 cd "$crate"
 sysroot=$(rustc --print sysroot)
 echo "::group::Charon $entry"
+version=$(charon version)
+printf 'Charon %s\n' "$version"
+version_pattern='^[0-9]+\.[0-9]+\.[0-9]+ \(([0-9a-f]{40})\)$'
+if [[ ! $version =~ $version_pattern || ${BASH_REMATCH[1]} != "${CHARON_REVISION:?}" ]]; then
+  echo 'The Charon binary does not report the pinned revision' >&2
+  exit 1
+fi
 charon cargo --preset=aeneas --sysroot="$sysroot" --start-from="crate::$entry" \
   --dest-file "$out/pcm_start.llbc" -- --lib --locked --offline
 echo "::endgroup::"

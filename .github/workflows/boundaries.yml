@@ -10,6 +10,8 @@ jobs:
   boundaries:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    env:
+      RUSTUP_AUTO_INSTALL: "0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -35,8 +37,15 @@ jobs:
         run: python3 -B scripts/test_release.py
       - name: Install pinned Rust and Lean
         run: |
+          rust=$(python3 -I -B -c 'import tomllib; print(tomllib.load(open("rust-toolchain.toml", "rb"))["toolchain"]["channel"])')
+          [[ "$rust" =~ ^[0-9]+[.][0-9]+[.][0-9]+$ ]]
+          rustup toolchain install "$rust" --profile minimal --no-self-update
+          rustup --version
           rustup show active-toolchain
-          rustc --version --verbose
+          compiler=$(rustc --version --verbose)
+          echo "$compiler"
+          grep -Fxq "release: $rust" <<< "$compiler"
+          cargo --version
           bash .github/stage-bubblewrap.sh
           version=$(sed -n 's/^leanprover\/lean4:v//p' lean-toolchain)
           [[ "$version" =~ ^4[.][0-9]+[.][0-9]+$ ]]

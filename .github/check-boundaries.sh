@@ -29,12 +29,15 @@ test "$(grep -Fxc '    sum > THRESHOLD' formal/rust/src/lib.rs)" = 1
 sed 's/^    sum > THRESHOLD$/    sum >= THRESHOLD/' formal/rust/src/lib.rs > "$work/src/lib.rs"
 if cargo test --offline --locked --manifest-path "$work/Cargo.toml" \
     --test boundaries -- --exact strict_equality > "$work/rejection" 2>&1; then
+  cat "$work/rejection" >&2
   echo "The inclusive threshold unexpectedly passed" >&2
   exit 1
 fi
 cat "$work/rejection"
-grep -Fq 'test strict_equality ... FAILED' "$work/rejection"
-grep -Fq 'equality at 200 must be inactive' "$work/rejection"
+grep -Fxq 'test strict_equality ... FAILED' "$work/rejection"
+grep -Fxq 'assertion `left == right` failed: equality at 200 must be inactive' "$work/rejection"
+grep -Fq 'left: Ok(Some(Start { sample: 0, frame: 0 }))' "$work/rejection"
+grep -Fq 'right: Ok(None)' "$work/rejection"
 grep -Fq '0 passed; 1 failed' "$work/rejection"
 echo "The equality witness rejected the inclusive threshold."
 fixtures

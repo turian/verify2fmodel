@@ -1,12 +1,12 @@
 .DEFAULT_GOAL := help
-.PHONY: help test verify check deploy
+.PHONY: help test verify verify-extraction check deploy
 
 help:
 	@echo "make test and make verify (alias check) read the same hosted Rust, Lean and offline ODAQ checks for a clean HEAD."
 	@echo "make verify-extraction reads the separate hosted proof when extraction inputs change."
 	@echo "The receipt reader requires rustc and bakery. Full ODAQ replay is a separate manual workflow. Deployment is unavailable."
 
-test verify:
+test verify verify-extraction:
 	@command -v rustc >/dev/null || { echo "BLOCKED install rustc to read hosted results" >&2; exit 2; }
 	@set -eu; dir=$$(mktemp -d); trap 'rm -f "$$dir/suite"; rmdir "$$dir"' EXIT; \
 	rustc --edition=2024 src/bin/suite.rs -o "$$dir/suite"; \
@@ -39,7 +39,3 @@ check-deps:
 
 audit:
 	@uv run --no-build --script scripts/dependencies.py --audit
-
-.PHONY: verify-extraction
-verify-extraction:
-	@bakery ci-wait -workflow "Rust five-sample gate extraction"
