@@ -1,0 +1,48 @@
+# verify2fmodel agent notes
+
+- For what the project is and where it stands, read [README.md](README.md) and
+  [docs/omnibus.md](docs/omnibus.md). Read the omnibus first, then the open issues.
+- The global agent notes (turian/dotfiles `dot_claude/AGENTS.md`) apply too. This file adds only
+  this repo's rules.
+
+## Read before the relevant task
+
+| Task | Where to start |
+| --- | --- |
+| Check a theorem or extracted implementation | [Rust and Lean replay](https://github.com/turian/verify2fmodel/issues/4) and [Historical endpoint](https://github.com/turian/verify2fmodel/issues/5) |
+| Interpret a numerical difference | [Portable fixtures](https://github.com/turian/verify2fmodel/issues/6) and [Branch margins](https://github.com/turian/verify2fmodel/issues/8) |
+| Test a release | [Independent wheel replay](https://github.com/turian/verify2fmodel/issues/7) and [Product record](https://github.com/turian-2027/2f-model/issues/141) |
+| Share a fixture or result | [Artifact permissions](https://github.com/turian/verify2fmodel/issues/3) |
+
+## Development and review
+
+- **DO: Name the authority for each claim.** Keep McGill v1r0 behavior distinct from the
+  publication-derived reading. Keep the reference revision, input hashes and configuration
+  with each result. Generate expected values independently of the candidate.
+- **DO: Check that the comparison can fail.** Preserve the first differing operands and a
+  small witness. For example, clipping can hide a difference in raw scores.
+  Report missing observations explicitly.
+- **DO: Read the theorem statement first.** Identify the model, assumptions and link to
+  executable code. A scanner theorem applies to that model. Numerical agreement and local
+  derivative checks establish no claim about listener preferences or training effectiveness.
+
+## Where things run
+
+- **DO: Keep the verification core in Rust and Lean.** Pin Rust and Lean toolchains and
+  extraction revisions. Use Rust for executable checks and Lean for scoped statements.
+  Keep implementation adapters separate from independent expectations.
+- **DO: Keep local checks small.** Use GitHub-hosted Actions for CI and approved build boxes
+  for heavy work. Check [the Makefile](Makefile) for available entry points.
+
+## Writing and review
+
+- **DO: Write Markdown in the scientific “we”.** Explain the question, evidence and limitations
+  in reading order. Describe disagreements through their technical consequences. Keep review
+  names and chronological work logs out of the narrative.
+- **DO: Use a separate Claude Code subagent as the PR judge.** Select the latest Claude
+  Opus (`model: opus`) and set `effort: xhigh` on the subagent. Confirm the resolved model
+  and effort. If either is unavailable, leave the PR unmerged.
+- **DO: Follow the [rjwalters/loom judging process](https://github.com/2AMLogic/loom/blob/3d42b09cd181756addc2e977a4b07f13d00c49ca/defaults/.agents/skills/loom-judge/SKILL.md).**
+  We can run the review directly in Claude Code without installing or running Loom.
+  Read the requirement, inspect the exact diff, check executed tests and unresolved threads,
+  and record the verdict against the reviewed commit. Recheck the head before merging.
