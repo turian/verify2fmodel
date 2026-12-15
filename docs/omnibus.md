@@ -24,11 +24,20 @@ separately. Google’s [external 2f comparator](https://github.com/turian/verify
 
 ## What is available
 
-Run `make help` for the entry points. In [the boundary workflow](../.github/workflows/boundaries.yml),
-`make test` checks the pinned sources and runs two Rust fixtures offline.
-`make verify` also checks the Lean statements, rejects the inclusive-threshold
-mutation on the equality fixture and reruns the original. We install Rust
-1.96.0 and Lean 4.36.0 on the runner before these checks.
+Run `make help` for the entry points. From a clean checkout with Rust and
+`bakery` installed, `make test`, `make verify` and `make check` read the same
+[hosted result](../.github/workflows/boundaries.yml) for the current commit.
+We compile only a [standard-library receipt reader](../src/bin/suite.rs)
+in a temporary directory, following [the Zimtohrli verifier](https://github.com/turian/verifyzimtohrli/blob/71a6c41f72e7e70344e3e53ca397a0255493955f/src/bin/suite.rs).
+The reader checks the repository, run URL, commit and status. Its outcomes
+are PASS (0), FAIL (1), BLOCKED (2) and PENDING (3). Make returns 2 on
+any failed recipe.
+
+On GitHub Actions we check the pinned inputs, two Rust witnesses, the
+Lean statements and an inclusive-threshold mutation. We require the
+expected equality failure and rerun the original. We pin Rust 1.96.0 and
+Lean 4.36.0. We also check the offline ODAQ comparator. The [real ODAQ
+study](../adapters/odaq/README.md) runs separately by manual dispatch.
 
 The [manifest](../formal/inputs.sha256) pins four project-authored files
 from [the original source tree](https://github.com/turian-2027/2f-model/tree/8cc7ebf8492bcc21d8666a0f827bbbcfbb6be525/experiments/first-slice).
