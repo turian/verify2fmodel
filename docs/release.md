@@ -107,7 +107,9 @@ cargo run --locked --bin release -- --scope odaq-full --ref 5ccaf2414549b6d84f10
 ```
 
 A full PASS covers the pinned development wheel on 210 trials, 194 distinct pairs and
-22 decoded references. Only the [pinned job](https://github.com/turian/verify2fmodel/actions/runs/49491634987/job/152359485312)
+22 decoded references, with 121,191 retained frames. We check all four error maxima
+against the pinned budgets and reconcile the six conditions with the overall maxima
+when reading new studies. Only the [pinned job](https://github.com/turian/verify2fmodel/actions/runs/49491634987/job/152359485312)
 uses the CPU inventory for the reference count. New studies must also report it in
 the McGill aggregates. Report installation, four-pair pilots and interrupted runs separately.
 
