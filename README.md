@@ -1,20 +1,22 @@
 # verify2fmodel
 
-We combine numerical tests of the PyTorch 2f-model with a Lean proof
-of the five-sample activity test extracted from Rust.
+We test the PyTorch 2f-model on audio recordings and prove a property of
+a separate Rust implementation of its activity test.
 
 - The 2f-model predicts how listeners would rate an audio estimate against
-  an aligned reference, such as a separated vocal against the isolated
-  vocal track. Activity in the reference determines which intervals
-  contribute to the score.
+  a reference, such as a separated vocal against the isolated vocal track.
+  Activity in the reference determines which intervals enter the score.
 - We compare [torch2fmodel](https://github.com/turian/torch2fmodel) with
-  McGill’s auditory model at the level of frames, features and scores.
-  The [Rust checker](#rust) lets other implementations submit intermediate
-  results and locate the first mismatch.
-- Recordings exercise a subset of possible inputs. Our [Lean proof](docs/omnibus.md#the-extracted-five-sample-gate)
-  covers all 2⁸⁰ five-sample PCM16 inputs to the extracted Rust function.
-  It returns true exactly when the sum of absolute values exceeds 200.
-  The [examples](#lean) check both sides of this boundary.
+  McGill PQevalAudio Basic v1r0 at the level of frames, features and scores.
+  The [Rust checker](#rust) reports the first differing field per case.
+- A recording exercises a subset of the possible inputs. For all 2⁸⁰
+  sequences of five signed 16-bit samples, we [prove in Lean](formal/aeneas/GateRefinement.lean)
+  that the translation of our [Rust function](formal/rust/src/lib.rs#L51-L55)
+  returns true exactly when the sum of absolute values exceeds 200.
+
+The [proof](docs/omnibus.md#the-extracted-five-sample-gate) covers one
+complete window. Decoding, partial windows, the search across windows
+and the PyTorch implementation remain outside its scope.
 
 ## Use the verifier
 
@@ -49,8 +51,9 @@ rev = "v0.9.0"
 name = "Check"
 ```
 
-We use `import Model` in [Check.lean](docs/omnibus.md#check-the-threshold-in-lean),
-then run `lake --keep-toolchain update` and `lake build Check`.
+The [Check.lean examples](docs/omnibus.md#check-the-threshold-in-lean) use
+`import Model` to evaluate the Lean specification at sums of 200 and 201.
+We run `lake --keep-toolchain update` and `lake build Check`.
 
 ## Maintainer checks
 
