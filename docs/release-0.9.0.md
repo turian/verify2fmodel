@@ -19,6 +19,29 @@ includes later changes. We identify the tested product by its [archive hashes](h
   comes from numerical tests. Agreement does not establish perceptual validity.
   An empty analysis can report a perfect score with audible errors.
 
+## Use the verifier
+
+We distribute the source and the reviewed results on GitHub. The portable
+checker reads JSONL from other implementations. With Rust 1.100.1 on a build
+worker we can install just that command from the tag.
+
+```sh
+cargo install --git https://github.com/turian/verify2fmodel.git --tag v0.9.0 --locked --bin portable-check verify2fmodel
+portable-check --help
+```
+
+See the [submission format](https://github.com/turian/verify2fmodel/blob/v0.9.0/verification/README.md)
+for a passing input and deliberate failures. With Lean 4.36.0 we can add
+the following dependency to a consumer's `lakefile.toml`, run `lake update`
+and use `import Model`.
+
+```toml
+[[require]]
+name = "verify2fmodel"
+git = "https://github.com/turian/verify2fmodel.git"
+rev = "v0.9.0"
+```
+
 To exercise the five-sample boundary from the source checkout, use Rust
 1.100.1 and Lean 4.36.0. These commands require no recordings.
 

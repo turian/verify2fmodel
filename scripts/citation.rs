@@ -224,6 +224,17 @@ fn main() -> Result<()> {
     }
     if let Some(tag) = tag {
         check_release(&data, tag)?;
+        let version = env!("CARGO_PKG_VERSION");
+        let lake: toml::Table = toml::from_str(include_str!("../lakefile.toml"))?;
+        if data["version"] != version
+            || lake.get("version").and_then(|v| v.as_str()) != Some(version)
+        {
+            return Err("Expected matching Cargo, Lake and citation versions.".into());
+        }
+        let notes = fs::read_to_string(Path::new(ROOT).join(format!("docs/release-{version}.md")))?;
+        if notes.lines().next() != Some(format!("# verify2fmodel {version}").as_str()) {
+            return Err("Release notes must identify the suite and version.".into());
+        }
     }
     let commit = (mode == "--bibtex").then(revision).transpose()?;
     let bib = citation(&data, commit.as_deref())?;

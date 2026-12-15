@@ -108,7 +108,8 @@ from the clean checkout used in the study.
 @software{turian_verify2fmodel,
   author = {Turian, Joseph},
   title = {{verify2fmodel}},
-  note = {Development snapshot},
+  version = {0.9.0},
+  year = {2026},
   url = {https://github.com/turian/verify2fmodel}
 }
 ```

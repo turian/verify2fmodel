@@ -1,0 +1,48 @@
+name: Check a proposed verifier tag
+run-name: Check ${{ inputs.tag }} at ${{ github.sha }}
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Proposed tag matching the published scorer (vX.Y.Z)
+        type: string
+        required: true
+permissions:
+  actions: read
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      TAG: ${{ inputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Require the selected main revision
+        run: test "$GITHUB_REF" = refs/heads/main && test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - run: rustup toolchain install "$(grep '^channel = ' rust-toolchain.toml | cut -d'"' -f2)" --profile minimal --no-self-update
+      - run: cargo build --locked --bin release --bin citation --bin toolchains --bin check-boundaries --bin portable-controls --bin observe --bin source-visibility
+      - name: Confirm the public repository identity
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: target/debug/source-visibility check
+      - name: Check the citation, README, release notes, Cargo and Lake versions
+        run: target/debug/citation --check --tag "$TAG"
+      - name: Confirm the matching scorer tag exists
+        run: git ls-remote --exit-code https://github.com/turian/torch2fmodel.git "refs/tags/$TAG"
+      - name: Read the completed suite on this revision
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: target/debug/release --ref "$GITHUB_SHA"
+      - name: Read the completed extraction on this revision
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: target/debug/release --ref "$GITHUB_SHA" --scope extraction
+      - name: Install only the checker from the public Git revision
+        run: cargo install --locked --debug --git https://github.com/turian/verify2fmodel.git --rev "$GITHUB_SHA" --bin portable-check --root "$RUNNER_TEMP/kit" verify2fmodel
+      - run: target/debug/portable-controls "$RUNNER_TEMP/kit/bin/portable-check"
+      - run: target/debug/toolchains lean
+      - name: Import the same public Git revision from a separate Lake package
+        run: target/debug/check-boundaries --git-consumer
