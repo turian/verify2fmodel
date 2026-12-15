@@ -35,7 +35,8 @@
 
 ## Where things run
 
-- **DO: Keep the verification core in Rust and Lean.** Pin Rust and Lean toolchains and
+- **DO: Use only Rust and Lean for verifier code, including tools, tests and adapters.**
+  Limit shell to one-line commands. Pin Rust and Lean toolchains and
   extraction revisions. Use Rust for executable checks and Lean for scoped statements.
   Keep implementation adapters separate from independent expectations.
 - **DO: Keep local checks small.** Use GitHub-hosted Actions for CI and approved build boxes
