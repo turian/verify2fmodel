@@ -1,4 +1,4 @@
-name: TorchLean PCM capture trial
+name: TorchLean installed audio model trial
 on:
   push:
     branches: [trial/torchlean-pcm]
@@ -7,11 +7,7 @@ permissions:
 jobs:
   capture:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        revision: [41562cf021e8419ecc57f18065d2d4485a5444a6, 4f43acc1bd285397f721579fff52185afc554df2]
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -19,7 +15,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: lean-dojo/TorchLean
-          ref: ${{ matrix.revision }}
+          ref: 4f43acc1bd285397f721579fff52185afc554df2
           persist-credentials: false
           path: upstream
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -27,7 +23,13 @@ jobs:
           repository: turian/torch2fmodel
           ref: db8aaf3b7fcc9f891ed99d7ac1905360dbef516f
           persist-credentials: false
-          path: product
+          path: torch2fmodel
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: turian/torchzimtohrli
+          ref: 09aa98442949c0f612ec7e6ccd96738e3427bde2
+          persist-credentials: false
+          path: torchzimtohrli
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d
         with:
           version: "0.13.10"
@@ -35,8 +37,7 @@ jobs:
           enable-cache: false
       - name: Check PyTorch and export
         run: |
-          bash adapters/release/sync-runtime.sh product
-          "$RUNNER_TEMP/env/bin/python" -I adapters/torchlean/probe.py
+          bash adapters/torchlean/models.sh
       - name: Build the table without linking the native checker
         working-directory: upstream
         run: |
@@ -47,11 +48,14 @@ jobs:
           tar -xf lean.tar.zst
           rm lean.tar.zst
           export PATH="$PWD/lean-4.36.0-linux/bin:$PATH"
-          scripts/lake.sh exe cache get TorchLean/NN/IR/Table.lean
+          c++ --version
+          if timeout 180 scripts/lake.sh build torchlean_allocator; then echo "Allocator built"; else echo "Allocator failed $?"; fi
+          scripts/lake.sh exe cache get
           scripts/lake.sh build TorchLean.NN.IR.Table
           scripts/lake.sh env lean --run ../adapters/torchlean/Table.lean > ../table.json
           sha256sum ../table.json python/torchlean/_artifact.py
       - name: Observe strict capture for each operation
         run: |
           export TORCHLEAN_OP_TABLE="$PWD/table.json" PYTHONPATH="$PWD/upstream/python"
-          "$RUNNER_TEMP/env/bin/python" adapters/torchlean/probe.py
+          "$RUNNER_TEMP/torch2fmodel/bin/python" -u adapters/torchlean/probe.py
+          bash adapters/torchlean/models.sh
