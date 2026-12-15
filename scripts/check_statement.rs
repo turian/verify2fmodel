@@ -6,7 +6,7 @@ use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::process::{self, Child, Command, ExitCode, ExitStatus};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 #[derive(Debug)]
 struct Failure(u8, String);
@@ -196,16 +196,35 @@ fn check(work: &Path) -> Result {
     let pcm = fs::read_to_string(work.join(PCM))?;
     let reverse = fs::read_to_string(work.join(REVERSE))?;
 
+    // Only two phases run lake check. Estimate each repeated operation separately.
+    let started = Instant::now();
+    let progress = |done, phase: &str, eta: &str| {
+        let elapsed = started.elapsed().as_secs();
+        let _ = writeln!(
+            io::stderr(),
+            "Lean {done}/5 complete | {phase} | elapsed {elapsed}s | ETA {eta}"
+        );
+    };
+    progress(0, "original statements", "unavailable");
     run(Command::new("lake").current_dir(work).arg("check"))?;
+    let replay_start = Instant::now();
     replay(work, "original")?;
+    let kernels = replay_start.elapsed();
 
+    let repeat = started.elapsed().as_secs();
+    let eta = format!("~{repeat}s plus build and three rejections");
+    progress(1, "weaker magnitude bound", &eta);
     fs::write(work.join(PCM), weaker_pcm(&pcm)?)?;
     run(Command::new("lake").current_dir(work).arg("check"))?;
+    let rejection_start = Instant::now();
     reject(
         work,
         "Challenge and solution theorem statement do not match: 'FirstSlice.PcmBounds.fiveMagnitudeSum_le'",
     )?;
+    let rejection = rejection_start.elapsed();
 
+    let remaining = |n: u32| format!("~{}s plus build", (kernels + rejection * n).as_secs());
+    progress(2, "extra axiom", &remaining(2));
     fs::write(work.join(PCM), extra_axiom(&pcm)?)?;
     reject(
         work,
@@ -213,6 +232,7 @@ fn check(work: &Path) -> Result {
     )?;
     fs::write(work.join(PCM), pcm)?;
 
+    progress(3, "weaker reverse endpoint", &remaining(1));
     fs::write(work.join(REVERSE), weaker_reverse(&reverse)?)?;
     run(Command::new("lake")
         .current_dir(work)
@@ -223,7 +243,10 @@ fn check(work: &Path) -> Result {
     )?;
     fs::write(work.join(REVERSE), reverse)?;
 
+    let eta = format!("~{}s", kernels.as_secs());
+    progress(4, "restored statements", &eta);
     replay(work, "restored")?;
+    progress(5, "verified", "0s");
     println!(
         "We rejected two weaker statements and the unapproved axiom, then rechecked the originals."
     );
