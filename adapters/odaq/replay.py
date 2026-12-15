@@ -14,6 +14,7 @@ import torch
 from torch2fmodel import batch, waveform
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from progress import progress
 from checks import LIMITS, Divergence, check, compare, controls, identity
 
 PIN = "42ad571d4e6d04da2bc067e900d860efbe989fd999d06a306703d695ffc5ab6d"
@@ -132,7 +133,7 @@ def run(product):
         # Use the public installed paths for both CPU outputs. Capture masks separately.
         actual = {}
         maxima = dict.fromkeys(LIMITS, 0.0)
-        for group in reader.batches(pairs):
+        for group in progress(reader.batches(pairs), "CPU trials"):
             gates = decisions(group, reader, pcm)
             rows = tool.compare(reader, stage, group, "cpu")
             for pair, row in zip(group, rows, strict=True):
@@ -150,8 +151,8 @@ def run(product):
         report(pilot, expected, actual, "McGill pilot")
         if os.environ.get("EXTEND") == "true":
             remaining = [p for k, p in unique.items() if k not in expected]
-            for start in range(0, len(remaining), 4):
-                group = remaining[start:start + 4]
+            groups = (remaining[i:i + 4] for i in range(0, len(remaining), 4))
+            for group in progress(groups, "McGill pairs", parallel=True, completed=len(expected)):
                 for p, row in zip(group, pool.map(original, group), strict=True):
                     expected[identity(p)] = row
                 report(group, {identity(p): expected[identity(p)] for p in group}, actual,

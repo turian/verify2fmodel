@@ -37,3 +37,17 @@ bounds, retained frames, reads, warmup, EOF padding, detection masks and
 clipping decisions, plus both features and both scores. We derive padding
 from the original read coordinates and file length. Run
 `python3 adapters/odaq/test_checks.py` for the offline comparison controls.
+
+## When will the replay finish?
+
+Open the live Actions log and expand the replay step. We print the count,
+elapsed time, estimated time remaining and UTC finish after each completed
+group. GitHub can withhold the downloadable log until the job ends.
+
+The first estimate covers the **210 CPU trials**. We scale elapsed time by
+the number of samples left. Four original McGill comparisons run alongside
+these trials. Once the pilot passes, the **McGill pairs** estimate starts
+at 4 of 194 and covers the remaining reference work. We time only the new
+groups and weight each by its longest recording, since up to four run in
+parallel. Early estimates can move as the workload changes. The last group
+still needs the final aggregate check before we can report a pass.
