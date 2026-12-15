@@ -68,6 +68,7 @@ def schedule(pair, ref, plan, detected):
 
 def observe_group(tool, reader, stage, group):
     """Observe one public batch followed by its scalar calls. Only the main thread scores."""
+    check(len(group) > 0, "empty observer group")
     batched, scalar = batch._batch_precursors, waveform._precursors
     captured = None
     gates = []

@@ -12,7 +12,7 @@ from unittest.mock import patch
 import torch
 from torch2fmodel import batch, waveform
 
-from checks import Divergence, check
+from checks import Divergence, check, compare, cpu_summary
 
 
 class Synthetic:
@@ -39,9 +39,32 @@ def fixtures(stage):
     delayed = ref.clone()
     delayed[:, :1504] = 0
     delayed[:, -2048:] = 0
-    return [dict(id=str(n), samples_per_channel=len(i), reference_sha256=store(x),
+    return [dict(id=key, samples_per_channel=len(i), reference_sha256=store(x),
                  estimate_sha256=store(y))
-            for n, (x, y) in enumerate(((ref, ref), (ref, ref // 3), (delayed, -ref)))]
+            for key, (x, y) in zip(("DE_0", "LP_1", "DE_2"),
+                                   ((ref, ref), (ref, ref // 3), (delayed, -ref)), strict=True)]
+
+
+def regroup(tool, stage, group, observe_group):
+    with TestCase().assertRaisesRegex(Divergence, "^empty observer group$"):
+        observe_group(tool, Synthetic, stage, [])
+    baseline = observe_group(tool, Synthetic, stage, group)
+    actual = {}
+    for part in ([group[1], group[2]], [group[0]]):
+        for pair, row in zip(part, observe_group(tool, Synthetic, stage, part), strict=True):
+            check(row["id"] == pair["id"], "regrouped row order")
+            actual[row["id"]] = row
+    for pair, first in zip(group, baseline, strict=True):
+        row = actual[pair["id"]]
+        compare(first["decisions"] | first["scalar"], row["decisions"] | row["scalar"])
+    summary = cpu_summary(group, actual, full=False)
+    check(summary["by_condition"] == {"DE": 2, "LP": 1}, "regrouped conditions")
+    changed = actual[group[1]["id"]]
+    changed["batch"] = changed["batch"] | {"raw": changed["scalar"]["raw"] + 1}
+    with TestCase().assertRaisesRegex(Divergence, "^CPU row 2 scalar/batch raw$") as error:
+        cpu_summary(group, actual, full=False)
+    check(error.exception.operands == (changed["scalar"]["raw"], changed["batch"]["raw"]),
+          "private scalar/batch operands")
 
 
 def two_pass(tool, stage, group, schedule):
@@ -170,6 +193,7 @@ def check_observation(tool, observe_group, schedule):
             result, seconds = measure(runs[passes], passes)
             check(result == expected, "synthetic replay equivalence")
             times[passes].append(seconds)
+        regroup(tool, stage, group, observe_group)
         controls = faults(tool, stage, group, observe_group)
         check(measure(runs[1], 1)[0] == expected, "restored replay")
         print(f"Synthetic stereo exact replay and {controls} controls passed.",

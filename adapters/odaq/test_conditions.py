@@ -71,10 +71,17 @@ class Conditions(unittest.TestCase):
                 cpu_summary(rows, actual, full=True)
             self.assertNotIn("private", str(error.exception))
 
+    def test_empty_groups(self):
+        with self.assertRaisesRegex(Divergence, "^empty trial group$"):
+            cpu_summary([], {}, full=False)
+        with self.assertRaisesRegex(Divergence, "^empty trial group$"):
+            original_summary([], {}, {}, "pilot")
+
     def test_first_divergence_stays_anonymous(self):
         self.shift(1, offsets(), offsets(adb=100))
-        with self.assertRaisesRegex(Divergence, "^pilot row 2 batch adb_b$"):
+        with self.assertRaisesRegex(Divergence, "^pilot row 2 batch adb_b$") as error:
             original_summary(self.rows, self.expected, self.actual, "pilot")
+        self.assertEqual(error.exception.operands, (2.5, 2.5 + 100 * 2 ** -35))
         row = self.actual[self.rows[1]["id"]]
         row["batch"]["adb_b"] = float("nan")
         with self.assertRaisesRegex(Divergence, "^CPU row 2 scalar/batch adb_b$"):

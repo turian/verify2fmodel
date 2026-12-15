@@ -9,7 +9,9 @@ TIMED_PAIRS = 48
 
 
 class Divergence(ValueError):
-    pass
+    def __init__(self, where, operands=None):
+        super().__init__(where)
+        self.operands = operands  # Worker memory only, never part of the public message.
 
 
 def check(condition, where):
@@ -52,7 +54,8 @@ def worker_groups(pairs, workers):
 
 def compare(expected, actual):
     for field in ("pair", "bounds", "warmup", "stored", "reads", "padding", "detected"):
-        check(expected[field] == actual[field], field)
+        if expected[field] != actual[field]:
+            raise Divergence(field, (expected[field], actual[field]))
     return _value_errors(expected, actual)
 
 
@@ -61,9 +64,10 @@ def _value_errors(expected, actual):
     for name, tolerance in LIMITS.items():
         left, right = expected[name], actual[name]
         delta = abs(left - right)
-        check(math.isfinite(delta) and delta <= tolerance, name)
-        if name == "raw":
-            check((left <= 0, left >= 100) == (right <= 0, right >= 100), "clip branch")
+        if not math.isfinite(delta) or delta > tolerance:
+            raise Divergence(name, (left, right))
+        if name == "raw" and (left <= 0, left >= 100) != (right <= 0, right >= 100):
+            raise Divergence("clip branch", (left, right))
         errors[name] = delta
     return errors
 
@@ -85,6 +89,7 @@ class _TrialErrors:
                 peaks[field] = max(peaks[field], delta)
 
     def summary(self, full):
+        check(self.counts, "empty trial group")
         overall = {field: max(p[field] for p in self.peaks.values()) for field in LIMITS}
         result = dict(by_condition=dict(self.counts), max_abs=overall)
         # A pilot or intermediate group can have only one trial in a condition.
@@ -102,7 +107,7 @@ def cpu_summary(rows, actual, *, full):
         try:
             totals.add(key, _value_errors(row["scalar"], row["batch"]))
         except Divergence as exc:
-            raise Divergence(f"CPU row {n} scalar/batch {exc}") from None
+            raise Divergence(f"CPU row {n} scalar/batch {exc}", exc.operands) from None
     return totals.summary(full)
 
 
@@ -117,7 +122,7 @@ def original_summary(rows, expected, actual, name, *, cpu=None):
             try:
                 errors.append(compare(baseline, actual[key]["decisions"] | actual[key][mode]))
             except Divergence as exc:
-                raise Divergence(f"{name} row {n} {mode} {exc}") from None
+                raise Divergence(f"{name} row {n} {mode} {exc}", exc.operands) from None
         totals.add(key, *errors)
         frames += len(baseline["stored"])
     summary = totals.summary(full=cpu is not None)
