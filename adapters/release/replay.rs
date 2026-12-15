@@ -2,7 +2,7 @@
 #[allow(dead_code)]
 mod bundle;
 
-use bundle::{WHEEL, expect_sha, sha256};
+use bundle::{Replay, expect_sha, sha256};
 use serde_json::{Value, json};
 use std::env;
 use std::fs::{self, File, OpenOptions};
@@ -20,7 +20,8 @@ fn run(cmd: &mut Command) -> Result<()> {
     Ok(())
 }
 
-fn install(python: &Path, wheel: &str) -> Result<()> {
+fn install(python: &Path, wheel: &str, digest: &str) -> Result<()> {
+    expect_sha("install wheel", &fs::read(wheel)?, digest)?;
     run(Command::new("uv")
         .args(["pip", "install", "--python"])
         .arg(python)
@@ -105,7 +106,7 @@ fn receipt_line(mut receipt: Value) -> String {
     format!("{receipt}\n")
 }
 
-fn receipt(suite: &Path, restored: &str) -> Result<()> {
+fn receipt(suite: &Path, restored: &str, identity: &Value) -> Result<()> {
     let runtime = fs::read_to_string("runtime.json")?;
     print!("{runtime}");
     let rows: Vec<_> = restored.lines().collect();
@@ -115,7 +116,6 @@ fn receipt(suite: &Path, restored: &str) -> Result<()> {
         let (key, value) = row.split_once('\t').ok_or("missing score value")?;
         values[key] = json!(value);
     }
-    let identity: Value = serde_json::from_slice(&fs::read("identity.json")?)?;
     let runtime: Value = serde_json::from_str(&runtime)?;
     let line = receipt_line(json!({
         "schema_version": 2,
@@ -162,12 +162,13 @@ fn main() -> Result<()> {
         .arg(work.join("gate")))?;
 
     let executable = env::current_exe()?;
-    let approved = env::var("WHEEL_SHA")?;
-    expect_sha("candidate wheel", &fs::read(WHEEL)?, &approved)?;
-    install(&python, WHEEL)?;
+    let replay = Replay::load()?;
+    let wheel = replay.release.wheel();
+    replay.verify_wheel(Path::new(&wheel))?;
+    install(&python, &wheel, &replay.approved)?;
     run(Command::new(executable.with_file_name("replay_gate"))
         .arg(&python)
-        .arg(WHEEL))?;
+        .arg(&wheel))?;
     let pcm = stereo_pair();
     observe(&python, &pcm, "original.tsv")?;
     run(Command::new("./check").arg("original.tsv"))?;
@@ -184,26 +185,33 @@ fn main() -> Result<()> {
         "expected field ADBB, observed raw",
     )?;
 
-    run(Command::new(executable.with_file_name("wheel_control")).args([WHEEL, "wrong", "wrong"]))?;
-    let wrong = format!("wrong/{WHEEL}");
+    run(
+        Command::new(executable.with_file_name("wheel_control")).args([
+            wheel.as_str(),
+            "wrong",
+            "wrong",
+        ]),
+    )?;
+    let wrong = format!("wrong/{wheel}");
     // Exercise the actual archive reader's digest check before installing the mutation.
-    let difference = expect_sha("wrong wheel", &fs::read(&wrong)?, &approved)
+    let mutated = fs::read(&wrong)?;
+    let difference = expect_sha("wrong wheel", &mutated, &replay.approved)
         .err()
         .ok_or("A modified wheel passed the approved digest")?;
     fs::write("difference", format!("{difference}\n"))?;
     println!("{difference}");
-    install(&python, &wrong)?;
+    install(&python, &wrong, &sha256(&mutated))?;
     observe(&python, &pcm, "wrong.tsv")?;
     reject(Command::new("./check").arg("wrong.tsv"), "raw: expected")?;
 
-    install(&python, WHEEL)?;
+    install(&python, &wheel, &replay.approved)?;
     observe(&python, &pcm, "restored.tsv")?;
     run(Command::new("./check").arg("restored.tsv"))?;
     let restored = fs::read_to_string("restored.tsv")?;
     if original != restored {
         return Err("restored.tsv differs from original.tsv".into());
     }
-    receipt(&suite, &restored)
+    receipt(&suite, &restored, &replay.identity)
 }
 
 #[cfg(test)]

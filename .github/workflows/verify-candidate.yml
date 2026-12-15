@@ -45,6 +45,8 @@ jobs:
     timeout-minutes: 12
     outputs:
       receipt_sha256: ${{ steps.replay.outputs.receipt_sha256 }}
+    env:
+      TORCH2FMODEL_EXPECTED_VERSION: ${{ github.repository == 'turian/torch2fmodel' && '0.9.1' || '0.9.0' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -63,7 +65,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: turian/torch2fmodel
-          ref: 7e606e1f1a0d11b3a67bdff795806cea9f3db9db
+          ref: b521e8218ca5c45c7656f5a2fdabf150ac8d0c9b
           path: observers
           sparse-checkout: experiments/verification
           persist-credentials: false

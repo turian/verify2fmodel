@@ -1,8 +1,10 @@
 //! Exercise the installed selector against the independent four-window PCM gate.
+#[allow(dead_code)]
+mod bundle;
 mod portable;
 
+use bundle::{Replay, sha256};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::env;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -24,10 +26,6 @@ const FAULTS: [(&str, &str); 2] = [
 
 fn suite() -> &'static Path {
     Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/adapters/release"))
-}
-
-fn sha256(data: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(data))
 }
 
 fn run(cmd: &mut Command) -> Result<()> {
@@ -216,15 +214,9 @@ fn main() -> Result<()> {
     };
     let python = Path::new(python);
     let wheel = Path::new(archive);
-    let candidate: Value = serde_json::from_slice(&fs::read("identity.json")?)?;
-    let approved = env::var("WHEEL_SHA")?;
-    if candidate["wheel_sha256"] != approved {
-        return Err(format!(
-            "candidate wheel: expected {approved}, observed {}",
-            candidate["wheel_sha256"]
-        )
-        .into());
-    }
+    let replay = Replay::load()?;
+    replay.verify_wheel(wheel)?;
+    let approved = replay.approved;
     let inputs = Command::new("./gate")
         .arg("inputs")
         .stderr(Stdio::inherit())
@@ -283,7 +275,7 @@ fn main() -> Result<()> {
         return Err("restored portable results differ from original".into());
     }
     faults?;
-    receipt(&candidate, original, portable, controls)
+    receipt(&replay.identity, original, portable, controls)
 }
 
 #[cfg(test)]
