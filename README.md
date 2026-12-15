@@ -11,7 +11,10 @@ The existing experiments and proofs live in the
 Our [boundary replay](.github/workflows/boundaries.yml) checks a pinned Rust
 scanner and a separate Lean specification on GitHub-hosted Linux. We test
 the strict activity threshold and a stereo onset discontinuity, then change
-one comparison to confirm that the equality case fails. We also [replay a stereo waveform against an identified wheel](adapters/release/README.md).
+one comparison to confirm that the equality case fails. Our [extraction replay](docs/omnibus.md#the-extracted-five-sample-gate)
+connects the complete five-sample decision to the independent predicate.
+We also [replay a synthetic stereo waveform against an installed wheel](adapters/release/README.md).
+The remaining scanners require separate checks.
 
 ## What we check
 

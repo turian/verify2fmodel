@@ -3,6 +3,7 @@
 
 help:
 	@echo "make test and make verify (alias check) read the same hosted Rust, Lean and offline ODAQ checks for a clean HEAD."
+	@echo "make verify-extraction reads the separate hosted proof when extraction inputs change."
 	@echo "The receipt reader requires rustc and bakery. Full ODAQ replay is a separate manual workflow. Deployment is unavailable."
 
 test verify:
@@ -38,3 +39,7 @@ check-deps:
 
 audit:
 	@uv run --no-build --script scripts/dependencies.py --audit
+
+.PHONY: verify-extraction
+verify-extraction:
+	@bakery ci-wait -workflow "Rust five-sample gate extraction"

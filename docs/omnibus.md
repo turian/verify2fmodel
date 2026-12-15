@@ -35,8 +35,7 @@ any failed recipe.
 
 On GitHub Actions we check the pinned inputs, two Rust witnesses, the
 Lean statements and an inclusive-threshold mutation. We require the
-expected equality failure and rerun the original. We pin Rust 1.96.0 and
-Lean 4.36.0. We also check the offline ODAQ comparator. The [real ODAQ
+expected equality failure and rerun the original. We also check the offline ODAQ comparator. The [real ODAQ
 study](../adapters/odaq/README.md) runs separately by manual dispatch.
 
 The [manifest](../formal/inputs.sha256) pins four project-authored files
@@ -47,6 +46,60 @@ The job runs without a product checkout, private credentials, external audio
 or Torch. The Lean statements concern complete publication windows. Connecting
 the extracted Rust semantics to a theorem requires a separate replay. The [research preview](https://github.com/turian/verify2fmodel/issues/17)
 will use frozen evidence and stay private until cleared for publication.
+
+## The extracted five-sample gate
+
+We replay [the original gate study](https://github.com/turian/torch2fmodel/tree/bf981afc7336bdd32d0acafd50b7644786ef12f1/experiments/first-slice/aeneas)
+without a package checkout. The four inputs in the manifest above also
+match that revision. The [workflow](../.github/workflows/extraction.yml)
+checks the [paired pins](../extraction.toml) before translating
+`five_sample_hit`. Run `make verify-extraction` to read the hosted result
+on a revision that touches these inputs. The job logs give each command,
+its time, source and translation hashes and the declared axioms.
+
+For any five signed 16-bit samples, [the extracted gate](../formal/aeneas/GateRefinement.lean)
+must succeed and agree with an unbounded sum of magnitudes strictly
+greater than 200. We [run the native gate](../formal/rust/tests/scalar.rs)
+at 199, 200 and 201 and on the signed minimum. We change only the Rust
+comparison to include equality. We require a native false-to-true change,
+a fresh translation, a [successful counterexample](../formal/aeneas/EqualityMutant.lean)
+and rejection of the unchanged refinement at its own declaration. We
+restore the Rust bytes, regenerate into an empty directory and require the
+original Lean module and proof report again.
+
+We trust compilation to MIR, Charon, Aeneas, its primitive models, the
+Lean kernel and the stated axioms. We do not infer decoder, partial-window,
+historical scanner or PyTorch behavior from this theorem. The
+[independent kernel comparison](#independent-statement-check) covers the
+model bound separately. We track [the rest of the scanner catalogue](https://github.com/turian/verify2fmodel/issues/4)
+and [the installed gate](https://github.com/turian/torch2fmodel/issues/220) separately.
+
+## Independent statement check
+
+We pin [Rust](../rust-toolchain.toml) for executable checks and
+[Lean](../lean-toolchain) for the model. The workflow verifies the Linux
+archive by SHA-256. We use the same stable releases in both audio verifiers.
+Charon requires a separate compiler nightly for extraction. We evaluate
+the compiler, Charon, Aeneas, Lean backend and Mathlib revisions together.
+Routine upgrades wait 14 days after publication of the required binaries.
+We expedite relevant security and kernel soundness fixes after review.
+
+On the hosted Linux worker we run `bash scripts/check_statement.sh` with
+[Bubblewrap 0.13.1](../.github/stage-bubblewrap.sh) and Lean 4.36.0.
+We follow [Lean Eval’s sandbox setup](https://github.com/leanprover/lean-eval/blob/063acb7e9c63ae1c1a6b40fcecd58c5406796994/scripts/install_bwrap.sh)
+and grant namespace creation only to the pinned binary on the temporary worker. We build the default model from source in a
+fresh directory and run `lake check`. We use `lake comparator --paranoid`
+to compare [FirstSlice.PcmBounds.fiveMagnitudeSum_le](../formal/lean/PcmBounds.lean) against the independent
+[challenge](../Challenge.lean), including the definitions in the statement.
+We restrict the [axioms](../comparator.json) to `propext`, `Quot.sound`
+and `Classical.choice`. We require all bundled checkers, including nanoda,
+to accept the proof.
+
+We restrict the first two samples to equality in a temporary copy.
+That valid proof still passes `lake check`. We require Comparator to
+reject the named statement, then replay the original. This checks the
+scope of one model theorem. The Rust implementation, translation and
+public PyTorch call each require separate evidence.
 
 ## Checking dependencies
 
