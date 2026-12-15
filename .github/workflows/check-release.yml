@@ -1,17 +1,22 @@
 name: Check a proposed verifier tag
-run-name: Check ${{ inputs.tag }} at ${{ github.sha }}
+run-name: ${{ inputs.published_sha && 'Published' || 'Check' }} ${{ inputs.tag }} at ${{ inputs.published_sha || github.sha }}
 on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Proposed tag matching the published scorer (vX.Y.Z)
+        description: Proposed or published verifier tag (vX.Y.Z)
         type: string
         required: true
+      published_sha:
+        description: Optional full commit for a published tag. Leave blank for the pre-tag check.
+        type: string
+        required: false
 permissions:
   actions: read
   contents: read
 jobs:
   check:
+    if: inputs.published_sha == ''
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     env:
@@ -46,3 +51,25 @@ jobs:
       - run: target/debug/toolchains lean
       - name: Import the same public Git revision from a separate Lake package
         run: target/debug/check-boundaries --git-consumer
+  published:
+    if: inputs.published_sha != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      TAG: ${{ inputs.tag }}
+      PUBLISHED_SHA: ${{ inputs.published_sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: '[[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && "$PUBLISHED_SHA" =~ ^[0-9a-f]{40}$ ]]'
+      - run: git fetch --no-tags --depth=1 https://github.com/turian/verify2fmodel.git "refs/tags/$TAG" && test "$(git rev-parse 'FETCH_HEAD^{commit}')" = "$PUBLISHED_SHA"
+      - run: echo "RUSTUP_TOOLCHAIN=$(grep '^channel = ' rust-toolchain.toml | cut -d'"' -f2)" >> "$GITHUB_ENV"
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+      - run: 'rustc --version --verbose | grep -Fx "release: $RUSTUP_TOOLCHAIN"'
+      - run: cargo build --locked --bin toolchains --bin check-boundaries
+      - run: cargo install --git https://github.com/turian/verify2fmodel.git --tag "$TAG" --locked --bin portable-check --root "$RUNNER_TEMP/kit" verify2fmodel
+        working-directory: ${{ runner.temp }}
+      - run: grep -F "#$PUBLISHED_SHA)" "$RUNNER_TEMP/kit/.crates.toml"
+      - run: target/debug/toolchains lean
+      - run: target/debug/check-boundaries --git-consumer

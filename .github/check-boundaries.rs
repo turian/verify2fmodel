@@ -183,6 +183,9 @@ example : fiveSampleHit 40 40 40 40 40 = false := by decide
 example : fiveSampleHit 40 40 40 40 41 = true := by decide
 ",
     )?;
+    if env::var_os("PUBLISHED_SHA").is_some() {
+        published_examples(&consumer)?;
+    }
     run(Command::new("lake")
         .current_dir(&consumer)
         .args(["--keep-toolchain", "update"]))?;
@@ -191,15 +194,54 @@ example : fiveSampleHit 40 40 40 40 41 = true := by decide
         .args(["build", "Check"]))
 }
 
+fn published_examples(dir: &Path) -> Result<()> {
+    let snippet = |text: &'static str, fence: &str| {
+        let (_, rest) = text.split_once(fence).expect("missing consumer example");
+        rest.split_once("\n```")
+            .expect("unclosed consumer example")
+            .0
+    };
+    let guide = include_str!("../docs/omnibus.md");
+    let package = snippet(include_str!("../README.md"), "```toml\n");
+    let config = fs::read_to_string(dir.join("lakefile.toml"))?;
+    let lean = fs::read_to_string(dir.join("Check.lean"))?;
+    assert_eq!(package.replace("\n\n", "\n"), config.trim());
+    assert_eq!(snippet(guide, "```lean\n"), lean.trim());
+    let valid = snippet(guide, "```jsonl\n");
+    let changed = valid.replacen("null", "0", 1);
+    let checker = Path::new(&env::var("RUNNER_TEMP")?).join("kit/bin/portable-check");
+    let fail = "FAIL window/sum-200.start: expected null, observed 0";
+    for (input, code, first) in [
+        (valid, 0, "PASS window/sum-200"),
+        (changed.as_str(), 1, fail),
+    ] {
+        fs::write(dir.join("results.jsonl"), input)?;
+        let mut cmd = Command::new(&checker);
+        let out = cmd
+            .current_dir(dir)
+            .args(["--results", "results.jsonl"])
+            .output()?;
+        let log = String::from_utf8(out.stdout)?;
+        print!("{log}");
+        assert_eq!(out.status.code(), Some(code));
+        assert!(log.lines().any(|line| line == first));
+        assert!(log.lines().any(|line| line == "PASS window/sum-201"));
+    }
+    Ok(())
+}
+
 fn check(work: &Path) -> Result<()> {
     if env::args().nth(1).as_deref() == Some("--git-consumer") {
-        let sha = env::var("GITHUB_SHA")?;
+        let (sha, rev) = match env::var("PUBLISHED_SHA") {
+            Ok(sha) => (sha, env::var("TAG")?),
+            Err(_) => (env::var("GITHUB_SHA")?, env::var("GITHUB_SHA")?),
+        };
         if sha.len() != 40 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err("Expected a full Git commit".into());
         }
         consumer(
             work,
-            &format!("git = \"https://github.com/turian/verify2fmodel.git\"\nrev = \"{sha}\""),
+            &format!("git = \"https://github.com/turian/verify2fmodel.git\"\nrev = \"{rev}\""),
         )?;
         let resolved = Command::new("git")
             .current_dir(work.join("consumer/.lake/packages/verify2fmodel"))
