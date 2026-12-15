@@ -76,8 +76,8 @@ separately. The 0.9.0 stereo receipt above predates it.
 ## Compare portable results from the installed wheel
 
 Our [version 2 replay](replay.rs) uses the same isolated installation and
-[portable comparator](../../verification/README.md) for two calibrations and
-five historical boundary cases. The [Rust adapter](portable.rs) sends the
+[portable comparator](../../verification/README.md) for all calibration and
+historical boundary cases in the manifest. The [Rust adapter](portable.rs) sends the
 observer only the recipes and their identifiers. We hash the input bytes
 in stereo PCM16 or binary64 feature order. The observer calls `score_from_features`
 and `mcgill_frames`. We leave the two publication-only window decisions
@@ -106,14 +106,20 @@ We record the SHA-256 of the fixture manifest and the Rust sources for
 decoding, validation and comparison in `portable_files_sha256`. We print
 each JSONL row, including the header with the installed wheel digest. To check
 `portable_jsonl_sha256`, we save the raw job log and remove the timestamp
-and label from each line, preserving row order and one LF per row.
+and label from each line, preserving row order and one LF per row. We use
+the manifest from the tested commit and select one replay at a time.
+In a two-wheel job the published compatibility control is the second replay.
 
 ```sh
 set -eu
 gh api "repos/${repo:?owner/repo}/actions/jobs/${job:?replay job ID}/logs" --allow-escape-sequences > replay.log
+rows=$(jq '[.stages[] | select(.stage=="boundary" or .stage=="calibration") | .cases[]] | length + 1' verification/fixtures.json)
+replay=1
 for name in original inclusive restored; do
-  sed -n "s/^.*Z Portable JSONL $name //p" replay.log > "$name.jsonl"
-  test "$(wc -l < "$name.jsonl")" -eq 8
+  sed -n "s/^.*Z Portable JSONL $name //p" replay.log |
+    sed -n "$(( (replay-1)*rows + 1 )),$(( replay*rows ))p" > "$name.jsonl"
+  test "$(wc -l < "$name.jsonl")" -eq "$rows"
+  head -1 "$name.jsonl" | jq -r .revision
   shasum -a 256 "$name.jsonl"
 done
 cmp original.jsonl restored.jsonl
