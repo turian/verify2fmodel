@@ -144,3 +144,35 @@ at 4 of 194 and covers the remaining reference work. We time only the new
 groups and weight each by its longest recording, since up to four run in
 parallel. Early estimates can move as the workload changes. The last group
 still needs the final aggregate check before we can report a pass.
+
+## Can we reuse the original answers?
+
+The [development study](https://github.com/turian/verify2fmodel/actions/runs/49491634987/job/152359485312)
+spent 11m53s on CPU scoring and four concurrent original comparisons, then
+3h42m10s running Octave for the other 190 distinct pairs. We can test a
+changed wheel against all 210 trials without repeating those 190 calls.
+
+This [offline experiment](https://github.com/turian/verify2fmodel/issues/94)
+requires permission to retain individual reference observations in the private
+stage. The file includes discrete frame decisions, feature values and scores.
+We have only tested synthetic records. Neither option runs on GitHub Actions
+or emits a release receipt. Ordinary jobs still discard the observations.
+
+With the same prepared inputs and environment as the full study, we can add
+one option to the replay command. We keep the historical product checkout
+fixed and change only the authenticated candidate directory between runs.
+
+```sh
+EXTEND=true "$PYTHON" -I "$VERIFY/adapters/odaq/replay.py" "$PRODUCT" \
+  --stage "$STAGE" --candidate-dir "$FIRST" --save-answers
+EXTEND=true "$PYTHON" -I "$VERIFY/adapters/odaq/replay.py" "$PRODUCT" \
+  --stage "$STAGE" --candidate-dir "$NEXT" --reuse-answers "${REVIEWED_SHA256:?}"
+```
+
+The first run writes `mcgill-answers.json` once after all comparisons pass.
+We take its digest from the independently reviewed first run. Computing a
+new digest from the file at reuse time would accept substituted answers.
+We verify the stage, reference environment, adapter and pair inventory, and
+require the four fresh answers to agree exactly. A mismatch stops the run.
+We still compare both current CPU modes, including the repeated trial rows.
+We remove the private file with the stage when the retention period ends.

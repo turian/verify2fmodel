@@ -1,5 +1,7 @@
 """Replay the pinned ODAQ stage. Only aggregate evidence leaves the worker."""
 import argparse
+from hashlib import sha256
+from inspect import getsource
 from array import array
 from concurrent.futures import ThreadPoolExecutor
 import json
@@ -21,6 +23,7 @@ from torch2fmodel import batch, waveform
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from check_stage import PIN, verify_stage
+import answers
 from progress import progress
 from receipt import candidate_receipt, timing_receipt, write_receipt
 from checks import (LIMITS, WORKERS, Divergence, check, controls, cpu_summary, identity,
@@ -122,8 +125,12 @@ def report(rows, expected, actual, name, *, cpu=None):
 
 
 def run(product, candidate_dir=None, check_wheel_only=False, *, workers=4, timing_only=False,
-        stage=Path("stage")):
+        stage=Path("stage"), save_answers=False, reuse_answers=None):
     extend = os.environ.get("EXTEND") == "true"
+    private = save_answers or reuse_answers is not None
+    if private:
+        check(extend and not timing_only and not check_wheel_only and not os.getenv("GITHUB_ACTIONS"),
+              "private answers require an offline full comparison")
     validate_mode(workers, extend=extend, timing_only=timing_only, wheel_only=check_wheel_only,
                   candidate=candidate_dir is not None)
     # Import the experiment adapters explicitly. Never add the source package to sys.path.
@@ -194,6 +201,16 @@ def run(product, candidate_dir=None, check_wheel_only=False, *, workers=4, timin
         report(pilot, expected, actual, "McGill pilot")
         if not (extend or timing_only):
             return
+        if private:
+            path = stage / "mcgill-answers.json"
+            adapter = (getsource(save_wav) + getsource(reference)).encode()
+            provenance = dict(runtime, manifest=PIN, adapter_sha256=sha256(adapter).hexdigest(),
+                              reader_sha256=sha256(Path("reader.py").read_bytes()).hexdigest())
+            if reuse_answers is not None:
+                expected = answers.load(path, reuse_answers, provenance, identities, expected)
+                report(pairs, expected, actual, "McGill private replay", cpu=cpu)
+                print("Private replay only. Fresh 4, reused 190.", reuse_answers)
+                return
         start = monotonic()
         groups = worker_groups(remaining, workers)
         for group in progress(groups, "McGill pairs", parallel=True, completed=len(expected)):
@@ -208,6 +225,9 @@ def run(product, candidate_dir=None, check_wheel_only=False, *, workers=4, timin
     if timing_only:
         timing = timing_receipt(observed_wheel, PIN, runtime, remaining, elapsed)
         print("ODAQ TIMING ONLY", json.dumps(timing, sort_keys=True, allow_nan=False), flush=True)
+        return
+    if save_answers:
+        print("Private replay only. Fresh 194.", answers.save(path, provenance, expected))
         return
     if identity_record is not None:
         receipt = candidate_receipt(identity_record, observed_wheel, PIN, runtime, aggregate, maxima)
@@ -227,9 +247,15 @@ if __name__ == "__main__":
                             help="maximum parallel original-driver comparisons (default 4)")
         parser.add_argument("--timing-only", action="store_true",
                             help="after the pilot, time 48 pairs on 16 or 24 workers without qualifying")
+        private = parser.add_mutually_exclusive_group()
+        private.add_argument("--save-answers", action="store_true",
+                             help="keep McGill answers in an authorized private stage")
+        private.add_argument("--reuse-answers", metavar="SHA256",
+                             help="check private McGill answers against an independent digest")
         args = parser.parse_args()
         run(args.product.resolve(), args.candidate_dir, args.check_wheel_only,
-            workers=args.workers, timing_only=args.timing_only, stage=args.stage)
+            workers=args.workers, timing_only=args.timing_only, stage=args.stage,
+            save_answers=args.save_answers, reuse_answers=args.reuse_answers)
     except Divergence as error:
         raise SystemExit(str(error)) from None
     except Exception as error:

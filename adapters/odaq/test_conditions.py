@@ -1,6 +1,11 @@
 """Offline controls for mixed-condition ODAQ summaries. We use exact binary offsets."""
+from hashlib import sha256
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 
+import answers
 from checks import Divergence, cpu_summary, identity, original_summary
 
 
@@ -31,6 +36,47 @@ class Conditions(unittest.TestCase):
         for mode, changes in (("scalar", scalar), ("batch", batch)):
             for field, difference in changes.items():
                 row[mode][field] += difference
+
+    def test_private_reference_replay(self):
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "answers"
+            source = dict(manifest="synthetic", octave="8.4")
+            digest = answers.save(path, source, self.expected)
+            pilot = dict(list(self.expected.items())[:4])
+            keys = set(self.expected)
+            restored = answers.load(path, digest, source, keys, pilot)
+            self.assertEqual(restored, self.expected)
+            self.assertEqual(path.stat().st_mode & 0o077, 0)
+            with self.assertRaises(FileExistsError):
+                answers.save(path, source, self.expected)
+            with self.assertRaisesRegex(Divergence, "digest"):
+                answers.load(path, "0" * 64, source, keys, pilot)
+            with self.assertRaisesRegex(Divergence, "source"):
+                answers.load(path, digest, dict(source, octave="changed"), keys, pilot)
+            with self.assertRaisesRegex(Divergence, "coverage"):
+                answers.load(path, digest, source, keys - pilot.keys(), pilot)
+            changed = dict(pilot)
+            key = next(iter(pilot))
+            changed[key] = dict(pilot[key], raw=0)
+            with self.assertRaisesRegex(Divergence, "pilot disagreement"):
+                answers.load(path, digest, source, keys, changed)
+            doc = json.loads(path.read_bytes())
+            rows = doc["rows"]
+            for bad in (rows[:-1], rows[:-1] + rows[:1], rows + rows[:1]):
+                payload = answers.encode(dict(doc, rows=bad))
+                path.write_bytes(payload)
+                with self.assertRaisesRegex(Divergence, "coverage"):
+                    answers.load(path, sha256(payload).hexdigest(), source, keys, pilot)
+
+            cpu = cpu_summary(self.rows, self.actual, full=True)
+            def compare_all(expected):
+                return original_summary(self.rows, expected, self.actual, "private", cpu=cpu)
+            self.assertEqual(compare_all(restored), compare_all(self.expected))
+            # Both Torch modes agree on a wrong answer outside the four fresh cases.
+            self.shift(100, offsets(raw=4096), offsets(raw=4096))
+            cpu_summary(self.rows, self.actual, full=True)
+            with self.assertRaisesRegex(Divergence, "^private row 101 scalar raw$"):
+                compare_all(restored)
 
     def test_mixed_conditions_and_repeated_pcm(self):
         # LP trial 1 and DE trial 195 share one original, with different candidate errors.
