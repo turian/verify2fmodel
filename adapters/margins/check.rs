@@ -38,49 +38,72 @@ fn clipping(raw: f64) -> &'static str {
     }
 }
 
-fn main() {
+pub fn header() {
     println!("Distance buckets k denote [2^k, 2^(k+1)). Locations are absolute frames.");
-    println!("pair retained excluded detected ties first_tie below@frame above@frame near_pc clip d0 d100 near_clip");
+    println!(
+        "pair retained excluded detected ties first_tie below@frame above@frame near_pc clip d0 d100 near_clip"
+    );
+}
+
+pub fn probability(word: &str) -> f64 {
+    assert_eq!(word.len(), 16);
+    let p = f64::from_bits(u64::from_str_radix(word, 16).unwrap());
+    assert!((0.0..=1.0).contains(&p));
+    p
+}
+
+pub fn row(pair: usize, first: usize, excluded: usize, raw: f64, pc: &[f64]) -> String {
+    assert!(!pc.is_empty());
+    let witness = |above| {
+        nearest(pc, above)
+            .map(|(i, d)| format!("{}@{}", bucket(d), first + i))
+            .unwrap_or_else(|| "-".into())
+    };
+    let first_tie = pc
+        .iter()
+        .position(|&p| p == 0.5)
+        .map(|i| (first + i).to_string())
+        .unwrap_or_else(|| "-".into());
+    let near = pc
+        .iter()
+        .filter(|&&p| p != 0.5 && (p - 0.5).abs() <= 1e-10)
+        .count();
+    let d0 = raw.abs();
+    let d100 = (raw - 100.0).abs();
+    format!(
+        "{pair} {} {excluded} {} {} {first_tie} {} {} {near} {} {} {} {}",
+        pc.len(),
+        pc.iter().filter(|&&p| detected(p)).count(),
+        pc.iter().filter(|&&p| p == 0.5).count(),
+        witness(false),
+        witness(true),
+        clipping(raw),
+        bucket(d0),
+        bucket(d100),
+        d0.min(d100) <= 4e-8
+    )
+}
+
+pub fn smoke() {
+    let pc = ["3fdfffffffffffff", "3fe0000000000000", "3fe0000000000001"].map(probability);
+    assert_eq!(
+        row(0, 7, 1, 101.0, &pc),
+        "0 3 1 1 1 8 -54@7 -53@9 2 high 6 0 false"
+    );
+}
+
+// Standalone stdin entry point for the original adapter during migration.
+#[allow(dead_code)]
+fn main() {
+    header();
     for (pair, line) in io::stdin().lock().lines().enumerate() {
         let line = line.unwrap();
         let mut data = line.split_ascii_whitespace();
         let first: usize = data.next().unwrap().parse().unwrap();
         let excluded: usize = data.next().unwrap().parse().unwrap();
         let raw: f64 = data.next().unwrap().parse().unwrap();
-        let pc: Vec<_> = data
-            .map(|word| {
-                assert_eq!(word.len(), 16);
-                let p = f64::from_bits(u64::from_str_radix(word, 16).unwrap());
-                assert!((0.0..=1.0).contains(&p));
-                p
-            })
-            .collect();
-        assert!(!pc.is_empty());
-        let witness = |above| {
-            nearest(&pc, above)
-                .map(|(i, d)| format!("{}@{}", bucket(d), first + i))
-                .unwrap_or_else(|| "-".into())
-        };
-        let first_tie = pc.iter().position(|&p| p == 0.5)
-            .map(|i| (first + i).to_string()).unwrap_or_else(|| "-".into());
-        let near = pc
-            .iter()
-            .filter(|&&p| p != 0.5 && (p - 0.5).abs() <= 1e-10)
-            .count();
-        let d0 = raw.abs();
-        let d100 = (raw - 100.0).abs();
-        println!(
-            "{pair} {} {excluded} {} {} {first_tie} {} {} {near} {} {} {} {}",
-            pc.len(),
-            pc.iter().filter(|&&p| detected(p)).count(),
-            pc.iter().filter(|&&p| p == 0.5).count(),
-            witness(false),
-            witness(true),
-            clipping(raw),
-            bucket(d0),
-            bucket(d100),
-            d0.min(d100) <= 4e-8
-        );
+        let pc: Vec<_> = data.map(probability).collect();
+        println!("{}", row(pair, first, excluded, raw, &pc));
     }
 }
 
@@ -89,9 +112,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn absolute_frames_across_the_threshold() {
+        smoke();
+    }
+
+    #[test]
     fn strict_threshold_and_nearest_nonzero_on_each_side() {
         let half = 0.5_f64;
-        let p = [0.0, half, half.next_down(), 1.0, half.next_up(), half.next_up()];
+        let p = [
+            0.0,
+            half,
+            half.next_down(),
+            1.0,
+            half.next_up(),
+            half.next_up(),
+        ];
         assert!(!detected(p[1]) && !detected(p[2]) && detected(p[4]));
         assert_eq!(nearest(&p, false), Some((2, 2_f64.powi(-54))));
         assert_eq!(nearest(&p, true), Some((4, 2_f64.powi(-53))));

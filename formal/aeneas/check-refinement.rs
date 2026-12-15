@@ -1,0 +1,519 @@
+//! Run under "lake env" in the staged Aeneas backend. Keep extract beside this binary.
+use std::collections::BTreeMap;
+use std::env;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitStatus};
+
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+const ENTRY: &str = "five_sample_hit";
+const GATE: &str = "five_sample_hit_refines";
+const MAG: &str = "pcm_magnitude_refines";
+const AXIOMS: &str = "[propext, Classical.choice, Quot.sound]";
+const GOAL: &str = "decide (sum ≥ 200#i32) = decide (200 < (↑a).natAbs + (↑b).natAbs + (↑c).natAbs + (↑d).natAbs + (↑e).natAbs)";
+
+// Decode Lean's JSON lines structurally. A diagnostic's text can itself contain
+// quotes, newlines or field names. Never search the serialized row for evidence.
+enum Value {
+    Text(String),
+    Number(usize),
+    Object(BTreeMap<String, Value>),
+    Other,
+}
+
+struct Json<'a>(&'a str);
+
+impl Json<'_> {
+    fn take(&mut self, token: &str) -> bool {
+        self.0 = self.0.trim_start_matches([' ', '\t', '\r', '\n']);
+        if let Some(rest) = self.0.strip_prefix(token) {
+            self.0 = rest;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn next(&mut self) -> Option<char> {
+        let ch = self.0.chars().next()?;
+        self.0 = &self.0[ch.len_utf8()..];
+        Some(ch)
+    }
+
+    fn hex(&mut self) -> Option<u32> {
+        let hex = self.0.get(..4)?;
+        if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+        self.0 = &self.0[4..];
+        u32::from_str_radix(hex, 16).ok()
+    }
+
+    fn string(&mut self) -> Option<String> {
+        self.take("\"").then_some(())?;
+        let mut s = String::new();
+        loop {
+            s.push(match self.next()? {
+                '"' => return Some(s),
+                '\\' => match self.next()? {
+                    c @ ('"' | '\\' | '/') => c,
+                    'n' => '\n',
+                    'r' => '\r',
+                    't' => '\t',
+                    'b' => '\x08',
+                    'f' => '\x0c',
+                    'u' => {
+                        let mut code = self.hex()?;
+                        if (0xd800..=0xdbff).contains(&code) {
+                            self.0 = self.0.strip_prefix("\\u")?;
+                            let low = self.hex()?;
+                            (0xdc00..=0xdfff).contains(&low).then_some(())?;
+                            code = 0x10000 + ((code - 0xd800) << 10) + low - 0xdc00;
+                        }
+                        char::from_u32(code)?
+                    }
+                    _ => return None,
+                },
+                c if c >= ' ' => c,
+                _ => return None,
+            });
+        }
+    }
+
+    fn value(&mut self, depth: u8) -> Option<Value> {
+        let depth = depth.checked_sub(1)?;
+        if self.take("{") {
+            let mut fields = BTreeMap::new();
+            if !self.take("}") {
+                loop {
+                    let key = self.string()?;
+                    if !self.take(":") || fields.insert(key, self.value(depth)?).is_some() {
+                        return None;
+                    }
+                    if self.take("}") {
+                        break;
+                    }
+                    self.take(",").then_some(())?;
+                }
+            }
+            Some(Value::Object(fields))
+        } else if self.take("[") {
+            if !self.take("]") {
+                loop {
+                    self.value(depth)?;
+                    if self.take("]") {
+                        break;
+                    }
+                    self.take(",").then_some(())?;
+                }
+            }
+            Some(Value::Other)
+        } else if self.take("null") || self.take("true") || self.take("false") {
+            Some(Value::Other)
+        } else if self.0.starts_with('"') {
+            self.string().map(Value::Text)
+        } else {
+            // Lean emits natural numbers for source coordinates.
+            let n = self.0.bytes().take_while(u8::is_ascii_digit).count();
+            if n > 1 && self.0.starts_with('0') {
+                return None;
+            }
+            let number = self.0[..n].parse().ok()?;
+            self.0 = &self.0[n..];
+            Some(Value::Number(number))
+        }
+    }
+}
+
+#[derive(Clone)]
+struct Message {
+    file: PathBuf,
+    severity: String,
+    data: String,
+    line: usize,
+    column: Option<usize>,
+}
+
+fn message(line: &str) -> Option<Message> {
+    let mut json = Json(line);
+    let Value::Object(mut row) = json.value(32)? else {
+        return None;
+    };
+    if !json.0.trim().is_empty() {
+        return None;
+    }
+    let Value::Text(file) = row.remove("fileName")? else {
+        return None;
+    };
+    let Value::Text(severity) = row.remove("severity")? else {
+        return None;
+    };
+    let Value::Text(data) = row.remove("data")? else {
+        return None;
+    };
+    let Value::Object(mut pos) = row.remove("pos")? else {
+        return None;
+    };
+    let Value::Number(line) = pos.remove("line")? else {
+        return None;
+    };
+    let column = match pos.remove("column") {
+        Some(Value::Number(col)) if pos.is_empty() => Some(col),
+        _ => None,
+    };
+    Some(Message {
+        file: file.into(),
+        severity,
+        data,
+        line,
+        column,
+    })
+}
+
+fn position(source: &str) -> Option<(usize, usize, usize)> {
+    let lines: Vec<_> = source.lines().collect();
+    let mut starts = lines
+        .iter()
+        .enumerate()
+        .filter(|(_, line)| line.starts_with("theorem five_sample_hit_refines "));
+    let (start, _) = starts.next()?;
+    if starts.next().is_some() {
+        return None;
+    }
+    let end = start + lines[start..].iter().position(|line| line.is_empty())?;
+    let mut bodies = (start..end).filter(|&i| lines[i].ends_with(":= by"));
+    let body = bodies.next()?;
+    if bodies.next().is_some() {
+        return None;
+    }
+    // Lean reports a zero-based Unicode character column, not a UTF-8 byte offset.
+    Some((start + 1, body + 1, lines[body].chars().count() - 2))
+}
+
+fn failure<'a>(proof: &Path, source: &str, rows: &'a [Message]) -> Option<&'a Message> {
+    let (_, line, column) = position(source)?;
+    let mut reports = vec![MAG, GATE];
+    let mut error = None;
+    for row in rows {
+        if row.file.canonicalize().ok()? != proof {
+            return None;
+        }
+        if row.severity == "information" {
+            // Only the two #print commands can also emit messages on this failed run.
+            let data = row.data.strip_suffix('\n').unwrap_or(&row.data);
+            let (name, axioms) = data
+                .strip_prefix("'FirstSlice.Extracted.")?
+                .strip_suffix(']')?
+                .split_once("' depends on axioms: [")?;
+            let i = reports.iter().position(|&r| r == name)?;
+            reports.remove(i);
+            let print = format!("#print axioms {name}");
+            if source.lines().position(|s| s == print)? + 1 != row.line
+                || axioms.is_empty()
+                || !axioms
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || c.is_whitespace() || "_.,".contains(c))
+            {
+                return None;
+            }
+            continue;
+        }
+        if row.severity != "error"
+            || error.is_some()
+            || row.line != line
+            || row.column != Some(column)
+        {
+            return None;
+        }
+        let lower = row.data.to_lowercase();
+        if !row.data.starts_with("unsolved goals\n")
+            || ["timeout", "timed out", "heartbeats"]
+                .iter()
+                .any(|&s| lower.contains(s))
+        {
+            return None;
+        }
+        let (_, goal) = row.data.split_once('⊢')?;
+        if !goal.split_whitespace().eq(GOAL.split_whitespace()) {
+            return None;
+        }
+        error = Some(row);
+    }
+    error
+}
+
+fn check_transcript(proof: &Path, transcript: &str) -> Result<()> {
+    let proof = proof.canonicalize()?;
+    let source = fs::read_to_string(&proof)?;
+    let rows = transcript
+        .lines()
+        .map(message)
+        .collect::<Option<Vec<_>>>()
+        .ok_or_else(|| format!("Invalid Lean JSON lines:\n{transcript}"))?;
+    let accept = |rows: &[Message]| failure(&proof, &source, rows).is_some();
+    let error = failure(&proof, &source, &rows)
+        .ok_or_else(|| format!("Unexpected Lean mutant transcript:\n{transcript}"))?;
+    let (start, body, column) = position(&source).ok_or("missing gate proof")?;
+
+    // Exercise the checker on the actual transcript, including its optional diagnostics.
+    let mut extra = rows.clone();
+    extra.push(error.clone());
+    let mut misplaced = error.clone();
+    misplaced.line = start;
+    misplaced.column = Some(0);
+    let mut unrelated = error.clone();
+    unrelated.file = "Other.lean".into();
+    let mut wrong = accept(&[]) | accept(&extra) | accept(&[misplaced]) | accept(&[unrelated]);
+    extra.last_mut().unwrap().data = "unknown identifier".into();
+    wrong |= accept(&extra);
+    for data in [
+        "unsolved goals\n⊢ 200 = 201".into(),
+        error.data.replace('≥', ">"),
+        format!(
+            "{}⊢ {}",
+            error.data.split_once('⊢').unwrap().0,
+            GOAL.replace("200 <", "200 ≤")
+        ),
+        error.data.replace("200", "201"),
+        "(deterministic) timeout at 'whnf'".into(),
+        format!("{}\n(deterministic) timeout", error.data),
+    ] {
+        wrong |= accept(&[Message {
+            data,
+            ..error.clone()
+        }]);
+    }
+    if wrong {
+        return Err("Accepted a missing, unrelated or duplicate proof failure".into());
+    }
+    println!("Rejected FirstSlice.Extracted.{GATE} at GateRefinement.lean:{body}:{column}");
+    println!("{}", error.data);
+    Ok(())
+}
+
+fn run(cmd: &mut Command) -> Result<()> {
+    let status = cmd.status()?;
+    if !status.success() {
+        return Err(format!("{cmd:?} failed with {status}").into());
+    }
+    Ok(())
+}
+
+fn capture(cmd: &mut Command, path: &Path) -> Result<(ExitStatus, String)> {
+    let file = fs::File::create(path)?;
+    let status = cmd.stdout(file.try_clone()?).stderr(file).status()?;
+    Ok((status, fs::read_to_string(path)?))
+}
+
+fn lean() -> Command {
+    let mut cmd = Command::new("lean");
+    cmd.arg("-DwarningAsError=true");
+    cmd
+}
+
+fn proof(generated: &Path, work: &Path) -> Result<Command> {
+    let mut paths = vec![generated.to_owned(), work.to_owned()];
+    if let Some(old) = env::var_os("LEAN_PATH").filter(|s| !s.is_empty()) {
+        paths.extend(env::split_paths(&old));
+    }
+    let mut cmd = lean();
+    cmd.env("LEAN_PATH", env::join_paths(paths)?);
+    Ok(cmd)
+}
+
+fn compile(cmd: &mut Command, root: &Path, dest: &Path, module: &str) -> Result<()> {
+    run(cmd
+        .arg(format!("--root={}", root.display()))
+        .arg("-o")
+        .arg(dest.join(format!("{module}.olean")))
+        .arg(root.join(format!("{module}.lean"))))
+}
+
+fn prove(cmd: &mut Command, log: &Path, title: &str, expected: &[String]) -> Result<String> {
+    let (status, text) = capture(cmd, log)?;
+    if !status.success() {
+        eprint!("{text}");
+        let annotation = text
+            .chars()
+            .take(8000)
+            .collect::<String>()
+            .replace('%', "%25")
+            .replace('\r', "%0D")
+            .replace('\n', "%0A");
+        println!("::error title={title}::{annotation}");
+        return Err(format!("{title} failed with {status}").into());
+    }
+    print!("{text}");
+    for line in expected {
+        if !text.lines().any(|s| s == line) {
+            return Err(format!("missing axiom report {line}").into());
+        }
+        println!("{line}");
+    }
+    Ok(text)
+}
+
+fn scalar(root: &Path) -> Command {
+    let mut cmd = Command::new("cargo");
+    cmd.args(["test", "--locked", "--offline", "--manifest-path"])
+        .arg(root.join("Cargo.toml"))
+        .args(["--test", "scalar"]);
+    cmd
+}
+
+fn regenerate(root: &Path, temp: &Path, work: &Path, here: &Path) -> Result<PathBuf> {
+    let extract = env::current_exe()?.with_file_name("extract");
+    run(Command::new(extract)
+        .env("RUNNER_TEMP", temp)
+        .arg(ENTRY)
+        .arg(root))?;
+    let generated = temp.join("pcm-aeneas").join(ENTRY);
+    compile(&mut lean(), &generated, &generated, "PcmStart")?;
+    compile(
+        &mut proof(&generated, work)?,
+        here,
+        &generated,
+        "MagnitudeRefinement",
+    )?;
+    Ok(generated)
+}
+
+fn same(a: &Path, b: &Path) -> Result<()> {
+    if fs::read(a)? != fs::read(b)? {
+        return Err(format!("{} differs from {}", a.display(), b.display()).into());
+    }
+    Ok(())
+}
+
+fn main() -> Result<()> {
+    // Lake sets the working directory to the backend, so resolve inputs from the checkout.
+    let formal = PathBuf::from(env::var_os("GITHUB_WORKSPACE").unwrap_or_else(|| ".".into()))
+        .join("formal")
+        .canonicalize()?;
+    let here = formal.join("aeneas");
+    let gate = here.join("GateRefinement.lean");
+    let temp = env::var_os("RUNNER_TEMP")
+        .filter(|s| !s.is_empty())
+        .ok_or("missing RUNNER_TEMP")?;
+    let temp = fs::canonicalize(temp)?;
+    let original = temp.join("pcm-aeneas").join(ENTRY);
+    let work = temp.join(format!("pcm-refinement-{}", std::process::id()));
+    fs::create_dir(&work)?;
+    compile(&mut lean(), &formal.join("lean"), &work, "PcmBounds")?;
+    if fs::metadata(original.join("PcmStart.olean"))?.len() == 0 {
+        return Err("empty original PcmStart.olean".into());
+    }
+    compile(
+        &mut proof(&original, &work)?,
+        &here,
+        &original,
+        "MagnitudeRefinement",
+    )?;
+    let baseline = prove(
+        proof(&original, &work)?.arg(&gate),
+        &work.join("proof.log"),
+        "Lean scalar refinement",
+        &[MAG, GATE]
+            .map(|name| format!("'FirstSlice.Extracted.{name}' depends on axioms: {AXIOMS}")),
+    )?;
+
+    // Copy the crate inputs without reusing any native build artifacts.
+    let mutant = work.join("mutant");
+    let root = mutant.join("rust");
+    fs::create_dir_all(root.join("tests"))?;
+    fs::create_dir(root.join("src"))?;
+    for file in ["Cargo.lock", "Cargo.toml", "tests/scalar.rs"] {
+        fs::copy(formal.join("rust").join(file), root.join(file))?;
+    }
+    let source = formal.join("rust/src/lib.rs");
+    let private = root.join("src/lib.rs");
+    let text = fs::read_to_string(&source)?;
+    let tail = "\n    sum > THRESHOLD\n}";
+    if text.matches(tail).count() != 1 {
+        return Err("Expected exactly one five-sample comparison as a Rust tail expression".into());
+    }
+    fs::write(&private, text.replace(tail, "\n    sum >= THRESHOLD\n}"))?;
+    let (status, native) = capture(&mut scalar(&root), &work.join("native-mutant.log"))?;
+    print!("{native}");
+    if status.success() || !native.contains("sum=200 expected=false actual=true") {
+        return Err("The native equality control did not detect the changed comparison".into());
+    }
+
+    let changed = regenerate(&root, &mutant, &work, &here)?;
+    prove(
+        proof(&changed, &work)?.arg(here.join("EqualityMutant.lean")),
+        &work.join("witness.log"),
+        "Mutant equality witness",
+        &[
+            format!("'inclusive_equality_hit' depends on axioms: {AXIOMS}"),
+            "'independent_equality_miss' does not depend on any axioms".into(),
+        ],
+    )?;
+    let (status, transcript) = capture(
+        proof(&changed, &work)?.arg("--json").arg(&gate),
+        &work.join("mutant-errors.jsonl"),
+    )?;
+    if status.code() != Some(1) {
+        return Err(format!(
+            "Expected Lean to reject the non-strict gate with exit 1, got {status}\n{transcript}"
+        )
+        .into());
+    }
+    check_transcript(&gate, &transcript)?;
+
+    fs::copy(&source, &private)?;
+    same(&source, &private)?;
+    run(&mut scalar(&root))?;
+    let restored = work.join("restored");
+    fs::create_dir(&restored)?;
+    let generated = regenerate(&root, &restored, &work, &here)?;
+    same(
+        &original.join("PcmStart.lean"),
+        &generated.join("PcmStart.lean"),
+    )?;
+    let restored_log = work.join("restored.log");
+    run(proof(&generated, &work)?
+        .arg(&gate)
+        .stdout(fs::File::create(&restored_log)?))?;
+    if fs::read_to_string(restored_log)? != baseline {
+        return Err("restored proof report differs from the original".into());
+    }
+    println!("Restored Rust gate, generated Lean and both refinement checks passed.");
+    Ok(())
+}
+
+#[test]
+fn require_exact_failure_and_only_expected_diagnostics() {
+    let file = "formal/aeneas/GateRefinement.lean";
+    let proof = Path::new(file);
+    let source = fs::read_to_string(proof).unwrap();
+    let (_, line, column) = position(&source).unwrap();
+    let print = source
+        .lines()
+        .position(|s| s == "#print axioms pcm_magnitude_refines")
+        .unwrap()
+        + 1;
+    let info = format!(
+        r#"{{"severity":"information","fileName":"{file}","pos":{{"line":{print},"column":0}},"data":"'FirstSlice.Extracted.{MAG}' depends on axioms: {AXIOMS}\n"}}"#
+    );
+    let goal = GOAL.replace(" ≥ ", r" \u2265\n  ");
+    let error = format!(
+        r#"{{"severity":"error","data":"unsolved goals\nh : True\n\u22a2 {goal}","pos":{{"column":{column},"line":{line}}},"endPos":null,"fileName":"{file}"}}"#
+    );
+    let valid = format!("{info}\n{error}\n");
+    check_transcript(proof, &valid).unwrap();
+    for wrong in [
+        format!("{valid}{info}"),
+        valid.replace("pcm_magnitude_refines", "other"),
+        valid.replace("information", "warning"),
+        valid.replace("h : True", "HEARTBEATS"),
+        valid.replace("h : True", "timed out"),
+        valid.replace("h : True", "⊢"),
+        valid.replace(r"\u2265", ">"),
+        valid.replace("\"column\":", "\"column\":10,\"column\":"),
+        valid.replace(&format!("\"column\":{column}"), "\"column\":1"),
+        format!("{valid}garbage"),
+    ] {
+        assert!(check_transcript(proof, &wrong).is_err(), "{wrong}");
+    }
+}

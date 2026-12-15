@@ -1,0 +1,100 @@
+[workspace]
+exclude = ["formal/rust"]
+resolver = "3"
+
+[package]
+name = "verify2fmodel"
+authors = ["Joseph Turian"]
+version = "0.9.0-dev.0"
+edition = "2024"
+rust-version = "1.93"
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+serde = { version = "=1.0.228", features = ["derive"] }
+serde_json = { version = "=1.0.157", features = ["float_roundtrip"] }
+sha2 = "=0.10.9"
+serde_yaml_ng = "=0.10.0"
+toml = "=1.1.6"
+zip = { version = "=6.0.0", default-features = false, features = ["deflate"] }
+
+[[bin]]
+name = "dependencies"
+path = "scripts/dependencies.rs"
+
+[[bin]]
+name = "citation"
+path = "scripts/citation.rs"
+
+[[bin]]
+name = "release"
+path = "scripts/release.rs"
+
+[[bin]]
+name = "check_statement"
+path = "scripts/check_statement.rs"
+
+[[bin]]
+name = "toolchains"
+path = "scripts/toolchains.rs"
+
+[[bin]]
+name = "source-visibility"
+path = ".github/source-visibility.rs"
+
+[[bin]]
+name = "stage-bubblewrap"
+path = ".github/stage-bubblewrap.rs"
+
+[[bin]]
+name = "check-boundaries"
+path = ".github/check-boundaries.rs"
+
+[[bin]]
+name = "extract"
+path = "formal/aeneas/extract.rs"
+
+[[bin]]
+name = "check-refinement"
+path = "formal/aeneas/check-refinement.rs"
+
+[[bin]]
+name = "margins"
+path = "adapters/margins/records.rs"
+
+[[bin]]
+name = "compare"
+path = "verification/compare.rs"
+
+[[bin]]
+name = "observe"
+path = "verification/observe.rs"
+
+[[bin]]
+name = "portable-check"
+path = "verification/check.rs"
+
+[[bin]]
+name = "portable-controls"
+path = "verification/controls.rs"
+
+[[bin]]
+name = "replay"
+path = "adapters/release/replay.rs"
+
+[[bin]]
+name = "sync-runtime"
+path = "adapters/release/sync-runtime.rs"
+
+[[bin]]
+name = "bundle"
+path = "adapters/release/bundle.rs"
+
+[[bin]]
+name = "replay_gate"
+path = "adapters/release/replay_gate.rs"
+
+[[bin]]
+name = "wheel_control"
+path = "adapters/release/wheel_control.rs"

@@ -62,11 +62,14 @@ window on either channel and prove that swapping channels preserves the
 bounds. We describe the magnitude theorem here. Its proof gives no result about window selection.
 
 We use [Rust 1.100.1](../rust-toolchain.toml) for the boundary examples and
-[Lean 4.36.0](../lean-toolchain) for the model. The [hosted script](../scripts/check_statement.sh)
+[Lean 4.36.0](../lean-toolchain) for the model. The [hosted script](../scripts/check_statement.rs)
 builds from source in a fresh directory with `Std` and [no external Lake packages](../lake-manifest.json).
-We run `lake check` and `lake comparator --paranoid` with
-[Bubblewrap 0.13.1](../.github/stage-bubblewrap.sh), following the per-binary
-namespace policy in Lean Eval’s `scripts/install_bwrap.sh`. The [configuration](../comparator.json)
+We install [Bubblewrap 0.13.1](../.github/stage-bubblewrap.rs) only on a temporary
+GitHub-hosted Linux worker. After `cargo build --locked --bins`, we run
+`target/debug/stage-bubblewrap` from the repository root.
+It tests the per-binary namespace grant from Lean Eval’s `scripts/install_bwrap.sh`
+and writes `COMPARATOR_BWRAP` to `GITHUB_ENV` for subsequent steps.
+We run `lake check` and `lake comparator --paranoid`. The [configuration](../comparator.json)
 permits only `propext`, `Quot.sound` and `Classical.choice`.
 
 Adding the assumption that the first two samples agree leaves a provable
@@ -106,7 +109,7 @@ and the [installed PyTorch gate](https://github.com/turian/verify2fmodel/issues/
 
 We [test the native gate](../formal/rust/tests/scalar.rs) at 199, 200, 201
 and the signed minimum. Replacing `>` with `>=` changes the native result at
-200. After [regenerating Lean](../formal/aeneas/extract.sh), we prove that
+200. After [regenerating Lean](../formal/aeneas/extract.rs), we prove that
 [five samples of 40](../formal/aeneas/EqualityMutant.lean) give true in the
 mutant and false in the model. The [extraction control](https://github.com/turian/verify2fmodel/actions/runs/49538025433/job/152519422129)
 identified the resulting unsolved goal at the proof of `five_sample_hit_refines`.
@@ -144,7 +147,7 @@ We review security updates separately.
 
 Run `make audit` in a trusted checkout with uv and the GitHub CLI. We look
 up release tags for action commits and send package names, ecosystems and
-versions to [OSV](https://osv.dev/). The [audit script](../scripts/dependencies.py)
+versions to [OSV](https://osv.dev/). The [audit script](../scripts/dependencies.rs)
 checks registry entries in uv and Cargo locks, pinned experiment requirements,
 citation tools and Actions. A match makes the command fail so we can review
 the affected code. An empty result applies only to the versions we queried

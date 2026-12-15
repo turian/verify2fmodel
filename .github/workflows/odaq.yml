@@ -48,26 +48,24 @@ jobs:
       MKL_NUM_THREADS: '1'
       OPENBLAS_NUM_THREADS: '1'
     steps:
-      - name: Check the study mode before touching candidate files or audio
+      - name: Reject unknown callers before touching candidate files or audio
+        run: test "$GITHUB_REPOSITORY" = turian/verify2fmodel || test "$GITHUB_REPOSITORY" = turian/torch2fmodel
+      - name: Require the pinned development wheel for standalone runs
+        if: &standalone github.repository == 'turian/verify2fmodel'
         env:
           PRODUCER_SHA: ${{ inputs.source_sha }}
-          PERMITTED: ${{ inputs.noncommercial_research }}
-        run: |
-          case "$GITHUB_REPOSITORY" in
-            turian/verify2fmodel) test -z "$PRODUCER_SHA" ;;
-            turian/torch2fmodel)
-              if [[ "$GITHUB_EVENT_NAME" != workflow_dispatch || -z "$PRODUCER_SHA" || "$PERMITTED" != true ]]; then
-                echo "Candidate ODAQ requires a manual product dispatch with explicit research confirmation." >&2
-                exit 2
-              fi
-              ;;
-            *) exit 1 ;;
-          esac
+        run: test -z "$PRODUCER_SHA"
+      - name: Reject unconfirmed candidate studies
+        if: github.repository == 'turian/torch2fmodel' && (github.event_name != 'workflow_dispatch' || !inputs.source_sha || !inputs.noncommercial_research)
+        run: echo "Candidate ODAQ requires a manual product dispatch with explicit research confirmation." >&2 && exit 2
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: turian/verify2fmodel
           ref: ${{ job.workflow_sha }}
           persist-credentials: false
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install "$(grep -Ex 'channel = "[0-9]+[.][0-9]+[.][0-9]+"' rust-toolchain.toml | cut -d'"' -f2)" --profile minimal --no-self-update
+      - run: cargo build --locked --bin sync-runtime --bin bundle
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: turian/torch2fmodel
@@ -80,7 +78,7 @@ jobs:
           checksum: bf65ac1a0af10f92c522d91ac096c7c0a39657647b155577e7836c2cbbb4526c
           enable-cache: false
       - name: Get the candidate dependency lock separately from the pinned historical observer
-        if: github.repository == 'turian/torch2fmodel'
+        if: &candidate github.repository == 'turian/torch2fmodel'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: turian/torch2fmodel
@@ -90,63 +88,81 @@ jobs:
       - name: Install the locked CPU dependencies without installing the product
         env:
           RUNTIME: ${{ github.repository == 'turian/torch2fmodel' && 'candidate-runtime' || 'product' }}
-        run: bash adapters/release/sync-runtime.sh "$RUNTIME"
+        run: target/debug/sync-runtime "$RUNTIME"
       - name: Reproduce the original development wheel for the standalone study
-        if: github.repository == 'turian/verify2fmodel'
+        if: *standalone
         working-directory: product
         env:
           UV_CONFIG_FILE: ${{ github.workspace }}/.github/producer-uv.toml
-        run: |
-          uv build --no-sources --no-create-gitignore
-          echo '19126c1f2ed3f1234b8dc9b3a1c62950b2cd8d7abffdfbf6da223501e9086c19  dist/torch2fmodel-0.9.0-py3-none-any.whl' | sha256sum -c -
-          uv pip install --python "$RUNNER_TEMP/env/bin/python" --no-deps --no-index dist/*.whl
+        run: uv build --no-sources --no-create-gitignore
+      - name: Check the development wheel hash before installation
+        if: *standalone
+        working-directory: product
+        run: echo '19126c1f2ed3f1234b8dc9b3a1c62950b2cd8d7abffdfbf6da223501e9086c19  dist/torch2fmodel-0.9.0-py3-none-any.whl' | sha256sum -c -
+      - name: Install the development wheel
+        if: *standalone
+        working-directory: product
+        env:
+          UV_CONFIG_FILE: ${{ github.workspace }}/.github/producer-uv.toml
+        run: uv pip install --python "$RUNNER_TEMP/env/bin/python" --no-deps --no-index dist/*.whl
+      - if: *candidate
+        run: mkdir "$RUNNER_TEMP/candidate"
       - name: Verify the caller's exact qualification archives
-        if: github.repository == 'turian/torch2fmodel'
+        if: *candidate
+        working-directory: ${{ runner.temp }}/candidate
         env:
           CANDIDATE: ${{ toJSON(inputs) }}
           VERIFIER_SHA: ${{ job.workflow_sha }}
           GH_TOKEN: ${{ github.token }}
-        run: |
-          mkdir "$RUNNER_TEMP/candidate"
-          cd "$RUNNER_TEMP/candidate"
-          python3 -I "$GITHUB_WORKSPACE/adapters/release/bundle.py"
+        run: "$GITHUB_WORKSPACE/target/debug/bundle"
       - name: Install the authenticated candidate wheel
-        if: github.repository == 'turian/torch2fmodel'
-        run: |
-          cd "$RUNNER_TEMP/candidate"
-          uv pip install --python "$RUNNER_TEMP/env/bin/python" --no-deps --no-index ./*.whl
-          uv pip check --python "$RUNNER_TEMP/env/bin/python"
+        if: *candidate
+        working-directory: ${{ runner.temp }}/candidate
+        run: uv pip install --python "$RUNNER_TEMP/env/bin/python" --no-deps --no-index ./*.whl
+      - if: *candidate
+        working-directory: ${{ runner.temp }}/candidate
+        run: uv pip check --python "$RUNNER_TEMP/env/bin/python"
       - name: Check installed module ownership and wheel identity before fetching audio
-        run: |
-          cd "$RUNNER_TEMP"
-          args=()
-          if [[ "$GITHUB_REPOSITORY" == turian/torch2fmodel ]]; then args+=(--candidate-dir "$RUNNER_TEMP/candidate"); fi
-          env/bin/python -I "$GITHUB_WORKSPACE/adapters/odaq/replay.py" "$GITHUB_WORKSPACE/product" --check-wheel-only "${args[@]}"
+        working-directory: ${{ runner.temp }}
+        run: env/bin/python -I "$GITHUB_WORKSPACE/adapters/odaq/replay.py" "$GITHUB_WORKSPACE/product" --check-wheel-only ${{ github.repository == 'turian/torch2fmodel' && '--candidate-dir "$RUNNER_TEMP/candidate"' || '' }}
+      - if: &study inputs.noncommercial_research && !inputs.wheel_only
+        working-directory: ${{ runner.temp }}
+        run: umask 077 && sudo apt-get -qq update
+      - if: *study
+        working-directory: ${{ runner.temp }}
+        run: umask 077 && sudo apt-get -qy install --no-install-recommends ffmpeg octave
+      - if: *study
+        working-directory: ${{ runner.temp }}
+        run: umask 077 && mkdir extras
+      - name: Fetch the pinned Zimtohrli staging adapter
+        if: *study
+        working-directory: ${{ runner.temp }}
+        run: umask 077 && curl --proto '=https' -fsSL -o prepare.py https://raw.githubusercontent.com/turian/verifyzimtohrli/917b503ec04293dfcba449989b3929c828a42d9c/adapters/odaq/stage.py
+      - if: *study
+        working-directory: ${{ runner.temp }}
+        run: umask 077 && echo 'bc670a4788caaf0b81de3788fde2794a0ece854aa354fc31cb07424bfdcac24d  prepare.py' | sha256sum -c -
+      - if: *study
+        working-directory: ${{ runner.temp }}
+        run: umask 077 && curl --proto '=https' -fsSL -o reader.py https://raw.githubusercontent.com/turian/torchzimtohrli/ece944926a161d2cd4dab900d4e70b8ee0d942d8/benchmarks/odaq.py
+      - if: *study
+        working-directory: ${{ runner.temp }}
+        run: umask 077 && curl --proto '=https' -fsSL -o extras/mcgill.tar.gz https://www.mmsp.ece.mcgill.ca/Documents/Downloads/PQevalAudio/PQevalAudio-v1r0.tar.gz
+      - if: *study
+        working-directory: ${{ runner.temp }}
+        run: umask 077 && curl --proto '=https' -fsSL -o ODAQ.zip https://zenodo.org/api/records/10405774/files/ODAQ.zip/content
+      - if: *study
+        working-directory: ${{ runner.temp }}
+        run: umask 077 && curl --proto '=https' -fsSL -o BSU.zip https://zenodo.org/api/records/13377284/files/ODAQ_v1_BSU.zip/content
       - name: Fetch the original programs and stage the same full-length recordings as Zimtohrli
-        if: inputs.noncommercial_research && !inputs.wheel_only
-        run: |
-          umask 077
-          cd "$RUNNER_TEMP"
-          sudo apt-get -qq update
-          sudo apt-get -qy install --no-install-recommends ffmpeg octave
-          mkdir extras
-          fetch() { curl --proto '=https' -fsSL -o "$1" "$2"; }
-          fetch prepare.py https://raw.githubusercontent.com/turian/verifyzimtohrli/917b503ec04293dfcba449989b3929c828a42d9c/adapters/odaq/stage.py
-          echo 'bc670a4788caaf0b81de3788fde2794a0ece854aa354fc31cb07424bfdcac24d  prepare.py' | sha256sum -c -
-          fetch reader.py https://raw.githubusercontent.com/turian/torchzimtohrli/ece944926a161d2cd4dab900d4e70b8ee0d942d8/benchmarks/odaq.py
-          fetch extras/mcgill.tar.gz https://www.mmsp.ece.mcgill.ca/Documents/Downloads/PQevalAudio/PQevalAudio-v1r0.tar.gz
-          fetch ODAQ.zip https://zenodo.org/api/records/10405774/files/ODAQ.zip/content
-          fetch BSU.zip https://zenodo.org/api/records/13377284/files/ODAQ_v1_BSU.zip/content
-          python3 -I prepare.py ODAQ.zip BSU.zip stage
+        if: *study
+        working-directory: ${{ runner.temp }}
+        run: umask 077 && python3 -I prepare.py ODAQ.zip BSU.zip stage
       - name: Replay joint-stereo CPU scoring against the original McGill driver
         id: replay
+        if: *study
+        working-directory: ${{ runner.temp }}
         env:
           EXTEND: ${{ github.repository == 'turian/torch2fmodel' || inputs.extend }}
-        if: inputs.noncommercial_research && !inputs.wheel_only
-        run: |
-          umask 077
-          cd "$RUNNER_TEMP"
-          export DEVBOX_DATA_DIR="$PWD" DEVBOX_OUT_DIR="$PWD"
-          args=()
-          if [[ "$GITHUB_REPOSITORY" == turian/torch2fmodel ]]; then args+=(--candidate-dir "$RUNNER_TEMP/candidate"); fi
-          env/bin/python -I "$GITHUB_WORKSPACE/adapters/odaq/replay.py" "$GITHUB_WORKSPACE/product" "${args[@]}"
+          DEVBOX_DATA_DIR: ${{ runner.temp }}
+          DEVBOX_OUT_DIR: ${{ runner.temp }}
+        run: umask 077 && env/bin/python -I "$GITHUB_WORKSPACE/adapters/odaq/replay.py" "$GITHUB_WORKSPACE/product" ${{ github.repository == 'turian/torch2fmodel' && '--candidate-dir "$RUNNER_TEMP/candidate"' || '' }}

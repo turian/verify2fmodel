@@ -1,0 +1,291 @@
+//! Run from the repository root on a staged Linux worker.
+
+use std::fs::{self, File};
+use std::io::{self, Write};
+use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::process::ExitStatusExt;
+use std::path::Path;
+use std::process::{self, Child, Command, ExitCode, ExitStatus};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+#[derive(Debug)]
+struct Failure(u8, String);
+
+impl<T: std::fmt::Display> From<T> for Failure {
+    fn from(error: T) -> Self {
+        Self(1, error.to_string())
+    }
+}
+
+type Result<T = ()> = std::result::Result<T, Failure>;
+
+fn main() -> ExitCode {
+    match run_in_scratch() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(Failure(code, message)) => {
+            eprintln!("{message}");
+            ExitCode::from(code)
+        }
+    }
+}
+
+fn run_in_scratch() -> Result {
+    let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+    let work = std::env::temp_dir().join(format!("lean-{}-{nonce}", process::id()));
+    fs::DirBuilder::new().mode(0o700).create(&work)?;
+    let result = check(&work);
+    fs::remove_dir_all(work)?;
+    result
+}
+
+fn start(cmd: &mut Command) -> Result<Child> {
+    cmd.spawn().map_err(|error| {
+        let code = match error.kind() {
+            io::ErrorKind::NotFound => 127,
+            io::ErrorKind::PermissionDenied => 126,
+            _ => 1,
+        };
+        Failure(code, format!("{cmd:?}: {error}"))
+    })
+}
+
+fn require_success(status: ExitStatus, command: &str) -> Result {
+    if status.success() {
+        return Ok(());
+    }
+    let code = status
+        .code()
+        .unwrap_or_else(|| status.signal().map_or(1, |signal| 128 + signal));
+    Err(Failure(code as u8, format!("{command}: {status}")))
+}
+
+fn run(cmd: &mut Command) -> Result {
+    require_success(start(cmd)?.wait()?, &format!("{cmd:?}"))
+}
+
+// Merge both streams before tee so the checker sees the live verdicts in order.
+fn paranoid(work: &Path, log: &str) -> Result {
+    let (reader, writer) = io::pipe()?;
+    let mut lake = start(
+        Command::new("lake")
+            .current_dir(work)
+            .args(["comparator", "--paranoid"])
+            .stdout(writer.try_clone()?)
+            .stderr(writer),
+    )?;
+    let tee = run(Command::new("tee").arg(work.join(log)).stdin(reader));
+    let status = lake.wait()?;
+    tee?;
+    require_success(status, "lake comparator --paranoid")
+}
+
+// Lean 4.36.0 reports these kernels in order, including the final default replay.
+const KERNELS: [&str; 6] = [
+    "Lean paranoid kernel accepts the solution",
+    "lean4lean kernel accepts the solution",
+    "nanoda kernel accepts the solution",
+    "con-leche kernel accepts the solution",
+    "con-ron kernel accepts the solution",
+    "Lean default kernel accepts the solution",
+];
+
+fn check_verdicts(log: &str) -> Result {
+    let actual: Vec<_> = log
+        .split('\n')
+        .filter(|line| {
+            line.split_once(" kernel ")
+                .is_some_and(|(_, rest)| rest.ends_with(" the solution"))
+        })
+        .collect();
+    if actual != KERNELS {
+        return Err(format!("expected {KERNELS:?}, got {actual:?}").into());
+    }
+    Ok(())
+}
+
+fn replay(work: &Path, phase: &str) -> Result {
+    println!("Checking the {phase} proof with all six kernels.");
+    let log = format!("{phase}.log");
+    paranoid(work, &log)?;
+    check_verdicts(&fs::read_to_string(work.join(log))?)
+}
+
+fn only_error(log: &str, expected: &str) -> bool {
+    let mut errors = log.split('\n').filter(|line| line.starts_with("error:"));
+    errors.next().and_then(|s| s.strip_prefix("error: ")) == Some(expected)
+        && errors.next().is_none()
+}
+
+fn reject(work: &Path, expected: &str) -> Result {
+    let path = work.join("rejection.log");
+    let log = File::create(&path)?;
+    let status = Command::new("lake")
+        .current_dir(work)
+        .arg("comparator")
+        .stdout(log.try_clone()?)
+        .stderr(log)
+        .status()?;
+    let output = fs::read_to_string(path)?;
+    io::stdout().write_all(output.as_bytes())?;
+    require_rejection(status, &output, expected)
+}
+
+fn require_rejection(status: ExitStatus, output: &str, expected: &str) -> Result {
+    if status.code() != Some(1) || !only_error(output, expected) {
+        return Err(format!(
+            "lake comparator: expected exit 1 and only 'error: {expected}', got {status}"
+        )
+        .into());
+    }
+    Ok(())
+}
+
+fn replace_once(source: &str, old: &str, new: &str) -> Result<String> {
+    let (before, after) = source
+        .split_once(old)
+        .ok_or_else(|| format!("missing {old:?}"))?;
+    if after.contains(old) {
+        return Err(format!("ambiguous mutation of {old:?}").into());
+    }
+    Ok(format!("{before}{new}{after}"))
+}
+
+const PCM: &str = "formal/lean/PcmBounds.lean";
+const REVERSE: &str = "formal/lean/ReverseEndpoint.lean";
+
+fn weaker_pcm(source: &str) -> Result<String> {
+    let theorem = "\ntheorem fiveMagnitudeSum_le (a b c d e : Int)";
+    replace_once(source, theorem, &format!("{theorem} (_same : a = b)"))
+}
+
+fn weaker_reverse(source: &str) -> Result<String> {
+    let theorem = "\ntheorem reverse_correct (l r : Channel)";
+    replace_once(source, theorem, &format!("{theorem} (_mono : l = r)"))
+}
+
+// Assume only the helper bound. Keep the target theorem and its proof intact.
+fn extra_axiom(source: &str) -> Result<String> {
+    let changed = replace_once(
+        source,
+        "\nprivate theorem pcm16MagnitudeBound ",
+        "\naxiom pcm16MagnitudeBound ",
+    )?;
+    replace_once(
+        &changed,
+        " := by\n  cases x <;> simp_all [Int.natAbs] <;> omega\n",
+        "\n",
+    )
+}
+
+fn check(work: &Path) -> Result {
+    // Copy only the committed inputs, without a Lake cache or generated challenge.
+    fs::create_dir_all(work.join("formal/lean"))?;
+    for file in [
+        "lean-toolchain",
+        "lakefile.toml",
+        "lake-manifest.json",
+        "comparator.json",
+        "Challenge.lean",
+        PCM,
+        REVERSE,
+        "formal/lean/Model.lean",
+    ] {
+        fs::copy(file, work.join(file))?;
+    }
+    run(Command::new("sha256sum").args(["Challenge.lean", "comparator.json", REVERSE]))?;
+    let pcm = fs::read_to_string(work.join(PCM))?;
+    let reverse = fs::read_to_string(work.join(REVERSE))?;
+
+    run(Command::new("lake").current_dir(work).arg("check"))?;
+    replay(work, "original")?;
+
+    fs::write(work.join(PCM), weaker_pcm(&pcm)?)?;
+    run(Command::new("lake").current_dir(work).arg("check"))?;
+    reject(
+        work,
+        "Challenge and solution theorem statement do not match: 'FirstSlice.PcmBounds.fiveMagnitudeSum_le'",
+    )?;
+
+    fs::write(work.join(PCM), extra_axiom(&pcm)?)?;
+    reject(
+        work,
+        "Illegal axiom detected: 'FirstSlice.PcmBounds.pcm16MagnitudeBound'",
+    )?;
+    fs::write(work.join(PCM), pcm)?;
+
+    fs::write(work.join(REVERSE), weaker_reverse(&reverse)?)?;
+    run(Command::new("lake")
+        .current_dir(work)
+        .args(["build", "Model"]))?;
+    reject(
+        work,
+        "Challenge and solution theorem statement do not match: 'FirstSlice.Historical.reverse_correct'",
+    )?;
+    fs::write(work.join(REVERSE), reverse)?;
+
+    replay(work, "restored")?;
+    println!(
+        "We rejected two weaker statements and the unapproved axiom, then rechecked the originals."
+    );
+    Ok(())
+}
+
+#[test]
+fn independent_mutations() {
+    let pcm = include_str!("../formal/lean/PcmBounds.lean");
+    let reverse = include_str!("../formal/lean/ReverseEndpoint.lean");
+    assert_eq!(
+        weaker_pcm(pcm).unwrap().replace(" (_same : a = b)", ""),
+        pcm
+    );
+    assert_eq!(
+        weaker_reverse(reverse)
+            .unwrap()
+            .replace(" (_mono : l = r)", ""),
+        reverse
+    );
+    let mutated = extra_axiom(pcm).unwrap();
+    assert!(mutated.contains("axiom pcm16MagnitudeBound (x : Int)"));
+    assert!(mutated.contains("x.natAbs ≤ 32768\n\n/-- Even five copies"));
+    assert!(mutated.ends_with(&pcm[pcm.find("theorem fiveMagnitudeSum_le").unwrap()..]));
+    assert!(extra_axiom(&pcm.replace("cases x", "cases y")).is_err());
+}
+
+#[test]
+fn require_all_six_in_order_and_only_the_expected_error() {
+    let log = KERNELS.join("\n");
+    check_verdicts(&log).unwrap();
+    assert!(check_verdicts(&log.replace(KERNELS[2], "")).is_err());
+    assert!(check_verdicts(&format!("{log}\n{}", KERNELS[0])).is_err());
+    let mut reordered = KERNELS;
+    reordered.swap(0, 1);
+    assert!(check_verdicts(&reordered.join("\n")).is_err());
+    assert!(only_error("trace\nerror: mismatch\n", "mismatch"));
+    assert!(!only_error("error: mismatch\nerror: unrelated", "mismatch"));
+    assert!(!only_error("error: mismatch elsewhere", "mismatch"));
+}
+
+#[test]
+fn command_failures_keep_their_status() {
+    for (raw, expected) in [(2 << 8, 2), (42 << 8, 42), (9, 137)] {
+        let failure = require_success(ExitStatus::from_raw(raw), "lake").unwrap_err();
+        assert_eq!(failure.0, expected);
+    }
+}
+
+#[test]
+fn rejection_needs_exit_one_and_the_expected_error() {
+    let log = "error: mismatch\n";
+    require_rejection(ExitStatus::from_raw(1 << 8), log, "mismatch").unwrap();
+    for raw in [0, 2 << 8, 9] {
+        assert!(require_rejection(ExitStatus::from_raw(raw), log, "mismatch").is_err());
+    }
+    assert!(
+        require_rejection(
+            ExitStatus::from_raw(1 << 8),
+            "error: sandbox failed",
+            "mismatch"
+        )
+        .is_err()
+    );
+}

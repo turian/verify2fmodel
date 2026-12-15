@@ -1,0 +1,314 @@
+//! Drive the public checker and comparator with the separate Rust observer.
+mod fixtures;
+
+use fixtures::{Result, SCHEMA, fixture_bytes, pack, parse, sha256};
+use serde_json::{Value, json};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::{env, fs};
+
+fn check_staggered(pcm: &[u8]) -> Result<()> {
+    // The archived driver recording includes a stereo PCM16LE 48 kHz WAV header.
+    let size = u32::try_from(pcm.len())?;
+    let mut wav = b"RIFF".to_vec();
+    wav.extend((36 + size).to_le_bytes());
+    wav.extend(b"WAVEfmt ");
+    wav.extend(16u32.to_le_bytes());
+    wav.extend(1u16.to_le_bytes());
+    wav.extend(2u16.to_le_bytes());
+    wav.extend(48000u32.to_le_bytes());
+    wav.extend(192000u32.to_le_bytes());
+    wav.extend(4u16.to_le_bytes());
+    wav.extend(16u16.to_le_bytes());
+    wav.extend(b"data");
+    wav.extend(size.to_le_bytes());
+    wav.extend(pcm);
+    if sha256(&wav) != "4d0788eb20bffdc24eec9ec121f85c4ff632f629a05a2b56f6604771d6e83e13" {
+        return Err("staggered WAV differs from the driver recording".into());
+    }
+    Ok(())
+}
+
+fn submit(observer: &Path) -> Result<Vec<Value>> {
+    let pack = pack()?;
+    let git = Command::new("git")
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args(["rev-parse", "HEAD"])
+        .output()?;
+    if !git.status.success() {
+        return Err("cannot identify observer revision".into());
+    }
+    let mut rows = vec![json!({
+        "schema": SCHEMA, "stages": ["calibration", "window", "boundary"],
+        "implementation": "verify2fmodel/observe.rs", "revision": std::str::from_utf8(&git.stdout)?.trim()
+    })];
+    for group in pack["stages"].as_array().ok_or("missing stages")? {
+        let stage = group["stage"].as_str().ok_or("missing stage")?;
+        for case in group["cases"].as_array().ok_or("missing cases")? {
+            let id = case["id"].as_str().ok_or("missing id")?;
+            let bytes = fixture_bytes(&pack["inputs"][id])?;
+            if id == "staggered" {
+                check_staggered(&bytes)?;
+            }
+            let mut child = Command::new(observer)
+                .arg(stage)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()?;
+            let written = child.stdin.take().unwrap().write_all(&bytes);
+            let output = child.wait_with_output()?;
+            written?;
+            if !output.status.success() {
+                return Err(format!("observer failed for {stage}/{id}: {}", output.status).into());
+            }
+            let observation = parse(std::str::from_utf8(&output.stdout)?)?;
+            let mut row = json!({
+                "stage": stage, "id": id, "profile": group["profile"], "input_sha256": sha256(&bytes)
+            });
+            for (key, value) in observation
+                .as_object()
+                .ok_or("expected an observation object")?
+            {
+                if row.get(key.as_str()).is_some() {
+                    return Err(format!("observer supplied reserved field {key}").into());
+                }
+                row[key.as_str()] = value.clone();
+            }
+            rows.push(row);
+        }
+    }
+    Ok(rows)
+}
+
+fn encode(rows: &[Value]) -> String {
+    let mut data = String::new();
+    for row in rows {
+        data.push_str(&row.to_string());
+        data.push('\n');
+    }
+    data
+}
+
+fn label(row: &Value) -> String {
+    format!(
+        "{}/{}",
+        row["stage"].as_str().unwrap(),
+        row["id"].as_str().unwrap()
+    )
+}
+
+fn controls(rows: &[Value], checker: &Path, comparator: &Path, results: &Path) -> Result<()> {
+    let require = |data: &str, status: i32, messages: &[&str]| -> Result<()> {
+        fs::write(results, data)?;
+        let run = Command::new(checker)
+            .arg("--comparator")
+            .arg(comparator)
+            .arg("--results")
+            .arg(results)
+            .output()?;
+        let output = String::from_utf8(run.stdout)? + &String::from_utf8(run.stderr)?;
+        if run.status.code() != Some(status)
+            || !messages
+                .iter()
+                .all(|msg| output.lines().any(|line| line == *msg))
+            || (status == 2
+                && output
+                    .lines()
+                    .any(|s| s.starts_with("PASS ") || s.starts_with("FAIL ")))
+        {
+            return Err(format!(
+                "expected {status} with {messages:?}, got {}: {output}",
+                run.status
+            )
+            .into());
+        }
+        println!("Expected exit {status}\n{}", messages.join("\n"));
+        Ok(())
+    };
+    let original = encode(rows);
+    let passes: Vec<_> = rows[1..]
+        .iter()
+        .map(|r| format!("PASS {}", label(r)))
+        .collect();
+    require(
+        &original,
+        0,
+        &passes.iter().map(String::as_str).collect::<Vec<_>>(),
+    )?;
+
+    let mut partial = vec![rows[0].clone()];
+    partial[0]["stages"] = json!(["window"]);
+    partial.extend(rows[1..].iter().filter(|r| r["stage"] == "window").cloned());
+    require(
+        &encode(&partial),
+        0,
+        &[
+            "PASS window/sum-200",
+            "PASS window/sum-201",
+            "NOT MEASURED calibration/clip-low",
+            "NOT MEASURED boundary/staggered",
+        ],
+    )?;
+    require(
+        &encode(&rows[..rows.len() - 1]),
+        2,
+        &["INCOMPLETE: NOT MEASURED boundary/right-4092: missing row"],
+    )?;
+    require(
+        &format!("{original}{}\n", rows.last().unwrap()),
+        2,
+        &["INCOMPLETE: unexpected trailing row"],
+    )?;
+    require(
+        &original.replacen(r#""schema":"#, r#""schema":"bad","schema":"#, 1),
+        2,
+        &["INCOMPLETE: duplicate field 'schema'"],
+    )?;
+    let mut changed = rows.to_vec();
+    changed[0]["schema"] = json!("unknown");
+    require(
+        &encode(&changed),
+        2,
+        &[&format!("INCOMPLETE: expected {SCHEMA}")],
+    )?;
+    let mut header = rows[0].clone();
+    header["stages"] = json!([]);
+    require(
+        &encode(&[header]),
+        2,
+        &["INCOMPLETE: declare distinct stages from ['calibration', 'window', 'boundary']"],
+    )?;
+    let mut reordered = rows.to_vec();
+    reordered.swap(1, 2);
+    require(
+        &encode(&reordered),
+        2,
+        &["INCOMPLETE: calibration/clip-high.id: expected clip-high, observed 'clip-low'"],
+    )?;
+
+    let change = |key: &str, field: &str, value: Value, status, message: &str| {
+        let mut changed = rows.to_vec();
+        let row = changed[1..].iter_mut().find(|r| label(r) == key).unwrap();
+        row[field] = value;
+        require(&encode(&changed), status, &[message])
+    };
+    // serde_json cannot serialize a NaN. Inject the actual invalid token.
+    let mut nan = rows.to_vec();
+    nan[1]["raw"] = json!("NaN");
+    require(
+        &encode(&nan).replacen("\"NaN\"", "NaN", 1),
+        2,
+        &["INCOMPLETE: calibration/clip-high: expected finite scores"],
+    )?;
+    change(
+        "window/sum-200",
+        "start",
+        json!(false),
+        2,
+        "INCOMPLETE: window/sum-200: expected a nonnegative integer index",
+    )?;
+    change(
+        "boundary/staggered",
+        "profile",
+        json!("other"),
+        2,
+        "INCOMPLETE: boundary/staggered.profile: expected mcgill-basic-v1r0, observed 'other'",
+    )?;
+    let staggered = rows.iter().find(|r| r["id"] == "staggered").unwrap();
+    let digest = staggered["input_sha256"].as_str().unwrap();
+    change(
+        "boundary/staggered",
+        "input_sha256",
+        json!("bad"),
+        2,
+        &format!("INCOMPLETE: boundary/staggered.input_sha256: expected {digest}, observed 'bad'"),
+    )?;
+    change(
+        "calibration/clip-high",
+        "raw",
+        json!(120),
+        1,
+        "FAIL calibration/clip-high.raw: expected 118.530892825 ± 5.1e-10, observed 120",
+    )?;
+    change(
+        "calibration/clip-low",
+        "clipped",
+        json!(1),
+        1,
+        "FAIL calibration/clip-low.clipped: expected 0, observed 1",
+    )?;
+    change(
+        "window/sum-200",
+        "start",
+        json!(0),
+        1,
+        "FAIL window/sum-200.start: expected null, observed 0",
+    )?;
+    change(
+        "window/sum-201",
+        "start",
+        Value::Null,
+        1,
+        "FAIL window/sum-201.start: expected 0, observed null",
+    )?;
+    change(
+        "boundary/staggered",
+        "start",
+        json!(4092),
+        1,
+        "FAIL boundary/staggered.start: expected 0, observed 4092",
+    )?;
+    let mut frames: Vec<_> = (0..32).collect();
+    frames[1] = 0;
+    change(
+        "boundary/staggered",
+        "retained",
+        json!(frames),
+        1,
+        "FAIL boundary/staggered.retained[1]: expected 1, observed 0",
+    )?;
+    change(
+        "boundary/right-4091",
+        "end",
+        json!(12290),
+        1,
+        "FAIL boundary/right-4091.end: expected 12291, observed 12290",
+    )?;
+    require(&original, 0, &["PASS boundary/staggered"])
+}
+
+fn main() -> Result<()> {
+    let usage = "usage: portable-controls [--example FILE]";
+    let mut args = env::args_os().skip(1);
+    let example = match args.next().as_deref().and_then(|s| s.to_str()) {
+        None => None,
+        Some("--example") => Some(PathBuf::from(args.next().ok_or(usage)?)),
+        Some("--help" | "-h") => {
+            println!("{usage}");
+            return Ok(());
+        }
+        _ => return Err(usage.into()),
+    };
+    if args.next().is_some() {
+        return Err(usage.into());
+    }
+    let exe = env::current_exe()?;
+    let rows = submit(&exe.with_file_name("observe"))?;
+    let dir = env::temp_dir().join(format!("verify2fmodel-{}", std::process::id()));
+    fs::create_dir(&dir)?;
+    let results = dir.join("results.jsonl");
+    let verdict = controls(
+        &rows,
+        &exe.with_file_name("portable-check"),
+        &exe.with_file_name("compare"),
+        &results,
+    );
+    let cleanup = fs::remove_file(results).and_then(|_| fs::remove_dir(dir));
+    verdict?;
+    cleanup?;
+    if let Some(path) = example {
+        fs::write(path, encode(&rows))?;
+    }
+    Ok(())
+}

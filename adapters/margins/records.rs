@@ -1,0 +1,258 @@
+//! Read the four pinned McGill records. Only aggregate margins leave the process.
+mod check;
+
+use serde_json::Value;
+use std::env;
+use std::fs::File;
+use std::io::{Read, Write};
+use std::path::Path;
+use std::process::{Command, Stdio};
+
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+const REVISION: &str = "bf981afc7336bdd32d0acafd50b7644786ef12f1";
+const FILES: [(&str, u64, &str); 4] = [
+    (
+        "experiments/six-pairs/inputs.json",
+        3457,
+        "0a53e06a844484afa6048ec9da78688d22bbd939",
+    ),
+    (
+        "experiments/first-slice/results/sassec-reducer-arms.json",
+        4775,
+        "790b5f83ec08c89004bfb4b05f79e3e04495e1de",
+    ),
+    (
+        "experiments/first-slice/results/mcgill-trace-49228900211.json",
+        16480,
+        "e4bdde1b09fb71890536bffc4514ca1f4065ecc3",
+    ),
+    (
+        "experiments/first-slice/results/sassec-reducer-inputs.tsv",
+        296419,
+        "42cb57524192dc55cbea23fbf5c60e5aff927178",
+    ),
+];
+const HEADER: &str = "case\tframe\tmt_left\tmt_right\twt_left\twt_right\tpc\tqc";
+
+fn verify_blob(data: &[u8], path: &str, size: u64, oid: &str) -> Result<()> {
+    if data.len() as u64 == size {
+        // Git includes the blob type and byte length in the object ID.
+        let mut git = Command::new("git")
+            .args(["hash-object", "--stdin"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()?;
+        git.stdin.take().unwrap().write_all(data)?;
+        let result = git.wait_with_output()?;
+        if result.status.success() && std::str::from_utf8(&result.stdout)?.trim_end() == oid {
+            return Ok(());
+        }
+    }
+    Err(format!("Wrong Git blob for {path}").into())
+}
+
+fn read_record(root: Option<&Path>, (path, size, oid): (&str, u64, &str)) -> Result<Vec<u8>> {
+    let mut data = Vec::new();
+    if let Some(root) = root {
+        File::open(root.join(path))?
+            .take(size + 1)
+            .read_to_end(&mut data)?;
+    } else {
+        let mut curl = Command::new("curl")
+            .args(["-qfsS", "--max-time", "30", "--max-filesize"])
+            .arg(size.to_string())
+            .arg(format!(
+                "https://raw.githubusercontent.com/turian/torch2fmodel/{REVISION}/{path}"
+            ))
+            .stdout(Stdio::piped())
+            .spawn()?;
+        let read = curl
+            .stdout
+            .take()
+            .unwrap()
+            .take(size + 1)
+            .read_to_end(&mut data);
+        if !curl.wait()?.success() {
+            return Err(format!("Could not download {path}").into());
+        }
+        read?;
+    }
+    verify_blob(&data, path, size, oid)?;
+    Ok(data)
+}
+
+struct Pair {
+    first: usize,
+    excluded: usize,
+    raw: f64,
+    pc: Vec<f64>,
+}
+
+fn frame(value: &Value) -> Option<usize> {
+    usize::try_from(value.as_u64()?).ok()
+}
+
+fn pairs(manifest: &Value, arms: &Value, anchors: &Value, table: &str) -> Result<Vec<Pair>> {
+    let cases = manifest["cases"].as_array().ok_or("Missing cases")?;
+    let arms = arms.as_array().ok_or("Missing reducer arms")?;
+    let anchors = anchors.as_array().ok_or("Missing anchors")?;
+    if cases.len() != arms.len() || cases.len() != anchors.len() {
+        return Err("Inconsistent pair counts".into());
+    }
+    let mut rows = table.lines();
+    if !table.is_ascii() || rows.next() != Some(HEADER) {
+        return Err("Unexpected reducer columns".into());
+    }
+    let mut records = Vec::new();
+    for (i, case) in cases.iter().enumerate() {
+        let arm = &arms[i];
+        let anchor = &anchors[i];
+        for key in ["reference", "test"] {
+            let name = case[key].as_str().ok_or("Missing input identity")?;
+            if arm[key] != name || anchor[key] != name || manifest["sha256"].get(name).is_none() {
+                return Err(format!("Pair {i} has inconsistent input identities").into());
+            }
+        }
+        let historical = &arm["historical"];
+        let bits = &historical["feature_bits"];
+        if !bits.is_array()
+            || bits != &anchor["instrumented_bits"]
+            || bits != &anchor["original_reducer_bits"]
+        {
+            return Err(
+                format!("Pair {i} has inconsistent original and instrumented features").into(),
+            );
+        }
+        let earlier = &arm["earlier_start"];
+        let start = frame(&earlier["first"]).ok_or("Missing earlier start")?;
+        let first = frame(&historical["first"]).ok_or("Missing historical start")?;
+        let last = frame(&historical["last"]).ok_or("Missing historical end")?;
+        let raw = anchor["raw"].as_f64().ok_or("Missing raw score")?;
+        if start > first
+            || first > last
+            || Some(last) != frame(&earlier["last"])
+            || !raw.is_finite()
+        {
+            return Err(format!("Pair {i} has an invalid interval or score").into());
+        }
+        let mut pc = Vec::new();
+        for k in start..=last {
+            let row: Vec<_> = rows.next().unwrap_or_default().split('\t').collect();
+            if row.len() != 8 || row[0] != i.to_string() || row[1] != k.to_string() {
+                return Err(format!("Expected pair {i}, absolute frame {k}").into());
+            }
+            if k >= first {
+                pc.push(check::probability(row[6]));
+            }
+        }
+        records.push(Pair {
+            first,
+            excluded: first - start,
+            raw,
+            pc,
+        });
+    }
+    if rows.next().is_some() {
+        return Err("Extra reducer rows".into());
+    }
+    Ok(records)
+}
+
+fn main() -> Result<()> {
+    check::smoke();
+    let args: Vec<_> = env::args_os().skip(1).collect();
+    let root = match args.as_slice() {
+        [] => return Ok(()),
+        [flag] if flag == "--pinned" => None,
+        [flag, dir] if flag == "--checkout" => Some(Path::new(dir)),
+        _ => return Err("Usage: margins [--pinned | --checkout PATH]".into()),
+    };
+    let [manifest, arms, trace, table] = FILES;
+    let manifest = serde_json::from_slice(&read_record(root, manifest)?)?;
+    let arms = serde_json::from_slice(&read_record(root, arms)?)?;
+    let trace: Value = serde_json::from_slice(&read_record(root, trace)?)?;
+    let table = read_record(root, table)?;
+    let records = pairs(
+        &manifest,
+        &arms,
+        &trace["anchors"],
+        std::str::from_utf8(&table)?,
+    )?;
+    if records.len() != 6 || records.iter().map(|p| p.pc.len()).sum::<usize>() != 2748 {
+        return Err("Expected six pairs and 2,748 retained frames".into());
+    }
+    println!("Verified input blobs at turian/torch2fmodel@{REVISION}");
+    check::header();
+    for (i, p) in records.iter().enumerate() {
+        println!("{}", check::row(i, p.first, p.excluded, p.raw, &p.pc));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn fixture() -> (Value, Value, Value) {
+        let manifest = json!({"cases": [{"reference":"r","test":"t"}], "sha256":{"r":"a","t":"b"}});
+        let arms = json!([{"reference":"r","test":"t","earlier_start":{"first":6,"last":8},
+                           "historical":{"first":7,"last":8,"feature_bits":["x","y"]}}]);
+        let anchors = json!([{"reference":"r","test":"t","raw":101.0,
+                              "original_reducer_bits":["x","y"],"instrumented_bits":["x","y"]}]);
+        (manifest, arms, anchors)
+    }
+
+    fn table(frames: &[usize]) -> String {
+        let mut text = format!("{HEADER}\n");
+        for k in frames {
+            text.push_str(&format!("0\t{k}\t0\t0\t0\t0\t{k:016x}\t0\n"));
+        }
+        text
+    }
+
+    #[test]
+    fn exclude_earlier_start_and_require_exact_order() {
+        let (manifest, arms, anchors) = fixture();
+        let extract = |frames| pairs(&manifest, &arms, &anchors, &table(frames));
+        let records = extract(&[6, 7, 8]).unwrap();
+        assert_eq!(records.len(), 1);
+        let p = &records[0];
+        assert_eq!((p.first, p.excluded, p.raw), (7, 1, 101.0));
+        assert_eq!(p.pc, [f64::from_bits(7), f64::from_bits(8)]);
+        for frames in [&[7, 8][..], &[6, 8, 7], &[6, 7, 7], &[6, 7], &[6, 7, 8, 8]] {
+            assert!(extract(frames).is_err());
+        }
+    }
+
+    #[test]
+    fn reject_inconsistent_observer() {
+        let (manifest, arms, mut anchors) = fixture();
+        anchors[0]["instrumented_bits"][0] = json!("z");
+        let err = pairs(&manifest, &arms, &anchors, &table(&[6, 7, 8]))
+            .err()
+            .unwrap();
+        assert!(err.to_string().contains("instrumented"));
+    }
+
+    #[test]
+    fn require_exact_blob() -> Result<()> {
+        use std::fs;
+
+        let root = env::temp_dir().join(format!("margins-{}", std::process::id()));
+        fs::create_dir(&root)?;
+        let path = root.join("sample");
+        let entry = ("sample", 6, "ce013625030ba8dba906f756967f9e9ca394464a");
+        fs::write(&path, b"hello\n")?;
+        assert_eq!(read_record(Some(&root), entry)?.as_slice(), b"hello\n");
+        for data in [b"jello\n".as_slice(), b"hello", b"hello\n\n"] {
+            fs::write(&path, data)?;
+            let err = read_record(Some(&root), entry).unwrap_err();
+            assert!(err.to_string().contains("Wrong Git blob"));
+        }
+        fs::remove_file(path)?;
+        fs::remove_dir(root)?;
+        Ok(())
+    }
+}

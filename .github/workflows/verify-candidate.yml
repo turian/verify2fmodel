@@ -18,9 +18,12 @@ on:
     paths: &inputs
       - .github/workflows/verify-candidate.yml
       - .github/producer-uv.toml
+      - Cargo.toml
+      - Cargo.lock
       - adapters/release/**
       - verification/fixtures.json
-      - verification/check.py
+      - verification/fixtures.rs
+      - verification/check.rs
       - verification/compare.rs
       - rust-toolchain.toml
       - formal/inputs.sha256
@@ -58,12 +61,25 @@ jobs:
           version: "0.13.10"
           checksum: bf65ac1a0af10f92c522d91ac096c7c0a39657647b155577e7836c2cbbb4526c
           enable-cache: false
-      - name: Prepare the reader and locked CPU runtime
-        run: |
-          python3 -B verifier/adapters/release/test_bundle.py
-          mkdir "$RUNNER_TEMP/replay"
-          (cd verifier && rustc --edition=2021 adapters/release/check.rs -o "$RUNNER_TEMP/replay/check")
-          bash verifier/adapters/release/sync-runtime.sh product
+      - name: Install and verify the pinned compiler
+        working-directory: verifier
+        run: >-
+          rust=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml) &&
+          [[ "$rust" =~ ^[0-9]+[.][0-9]+[.][0-9]+$ ]] &&
+          rustup toolchain install "$rust" --profile minimal --no-self-update &&
+          rustc --version --verbose | grep -Fx "release: $rust"
+      - run: cargo build --locked --bins
+        working-directory: verifier
+      - name: Test the archive reader
+        working-directory: verifier
+        run: cargo test --locked --bin bundle
+      - name: Stage the portable checker and comparator for offline replay
+        run: install -D -t "$RUNNER_TEMP/replay" verifier/target/debug/portable-check verifier/target/debug/compare
+      - name: Compile the installed-wheel reader
+        working-directory: verifier
+        run: rustc --edition=2021 adapters/release/check.rs -o "$RUNNER_TEMP/replay/check"
+      - name: Prepare the locked CPU runtime
+        run: verifier/target/debug/sync-runtime product
       - name: Get the release checkout that requires the 14-day resolution cutoff
         if: github.repository == 'turian/verify2fmodel'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -74,34 +90,32 @@ jobs:
           persist-credentials: false
       - name: Exercise the candidate's locked configuration independently of the development wheel
         if: github.repository == 'turian/verify2fmodel'
-        run: |
-          mkdir "$RUNNER_TEMP/lock-control"
-          RUNNER_TEMP="$RUNNER_TEMP/lock-control" bash verifier/adapters/release/sync-runtime.sh candidate-runtime
+        run: mkdir "$RUNNER_TEMP/lock-control" && RUNNER_TEMP="$RUNNER_TEMP/lock-control" verifier/target/debug/sync-runtime candidate-runtime
       - name: Verify the immutable qualified archives
         if: github.repository == 'turian/torch2fmodel'
         env:
           CANDIDATE: ${{ toJSON(inputs) }}
           GH_TOKEN: ${{ github.token }}
           VERIFIER_SHA: ${{ job.workflow_sha }}
-        run: |
-          cd "$RUNNER_TEMP/replay"
-          python3 -I "$GITHUB_WORKSPACE/verifier/adapters/release/bundle.py"
-      - name: Exercise the verifier against the pinned development wheel
+        run: cd "$RUNNER_TEMP/replay" && "$GITHUB_WORKSPACE/verifier/target/debug/bundle"
+      - name: Build the pinned development wheel
         if: github.repository == 'turian/verify2fmodel'
+        working-directory: product
         env:
           UV_CONFIG_FILE: ${{ github.workspace }}/verifier/.github/producer-uv.toml
+        run: uv build --no-sources --no-create-gitignore && cp dist/*.whl "$RUNNER_TEMP/replay/"
+      - name: Verify and identify the development wheel
+        if: github.repository == 'turian/verify2fmodel'
+        env:
           VERIFIER_SHA: ${{ job.workflow_sha }}
-        run: |
-          cd product
-          uv build --no-sources --no-create-gitignore
-          cp dist/*.whl "$RUNNER_TEMP/replay/"
-          cd "$RUNNER_TEMP/replay"
-          echo '19126c1f2ed3f1234b8dc9b3a1c62950b2cd8d7abffdfbf6da223501e9086c19  torch2fmodel-0.9.0-py3-none-any.whl' | sha256sum --check
-          python3 -I -c 'import json, os; print(json.dumps(dict(mode="development-control", wheel_sha256="19126c1f2ed3f1234b8dc9b3a1c62950b2cd8d7abffdfbf6da223501e9086c19", source_sha="491f4d35d0210c5cdd0daead2003980547bd8a46", verifier_sha=os.environ["VERIFIER_SHA"])))' > identity.json
+          WHEEL_SHA: 19126c1f2ed3f1234b8dc9b3a1c62950b2cd8d7abffdfbf6da223501e9086c19
+        run: >-
+          cd "$RUNNER_TEMP/replay" &&
+          echo "$WHEEL_SHA  torch2fmodel-0.9.0-py3-none-any.whl" | sha256sum --check &&
+          jq -cn --arg verifier_sha "$VERIFIER_SHA" --arg wheel_sha256 "$WHEEL_SHA"
+          '{mode:"development-control",wheel_sha256:$wheel_sha256,source_sha:"491f4d35d0210c5cdd0daead2003980547bd8a46",verifier_sha:$verifier_sha}' > identity.json
       - name: Replay synthetic McGill observations, substitute a wrong wheel and restore
         id: replay
         env:
           WHEEL_SHA: ${{ inputs.wheel_sha256 || '19126c1f2ed3f1234b8dc9b3a1c62950b2cd8d7abffdfbf6da223501e9086c19' }}
-        run: |
-          cd "$RUNNER_TEMP/replay"
-          bash "$GITHUB_WORKSPACE/verifier/adapters/release/replay.sh"
+        run: cd "$RUNNER_TEMP/replay" && "$GITHUB_WORKSPACE/verifier/target/debug/replay"

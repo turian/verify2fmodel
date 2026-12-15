@@ -1,0 +1,200 @@
+//! Replay the installed wheel outside both checkouts, including the negative controls.
+#[allow(dead_code)]
+mod bundle;
+
+use bundle::{WHEEL, expect_sha, sha256};
+use serde_json::{Value, json};
+use std::env;
+use std::fs::{self, File, OpenOptions};
+use std::io::Write;
+use std::path::Path;
+use std::process::{Command, Stdio};
+
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+fn run(cmd: &mut Command) -> Result<()> {
+    let status = cmd.status()?;
+    if !status.success() {
+        return Err(format!("{cmd:?} failed with {status}").into());
+    }
+    Ok(())
+}
+
+fn install(python: &Path, wheel: &str) -> Result<()> {
+    run(Command::new("uv")
+        .args(["pip", "install", "--python"])
+        .arg(python)
+        .args(["--no-deps", "--no-index", "--reinstall", wheel]))
+}
+
+fn observe(python: &Path, suite: &Path, dest: &str) -> Result<()> {
+    run(Command::new(python)
+        .arg("-I")
+        .arg(suite.join("observe.py"))
+        .arg("runtime.json")
+        .stdout(File::create(dest)?))
+}
+
+fn reject(cmd: &mut Command, expected: &str) -> Result<()> {
+    let result = cmd.stdout(Stdio::inherit()).output()?;
+    fs::write("difference", &result.stderr)?;
+    let stderr = String::from_utf8(result.stderr)?;
+    if result.status.success() {
+        return Err(format!("Unexpected passing control: {cmd:?}").into());
+    }
+    let line = stderr
+        .lines()
+        .find(|line| line.contains(expected))
+        .ok_or_else(|| format!("Expected {expected:?}, observed {stderr}"))?;
+    println!("{line}");
+    Ok(())
+}
+
+fn controls(original: &str) -> (String, String) {
+    let mut reordered = String::new();
+    let mut missing = String::new();
+    for row in original.lines() {
+        reordered.push_str(match row {
+            "retained\t1" => "retained\t2",
+            "retained\t2" => "retained\t1",
+            _ => row,
+        });
+        reordered.push('\n');
+        if !row.starts_with("ADBB\t") {
+            missing.push_str(row);
+            missing.push('\n');
+        }
+    }
+    (reordered, missing)
+}
+
+fn receipt_line(mut receipt: Value) -> String {
+    receipt.sort_all_objects();
+    format!("{receipt}\n")
+}
+
+fn receipt(suite: &Path, restored: &str) -> Result<()> {
+    let runtime = fs::read_to_string("runtime.json")?;
+    print!("{runtime}");
+    let rows: Vec<_> = restored.lines().collect();
+    let mut values = json!({});
+    for row in rows.last_chunk::<4>().ok_or("missing final scores")? {
+        println!("{row}");
+        let (key, value) = row.split_once('\t').ok_or("missing score value")?;
+        values[key] = json!(value);
+    }
+    let identity: Value = serde_json::from_slice(&fs::read("identity.json")?)?;
+    let runtime: Value = serde_json::from_str(&runtime)?;
+    let line = receipt_line(json!({
+        "schema_version": 2,
+        "gate_sha256": sha256(&fs::read("gate.json")?),
+        "profile": "mcgill-v1r0-basic",
+        "candidate": identity,
+        "fixture": "sustained-early-distortion",
+        "runtime": runtime,
+        "checker_sha256": sha256(&fs::read(suite.join("check.rs"))?),
+        "observations_sha256": sha256(restored.as_bytes()),
+        "reads": 64, "retained": 63, "values": values,
+        "controls": ["reorder", "omit", "changed-wheel-hash", "wrong-installed-score", "restore"],
+    }));
+    let digest = sha256(line.as_bytes());
+    println!("{line}Independent replay receipt SHA256 {digest}");
+    let append = |key: &str| -> Result<File> {
+        Ok(OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(env::var(key)?)?)
+    };
+    writeln!(append("GITHUB_OUTPUT")?, "receipt_sha256={digest}")?;
+    writeln!(
+        append("GITHUB_STEP_SUMMARY")?,
+        "Verified synthetic stereo CPU replay. Receipt SHA-256 `{digest}`.\n\n```json\n{line}```"
+    )?;
+    Ok(())
+}
+
+fn main() -> Result<()> {
+    let verifier = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let suite = verifier.join("adapters/release");
+    let temp = env::var("RUNNER_TEMP")?;
+    let python = Path::new(&temp).join("env/bin/python");
+    let work = Path::new(&temp).join("replay");
+    env::set_current_dir(&work)?;
+    run(Command::new("sha256sum")
+        .current_dir(verifier)
+        .args(["--check", "formal/inputs.sha256"]))?;
+    run(Command::new("rustc")
+        .current_dir(verifier)
+        .args(["--edition=2024", "adapters/release/gate.rs", "-o"])
+        .arg(work.join("gate")))?;
+
+    let executable = env::current_exe()?;
+    let approved = env::var("WHEEL_SHA")?;
+    expect_sha("candidate wheel", &fs::read(WHEEL)?, &approved)?;
+    install(&python, WHEEL)?;
+    run(Command::new(executable.with_file_name("replay_gate"))
+        .arg(&python)
+        .arg(WHEEL))?;
+    observe(&python, &suite, "original.tsv")?;
+    run(Command::new("./check").arg("original.tsv"))?;
+    let original = fs::read_to_string("original.tsv")?;
+    let (reordered, missing) = controls(&original);
+    fs::write("reordered.tsv", reordered)?;
+    reject(
+        Command::new("./check").arg("reordered.tsv"),
+        "retained: expected 1, observed 2",
+    )?;
+    fs::write("missing.tsv", missing)?;
+    reject(
+        Command::new("./check").arg("missing.tsv"),
+        "expected field ADBB, observed raw",
+    )?;
+
+    run(Command::new(executable.with_file_name("wheel_control")).args([WHEEL, "wrong", "wrong"]))?;
+    let wrong = format!("wrong/{WHEEL}");
+    // Exercise the actual archive reader's digest check before installing the mutation.
+    let difference = expect_sha("wrong wheel", &fs::read(&wrong)?, &approved)
+        .err()
+        .ok_or("A modified wheel passed the approved digest")?;
+    fs::write("difference", format!("{difference}\n"))?;
+    println!("{difference}");
+    install(&python, &wrong)?;
+    observe(&python, &suite, "wrong.tsv")?;
+    reject(Command::new("./check").arg("wrong.tsv"), "raw: expected")?;
+
+    install(&python, WHEEL)?;
+    observe(&python, &suite, "restored.tsv")?;
+    run(Command::new("./check").arg("restored.tsv"))?;
+    let restored = fs::read_to_string("restored.tsv")?;
+    if original != restored {
+        return Err("restored.tsv differs from original.tsv".into());
+    }
+    receipt(&suite, &restored)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn changes_only_the_intended_operands() {
+        let rows = "retained\t1\nretained\t2\nretained\t10\nADBB\t2.1\nraw\t57\n";
+        let (reordered, missing) = controls(rows);
+        assert_eq!(
+            reordered,
+            "retained\t2\nretained\t1\nretained\t10\nADBB\t2.1\nraw\t57\n"
+        );
+        assert_eq!(missing, "retained\t1\nretained\t2\nretained\t10\nraw\t57\n");
+    }
+
+    #[test]
+    fn receipt_hash_includes_the_final_lf() {
+        let record = include_bytes!("../../results/torch2fmodel/0.9.0/independent.json");
+        let line = receipt_line(serde_json::from_slice(record).unwrap());
+        assert_eq!(line.as_bytes(), &record[..]);
+        assert_eq!(
+            sha256(line.as_bytes()),
+            "f9e8b89899e0503c03eb85b7158be9d882d55bf4c27e277e3b6a7a2c1ba46f89"
+        );
+    }
+}
