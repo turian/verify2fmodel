@@ -3,7 +3,7 @@
 Start with the [verification roadmap](https://github.com/turian/verify2fmodel/issues/1) for the current scope and
 the [product release tracker](https://github.com/turian/torch2fmodel/issues/138) for the installation and release gates.
 Our [release runbook](release.md) links the product’s exact-artifact gates and qualifies citable verifier snapshots.
-The issue links below connect each task to its original observations.
+See [where implementations disagree](comparison.md) and [which evidence we can share](provenance.md).
 
 ## Reproduce a result
 
@@ -12,95 +12,104 @@ The issue links below connect each task to its original observations.
 | Set up the Rust workspace and Lean toolchain | [Workspace and CI](https://github.com/turian/verify2fmodel/issues/2) and [Source and artifact permissions](https://github.com/turian/verify2fmodel/issues/3) |
 | Inspect a discrete claim | [Extraction and mutation replay](https://github.com/turian/verify2fmodel/issues/4) and [Historical upper endpoint](https://github.com/turian/verify2fmodel/issues/5) |
 | Compare another implementation | [Portable fixtures](https://github.com/turian/verify2fmodel/issues/6) and [Revision-specific comparisons](https://github.com/turian/verify2fmodel/issues/9) |
-| Check distributed code | [Independent wheel replay](https://github.com/turian/verify2fmodel/issues/7) and [Product artifact checks](https://github.com/turian-2027/2f-model/issues/140) |
+| Check distributed code | [Independent wheel replay](https://github.com/turian/verify2fmodel/issues/7) and [Product artifact checks](https://github.com/turian/torch2fmodel/issues/140) |
 | Interpret a close numerical decision | [Branch margins](https://github.com/turian/verify2fmodel/issues/8) |
 
 ## Distinguishing cases
 
 The [padded final frame](https://github.com/turian/verify2fmodel/issues/10), [staggered stereo onset](https://github.com/turian/verify2fmodel/issues/12) and
-[last complete frame](https://github.com/turian/verify2fmodel/issues/13) each test a different decision. We can replay
-the [critical-band geometry](https://github.com/turian/verify2fmodel/issues/14) and [feature-level differences](https://github.com/turian/verify2fmodel/issues/16)
+[last complete frame](https://github.com/turian/verify2fmodel/issues/13) each test a different decision. We track
+[critical-band geometry](https://github.com/turian/verify2fmodel/issues/14) and [feature-level differences](https://github.com/turian/verify2fmodel/issues/16)
 separately. Google’s [external 2f comparator](https://github.com/turian/verify2fmodel/issues/15) is distinct from
 [Zimtohrli itself](https://github.com/turian/verifyzimtohrli/issues/1).
 
 ## What is available
 
-Run `make help` for the entry points. From a clean checkout with Rust and
-`bakery` installed, `make test`, `make verify` and `make check` read the same
-[hosted result](../.github/workflows/boundaries.yml) for the current commit.
-We compile only a [standard-library receipt reader](../src/bin/suite.rs)
-in a temporary directory, following [the Zimtohrli verifier](https://github.com/turian/verifyzimtohrli/blob/71a6c41f72e7e70344e3e53ca397a0255493955f/src/bin/suite.rs).
-The reader checks the repository, run URL, commit and status. Its outcomes
-are PASS (0), FAIL (1), BLOCKED (2) and PENDING (3). Make returns 2 on
-any failed recipe.
+We ran the boundary model and Rust extraction on hosted Linux at
+[the same revision](https://github.com/turian/verify2fmodel/tree/a46815f2f2d87795d11643ffa05eb64d3f4d0d4c).
+Both jobs check the [hashes](../formal/inputs.sha256) of the Rust crate files and
+Lean model copied from [the original study](https://github.com/turian/torch2fmodel/tree/8cc7ebf8492bcc21d8666a0f827bbbcfbb6be525/experiments/first-slice)
+into `formal/`. Neither needs a product checkout, external audio or Torch.
 
-On GitHub Actions we check the pinned inputs, two Rust witnesses, the
-Lean statements and an inclusive-threshold mutation. We require the
-expected equality failure and rerun the original. We also check the offline ODAQ comparator. The [real ODAQ
-study](../adapters/odaq/README.md) runs separately by manual dispatch.
+| Hosted evidence | What we checked | Read the result for a checkout |
+| --- | --- | --- |
+| [Boundary model](https://github.com/turian/verify2fmodel/actions/runs/49517757769/job/152448820660) | [Threshold and stereo onset examples](../formal/rust/tests/boundaries.rs) in Rust, a threshold mutation, the Lean scanner model and an [independent statement check](#independent-statement-check) | `make verify` |
+| [Rust extraction](https://github.com/turian/verify2fmodel/actions/runs/49517757849/job/152448821485) | The [five-sample gate](#the-extracted-five-sample-gate), including a fresh translation after changing the Rust comparison | `make verify-extraction` |
 
-The [manifest](../formal/inputs.sha256) pins four project-authored files
-from [the original source tree](https://github.com/turian-2027/2f-model/tree/8cc7ebf8492bcc21d8666a0f827bbbcfbb6be525/experiments/first-slice).
-Replace the original prefix `experiments/first-slice/` with `formal/` to find
-the corresponding local path. The Rust crate retains its internal version.
-The job runs without a product checkout, private credentials, external audio
-or Torch. The Lean statements concern complete publication windows. Connecting
-the extracted Rust semantics to a theorem requires a separate replay. The [research preview](https://github.com/turian/verify2fmodel/issues/17)
-will use frozen evidence and stay private until cleared for publication.
+On pull requests the [boundary workflow](../.github/workflows/boundaries.yml)
+checks the proposed merge. The [extraction workflow](../.github/workflows/extraction.yml)
+checks the head commit when its inputs change. We can also dispatch it manually.
+On the [control change](https://github.com/turian/verify2fmodel/pull/69),
+the boundary job took 5 minutes 13 seconds and extraction took 2 minutes
+7 seconds. These wall times include setup on separate GitHub-hosted runners.
+The boundary job includes offline ODAQ controls. We run the
+[waveform study](../adapters/odaq/README.md) separately.
 
-## The extracted five-sample gate
-
-We replay [the original gate study](https://github.com/turian/torch2fmodel/tree/bf981afc7336bdd32d0acafd50b7644786ef12f1/experiments/first-slice/aeneas)
-without a package checkout. The four inputs in the manifest above also
-match that revision. The [workflow](../.github/workflows/extraction.yml)
-checks the [paired pins](../extraction.toml) before translating
-`five_sample_hit`. Run `make verify-extraction` to read the hosted result
-on a revision that touches these inputs. The job logs give each command,
-its time, source and translation hashes and the declared axioms.
-
-For any five signed 16-bit samples, [the extracted gate](../formal/aeneas/GateRefinement.lean)
-must succeed and agree with an unbounded sum of magnitudes strictly
-greater than 200. We [run the native gate](../formal/rust/tests/scalar.rs)
-at 199, 200 and 201 and on the signed minimum. We change only the Rust
-comparison to include equality. We require a native false-to-true change,
-a fresh translation, a [successful counterexample](../formal/aeneas/EqualityMutant.lean)
-and rejection of the unchanged refinement at its own declaration. We
-restore the Rust bytes, regenerate into an empty directory and require the
-original Lean module and proof report again.
-
-We trust compilation to MIR, Charon, Aeneas, its primitive models, the
-Lean kernel and the stated axioms. We do not infer decoder, partial-window,
-historical scanner or PyTorch behavior from this theorem. The
-[independent kernel comparison](#independent-statement-check) covers the
-model bound separately. We track [the rest of the scanner catalogue](https://github.com/turian/verify2fmodel/issues/4)
-and [the installed gate](https://github.com/turian/torch2fmodel/issues/220) separately.
+With Rust and `bakery` installed, `make verify`, `make test` and `make check`
+compile a [receipt reader](../src/bin/suite.rs) in a temporary directory.
+It checks the clean checkout, repository, run URL, commit and status.
+It reports PASS (0), FAIL (1), BLOCKED (2) or PENDING (3). Make returns
+2 for a failed recipe. Use `make verify-extraction` for the separately named extraction workflow.
 
 ## Independent statement check
 
-We pin [Rust](../rust-toolchain.toml) for executable checks and
-[Lean](../lean-toolchain) for the model. The workflow verifies the Linux
-archive by SHA-256. We use the same stable releases in both audio verifiers.
-Charon requires a separate compiler nightly for extraction. We evaluate
-the compiler, Charon, Aeneas, Lean backend and Mathlib revisions together.
-Routine upgrades wait 14 days after publication of the required binaries.
-We expedite relevant security and kernel soundness fixes after review.
+Five signed PCM16 samples have a total magnitude of at most 163,840 counts.
+Five copies of −32,768 attain the bound. We compare
+[`FirstSlice.PcmBounds.fiveMagnitudeSum_le`](../formal/lean/PcmBounds.lean)
+and its sum definition with a [separately written statement](../Challenge.lean).
+In the publication model we also characterize the first qualifying complete
+window on either channel and prove that swapping channels preserves the
+bounds. We describe the magnitude theorem here. Its proof gives no result about window selection.
 
-On the hosted Linux worker we run `bash scripts/check_statement.sh` with
-[Bubblewrap 0.13.1](../.github/stage-bubblewrap.sh) and Lean 4.36.0.
-We follow [Lean Eval’s sandbox setup](https://github.com/leanprover/lean-eval/blob/063acb7e9c63ae1c1a6b40fcecd58c5406796994/scripts/install_bwrap.sh)
-and grant namespace creation only to the pinned binary on the temporary worker. We build the default model from source in a
-fresh directory and run `lake check`. We use `lake comparator --paranoid`
-to compare [FirstSlice.PcmBounds.fiveMagnitudeSum_le](../formal/lean/PcmBounds.lean) against the independent
-[challenge](../Challenge.lean), including the definitions in the statement.
-We restrict the [axioms](../comparator.json) to `propext`, `Quot.sound`
-and `Classical.choice`. We require all bundled checkers, including nanoda,
-to accept the proof.
+We use [Rust 1.100.1](../rust-toolchain.toml) for the boundary examples and
+[Lean 4.36.0](../lean-toolchain) for the model. The [hosted script](../scripts/check_statement.sh)
+builds from source in a fresh directory with `Std` and [no external Lake packages](../lake-manifest.json).
+We run `lake check` and `lake comparator --paranoid` with
+[Bubblewrap 0.13.1](../.github/stage-bubblewrap.sh). The [configuration](../comparator.json)
+permits only `propext`, `Quot.sound` and `Classical.choice`.
 
-We restrict the first two samples to equality in a temporary copy.
-That valid proof still passes `lake check`. We require Comparator to
-reject the named statement, then replay the original. This checks the
-scope of one model theorem. The Rust implementation, translation and
-public PyTorch call each require separate evidence.
+Adding the assumption that the first two samples agree leaves a provable
+theorem. It passes `lake check`, but Comparator rejects the changed statement.
+In the [boundary run](https://github.com/turian/verify2fmodel/actions/runs/49517757769/job/152448820660),
+Lean’s default and paranoid kernels, lean4lean, nanoda, con-leche and con-ron
+accepted the original and restored proofs. A [separate control run](https://github.com/turian/verify2fmodel/actions/runs/49538025204/job/152519421359)
+required all six outcomes twice and rejected an undeclared axiom replacing
+the proof of the one-sample bound.
+
+## The extracted five-sample gate
+
+For any five signed PCM16 samples of one channel, the translated
+[`five_sample_hit`](https://github.com/turian/verify2fmodel/blob/a46815f2f2d87795d11643ffa05eb64d3f4d0d4c/formal/rust/src/lib.rs#L45-L55) succeeds and returns true
+exactly when the sum of magnitudes exceeds 200 counts. The
+[gate theorem](../formal/aeneas/GateRefinement.lean) uses the
+[exact magnitude theorem](../formal/aeneas/MagnitudeRefinement.lean)
+and the model’s unbounded integer predicate. Its scope excludes decoding,
+partial windows, [scanner selection](https://github.com/turian/verify2fmodel/issues/4)
+and the [installed PyTorch gate](https://github.com/turian/verify2fmodel/issues/51).
+
+We [test the native gate](../formal/rust/tests/scalar.rs) at 199, 200, 201
+and the signed minimum. Replacing `>` with `>=` changes the native result at
+200. After [regenerating Lean](../formal/aeneas/extract.sh), we prove that
+[five samples of 40](../formal/aeneas/EqualityMutant.lean) give true in the
+mutant and false in the model. The [extraction control](https://github.com/turian/verify2fmodel/actions/runs/49538025433/job/152519422129)
+identified the resulting unsolved goal at the proof of `five_sample_hit_refines`.
+We require the threshold in that goal and reject unrelated compiler failures.
+We restore the Rust bytes, rerun the native tests and reproduce the
+original Lean module and proof report.
+
+The [extraction pins](../extraction.toml) pair Aeneas `b89ab1e` with Charon
+`f981ec1`. The native tests in this job also use Charon’s Rust
+`nightly-2026-11-25`. We used the [December 13 experimental bundle](https://github.com/turian/verifyzimtohrli/issues/86)
+before the 14-day waiting period for routine upgrades had elapsed.
+
+We trust rustc’s translation to MIR on Linux x86-64, Charon, Aeneas and its
+primitive models. The Lean backend fetches precompiled files for
+[Mathlib `fc4f59e`](https://github.com/leanprover-community/mathlib4/tree/fc4f59e577feb1a4956671bc04ac18aaaf8cd842)
+with `lake exe cache get`. We trust this cache, the imported declarations,
+Lean’s kernel and the three axioms above. The [extraction log](https://github.com/turian/verify2fmodel/actions/runs/49517757849/job/152448821485)
+records step timings, intermediate and generated file hashes and axiom
+reports. The independent kernel results above concern the model bound.
+We have no corresponding independent kernel replay of the extracted gate.
 
 ## Checking dependencies
 

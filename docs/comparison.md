@@ -1,0 +1,95 @@
+# Where do 2f implementations agree?
+
+McGill Basic v1r0, audioeval-rs and our PyTorch scorer each reproduced
+**182 of 182** published SASSEC scores. A staggered stereo onset still
+separated the Rust and McGill frame choices. Our PyTorch scorer also
+passed the forward comparison while failing a waveform gradient check.
+
+## What the 182 comparisons measure
+
+We compare clipped scores with the April 2020 AudioLabs estimates. The
+[archive and CSV digests](https://github.com/turian/torch2fmodel/blob/7d41aacdf1c23d6891f7e429d2929910298824c2/experiments/six-pairs/results/sassec-182-79007e9.jsonl#L1)
+identify 182 ordered reference/test pairs of aligned 48 kHz stereo PCM16
+sharing 14 references. We accept an absolute difference of at most 0.0005
+points for each of 168 three-decimal interior targets and require exactly
+100 on all 14 identities. The [six development pairs](https://github.com/turian/torch2fmodel/blob/7d41aacdf1c23d6891f7e429d2929910298824c2/experiments/six-pairs/inputs.json)
+share five references and are included in the 182. We expanded the Rust
+comparison [after it passed those six](https://github.com/turian/torch2fmodel/blob/7d41aacdf1c23d6891f7e429d2929910298824c2/experiments/six-pairs/README.md#full-audioeval-rs-comparison).
+
+| Implementation and evidence | AudioLabs matches | Comparison with unrounded McGill results |
+| --- | ---: | --- |
+| [Original McGill v1r0, Octave 8.4.0](https://github.com/turian/torch2fmodel/blob/7d41aacdf1c23d6891f7e429d2929910298824c2/experiments/original-mcgill-182/README.md#measured-results) | 182/182 | Historical reference with WAV and filename adapters. We recovered both features with the original reducer. |
+| [audioeval-rs `bc70c427`](https://github.com/turian/torch2fmodel/blob/7d41aacdf1c23d6891f7e429d2929910298824c2/experiments/six-pairs/results/sassec-182-79007e9.jsonl) | 182/182 | No full McGill comparison in this run. The [separate feature comparison](https://github.com/turian/torch2fmodel/blob/7d41aacdf1c23d6891f7e429d2929910298824c2/research/implementation-comparison.md#beyond-the-six-pairs) used Seabass’s reference columns. |
+| [torch2fmodel 0.9.0, CPU scalar and batch](https://github.com/turian/torch2fmodel/issues/141#issuecomment-7734228079) | 182/182 each | Maximum absolute error below 2.85 × 10⁻¹⁴ points for both raw and clipped scores. |
+| [Same wheel, A100 batch](https://github.com/turian/torch2fmodel/issues/136#issuecomment-7733995254) | 182/182 | Both score errors below 2.85 × 10⁻¹⁴ points. Strict detector branch comparison failed on separate synthetic inputs. |
+| [Seabass predictions archived at `1e4623ed`](https://github.com/turian/torch2fmodel/blob/7d41aacdf1c23d6891f7e429d2929910298824c2/research/implementation-comparison.md#evidence-from-the-seabass-export) | 15/182 | We joined published predictions by both file paths. The 15 include 14 identities. No full waveform replay or direct McGill comparison. |
+
+### What failed on our wheel
+
+We tested the candidate from [commit `7d41aac`](https://github.com/turian/torch2fmodel/commit/7d41aacdf1c23d6891f7e429d2929910298824c2),
+wheel SHA-256 `391fed8fa1bcb22439f8a30185ad85dbd3b9905523fa1c79abef211e6c847da3`,
+in float64 with Torch 2.13.0 on CPU and CUDA 12.6. Fixed-branch directional
+checks passed. On a sustained stereo input, we compared batch raw-score
+gradients with scalar CPU using [absolute tolerance 10⁻¹⁰ plus relative tolerance 10⁻⁶](https://github.com/turian/torch2fmodel/issues/144#issuecomment-7730741885).
+The check failed at **29,165 of 131,072** coordinates on CPU and **59,804**
+on A100. The [earlier CPU run at `ed77c07`](https://github.com/turian/torch2fmodel/issues/144#issuecomment-7731723827)
+recorded 41,495. These counts belong to individual runs.
+
+Across five frozen pairs, scalar CPU and A100 [disagreed at 141 cells](https://github.com/turian/torch2fmodel/issues/256#issuecomment-7734396333)
+on the detector test `signed_db > 0`. In cases A–C the first mismatch was positive
+on CPU and zero on A100 at frame 84, channel 0, band 107. Both paths gave
+zero probability and zero disturbance steps at every affected coordinate.
+
+## Six historical development pairs
+
+We used the same score criterion on ten files. For programs returning
+features we applied the [AudioLabs mapping and clipping](https://github.com/turian/torch2fmodel/blob/7d41aacdf1c23d6891f7e429d2929910298824c2/experiments/six-pairs/alternatives.py#L102-L131)
+to ADBB and AvgModDiff1B. Printed features limit the precision available.
+Each row links to six completed observations. We retain the [source pins](https://github.com/turian/torch2fmodel/blob/7d41aacdf1c23d6891f7e429d2929910298824c2/experiments/six-pairs/alternatives.py#L16-L29)
+and [blocked and failed attempts](https://github.com/turian/torch2fmodel/blob/7d41aacdf1c23d6891f7e429d2929910298824c2/experiments/six-pairs/results/rust-and-c-0871665.jsonl#L26-L35).
+
+| Measured path | Inputs to the comparison | Matches |
+| --- | --- | ---: |
+| [McGill v1r0, Octave](https://github.com/turian/torch2fmodel/blob/7d41aacdf1c23d6891f7e429d2929910298824c2/experiments/six-pairs/results/native-retry-ef65456.jsonl#L22-L27) | Original reducer with WAV compatibility adapters | 6/6 |
+| [McGill audioread fork `362996fd`, Octave](https://github.com/turian/torch2fmodel/blob/7d41aacdf1c23d6891f7e429d2929910298824c2/experiments/six-pairs/results/native-14b776b.jsonl#L30-L35) | Returned features | 6/6 |
+| [audioeval-rs `bc70c427`](https://github.com/turian/torch2fmodel/blob/7d41aacdf1c23d6891f7e429d2929910298824c2/experiments/six-pairs/results/rust-and-c-0871665.jsonl#L2-L7) | Rust stereo score on normalized float32 samples | 6/6 |
+| [PyEvalAudio `f6850b20`](https://github.com/turian/torch2fmodel/blob/7d41aacdf1c23d6891f7e429d2929910298824c2/experiments/six-pairs/results/pyeval-e724b49.jsonl) | Python waveform score on normalized float32 samples | 3/6 |
+| [Seabass 0.1.0](https://github.com/turian/torch2fmodel/blob/7d41aacdf1c23d6891f7e429d2929910298824c2/experiments/six-pairs/results/seabass-0871665.jsonl#L2-L7) | Python wheel, direct file calls | 1/6 |
+| [Sori Metrics `ef86c13e`](https://github.com/turian/torch2fmodel/blob/7d41aacdf1c23d6891f7e429d2929910298824c2/experiments/six-pairs/results/rust-and-c-0871665.jsonl#L14-L19) | Rust stereo score | 1/6 |
+| [McGill AFsp C v9r0](https://github.com/turian/torch2fmodel/blob/7d41aacdf1c23d6891f7e429d2929910298824c2/experiments/six-pairs/results/rust-and-c-0871665.jsonl#L27-L32) | Final printed features | 4/6 |
+| [GstPEAQ Basic `7397e49f`](https://github.com/turian/torch2fmodel/blob/7d41aacdf1c23d6891f7e429d2929910298824c2/experiments/six-pairs/results/native-14b776b.jsonl#L23-L28) | Final printed features | 1/6 |
+| [EAQUAL `82713068`](https://github.com/turian/torch2fmodel/blob/7d41aacdf1c23d6891f7e429d2929910298824c2/experiments/six-pairs/results/native-retry-ef65456.jsonl#L16-L21) | Final printed features | 1/6 |
+| [peaqb 1.0 beta](https://github.com/turian/torch2fmodel/blob/7d41aacdf1c23d6891f7e429d2929910298824c2/experiments/six-pairs/results/native-retry-ef65456.jsonl#L3-L8) | Final printed features | 0/6 |
+| [peaqb-fast `2fa1c8dd`](https://github.com/turian/torch2fmodel/blob/7d41aacdf1c23d6891f7e429d2929910298824c2/experiments/six-pairs/results/rust-and-c-0871665.jsonl#L20-L25) | Mean of each running printed feature | 0/6 |
+
+Our peaqb-fast adapter gave 74.600002 on identical inputs. Direct execution
+of [Google’s external wrapper](https://github.com/turian/verify2fmodel/issues/15)
+remains unmeasured. Zimtohrli’s native distance and Advanced PEAQ are
+separate computations.
+
+## Which frame first differs?
+
+**Historical compatibility.** We used 32,768 samples per channel at 48 kHz
+with zero-based indexing. We held the left channel at 400 PCM counts and
+stepped the right from zero to 400 at sample 4,096. [McGill](https://github.com/turian/torch2fmodel/blob/7d41aacdf1c23d6891f7e429d2929910298824c2/experiments/first-slice/mcgill/README.md)
+searches the first active block and starts at 0.
+[The Rust scanner](https://github.com/turian/torch2fmodel/blob/7d41aacdf1c23d6891f7e429d2929910298824c2/experiments/six-pairs/results/sassec-182-79007e9.jsonl#L184)
+takes the later whole-channel onset, 4,092. Both end at 32,767 inclusive.
+With a 1,024-sample hop the first retained frames are 0 and 3 respectively.
+The [score effect on this input](https://github.com/turian/verify2fmodel/issues/12)
+remains unmeasured.
+
+**Publication interpretation.** On a separate late-tail fixture,
+[clause 3 of our frozen reading](https://github.com/turian/torch2fmodel/blob/68a921c33b9aa064972b028e36e310fc595cde0e/research/publications-only/spec.md#reference-samples-and-frame-coordinates)
+keeps complete frames 6–12 that intersect the bound. [McGill, audioeval-rs
+and PyEvalAudio kept 7–11, and Seabass kept 7–10](https://github.com/turian/torch2fmodel/blob/7d41aacdf1c23d6891f7e429d2929910298824c2/experiments/upstream-paper/README.md#results-on-four-pinned-implementations).
+Frames 6, 11 and 12 fit inside the file. End padding cannot explain
+this difference.
+
+We curated these historical records by hand. [Generating and checking the
+table](https://github.com/turian/verify2fmodel/issues/9) remains open. We welcome
+corrections and newer results there with the revision, input hashes and
+[adapter details](https://github.com/turian/verify2fmodel/issues/6).
+Unreported stages remain unmeasured.
+
+[Research guide](omnibus.md)
