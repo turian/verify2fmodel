@@ -1,0 +1,140 @@
+//! Adapted from turian/verifyzimtohrli at 71a6c41 (Apache-2.0).
+//! Keep this receipt reader dependency-free. Only the hosted job runs Cargo and Lean.
+use std::process::{Command, ExitCode, Stdio};
+
+const WORKFLOW: &str = "Replay the pinned boundary model";
+const RUNS: &str = "https://github.com/turian/verify2fmodel/actions/runs/";
+const LABELS: [&str; 4] = ["PASS", "FAIL", "BLOCKED", "PENDING"];
+const BLOCKED: u8 = 2;
+
+fn git(args: &[&str]) -> Option<String> {
+    let output = Command::new("git").args(args).output().ok()?;
+    output.status.success().then_some(())?;
+    String::from_utf8(output.stdout).ok()
+}
+
+fn clean_head() -> Option<String> {
+    if !git(&["status", "--porcelain", "--untracked-files=normal"])?.is_empty() {
+        return None;
+    }
+    let head = git(&["rev-parse", "--verify", "HEAD"])?;
+    let head = head.trim_end();
+    (head.len() == 40
+        && head
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()))
+    .then(|| head.to_owned())
+}
+
+fn wait() -> Option<(i32, String)> {
+    let output = Command::new("bakery")
+        .args(["ci-wait", "-workflow", WORKFLOW])
+        .stderr(Stdio::inherit())
+        .output()
+        .ok()?;
+    Some((
+        output.status.code()?,
+        String::from_utf8(output.stdout).ok()?,
+    ))
+}
+
+fn valid_receipt(line: &str, code: i32, head: &str) -> bool {
+    let Some(label) = LABELS.get(code as usize) else {
+        return false;
+    };
+    let prefix = format!("test-full: {label} {code} run=");
+    let Some(run) = line
+        .strip_prefix(&prefix)
+        .and_then(|s| s.strip_suffix(&format!(" sha={head}")))
+    else {
+        return false;
+    };
+    if run == "none" {
+        return code >= i32::from(BLOCKED);
+    }
+    run.strip_prefix(RUNS).is_some_and(|id| {
+        !id.is_empty() && !id.starts_with('0') && id.bytes().all(|b| b.is_ascii_digit())
+    })
+}
+
+fn receipt(
+    mut snapshot: impl FnMut() -> Option<String>,
+    run: impl FnOnce() -> Option<(i32, String)>,
+) -> Result<(u8, String), &'static str> {
+    let head = snapshot().ok_or("expected a clean checkout")?;
+    let (status, output) = run().ok_or("cannot read checks with bakery ci-wait")?;
+    let line = output.strip_suffix('\n').unwrap_or(&output);
+    if !valid_receipt(line, status, &head) {
+        return Err("missing or inconsistent CI receipt");
+    }
+    if snapshot().as_deref() != Some(&head) {
+        return Err("checkout changed while waiting for CI");
+    }
+    Ok((status as u8, line.to_owned()))
+}
+
+fn main() -> ExitCode {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if args.len() != 1 || !matches!(args[0].to_str(), Some("test" | "verify")) {
+        eprintln!("BLOCKED expected test or verify");
+        return BLOCKED.into();
+    }
+    match receipt(clean_head, wait) {
+        Ok((code, line)) => {
+            println!("{line}");
+            code.into()
+        }
+        Err(reason) => {
+            eprintln!("BLOCKED {reason}");
+            BLOCKED.into()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const HEAD: &str = "5ccaf2414549b6d84f10cae45512e2d865388735";
+    fn clean() -> Option<String> {
+        Some(HEAD.into())
+    }
+
+    #[test]
+    fn preserve_status_and_require_a_real_run_for_pass_or_fail() {
+        for (code, label) in LABELS.iter().enumerate() {
+            for run in ["none", &format!("{RUNS}49491618526")] {
+                let line = format!("test-full: {label} {code} run={run} sha={HEAD}");
+                let result = receipt(clean, || Some((code as i32, format!("{line}\n"))));
+                if run == "none" && code < 2 {
+                    assert!(result.is_err());
+                } else {
+                    assert_eq!(result, Ok((code as u8, line)));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn reject_missing_wrong_or_ambiguous_results() {
+        let pass = format!("test-full: PASS 0 run={RUNS}49491618526 sha={HEAD}");
+        for (code, output) in [
+            (0, String::new()),
+            (0, pass.replace(HEAD, &HEAD[..7])),
+            (0, pass.replace("verify2fmodel", "torch2fmodel")),
+            (0, pass.replace("49491618526", "01")),
+            (0, format!("{pass}\n{pass}")),
+            (1, pass.clone()),
+            (-1, pass.clone()),
+            (0, pass.replace("PASS", "FAIL")),
+        ] {
+            assert!(receipt(clean, || Some((code, output))).is_err());
+        }
+        assert!(receipt(clean, || None).is_err());
+        assert!(receipt(|| None, || panic!("dirty checkout")).is_err());
+        for after in [None, Some("a".repeat(40))] {
+            let mut states = [clean(), after].into_iter();
+            assert!(receipt(|| states.next().unwrap(), || Some((0, pass.clone()))).is_err());
+        }
+    }
+}

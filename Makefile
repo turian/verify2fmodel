@@ -1,5 +1,17 @@
 .DEFAULT_GOAL := help
 .PHONY: help test verify check deploy
-help test verify deploy:
-	@go run ./cmd/project $@
+
+help:
+	@echo "make test and make verify (alias check) read the same hosted Rust, Lean and offline ODAQ checks for a clean HEAD."
+	@echo "The receipt reader requires rustc and bakery. Full ODAQ replay is a separate manual workflow. Deployment is unavailable."
+
+test verify:
+	@command -v rustc >/dev/null || { echo "BLOCKED install rustc to read hosted results" >&2; exit 2; }
+	@set -eu; dir=$$(mktemp -d); trap 'rm -f "$$dir/suite"; rmdir "$$dir"' EXIT; \
+	rustc --edition=2024 src/bin/suite.rs -o "$$dir/suite"; \
+	"$$dir/suite" "$@"
+
 check: verify
+
+deploy:
+	@echo "BLOCKED this project has no deployment path" >&2; exit 2
