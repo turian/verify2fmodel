@@ -38,6 +38,46 @@ clipping decisions, plus both features and both scores. We derive padding
 from the original read coordinates and file length. Run
 `python3 adapters/odaq/test_checks.py` for the offline comparison controls.
 
+## Reuse private inputs offline
+
+The [audio archive](https://zenodo.org/records/10405774) supplies the recordings.
+The [BSU addendum](https://zenodo.org/records/13377284) supplies 16 more listeners’
+ratings of those recordings. We use both to reproduce the frozen inventory.
+The waveform scorer never sees a rating.
+
+| Publisher file | SHA-256 |
+| --- | --- |
+| `ODAQ.zip` | `ef9004e2bce5876c6c8b1f44e211d9d9f9400fb736b17ddc7a649b40a50cd025` |
+| `ODAQ_v1_BSU.zip` | `edae1cb0fa50f5931b71749cddd5096bf50484c21a89d00a3b1263337f30d4e9` |
+
+Use private storage outside the checkout for permitted research. With a
+prepared directory, skip decoding. Otherwise set `DATA` to the folder with
+both original archives, `ZIM` to a verifyzimtohrli checkout containing the
+pinned commit and `STAGE` to a new directory on the worker. The existing
+decoder checks both ZIP hashes before opening the data.
+
+```sh
+set -eu
+umask 077
+decoder=$(mktemp)
+trap 'rm -f "$decoder"' EXIT
+git -C "$ZIM" show 917b503ec04293dfcba449989b3929c828a42d9c:adapters/odaq/stage.py > "$decoder"
+echo "bc670a4788caaf0b81de3788fde2794a0ece854aa354fc31cb07424bfdcac24d  $decoder" | sha256sum -c -
+python3 -I "$decoder" "$DATA/ODAQ.zip" "$DATA/ODAQ_v1_BSU.zip" "$STAGE"
+```
+
+Before reserving compute and again on the scoring worker, check the whole
+directory with Python 3.11 or newer. Set `VERIFY` to this repository.
+
+```sh
+python3 -I "$VERIFY/adapters/odaq/check_stage.py" "$STAGE"
+```
+
+We check the pinned manifest, size and SHA-256 of every distinct PCM file
+and the presence of both nonempty license files. This checks inputs only.
+Keep the directory private, preserve the notices and remove temporary copies
+after use. We never upload it to Actions caches or artifacts.
+
 ## Qualifying a release candidate
 
 We also expose this workflow to the [product qualification build](https://github.com/turian/torch2fmodel/pull/235)
@@ -63,11 +103,14 @@ The hosted workflow keeps four workers. With an approved host and the same
 authenticated candidate, locked environment and private working directory,
 we can compare 16 and 24 single-threaded workers. We set OpenMP, MKL and
 OpenBLAS to one thread before importing Torch. Each worker runs pristine
-and instrumented Octave in sequence.
+and instrumented Octave in sequence. We keep the pinned `reader.py` and
+`extras/mcgill.tar.gz` in the working directory as in the
+[hosted workflow](../../.github/workflows/odaq.yml). The stage defaults
+to `./stage`. An explicit path lets both runs use the same files.
 
 ```sh
-env -u EXTEND "$PYTHON" -I "$VERIFY/adapters/odaq/replay.py" "$PRODUCT" --candidate-dir "$CANDIDATE" --workers 16 --timing-only
-env -u EXTEND "$PYTHON" -I "$VERIFY/adapters/odaq/replay.py" "$PRODUCT" --candidate-dir "$CANDIDATE" --workers 24 --timing-only
+env -u EXTEND "$PYTHON" -I "$VERIFY/adapters/odaq/replay.py" "$PRODUCT" --candidate-dir "$CANDIDATE" --stage "$STAGE" --workers 16 --timing-only
+env -u EXTEND "$PYTHON" -I "$VERIFY/adapters/odaq/replay.py" "$PRODUCT" --candidate-dir "$CANDIDATE" --stage "$STAGE" --workers 24 --timing-only
 ```
 
 We keep the [prespecified selection](https://github.com/turian/verify2fmodel/issues/32#issuecomment-7732379364)
