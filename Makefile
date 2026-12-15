@@ -22,7 +22,11 @@ maintenance-help:
 	@echo "make check-deps checks update rules. make audit queries GitHub and OSV for advisories."
 	@echo "make cite prints BibTeX for this commit. make update-citation refreshes the citation."
 
-.PHONY: cite update-citation check-deps audit
+.PHONY: cite update-citation check-deps audit check-uv
+cite update-citation check-deps audit: check-uv
+check-uv:
+	@test "$$(uv --version | cut -d' ' -f2)" = "0.13.10" || { echo "Expected uv 0.13.10" >&2; exit 2; }
+
 cite:
 	@uv run --no-build --script scripts/citation.py --bibtex
 

@@ -1,0 +1,2 @@
+# Use the patched installer with historical checkouts that request uv 0.13.8.
+required-version = "==0.13.10"

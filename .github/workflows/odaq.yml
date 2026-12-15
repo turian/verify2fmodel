@@ -7,6 +7,10 @@ on:
         type: boolean
         required: true
         default: false
+      wheel_only:
+        description: Check the pinned installation without fetching audio or running the study
+        type: boolean
+        default: false
       extend:
         description: Extend the original-driver pilot to every distinct PCM pair
         type: boolean
@@ -17,7 +21,7 @@ permissions:
 
 jobs:
   compare:
-    if: inputs.noncommercial_research
+    if: inputs.noncommercial_research || inputs.wheel_only
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ inputs.extend && 355 || 65 }}
     env:
@@ -36,10 +40,13 @@ jobs:
           persist-credentials: false
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d
         with:
-          version: '0.13.8'
+          version: "0.13.10"
+          checksum: bf65ac1a0af10f92c522d91ac096c7c0a39657647b155577e7836c2cbbb4526c
           enable-cache: false
       - name: Reproduce the pinned development wheel and install it in isolation
         working-directory: product
+        env:
+          UV_CONFIG_FILE: ${{ github.workspace }}/.github/producer-uv.toml
         run: |
           export UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/env"
           uv sync --locked --no-default-groups --no-install-project --python 3.12.12
@@ -47,6 +54,7 @@ jobs:
           echo '19126c1f2ed3f1234b8dc9b3a1c62950b2cd8d7abffdfbf6da223501e9086c19  dist/torch2fmodel-0.9.0-py3-none-any.whl' | sha256sum -c -
           uv pip install --python "$RUNNER_TEMP/env/bin/python" --no-deps --no-index dist/*.whl
       - name: Fetch the original programs and stage the same full-length recordings as Zimtohrli
+        if: inputs.noncommercial_research && !inputs.wheel_only
         run: |
           umask 077
           cd "$RUNNER_TEMP"
@@ -64,6 +72,7 @@ jobs:
       - name: Replay joint-stereo CPU scoring against the original McGill driver
         env:
           EXTEND: ${{ inputs.extend }}
+        if: inputs.noncommercial_research && !inputs.wheel_only
         run: |
           umask 077
           cd "$RUNNER_TEMP"
