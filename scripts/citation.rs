@@ -121,6 +121,21 @@ fn check_release(data: &Value, tag: &str) -> Result<()> {
     Ok(())
 }
 
+fn check_examples(text: &str, tag: &str) -> Result<()> {
+    let cargo = format!(
+        "cargo install --git https://github.com/turian/verify2fmodel.git --tag {tag} \
+         --locked --bin portable-check verify2fmodel"
+    );
+    let lake = format!("rev = \"{tag}\"");
+    for (prefix, expected) in [("cargo install ", cargo), ("rev =", lake)] {
+        let mut lines = text.lines().map(str::trim).filter(|s| s.starts_with(prefix));
+        if lines.next() != Some(expected.as_str()) || lines.next().is_some() {
+            return Err(format!("Expected one consumer example with: {expected}").into());
+        }
+    }
+    Ok(())
+}
+
 fn citation(data: &Value, commit: Option<&str>) -> Result<String> {
     let name = data["title"].as_str().ok_or("Missing title")?;
     let mut url = format!("https://github.com/turian/{name}");
@@ -235,6 +250,7 @@ fn main() -> Result<()> {
         if notes.lines().next() != Some(format!("# verify2fmodel {version}").as_str()) {
             return Err("Release notes must identify the suite and version.".into());
         }
+        check_examples(&notes, tag).map_err(|e| format!("Release notes: {e}"))?;
     }
     let commit = (mode == "--bibtex").then(revision).transpose()?;
     let bib = citation(&data, commit.as_deref())?;
@@ -244,6 +260,9 @@ fn main() -> Result<()> {
     }
     let path = Path::new(ROOT).join("README.md");
     let readme = fs::read_to_string(&path)?;
+    if let Some(tag) = tag {
+        check_examples(&readme, tag).map_err(|e| format!("README.md: {e}"))?;
+    }
     let expected = replace_block(&readme, &bib)?;
     if mode == "--write" {
         if readme != expected {
@@ -291,6 +310,20 @@ mod tests {
         data["version"] = json!("0.9.0");
         data["date-released"] = Value::Null;
         assert!(check_release(&data, "v0.9.0").is_err());
+    }
+
+    #[test]
+    fn reject_stale_consumer_tags_even_with_the_right_heading() {
+        let tag = concat!("v", env!("CARGO_PKG_VERSION"));
+        let notes = include_str!(concat!("../docs/release-", env!("CARGO_PKG_VERSION"), ".md"));
+        for text in [notes, README] {
+            check_examples(text, tag).unwrap();
+            for prefix in ["--tag ", "rev = \""] {
+                let stale = text.replace(&format!("{prefix}{tag}"), &format!("{prefix}v0.0.0"));
+                assert_ne!(stale, text);
+                assert!(check_examples(&stale, tag).is_err());
+            }
+        }
     }
 
     #[test]

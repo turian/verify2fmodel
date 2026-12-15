@@ -1,9 +1,48 @@
 # Research guide
 
-Start with the [verification roadmap](https://github.com/turian/verify2fmodel/issues/1) for the current scope and
+We [install the checker or import the proofs](../README.md#use-the-verifier) directly from Git.
+See the [verification roadmap](https://github.com/turian/verify2fmodel/issues/1) for the current scope and
 the [product release tracker](https://github.com/turian/torch2fmodel/issues/138) for the installation and release gates.
 Our [release runbook](release.md) links the product’s exact-artifact gates and qualifies citable verifier snapshots.
 See [where implementations disagree](comparison.md) and [which evidence we can share](provenance.md).
+
+## Try a window submission
+
+We save these three lines as `results.jsonl` and run `portable-check --results results.jsonl`.
+At 200 counts no window qualifies. At 201 the first window starts at sample zero.
+
+```jsonl
+{"schema":"verify2fmodel-results-v1","implementation":"example","revision":"v1","stages":["window"]}
+{"stage":"window","id":"sum-200","profile":"publication-complete-window","input_sha256":"2211cde390ad9e353d55d33d904b24abebfa6aa99596a5158ed5e6c5cf5fe84b","start":null}
+{"stage":"window","id":"sum-201","profile":"publication-complete-window","input_sha256":"f014668e561f8e89c3806269eb2a34281e755042b6dda67f20a306d002871711","start":0}
+```
+
+We expect two passes (exit 0) and `NOT MEASURED` for omitted stages.
+Changing only `null` to `0` must fail at `window/sum-200.start` (exit 1).
+An incomplete submission exits 2.
+
+We replay older submissions with their original checker and recipes. The
+[v0.9.0 fixtures](https://github.com/turian/verify2fmodel/blob/v0.9.0/verification/fixtures.json)
+contain 2 calibration, 2 window and 5 historical boundary cases.
+The [development fixtures](../verification/fixtures.json) require 8, 2 and 15
+respectively under the same v1 format. Each requested stage needs all its rows.
+Separately, the [original wheel receipt](../results/torch2fmodel/0.9.0/independent.json)
+uses schema 1 for one stereo pair. The [schema 2 replay](../adapters/release/README.md#compare-portable-results-from-the-installed-wheel)
+also checks portable calibration and historical boundaries.
+
+## Check the threshold in Lean
+
+In a fresh directory with the [pinned toolchain and Lake manifest](../README.md#use-the-verifier),
+we save these two threshold examples as `Check.lean`.
+
+```lean
+import Model
+open FirstSlice.PcmBounds
+example : fiveSampleHit 40 40 40 40 40 = false := by decide
+example : fiveSampleHit 40 40 40 40 41 = true := by decide
+```
+
+We run `lake --keep-toolchain update` and `lake build Check` to check both decisions.
 
 ## Reproduce a result
 
@@ -45,7 +84,7 @@ the boundary job took 5 minutes 13 seconds and extraction took 2 minutes
 The boundary job includes offline ODAQ controls. We run the
 [waveform study](../adapters/odaq/README.md) separately.
 
-With Rust and `bakery` installed, `make verify`, `make test` and `make check`
+For maintainers with Rust, `bakery` and GitHub access, `make verify`, `make test` and `make check`
 build the [receipt reader](../src/bin/suite.rs) at `target/suite` on first use.
 It checks the clean checkout, repository, run URL, commit and status.
 It reports PASS (0), FAIL (1), BLOCKED (2) or PENDING (3). Make returns
@@ -148,21 +187,24 @@ We review security updates separately.
 Run `make audit` in a trusted checkout with uv and the GitHub CLI. We look
 up release tags for action commits and send package names, ecosystems and
 versions to [OSV](https://osv.dev/). The [audit script](../scripts/dependencies.rs)
-checks registry entries in uv and Cargo locks, pinned experiment requirements,
-citation tools and Actions. A match makes the command fail so we can review
+checks registry entries in `Cargo.lock`, the workflows' uv version and
+GitHub Actions. It does not inventory the separately downloaded citation
+validator or the producer's environment. A match makes the command fail so we can review
 the affected code. An empty result applies only to the versions we queried
 that day. System packages, toolchain binaries and vendored sources require
 separate checks.
 
 ## Software citation
 
-We read the suite version from the optional top-level `version` in `CITATION.cff`.
-The Rust example has its own version.
+For the released suite we use the [v0.9.0 citation](https://github.com/turian/verify2fmodel/blob/v0.9.0/CITATION.cff)
+and [evidence](https://github.com/turian/verify2fmodel/tree/v0.9.0/results/torch2fmodel/0.9.0).
+We match the suite version in `CITATION.cff`, Cargo and Lake.
+The extracted Rust example has its own version.
 Run `make update-citation` to refresh the citation and `make cite` to print
 BibTeX for a clean checkout.
 CI checks for drift, validates the file
 against the [CFF 1.2.0 schema](https://github.com/citation-file-format/citation-file-format/blob/396f738fb025b1d8acdb02a56ffc923f95dc8999/schema.json) and rejects a numeric family name.
-Until we set `date-released` in the citation file, the entry describes a
-development snapshot. Include a top-level `doi` only for that release.
+We use `date-released` for the release year and include a top-level `doi`
+only for that release.
 
 [Back to the project](../README.md)
