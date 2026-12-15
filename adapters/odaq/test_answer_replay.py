@@ -42,7 +42,10 @@ def inventory(stage):
 
 
 def main(product):
-    sys.path[:0] = [str(product / "experiments" / name) for name in ("odaq", "frozen-challenge")]
+    # Enter through the full caller in a fresh interpreter before any observer imports.
+    with TemporaryDirectory() as empty, TestCase().assertRaisesRegex(
+            ValueError, "missing or linked ODAQ stage or manifest"):
+        replay.run(product, stage=Path(empty))
     import score_stage as tool
     wheel, = (product / "dist").glob("*.whl")
     digest = tool.wheel_hash(wheel)
@@ -69,7 +72,8 @@ def main(product):
         cold = compare()
         saved = sha256(path.read_bytes()).hexdigest()
         warm = compare(saved)
-        check(cold == warm and warm["trials"] == 210 and warm["unique"] == 194, "warm summary")
+        TestCase().assertEqual(cold, warm)
+        check(warm["trials"] == 210 and warm["unique"] == 194, "warm coverage")
         real = replay.observe_group
 
         def corrupt(*args):

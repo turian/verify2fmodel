@@ -154,7 +154,7 @@ def run(product, candidate_dir=None, check_wheel_only=False, *, workers=4, timin
         from test_observation import check_observation
         check_observation(tool, observe_group, schedule)
         return
-    from trace import ARCHIVES
+    from evaluate import ARCHIVES
     verify_stage(stage)
     reader = tool.load_reader(Path("reader.py"))
     pairs = reader.inventory(stage, PIN)
