@@ -4,7 +4,7 @@ We’re building a Rust and Lean verification suite for the **2f-model** and
 the parts of PEAQ Basic that produce its two inputs. We want to pinpoint
 where implementations diverge, even when they report the same rounded score.
 
-**Private project.** The [verification roadmap](https://github.com/turian/verify2fmodel/issues/1) tracks the first
+The [verification roadmap](https://github.com/turian/verify2fmodel/issues/1) tracks the first
 [0.9.0 milestone](https://github.com/turian/verify2fmodel/milestone/1).
 The existing experiments and proofs live in the
 [original research tree](https://github.com/turian-2027/2f-model/tree/008de9ea6da4a4afdd303e5996e224ace29841c0/experiments).
