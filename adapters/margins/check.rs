@@ -1,0 +1,131 @@
+// Historical pooled probability and calibration margins. Never print trace operands.
+use std::io::{self, BufRead};
+
+fn detected(pc: f64) -> bool {
+    pc > 0.5
+}
+
+fn nearest(pc: &[f64], above: bool) -> Option<(usize, f64)> {
+    pc.iter()
+        .enumerate()
+        .filter(|&(_, &p)| p != 0.5 && detected(p) == above)
+        .map(|(i, &p)| (i, (p - 0.5).abs()))
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+}
+
+// Report floor(log2(distance)) without rounding a near-power up or revealing a row.
+fn bucket(distance: f64) -> String {
+    assert!(distance.is_finite() && distance >= 0.0);
+    if distance == 0.0 {
+        return "tie".into();
+    }
+    let bits = distance.to_bits();
+    let exponent = match bits >> 52 {
+        0 => bits.ilog2() as i32 - 1074,
+        e => e as i32 - 1023,
+    };
+    exponent.to_string()
+}
+
+fn clipping(raw: f64) -> &'static str {
+    assert!(raw.is_finite());
+    if raw <= 0.0 {
+        "low"
+    } else if raw >= 100.0 {
+        "high"
+    } else {
+        "inside"
+    }
+}
+
+fn main() {
+    println!("Distance buckets k denote [2^k, 2^(k+1)). Locations are absolute frames.");
+    println!("pair retained excluded detected ties first_tie below@frame above@frame near_pc clip d0 d100 near_clip");
+    for (pair, line) in io::stdin().lock().lines().enumerate() {
+        let line = line.unwrap();
+        let mut data = line.split_ascii_whitespace();
+        let first: usize = data.next().unwrap().parse().unwrap();
+        let excluded: usize = data.next().unwrap().parse().unwrap();
+        let raw: f64 = data.next().unwrap().parse().unwrap();
+        let pc: Vec<_> = data
+            .map(|word| {
+                assert_eq!(word.len(), 16);
+                let p = f64::from_bits(u64::from_str_radix(word, 16).unwrap());
+                assert!((0.0..=1.0).contains(&p));
+                p
+            })
+            .collect();
+        assert!(!pc.is_empty());
+        let witness = |above| {
+            nearest(&pc, above)
+                .map(|(i, d)| format!("{}@{}", bucket(d), first + i))
+                .unwrap_or_else(|| "-".into())
+        };
+        let first_tie = pc.iter().position(|&p| p == 0.5)
+            .map(|i| (first + i).to_string()).unwrap_or_else(|| "-".into());
+        let near = pc.iter().filter(|&&p| (p - 0.5).abs() <= 1e-10).count();
+        let d0 = raw.abs();
+        let d100 = (raw - 100.0).abs();
+        println!(
+            "{pair} {} {excluded} {} {} {first_tie} {} {} {near} {} {} {} {}",
+            pc.len(),
+            pc.iter().filter(|&&p| detected(p)).count(),
+            pc.iter().filter(|&&p| p == 0.5).count(),
+            witness(false),
+            witness(true),
+            clipping(raw),
+            bucket(d0),
+            bucket(d100),
+            d0.min(d100) <= 4e-8
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strict_threshold_and_nearest_nonzero_on_each_side() {
+        let half = 0.5_f64;
+        let p = [0.0, half, half.next_down(), 1.0, half.next_up(), half.next_up()];
+        assert!(!detected(p[1]) && !detected(p[2]) && detected(p[4]));
+        assert_eq!(nearest(&p, false), Some((2, 2_f64.powi(-54))));
+        assert_eq!(nearest(&p, true), Some((4, 2_f64.powi(-53))));
+        assert_eq!(nearest(&[half, 0.0], true), None);
+        assert!(detected(p[4].next_up())); // One more step preserves the branch.
+    }
+
+    #[test]
+    fn rounded_complement_cannot_be_replaced_by_escape_comparison() {
+        let escape = 0.5_f64.next_down();
+        assert!(escape < 0.5);
+        assert_eq!(1.0 - escape, 0.5);
+        assert!(!detected(1.0 - escape));
+        assert!(detected(1.0 - escape.next_down()));
+    }
+
+    #[test]
+    fn negative_fraction_distinguishes_floor_before_absolute_value() {
+        let delta = -2.5_f64;
+        assert_eq!(delta.trunc(), -2.0);
+        assert_eq!(delta.trunc().abs(), delta.abs().floor());
+        assert_eq!(delta.floor().abs(), 3.0);
+    }
+
+    #[test]
+    fn endpoint_neighbors_and_distance_buckets() {
+        for (edge, left, at, right) in [
+            (0.0_f64, "low", "low", "inside"),
+            (100.0, "inside", "high", "high"),
+        ] {
+            assert_eq!(clipping(edge.next_down()), left);
+            assert_eq!(clipping(edge), at);
+            assert_eq!(clipping(edge.next_up()), right);
+        }
+        assert_eq!(bucket(0.0), "tie");
+        assert_eq!(bucket(0.0_f64.next_up()), "-1074");
+        assert_eq!(bucket(0.5_f64.next_down()), "-2");
+        assert_eq!(bucket(0.5), "-1");
+    }
+}

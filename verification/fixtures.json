@@ -1,0 +1,51 @@
+{
+  "schema": "verify2fmodel-fixtures-v1",
+  "pcm": {"sample_rate_hz": 48000, "channels": ["left", "right"], "encoding": "s16le"},
+  "inputs": {
+    "clip-high": {"AvgModDiff1B": 0, "ADBB": 0},
+    "clip-low": {"AvgModDiff1B": 100, "ADBB": 4},
+    "sum-200": {"samples": 5, "left": [[0, 5, -40]], "right": [[0, 5, -40]]},
+    "sum-201": {"samples": 5, "left": [[0, 5, -40]], "right": [[0, 4, -40], [4, 5, -41]]},
+    "staggered": {"samples": 32768, "left": [[0, 32768, 400]], "right": [[4096, 32768, 400]]},
+    "right-4091": {"samples": 16384, "left": [[2048, 12288, 400]], "right": [[4091, 12288, 400]]},
+    "right-4092": {"samples": 16384, "left": [[2048, 12288, 400]], "right": [[4092, 12288, 400]]}
+  },
+  "stages": [
+    {
+      "stage": "calibration",
+      "profile": "audiolabs-2020",
+      "raw_atol": 5.1e-10,
+      "cases": [
+        {"id": "clip-high", "source": "decimal", "expected": {"raw": 118.530892825, "clipped": 100}},
+        {"id": "clip-low", "source": "decimal", "expected": {"raw": -18.374306926, "clipped": 0}}
+      ]
+    },
+    {
+      "stage": "window",
+      "profile": "publication-complete-window",
+      "cases": [
+        {"id": "sum-200", "source": "predicate", "expected": {"start": null}},
+        {"id": "sum-201", "source": "predicate", "expected": {"start": 0}}
+      ]
+    },
+    {
+      "stage": "boundary",
+      "profile": "mcgill-basic-v1r0",
+      "cases": [
+        {"id": "sum-200", "source": "prediction", "expected": {"start": 0, "end": 0, "retained": []}},
+        {"id": "sum-201", "source": "prediction", "expected": {"start": 0, "end": 4, "retained": []}},
+        {"id": "staggered", "source": "staggered-driver", "expected": {
+          "start": 0, "end": 32767,
+          "retained": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+                       16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31]
+        }},
+        {"id": "right-4091", "source": "block-driver", "expected": {
+          "start": 4087, "end": 12291, "retained": [3, 4, 5, 6, 7, 8, 9, 10, 11]
+        }},
+        {"id": "right-4092", "source": "block-driver", "expected": {
+          "start": 2044, "end": 12291, "retained": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+        }}
+      ]
+    }
+  ]
+}
