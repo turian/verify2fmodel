@@ -4,81 +4,94 @@ We release a source tag and [cleared aggregates](https://github.com/turian/verif
 The [research paper](https://github.com/turian/verify2fmodel/issues/20) has a separate publication decision.
 We use a verifier checkout with `origin` pointing to `turian/verify2fmodel`,
 the [pinned Rust toolchain](../rust-toolchain.toml) and authenticated `gh`.
-Run each block separately. Stop on a failed command.
+We run each block separately on a worker and stop on a failed command.
 
 ## Coordinate the pair
 
 We match the [Torch release](https://github.com/turian/torch2fmodel/blob/main/docs/release.md)
 at `vX.Y.Z`. We publish the verifier as a GitHub Release with a Lake package
 and a Cargo command installable from Git. We leave PyPI to Torch and keep
-the Rust crates unpublished. See the [0.9.0 notes](release-0.9.0.md) for
-consumer commands, measured limitations and the original qualification.
+the Rust crates unpublished. See the [Git examples](../README.md#use-the-verifier)
+and the [original 0.9.0 qualification](release-0.9.0.md).
 
 1. We update the root Cargo manifest and lock, Lake version, citation version
-   and date, and `docs/release-X.Y.Z.md`. Run `make update-citation` on a
-   worker. Check links to Torch, the exact archives and the evidence.
-2. The agent coordinates hardware and any new measurements. Record the
-   original verifier SHA, observer pin when applicable and product hashes.
-   A newer verifier can add evidence for those bytes. A changed wheel needs
-   fresh qualification. We keep older results under their original revisions.
+   and date, README examples and links, and `docs/release-X.Y.Z.md` together.
+   We run `make update-citation`. In the notes we use one source line per
+   paragraph or list item, preserving code and intentional line breaks.
+2. We keep each qualification under `results/torch2fmodel/X.Y.Z/` with its
+   archive hashes, verifier SHA, observer revision when applicable and input
+   coverage. A changed wheel needs fresh qualification. We check both the
+   new and historical manifests from their respective directories with
+   `sha256sum --strict --check record.sha256`.
 3. We review the [export inventory](provenance.md) and merge the reviewed PR.
+   We assess historical extraction logs separately and omit logs and generated
+   modules from the release.
    We check both proof runs at the merged SHA. The approved Torch tag must
    exist before the public consumer check. We check its target against the
    qualified Torch commit before publishing either GitHub Release.
 
 ## Check the merged revision
 
-Keep the variables in the same shell. Set `tag` to the proposed version.
+We set `tag` to the proposed `vX.Y.Z` in the same shell throughout.
+`v0.9.0` is already published.
 
 ```sh
-set -eu
 repo=turian/verify2fmodel
-tag=v0.9.0
 ref=$(git rev-parse HEAD)
-test -z "$(git status --porcelain)"
-test "$ref" = "$(gh api "repos/$repo/commits/main" --jq .sha)"
-gh run list -R "$repo" --branch main --commit "$ref" \
-  --json workflowName,databaseId,attempt,headSha,event,status,conclusion,url
+(
+  set -eu
+  test -n "${tag:?proposed tag}"
+  test -z "$(git status --porcelain)"
+  test "$ref" = "$(gh api "repos/$repo/commits/main" --jq .sha)"
+  gh run list -R "$repo" --branch main --commit "$ref" \
+    --json workflowName,databaseId,attempt,headSha,event,status,conclusion,url
+)
 ```
 
-Wait for the boundary push and extraction. Dispatch `gh workflow run extraction.yml
--R "$repo" --ref main` once if extraction was filtered out. Save both IDs,
-attempts and URLs. A missing or pending result leaves the release on hold.
+We wait for both proofs. If extraction was filtered out, we dispatch
+`gh workflow run extraction.yml -R "$repo" --ref main` once.
+We save each URL and set `suite_run` and `suite_attempt` from the boundary
+push's `databaseId` and `attempt`, and `extraction_run` and `extraction_attempt`
+from extraction. A missing or pending result leaves the release on hold.
 
 ```sh
-test "$ref" = "$(gh api "repos/$repo/commits/main" --jq .sha)"
-gh workflow run check-release.yml -R "$repo" --ref main -f tag="$tag"
-gh run list -R "$repo" -w check-release.yml --commit "$ref" \
-  --json databaseId,displayTitle,attempt,headSha,url,status,conclusion
+(
+  set -eu
+  test "$ref" = "$(gh api "repos/$repo/commits/main" --jq .sha)"
+  gh workflow run check-release.yml -R "$repo" --ref main -f tag="$tag"
+  gh run list -R "$repo" -w check-release.yml --commit "$ref" \
+    --json databaseId,displayTitle,attempt,headSha,url,status,conclusion
+)
 ```
 
-If registration takes time, repeat only the lookup. Set `check_run` to the
-matching run ID. The [read-only check](../.github/workflows/check-release.yml)
+If registration takes time, we repeat only the lookup. We set `check_run`
+and `check_attempt` from the row titled `Check $tag at $ref`.
+The [read-only check](../.github/workflows/check-release.yml)
 checks the versions and both proof receipts, installs the public Git revision,
 tests valid and deliberately wrong submissions, and builds a separate Lake
 consumer at the same revision. It cannot tag or publish.
 
 ```sh
-gh run watch "${check_run:?release check ID}" -R "$repo" --exit-status
-gh run view "$check_run" -R "$repo" --log
+(
+  set -eu
+  gh run watch "$check_run" -R "$repo" --exit-status
+  gh run view "$check_run" -R "$repo" --attempt "$check_attempt" --log
+)
 ```
 
-Record the attempt and evidence links. If an attempt or revision changes,
-review the new evidence. To inspect specific attempts on a worker, run
-
-```sh
-cargo run --locked --bin release -- --ref "$ref" --run "$suite_run" --attempt "$suite_attempt"
-cargo run --locked --bin release -- --scope extraction --ref "$ref" \
-  --run "$extraction_run" --attempt "$extraction_attempt"
-```
+We match both proof URLs and attempts in the log to the saved runs.
+If an attempt or revision changes, we review the new evidence.
 
 ## Check the product’s installed wheel and sdist digest
 
-The [product qualification job](https://github.com/turian/torch2fmodel/blob/7d41aacdf1c23d6891f7e429d2929910298824c2/docs/release.md)
+The [product qualification job](https://github.com/turian/torch2fmodel/blob/main/.github/workflows/release-qualification.yml)
 calls our [synthetic replay](../adapters/release/README.md). We install the exact wheel
 and check the sdist digest. Public qualification also requires the
 [full candidate ODAQ receipt](../adapters/odaq/README.md#qualifying-a-release-candidate).
-For new replays we take the Python observer revision from the `observers`
+The [original 0.9.0 replay](https://github.com/turian/verify2fmodel/tree/ad8246a21c2c8f405012b760e1a99446313bfd60)
+predates the release tag. For a [new archive handoff](https://github.com/turian/torch2fmodel/issues/276)
+we rehearse without corpus data before updating both Torch workflow references
+to the reviewed verifier SHA. We take the Python observer revision from the `observers`
 checkout in the [synthetic](../.github/workflows/verify-candidate.yml) or
 [ODAQ](../.github/workflows/odaq.yml) workflow at the tested verifier commit.
 Save the producer run and attempt, source and verifier SHAs, artifact ID, expiry and
@@ -128,8 +141,8 @@ once at the intended `study_ref`. Save the run ID and attempt. Export aggregates
 
 We require separate approval of the exact source export and release notes.
 Confirm that the reviewed check still names this SHA, attempt and tag.
-Set `torch_ref` to the original qualified product commit and `check_attempt`
-to the reviewed release check attempt. Retain the two proof receipts.
+We set `torch_ref` to the qualified product commit. Immediately before tagging
+we recheck the UTC release date, both proof attempts and the paired tag.
 
 ```sh
 (
@@ -139,6 +152,13 @@ to the reviewed release check attempt. Retain the two proof receipts.
   test -z "$(git status --porcelain)"
   test "$(git rev-parse HEAD)" = "$ref"
   test "$ref" = "$(gh api "repos/$repo/commits/main" --jq .sha)"
+  rust=$(grep '^channel = ' rust-toolchain.toml | cut -d'"' -f2)
+  rustc --version --verbose | grep -Fx "release: $rust"
+  cargo run --locked --bin citation -- --check --tag "$tag"
+  cargo run --locked --bin release -- --ref "$ref" --run "$suite_run" --attempt "$suite_attempt"
+  cargo run --locked --bin release -- --scope extraction --ref "$ref" \
+    --run "$extraction_run" --attempt "$extraction_attempt"
+  grep -Fx "date-released: \"$(date -u +%F)\"" CITATION.cff
   test "$torch_ref" = "$(gh api "repos/turian/torch2fmodel/commits/refs/tags/$tag" --jq .sha)"
   test "$(gh api "repos/$repo/actions/runs/$check_run" \
     --jq '[.path,.display_title,.head_branch,.head_sha,.run_attempt,.conclusion] | join(" ")')" = \
@@ -151,8 +171,8 @@ to the reviewed release check attempt. Retain the two proof receipts.
 )
 ```
 
-After publication or an interruption, verify the remote tag and inspect the published
-notes, date and assets. Resume only the missing step. Never replace an existing tag.
+After publication or an interruption we verify the remote tag, date and assets.
+We resume only the missing step and never replace an existing tag.
 
 ```sh
 (
@@ -162,3 +182,14 @@ notes, date and assets. Resume only the missing step. Never replace an existing 
   gh release view "$tag" -R turian/verify2fmodel --json url,tagName,isDraft,publishedAt,body,assets
 )
 ```
+
+## Check the public tag
+
+We compare the rendered GitHub Release with the reviewed notes, including
+line breaks, code, citation, wheel links and evidence. Outside both checkouts
+on a fresh worker, we repeat the [Cargo install and Lake dependency](../README.md#use-the-verifier)
+using the public tag. We check the [valid and altered JSONL](omnibus.md#try-a-window-submission)
+and build [both threshold proofs](omnibus.md#check-the-threshold-in-lean) in a
+separate Lake project. We compare `git -C .lake/packages/verify2fmodel rev-parse HEAD`
+with `$ref` and record the resolved revision and outcomes separately from the
+pre-tag rehearsal.

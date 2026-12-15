@@ -1,15 +1,48 @@
 # verify2fmodel
 
 We check the **2f-model** against McGill’s historical implementation.
-For a PyTorch scorer, [install torch2fmodel](https://pypi.org/project/torch2fmodel/).
-For evidence about a particular build, start with the [0.9.0 report](results/torch2fmodel/0.9.0/README.md).
-Our Rust tests and Lean proofs identify where implementations can diverge
-even when their final scores agree.
+For scoring, see [torch2fmodel](https://github.com/turian/torch2fmodel/tree/v0.9.0),
+its [PyPI distributions](https://pypi.org/project/torch2fmodel/0.9.0/) and
+the [qualified evidence](https://github.com/turian/verify2fmodel/tree/v0.9.0/results/torch2fmodel/0.9.0).
 
-We run the [boundary checks](.github/workflows/boundaries.yml) on hosted Linux.
-From a clean checkout with Rust and `bakery` installed, `make verify` reads
-the result for that commit. For reproduction and publication, use the
-[release runbook](docs/release.md) and [research guide](docs/omnibus.md).
+## Use the verifier
+
+With Rust 1.100.1 we install just the checker from the public
+[v0.9.0 tag](https://github.com/turian/verify2fmodel/releases/tag/v0.9.0).
+Save the [passing example](docs/omnibus.md#try-a-window-submission) as `results.jsonl`.
+
+```sh
+cargo install --git https://github.com/turian/verify2fmodel.git --tag v0.9.0 --locked --bin portable-check verify2fmodel
+portable-check --results results.jsonl
+```
+
+The checker embeds expectations. For other implementations we use the matching
+[input recipes](https://github.com/turian/verify2fmodel/blob/v0.9.0/verification/fixtures.json)
+and [JSONL format](https://github.com/turian/verify2fmodel/blob/v0.9.0/verification/README.md#submit-observations).
+
+For Lean 4.36.0 we put `leanprover/lean4:v4.36.0` in `lean-toolchain` and
+use this `lakefile.toml`. Existing projects need only the `[[require]]` table.
+
+```toml
+name = "consumer"
+
+[[require]]
+name = "verify2fmodel"
+git = "https://github.com/turian/verify2fmodel.git"
+rev = "v0.9.0"
+
+[[lean_lib]]
+name = "Check"
+```
+
+We use `import Model` in [Check.lean](docs/omnibus.md#check-the-threshold-in-lean),
+then run `lake --keep-toolchain update` and `lake build Check`.
+
+## Maintainer checks
+
+With Rust, `bakery` and GitHub access, `make verify` reads the hosted
+[boundary result](.github/workflows/boundaries.yml) for a clean checkout.
+See the [release runbook](docs/release.md) and [research guide](docs/omnibus.md).
 
 ## What did we test?
 
