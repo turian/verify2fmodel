@@ -53,7 +53,8 @@ will use frozen evidence and stay private until cleared for publication.
 We read the suite version from the optional top-level `version` in `CITATION.cff`.
 The Rust example has its own version.
 Run `uv run --script scripts/citation.py --write` to refresh the citation.
-CI runs the same command with `--check` and leaves the checkout untouched.
+Use `--check` to detect drift without writing files. CI also validates the file
+against the [CFF 1.2.0 schema](https://github.com/citation-file-format/citation-file-format/blob/396f738fb025b1d8acdb02a56ffc923f95dc8999/schema.json) and rejects a numeric family name.
 Until we set `date-released` in the citation file, the entry describes a
 development snapshot. Include a top-level `doi` only for that release.
 
