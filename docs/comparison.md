@@ -7,7 +7,8 @@ passed the forward comparison while failing a waveform gradient check.
 
 ## What the 182 comparisons measure
 
-We compare clipped scores with the April 2020 AudioLabs estimates. The
+We compare clipped scores from [Kastner and Herre’s 2f-model](https://doi.org/10.1109/WASPAA.2019.8937179)
+with the [April 2020 AudioLabs estimates](https://www.audiolabs-erlangen.de/resources/2019-WASPAA-SEBASS#NewModelParams). The
 [archive and CSV digests](https://github.com/turian/torch2fmodel/blob/7d41aacdf1c23d6891f7e429d2929910298824c2/experiments/six-pairs/results/sassec-182-79007e9.jsonl#L1)
 identify 182 ordered reference/test pairs of aligned 48 kHz stereo PCM16
 sharing 14 references. We accept an absolute difference of at most 0.0005
@@ -24,9 +25,15 @@ comparison [after it passed those six](https://github.com/turian/torch2fmodel/bl
 | [Same wheel, A100 batch](https://github.com/turian/torch2fmodel/issues/136#issuecomment-7733995254) | 182/182 | Both score errors below 2.85 × 10⁻¹⁴ points. Strict detector branch comparison failed on separate synthetic inputs. |
 | [Seabass predictions archived at `1e4623ed`](https://github.com/turian/torch2fmodel/blob/7d41aacdf1c23d6891f7e429d2929910298824c2/research/implementation-comparison.md#evidence-from-the-seabass-export) | 15/182 | We joined published predictions by both file paths. The 15 include 14 identities. No full waveform replay or direct McGill comparison. |
 
+The original implementation also shows small differences between runs.
+With [OMP and OpenBLAS each limited to one thread](https://github.com/turian/torch2fmodel/blob/db8aaf3b7fcc9f891ed99d7ac1905360dbef516f/experiments/original-mcgill-182/README.md#L17),
+the two Algo7 features differed from their archived values by one and ten
+binary64 steps. The rounded score agreed. The runs differed in several
+settings, so we cannot isolate a cause.
+
 ### What failed on our wheel
 
-We tested the candidate from [commit `7d41aac`](https://github.com/turian/torch2fmodel/commit/7d41aacdf1c23d6891f7e429d2929910298824c2),
+We ran the A100 comparison on the [same wheel](../results/torch2fmodel/0.9.0/README.md) built at [commit `7d41aac`](https://github.com/turian/torch2fmodel/commit/7d41aacdf1c23d6891f7e429d2929910298824c2),
 wheel SHA-256 `391fed8fa1bcb22439f8a30185ad85dbd3b9905523fa1c79abef211e6c847da3`,
 in float64 with Torch 2.13.0 on CPU and CUDA 12.6. Fixed-branch directional
 checks passed. On a sustained stereo input, we compared batch raw-score
@@ -35,10 +42,14 @@ The check failed at **29,165 of 131,072** coordinates on CPU and **59,804**
 on A100. The [earlier CPU run at `ed77c07`](https://github.com/turian/torch2fmodel/issues/144#issuecomment-7731723827)
 recorded 41,495. These counts belong to individual runs.
 
-Across five frozen pairs, scalar CPU and A100 [disagreed at 141 cells](https://github.com/turian/torch2fmodel/issues/256#issuecomment-7734396333)
+Across five frozen pairs, scalar CPU and A100 differed in sign at 189 cells.
+They [disagreed at 141 cells](https://github.com/turian/torch2fmodel/issues/256#issuecomment-7734396333)
 on the detector test `signed_db > 0`. In cases A–C the first mismatch was positive
 on CPU and zero on A100 at frame 84, channel 0, band 107. Both paths gave
 zero probability and zero disturbance steps at every affected coordinate.
+An [earlier private-format wheel](https://github.com/turian/torch2fmodel/issues/256#issuecomment-7732519366)
+gave 180 sign differences and 138 such detector decisions. We report those
+counts separately.
 
 ## Six historical development pairs
 

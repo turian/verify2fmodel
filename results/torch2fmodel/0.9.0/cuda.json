@@ -1,0 +1,201 @@
+{
+  "runtime": {
+    "commit": "7d41aacdf1c23d6891f7e429d2929910298824c2",
+    "wheel": "torch2fmodel-0.9.0-py3-none-any.whl",
+    "sha256": "391fed8fa1bcb22439f8a30185ad85dbd3b9905523fa1c79abef211e6c847da3",
+    "python": "3.12.3",
+    "platform": "Linux-4.19.0-gvisor-x86_64-with-glibc2.39",
+    "torch": "2.13.0+cu126",
+    "cuda": "12.6",
+    "gpu": "NVIDIA A100-SXM4-40GB",
+    "gpu_bytes": 42434232320,
+    "driver": "620.70.10",
+    "threads": 1
+  },
+  "qualification": {
+    "app_id": "ap-maaECJmvcQ9te8Z2RSY1Oa",
+    "stdout_stderr_sha256": "903ee4fe0c15da01701035820513cb3c84cadbfbcd1f07426ae836457eca88b0",
+    "exit_status": 1,
+    "verdict": "FAIL",
+    "first_divergence": {
+      "cases": [
+        "A",
+        "B",
+        "C"
+      ],
+      "frame": 84,
+      "channel": 0,
+      "band": 107,
+      "field": "signed_dB",
+      "cuda_batch": 0,
+      "cpu_scalar": 1
+    },
+    "sassec": {
+      "device": "cuda",
+      "pairs": 182,
+      "identities": 14,
+      "references": 14,
+      "corpus_sha256": "775de730c19f325043748a87db518d4385433238a5d5a9fd3b017efbc957d865",
+      "original_max_abs": {
+        "avg_mod_diff1": 3.410605131648481e-13,
+        "adb": 8.881784197001252e-16,
+        "raw": 2.842170943040401e-14,
+        "clipped": 2.842170943040401e-14
+      }
+    },
+    "traces": {
+      "device": "cuda",
+      "native_traces": 6,
+      "retained_rows": 2748
+    },
+    "backward": {
+      "device": "cuda",
+      "retained": [
+        [
+          1,
+          64
+        ],
+        [
+          30,
+          54
+        ],
+        [
+          0,
+          0
+        ]
+      ],
+      "directional_derivatives": [
+        -2.8040494387208814,
+        -2.8040494387208814
+      ],
+      "cross_item_nonzero": 0
+    },
+    "gradients": [
+      {
+        "fixture": "sustained",
+        "active": 0,
+        "full_gradient_trial": "FAIL",
+        "raw": {
+          "failed": 59804,
+          "max_abs": 0.0000021523105738757883,
+          "index": [
+            1,
+            37895
+          ],
+          "scalar": -0.0000021523105738757883,
+          "batch": 0
+        }
+      },
+      {
+        "fixture": "asymmetric",
+        "active": 0,
+        "full_gradient_trial": "PASS",
+        "raw": {
+          "failed": 0,
+          "max_abs": 4.743384504624082e-20,
+          "index": [
+            0,
+            27516
+          ],
+          "scalar": 0.00002073741078951256,
+          "batch": 0.000020737410789512606
+        }
+      },
+      {
+        "fixture": "asymmetric",
+        "active": 1,
+        "full_gradient_trial": "PASS",
+        "raw": {
+          "failed": 0,
+          "max_abs": 4.743384504624082e-20,
+          "index": [
+            0,
+            27516
+          ],
+          "scalar": 0.00002073741078951256,
+          "batch": 0.000020737410789512606
+        }
+      }
+    ],
+    "cross_chunk": [
+      {
+        "mode": "connected",
+        "slope": 46338071.16612242,
+        "neighbor_nonzero": 0
+      },
+      {
+        "mode": "detached",
+        "slope": 0,
+        "neighbor_nonzero": 0
+      },
+      {
+        "mode": "restored",
+        "slope": 46338071.16612242,
+        "neighbor_nonzero": 0
+      }
+    ]
+  },
+  "diagnostic": {
+    "app_id": "ap-NBwhPyBQ046cO48Vc7bSTV",
+    "stdout_stderr_sha256": "2d95e2319f220d3c393a49430ef99f1c208637071f8775a6cb6d895c68110030",
+    "exit_status": 0,
+    "cuda_batch_vs_cpu_scalar": {
+      "A": {
+        "signed_dB": 63,
+        "ref_louder": 47,
+        "positive_level": 0,
+        "truncated_dB": 0,
+        "probability_winners": 0,
+        "step_winners": 0,
+        "detected": 0
+      },
+      "B": {
+        "signed_dB": 63,
+        "ref_louder": 47,
+        "positive_level": 0,
+        "truncated_dB": 0,
+        "probability_winners": 0,
+        "step_winners": 0,
+        "detected": 0
+      },
+      "C": {
+        "signed_dB": 63,
+        "ref_louder": 47,
+        "positive_level": 0,
+        "truncated_dB": 0,
+        "probability_winners": 0,
+        "step_winners": 0,
+        "detected": 0
+      },
+      "D": {
+        "signed_dB": 0,
+        "ref_louder": 0,
+        "positive_level": 0,
+        "truncated_dB": 0,
+        "probability_winners": 0,
+        "step_winners": 0,
+        "detected": 0
+      },
+      "E": {
+        "signed_dB": 0,
+        "ref_louder": 0,
+        "positive_level": 0,
+        "truncated_dB": 0,
+        "probability_winners": 0,
+        "step_winners": 0,
+        "detected": 0
+      }
+    },
+    "affected_cells": {
+      "witnesses": 189,
+      "any_nonzero_probability_or_steps": 0
+    },
+    "maximum_absolute_error_from_original": {
+      "avg_mod_diff1": 7.105427357601002e-15,
+      "adb": 4.440892098500626e-16,
+      "raw": 1.4210854715202004e-14,
+      "clipped": 1.4210854715202004e-14
+    }
+  },
+  "receipt": "https://github.com/turian/torch2fmodel/issues/136#issuecomment-7733995254"
+}

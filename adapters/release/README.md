@@ -2,21 +2,21 @@
 
 We ask whether an installed wheel reproduces one synthetic stereo pair on CPU
 with Python 3.12.12, Torch 2.13.0+cpu and one Torch thread.
-In the [0.9.0 public-format replay](https://github.com/turian/torch2fmodel/actions/runs/49532620603/job/152504757562)
+In the [0.9.0 public-format replay](https://github.com/turian/torch2fmodel/actions/runs/49541653586/job/152536616022)
 we matched 64 ordered reads, 63 retained frames and both unrounded features.
 The raw and clipped scores were both 57.23275430556345.
-The product measured [182 SASSEC pairs over 14 references](https://github.com/turian/torch2fmodel/actions/runs/49532620603/job/152500789826)
+The product measured [182 SASSEC pairs over 14 references](https://github.com/turian/torch2fmodel/actions/runs/49541653586/job/152532373894)
 in a separate job. Publication requires its own evidence.
 
 ## Find the matching receipt
 
 The [product record](https://github.com/turian/torch2fmodel/issues/141#issuecomment-7734228079)
-identifies run 49532620603, attempt 1, artifact 16876596402 and verifier
+identifies run 49541653586, attempt 1, artifact 16880697225 and verifier
 [`ad8246a`](https://github.com/turian/verify2fmodel/commit/ad8246a21c2c8f405012b760e1a99446313bfd60).
 We tested wheel SHA-256
 `391fed8fa1bcb22439f8a30185ad85dbd3b9905523fa1c79abef211e6c847da3`.
 The independent receipt SHA-256 was
-`8dff7adb1d47a53a3187bc7df51a5fb9e67696b1e56e4f0bb7f3a9c3700ffb67`.
+`f9e8b89899e0503c03eb85b7158be9d882d55bf4c27e277e3b6a7a2c1ba46f89`.
 In the replay job's log or summary, we can recover the compact JSON line
 with its archive identities, revisions, runtime, observations and controls.
 We hash that UTF-8 line including its final LF to obtain `receipt_sha256`.
