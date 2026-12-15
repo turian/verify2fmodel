@@ -1,0 +1,9 @@
+name = "verify2fmodel"
+defaultTargets = ["PcmBounds"]
+
+[[lean_lib]]
+name = "PcmBounds"
+srcDir = "formal/lean"
+
+[[lean_lib]]
+name = "Challenge"
