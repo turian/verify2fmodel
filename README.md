@@ -46,7 +46,20 @@ establishes no claim about listener preference or training effectiveness.
 
 ## Citation and license
 
-Cite [Joseph Turian’s verify2fmodel](CITATION.cff) and the revision used in your work.
+We cite the [verification suite](CITATION.cff) separately from the scorer we evaluate.
+For an exact revision, run `uv run --script scripts/citation.py --bibtex`
+from the clean checkout used in the study.
+
+<!-- citation:start -->
+```bibtex
+@software{turian_verify2fmodel,
+  author = {Turian, Joseph},
+  title = {{verify2fmodel}},
+  note = {Development snapshot},
+  url = {https://github.com/turian/verify2fmodel}
+}
+```
+<!-- citation:end -->
 
 Our original code uses [Apache-2.0](LICENSE). Vendored verification code retains
 its own license. See [third-party notices](THIRD_PARTY_NOTICES.md).
