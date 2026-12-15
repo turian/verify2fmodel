@@ -41,4 +41,6 @@ def compare(python, wheel, name):
     if (run.returncode != int(wrong) or sorted(lines) != sorted(expected)
             or sum(line.startswith("PASS ") for line in lines) != 7 - int(wrong)):
         raise ValueError(f"Unexpected {name} portable verdicts or coverage")
+    for row in data.decode("utf-8").splitlines():
+        print(f"Portable JSONL {name} {row}")
     return sha256(data).hexdigest()
