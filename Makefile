@@ -15,3 +15,22 @@ check: verify
 
 deploy:
 	@echo "BLOCKED this project has no deployment path" >&2; exit 2
+
+.PHONY: maintenance-help
+help: maintenance-help
+maintenance-help:
+	@echo "make check-deps checks update rules. make audit queries GitHub and OSV for advisories."
+	@echo "make cite prints BibTeX for this commit. make update-citation refreshes the citation."
+
+.PHONY: cite update-citation check-deps audit
+cite:
+	@uv run --no-build --script scripts/citation.py --bibtex
+
+update-citation:
+	@uv run --no-build --script scripts/citation.py --write
+
+check-deps:
+	@uv run --no-build --script scripts/dependencies.py
+
+audit:
+	@uv run --no-build --script scripts/dependencies.py --audit
