@@ -58,7 +58,9 @@ Routine upgrades wait 14 days after publication of the required binaries.
 We expedite relevant security and kernel soundness fixes after review.
 
 On the hosted Linux worker we run `bash scripts/check_statement.sh` with
-Bubblewrap and Lean 4.36.0. We build the default model from source in a
+[Bubblewrap 0.13.1](../.github/stage-bubblewrap.sh) and Lean 4.36.0.
+We follow [Lean Eval’s sandbox setup](https://github.com/leanprover/lean-eval/blob/063acb7e9c63ae1c1a6b40fcecd58c5406796994/scripts/install_bwrap.sh)
+and grant namespace creation only to the pinned binary on the temporary worker. We build the default model from source in a
 fresh directory and run `lake check`. We use `lake comparator --paranoid`
 to compare [FirstSlice.PcmBounds.fiveMagnitudeSum_le](../formal/lean/PcmBounds.lean) against the independent
 [challenge](../Challenge.lean), including the definitions in the statement.
