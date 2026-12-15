@@ -169,10 +169,13 @@ EXTEND=true "$PYTHON" -I "$VERIFY/adapters/odaq/replay.py" "$PRODUCT" \
   --stage "$STAGE" --candidate-dir "$NEXT" --reuse-answers "${REVIEWED_SHA256:?}"
 ```
 
+Before scoring we require a clean historical checkout. We reject an existing
+save destination and verify any reused answers against the trusted digest,
+source and complete inventory.
+
 The first run writes `mcgill-answers.json` once after all comparisons pass.
 We take its digest from the independently reviewed first run. Computing a
 new digest from the file at reuse time would accept substituted answers.
-We verify the stage, reference environment, adapter and pair inventory, and
-require the four fresh answers to agree exactly. A mismatch stops the run.
+We require the four fresh answers to agree exactly. A mismatch stops the run.
 We still compare both current CPU modes, including the repeated trial rows.
 We remove the private file with the stage when the retention period ends.

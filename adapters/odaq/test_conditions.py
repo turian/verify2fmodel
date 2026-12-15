@@ -2,6 +2,7 @@
 from hashlib import sha256
 import json
 from pathlib import Path
+import subprocess
 from tempfile import TemporaryDirectory
 import unittest
 
@@ -37,6 +38,29 @@ class Conditions(unittest.TestCase):
             for field, difference in changes.items():
                 row[mode][field] += difference
 
+    def test_private_preflight(self):
+        with TemporaryDirectory() as tmp:
+            product = Path(tmp) / "product"
+            subprocess.run(["git", "init", "-q", str(product)], check=True)
+            path = Path(tmp) / "answers"
+            answers.preflight(product, path, save=True)
+            with self.assertRaisesRegex(Divergence, "missing or linked"):
+                answers.preflight(product, path, save=False)
+            path.symlink_to("missing")
+            with self.assertRaisesRegex(Divergence, "already exist"):
+                answers.preflight(product, path, save=True)
+            path.unlink()
+            path.write_text("synthetic")
+            answers.preflight(product, path, save=False)
+            with self.assertRaisesRegex(Divergence, "already exist"):
+                answers.preflight(product, path, save=True)
+            (product / "observer.py").write_text("changed")
+            with self.assertRaisesRegex(Divergence, "dirty"):
+                answers.preflight(product, path, save=False)
+            subprocess.run(["git", "-C", str(product), "add", "observer.py"], check=True)
+            with self.assertRaisesRegex(Divergence, "dirty"):
+                answers.preflight(product, path, save=False)
+
     def test_private_reference_replay(self):
         with TemporaryDirectory() as tmp:
             path = Path(tmp) / "answers"
@@ -44,29 +68,30 @@ class Conditions(unittest.TestCase):
             digest = answers.save(path, source, self.expected)
             pilot = dict(list(self.expected.items())[:4])
             keys = set(self.expected)
-            restored = answers.load(path, digest, source, keys, pilot)
+            restored = answers.load(path, digest, source, keys)
+            answers.check_pilot(restored, pilot)
             self.assertEqual(restored, self.expected)
             self.assertEqual(path.stat().st_mode & 0o077, 0)
             with self.assertRaises(FileExistsError):
                 answers.save(path, source, self.expected)
             with self.assertRaisesRegex(Divergence, "digest"):
-                answers.load(path, "0" * 64, source, keys, pilot)
+                answers.load(path, "0" * 64, source, keys)
             with self.assertRaisesRegex(Divergence, "source"):
-                answers.load(path, digest, dict(source, octave="changed"), keys, pilot)
+                answers.load(path, digest, dict(source, octave="changed"), keys)
             with self.assertRaisesRegex(Divergence, "coverage"):
-                answers.load(path, digest, source, keys - pilot.keys(), pilot)
+                answers.load(path, digest, source, keys - pilot.keys())
             changed = dict(pilot)
             key = next(iter(pilot))
             changed[key] = dict(pilot[key], raw=0)
             with self.assertRaisesRegex(Divergence, "pilot disagreement"):
-                answers.load(path, digest, source, keys, changed)
+                answers.check_pilot(restored, changed)
             doc = json.loads(path.read_bytes())
             rows = doc["rows"]
             for bad in (rows[:-1], rows[:-1] + rows[:1], rows + rows[:1]):
                 payload = answers.encode(dict(doc, rows=bad))
                 path.write_bytes(payload)
                 with self.assertRaisesRegex(Divergence, "coverage"):
-                    answers.load(path, sha256(payload).hexdigest(), source, keys, pilot)
+                    answers.load(path, sha256(payload).hexdigest(), source, keys)
 
             cpu = cpu_summary(self.rows, self.actual, full=True)
             def compare_all(expected):

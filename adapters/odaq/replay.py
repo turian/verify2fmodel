@@ -133,6 +133,9 @@ def run(product, candidate_dir=None, check_wheel_only=False, *, workers=4, timin
               "private answers require an offline full comparison")
     validate_mode(workers, extend=extend, timing_only=timing_only, wheel_only=check_wheel_only,
                   candidate=candidate_dir is not None)
+    if private:
+        path = stage / "mcgill-answers.json"
+        answers.preflight(product, path, save=save_answers)
     # Import the experiment adapters explicitly. Never add the source package to sys.path.
     experiments = product / "experiments"
     sys.path[:0] = [str(experiments / "odaq"), str(experiments / "frozen-challenge")]
@@ -169,6 +172,13 @@ def run(product, candidate_dir=None, check_wheel_only=False, *, workers=4, timin
                        ["git", "-C", str(product), "rev-parse", "HEAD"], text=True).strip())
     print("Inputs", PIN, observed_wheel, json.dumps(runtime), flush=True)
 
+    if private:
+        adapter = (getsource(save_wav) + getsource(reference)).encode()
+        provenance = dict(runtime, manifest=PIN, adapter_sha256=sha256(adapter).hexdigest(),
+                          reader_sha256=sha256(Path("reader.py").read_bytes()).hexdigest())
+        if reuse_answers is not None:
+            restored = answers.load(path, reuse_answers, provenance, identities)
+
     def pcm(pair, role):
         return tool.pcm(reader, stage, pair, role)
 
@@ -201,16 +211,11 @@ def run(product, candidate_dir=None, check_wheel_only=False, *, workers=4, timin
         report(pilot, expected, actual, "McGill pilot")
         if not (extend or timing_only):
             return
-        if private:
-            path = stage / "mcgill-answers.json"
-            adapter = (getsource(save_wav) + getsource(reference)).encode()
-            provenance = dict(runtime, manifest=PIN, adapter_sha256=sha256(adapter).hexdigest(),
-                              reader_sha256=sha256(Path("reader.py").read_bytes()).hexdigest())
-            if reuse_answers is not None:
-                expected = answers.load(path, reuse_answers, provenance, identities, expected)
-                report(pairs, expected, actual, "McGill private replay", cpu=cpu)
-                print("Private replay only. Fresh 4, reused 190.", reuse_answers)
-                return
+        if reuse_answers is not None:
+            answers.check_pilot(restored, expected)
+            report(pairs, restored, actual, "McGill private replay", cpu=cpu)
+            print("Private replay only. Fresh 4, reused 190.", reuse_answers)
+            return
         start = monotonic()
         groups = worker_groups(remaining, workers)
         for group in progress(groups, "McGill pairs", parallel=True, completed=len(expected)):
