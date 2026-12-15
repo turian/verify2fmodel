@@ -98,3 +98,7 @@ path = "adapters/release/wheel_control.rs"
 [[bin]]
 name = "check_stage"
 path = "adapters/odaq/check_stage.rs"
+
+[[bin]]
+name = "replay_odaq"
+path = "adapters/odaq/replay.rs"

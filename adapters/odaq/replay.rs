@@ -1,0 +1,771 @@
+//! Replay the installed wheel against McGill. Only aggregates leave the worker.
+mod checks;
+mod progress;
+mod receipt;
+#[cfg(test)]
+mod replay_tests;
+
+use checks::{cpu_summary, identity, original_summary};
+use progress::Progress;
+use serde_json::{Value, json};
+use std::collections::{HashMap, HashSet};
+use std::env;
+use std::fs;
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdout, Command, ExitCode, Stdio};
+use std::time::Instant;
+
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+type Actual = HashMap<String, Value>;
+type Expected = HashMap<(String, String), Value>;
+
+const DEVELOPMENT_WHEEL: &str = "19126c1f2ed3f1234b8dc9b3a1c62950b2cd8d7abffdfbf6da223501e9086c19";
+const THREADS: [&str; 3] = ["OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"];
+const USAGE: &str = "replay_odaq PRODUCT [--candidate-dir DIR] [--check-wheel-only | --stage DIR] [--workers 4|16|24] [--timing-only]";
+const PILOT: [(&str, usize); 4] = [
+    ("DE_ElephantsDream_LD0/", 0),
+    ("LP_11_guitar/", 2),
+    ("PE_39_clapping/", 4),
+    ("SH_13_glockenspiel/", 6),
+];
+
+fn require(ok: bool, reason: &'static str) -> Result<()> {
+    if !ok {
+        return Err(reason.into());
+    }
+    Ok(())
+}
+
+fn array(value: &Value) -> Result<&Vec<Value>> {
+    value
+        .as_array()
+        .ok_or_else(|| "missing observation array".into())
+}
+
+struct Options {
+    product: PathBuf,
+    candidate: Option<PathBuf>,
+    stage: PathBuf,
+    workers: usize,
+    wheel_only: bool,
+    timing: bool,
+    extend: bool,
+}
+
+fn options(mut args: impl Iterator<Item = String>) -> Result<Options> {
+    let (mut product, mut candidate, mut stage) = (None, None, None);
+    let (mut wheel_only, mut timing, mut workers) = (false, false, 4);
+    while let Some(arg) = args.next() {
+        let (flag, inline) = arg
+            .split_once('=')
+            .map_or((arg.as_str(), None), |(f, v)| (f, Some(v)));
+        let mut value = || {
+            inline
+                .map(str::to_owned)
+                .or_else(|| args.next())
+                .ok_or(USAGE)
+        };
+        match flag {
+            "--candidate-dir" => candidate = Some(PathBuf::from(value()?)),
+            "--stage" => stage = Some(PathBuf::from(value()?)),
+            "--workers" => workers = value()?.parse().map_err(|_| USAGE)?,
+            "--check-wheel-only" if inline.is_none() => wheel_only = true,
+            "--timing-only" if inline.is_none() => timing = true,
+            _ if !arg.starts_with('-') && product.is_none() => product = Some(PathBuf::from(arg)),
+            _ => return Err(USAGE.into()),
+        }
+    }
+    require(!wheel_only || stage.is_none(), USAGE)?;
+    let extend = env::var("EXTEND").as_deref() == Ok("true");
+    checks::validate_mode(workers, extend, timing, wheel_only, candidate.is_some())?;
+    Ok(Options {
+        product: product.ok_or(USAGE)?,
+        candidate,
+        workers,
+        wheel_only,
+        timing,
+        stage: stage.unwrap_or_else(|| "stage".into()),
+        extend,
+    })
+}
+
+// One interpreter owns all live Torch calls and the pool of original-driver workers.
+// Never forward Python stderr or JSON parse errors (both can contain private data).
+struct Observer {
+    child: Child,
+    output: Option<BufReader<ChildStdout>>,
+}
+
+impl Observer {
+    fn start(product: &Path, wheel: &Path) -> Result<Self> {
+        let python = env::var_os("RUNNER_TEMP")
+            .map(|p| PathBuf::from(p).join("env/bin/python"))
+            .unwrap_or_else(|| {
+                env::var_os("PYTHON").map_or_else(|| "env/bin/python".into(), PathBuf::from)
+            });
+        let observers = env::var_os("GITHUB_WORKSPACE")
+            .map(|p| PathBuf::from(p).join("observers"))
+            .unwrap_or_else(|| {
+                env::var_os("OBSERVERS").map_or_else(|| "observers".into(), PathBuf::from)
+            });
+        let mut child = Command::new(python)
+            .arg("-I")
+            .arg(observers.join("experiments/verification/odaq.py"))
+            .arg(product)
+            .arg(wheel)
+            .envs(THREADS.map(|k| (k, "1")))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|_| "cannot launch isolated observer")?;
+        let output = BufReader::new(child.stdout.take().ok_or("observer stdout")?);
+        Ok(Self {
+            child,
+            output: Some(output),
+        })
+    }
+
+    fn send(&mut self, request: Value) -> Result<()> {
+        writeln!(
+            self.child.stdin.as_mut().ok_or("observer stdin")?,
+            "{request}"
+        )
+        .map_err(|_| "observer request failed")?;
+        Ok(())
+    }
+
+    fn read(&mut self) -> Result<Value> {
+        let mut line = String::new();
+        self.output
+            .as_mut()
+            .ok_or("observer stdout")?
+            .read_line(&mut line)
+            .map_err(|_| "observer pipe failed")?;
+        serde_json::from_str(&line).map_err(|_| "missing or malformed observer response".into())
+    }
+
+    fn finish(mut self) -> Result<()> {
+        self.child.stdin.take();
+        require(
+            self.output
+                .as_mut()
+                .ok_or("observer stdout")?
+                .fill_buf()
+                .map_err(|_| "observer pipe failed")?
+                .is_empty(),
+            "extra observer output",
+        )?;
+        require(
+            self.child.wait().is_ok_and(|s| s.success()),
+            "observer failed",
+        )
+    }
+}
+
+impl Drop for Observer {
+    fn drop(&mut self) {
+        // Close both pipes on rejection too. Let Python unwind the temporary
+        // WAV directories and join active Octave jobs before exiting.
+        self.child.stdin.take();
+        self.output.take();
+        let _ = self.child.wait();
+    }
+}
+
+fn pilot(pairs: &[Value]) -> Result<Vec<Value>> {
+    PILOT
+        .into_iter()
+        .map(|(prefix, i)| {
+            let mut trials: Vec<_> = pairs
+                .iter()
+                .filter(|p| p["id"].as_str().is_some_and(|id| id.starts_with(prefix)))
+                .collect();
+            trials.sort_by_key(|p| p["id"].as_str());
+            trials
+                .get(i)
+                .map(|p| (*p).clone())
+                .ok_or_else(|| "missing pilot trial".into())
+        })
+        .collect()
+}
+
+// Match the pinned reader's first-seen length order and 14-lane batches independently.
+fn batches(pairs: &[Value]) -> Result<Vec<Vec<Value>>> {
+    let mut groups: Vec<Vec<Value>> = Vec::new();
+    let mut lengths = HashMap::new();
+    for pair in pairs {
+        let n = pair["samples_per_channel"].as_u64().ok_or("sample count")?;
+        let i = *lengths.entry(n).or_insert_with(|| {
+            groups.push(Vec::new());
+            groups.len() - 1
+        });
+        groups[i].push(pair.clone());
+    }
+    Ok(groups
+        .iter()
+        .flat_map(|g| g.chunks(14).map(<[Value]>::to_vec))
+        .collect())
+}
+
+fn detected(p: &Value) -> Result<bool> {
+    Ok(p.as_f64().ok_or("missing probability")? > 0.5)
+}
+
+fn decisions(group: &[Value], trace: &Value) -> Result<Vec<Value>> {
+    let n = group.len();
+    require(n > 0, "empty observer group")?;
+    require(trace["restored"] == true, "observer restoration")?;
+    let calls = array(&trace["calls"])?;
+    require(calls.first() == Some(&json!("batch")), "scalar call order")?;
+    require(calls[1..].iter().all(|c| c == "scalar"), "batch call count")?;
+    require(calls.len() <= n + 1, "scalar call order")?;
+    let singles = array(&trace["singles"])?;
+    require(
+        calls.len() == n + 1 && singles.len() == n,
+        "precursor coverage",
+    )?;
+    let plans = array(&trace["plans"])?;
+    require(plans.len() == n, "batch plan count")?;
+    let width = plans
+        .iter()
+        .filter_map(|p| p["stop"].as_u64())
+        .max()
+        .ok_or("batch read plan")?;
+    let shape = json!([n, width]);
+    require(
+        trace["dtypes"] == json!(["torch.bool", "torch.bool"])
+            && trace["shapes"] == json!([shape, shape, shape]),
+        "batch mask layout",
+    )?;
+    for field in ["retained", "eligible", "probability"] {
+        let rows = array(&trace[field])?;
+        require(
+            rows.len() == n
+                && rows
+                    .iter()
+                    .all(|r| r.as_array().is_some_and(|a| a.len() as u64 == width)),
+            "batch mask layout",
+        )?;
+    }
+    let mut gates = Vec::new();
+    for (i, single) in singles.iter().enumerate() {
+        for (role, reason) in [
+            ("reference", "staged reference"),
+            ("estimate", "staged estimate"),
+        ] {
+            let signal = &single[role];
+            require(signal["lane"] == true, "scalar lane order")?;
+            require(
+                signal["device"] == "cpu"
+                    && signal["dtype"] == "torch.int16"
+                    && signal["staged"] == true,
+                reason,
+            )?;
+        }
+        let plan = &single["plan"];
+        require(plan == &plans[i], "batch read plan")?;
+        let stored = array(&plan["stored"])?;
+        let mask = |field: &str| -> Result<Vec<usize>> {
+            let mut frames = Vec::new();
+            for (frame, bit) in array(&trace[field][i])?.iter().enumerate() {
+                if bit.as_bool().ok_or("batch mask layout")? {
+                    frames.push(frame);
+                }
+            }
+            Ok(frames)
+        };
+        let retained = mask("retained")?;
+        require(plan["stored"] == json!(retained), "batch retained")?;
+        let eligible: Vec<_> = retained.iter().copied().filter(|&f| f >= 24).collect();
+        require(mask("eligible")? == eligible, "batch warmup")?;
+        let scalar = array(&single["probability"])?;
+        require(scalar.len() == stored.len(), "batch detections")?;
+        let flags = scalar.iter().map(detected).collect::<Result<Vec<_>>>()?;
+        for (&frame, &flag) in retained.iter().zip(&flags) {
+            require(
+                detected(&trace["probability"][i][frame])? == flag,
+                "batch detections",
+            )?;
+        }
+        require(single["tail_nonzero"] == 0, "nonzero EOF padding")?;
+        let padding = 2048_u64
+            .checked_sub(
+                single["physical"]
+                    .as_u64()
+                    .ok_or("missing physical samples")?,
+            )
+            .ok_or("padding")?;
+        gates.push(json!({
+            "pair": identity(&group[i]), "bounds": plan["bounds"], "warmup": plan["warmup"],
+            "stored": stored, "reads": single["reads"], "padding": padding, "detected": flags
+        }));
+    }
+    Ok(gates)
+}
+
+fn record(group: &[Value], trace: &Value, actual: &mut Actual) -> Result<()> {
+    let gates = decisions(group, trace)?;
+    let rows = array(&trace["rows"])?;
+    require(
+        rows.len() == group.len()
+            && trace["device"] == "cpu"
+            && trace["shape"] == json!([group.len(), 4]),
+        "precursor coverage",
+    )?;
+    for ((pair, row), gate) in group.iter().zip(rows).zip(gates) {
+        let key = pair["id"].as_str().ok_or("trial identifier")?;
+        require(
+            row["id"] == key && identity(row) == identity(pair),
+            "row order",
+        )?;
+        let mut row = row.clone();
+        row["decisions"] = gate;
+        require(
+            actual.insert(key.to_owned(), row).is_none(),
+            "candidate coverage",
+        )?;
+    }
+    cpu_summary(group, actual, false)?;
+    Ok(())
+}
+
+fn measure(
+    observer: &mut Observer,
+    pairs: &[Value],
+    indices: &[usize],
+    passes: usize,
+) -> Result<(Actual, Value, f64)> {
+    observer.send(json!({"indices":indices, "separate":passes == 2}))?;
+    let response = observer.read()?;
+    let calls = std::iter::once("batch")
+        .chain(std::iter::repeat_n("scalar", indices.len()))
+        .collect::<Vec<_>>();
+    require(
+        response["calls"] == json!(calls.repeat(passes)),
+        "synthetic precursor count or order",
+    )?;
+    let seconds = response["seconds"].as_f64().ok_or("synthetic timing")?;
+    let group: Vec<_> = indices.iter().map(|&i| pairs[i].clone()).collect();
+    let trace = &response["observation"];
+    let mut actual = Actual::new();
+    record(&group, trace, &mut actual)?;
+    Ok((actual, trace.clone(), seconds))
+}
+
+fn rejected<T>(result: Result<T>, reason: &'static str) -> Result<()> {
+    require(
+        result.is_err_and(|err| err.to_string() == reason),
+        "synthetic control missed or wrong failure",
+    )
+}
+
+fn faults(observer: &mut Observer, pairs: &[Value], live: &Value) -> Result<()> {
+    rejected(decisions(&[], live), "empty observer group")?;
+    // Each sequence invokes the real installed public functions. The observer unwinds
+    // its hooks on an exception even if the caller omits a lane or changes order.
+    let order = [0, 1, 2];
+    let reverse = [2, 1, 0];
+    for (calls, references, estimates, reason) in [
+        (json!([0, null, 0, 1, 2]), order, order, "scalar call order"),
+        (json!([null, 0, 1]), order, order, "precursor coverage"),
+        (json!([null, 0, 1, 2, 0]), order, order, "scalar call order"),
+        (
+            json!([null, null, 0, 1, 2]),
+            order,
+            order,
+            "batch call count",
+        ),
+        (json!([null, 1, 0, 2]), order, order, "scalar lane order"),
+        (json!([null, 0, 1, 2]), reverse, order, "staged reference"),
+        (json!([null, 0, 1, 2]), order, reverse, "staged estimate"),
+    ] {
+        observer.send(json!({"calls":calls,"references":references,"estimates":estimates}))?;
+        let trace = observer.read()?;
+        require(trace["restored"] == true, "observer restoration")?;
+        rejected(decisions(pairs, &trace), reason)?;
+    }
+    // Mutate the observed operands here so no expected answers or fault logic
+    // enter the Torch checkout. Each mutation must fail at the intended check.
+    let mut changed = live.clone();
+    changed["plans"].as_array_mut().ok_or("plans")?.pop();
+    rejected(decisions(pairs, &changed), "batch plan count")?;
+    changed = live.clone();
+    changed["plans"].as_array_mut().ok_or("plans")?.reverse();
+    rejected(decisions(pairs, &changed), "batch read plan")?;
+    for (path, replacement, reason) in [
+        ("/shapes/0/1", json!(0), "batch mask layout"),
+        ("/dtypes/1", json!("torch.uint8"), "batch mask layout"),
+        (
+            "/retained/0/0",
+            json!(live["retained"][0][0] != true),
+            "batch retained",
+        ),
+        (
+            "/eligible/0/0",
+            json!(live["eligible"][0][0] != true),
+            "batch warmup",
+        ),
+    ] {
+        changed = live.clone();
+        *changed.pointer_mut(path).ok_or("synthetic operand")? = replacement;
+        rejected(decisions(pairs, &changed), reason)?;
+    }
+    changed = live.clone();
+    for p in changed["probability"][0]
+        .as_array_mut()
+        .ok_or("probabilities")?
+    {
+        *p = json!(if detected(p)? { 0.0 } else { 1.0 });
+    }
+    rejected(decisions(pairs, &changed), "batch detections")
+}
+
+fn with_scalar(row: &Value) -> Result<Value> {
+    let mut result = row["decisions"].clone();
+    result
+        .as_object_mut()
+        .ok_or("decisions")?
+        .extend(row["scalar"].as_object().ok_or("scalar")?.clone());
+    Ok(result)
+}
+
+fn synthetic(mut observer: Observer) -> Result<()> {
+    observer.send(json!({"synthetic":true}))?;
+    let info = observer.read()?;
+    let pairs = array(&info["pairs"])?;
+    let threads = info["threads"].as_u64().ok_or("CPU threads")?;
+    require(pairs.len() == 3, "synthetic group")?;
+    let all = &[0, 1, 2];
+    let (baseline, _, _) = measure(&mut observer, pairs, all, 2)?;
+    let first = &baseline[pairs[0]["id"].as_str().ok_or("first trial")?]["decisions"];
+    let last = &baseline[pairs[2]["id"].as_str().ok_or("last trial")?]["decisions"];
+    require(
+        first["padding"].as_u64().is_some_and(|v| v > 0)
+            && last["warmup"].as_u64().is_some_and(|v| v > 0)
+            && array(&last["stored"])?
+                .last()
+                .and_then(Value::as_u64)
+                .is_some_and(|v| v >= 24),
+        "synthetic coverage",
+    )?;
+    let (warm, _, _) = measure(&mut observer, pairs, all, 1)?;
+    require(warm == baseline, "synthetic warmup equivalence")?;
+    let mut times = [Vec::new(), Vec::new()];
+    for passes in [2, 1, 1, 2, 2, 1, 1, 2] {
+        let (actual, _, seconds) = measure(&mut observer, pairs, all, passes)?;
+        require(actual == baseline, "synthetic replay equivalence")?;
+        times[passes - 1].push(seconds);
+    }
+    let (before, live, _) = measure(&mut observer, pairs, all, 1)?;
+    let (mut regrouped, _, _) = measure(&mut observer, pairs, &[1, 2], 1)?;
+    regrouped.extend(measure(&mut observer, pairs, &[0], 1)?.0);
+    for (key, row) in &before {
+        checks::compare(
+            &with_scalar(row)?,
+            &with_scalar(regrouped.get(key).ok_or("regrouped row")?)?,
+        )?;
+    }
+    require(
+        cpu_summary(pairs, &regrouped, false)?["by_condition"] == json!({"DE":2,"LP":1}),
+        "regrouped conditions",
+    )?;
+    let changed = regrouped
+        .get_mut(pairs[1]["id"].as_str().ok_or("trial")?)
+        .ok_or("regrouped row")?;
+    changed["batch"]["raw"] = json!(changed["scalar"]["raw"].as_f64().ok_or("raw")? + 1.0);
+    rejected(cpu_summary(pairs, &regrouped, false), "raw")?;
+    faults(&mut observer, pairs, &live)?;
+    require(
+        measure(&mut observer, pairs, all, 1)?.0 == baseline,
+        "restored replay",
+    )?;
+    observer.finish()?;
+    let [one, two] = times.map(|mut t| {
+        t.sort_by(f64::total_cmp);
+        (t[1] + t[2]) / 2.0
+    });
+    println!(
+        "Synthetic stereo exact replay and 14 controls passed. CPU threads {threads}, four-run medians. Two passes (2 batch, 6 scalar) {two:.3}s. One pass (1 batch, 3 scalar) {one:.3}s."
+    );
+    Ok(())
+}
+
+fn originals(group: &[Value], response: Value) -> Result<Expected> {
+    let rows = array(&response)?;
+    require(rows.len() == group.len(), "original coverage")?;
+    let mut expected = Expected::new();
+    for (pair, row) in group.iter().zip(rows) {
+        let key = identity(pair);
+        require(row["pair"] == json!(key), "original row order")?;
+        let mut row = row.clone();
+        let start = array(&row["reads"])?
+            .last()
+            .and_then(|read| read[0].as_u64())
+            .ok_or("original reads")?;
+        let samples = pair["samples_per_channel"].as_u64().ok_or("sample count")?;
+        row["padding"] = start
+            .checked_add(2048)
+            .ok_or("read position")?
+            .saturating_sub(samples)
+            .into();
+        require(expected.insert(key, row).is_none(), "duplicate original")?;
+    }
+    Ok(expected)
+}
+
+fn report(
+    group: &[Value],
+    rows: &Expected,
+    actual: &Actual,
+    name: &str,
+    cpu: Option<&Value>,
+) -> Result<Value> {
+    let summary = original_summary(group, rows, actual, name, cpu)?;
+    println!("{name} {summary}");
+    Ok(summary)
+}
+
+fn study(
+    args: Options,
+    mut observer: Observer,
+    wheel: &str,
+    candidate: Option<&Value>,
+) -> Result<()> {
+    let check_stage = env::current_exe()
+        .map_err(|_| "check_stage path")?
+        .with_file_name("check_stage");
+    let checked = Command::new(check_stage)
+        .arg("--manifest-sha256")
+        .arg(&args.stage)
+        .output()
+        .map_err(|_| "cannot run check_stage")?;
+    require(checked.status.success(), "ODAQ stage verification failed")?;
+    let pin = std::str::from_utf8(&checked.stdout)
+        .map_err(|_| "stage digest")?
+        .trim();
+    observer.send(json!({
+        "manifest": pin, "stage": args.stage.to_str().ok_or("stage path")?, "workers": args.workers
+    }))?;
+    let info = observer.read()?;
+    let inventory = array(&info["pairs"])?;
+    let pilot = pilot(inventory)?;
+    let (pairs, remaining) = checks::replay_plan(inventory, &pilot, args.timing)?;
+    let identities: HashSet<_> = pairs.iter().map(identity).collect();
+    let references = identities
+        .iter()
+        .map(|k| &k.0)
+        .collect::<HashSet<_>>()
+        .len();
+    let limits: HashMap<_, _> = THREADS.map(|k| (k, "1")).into_iter().collect();
+    let mut runtime = json!({"workers": args.workers, "thread_limits": limits});
+    for field in [
+        "python",
+        "torch",
+        "octave",
+        "ffmpeg",
+        "mcgill_archive_sha256",
+        "observer_revision",
+    ] {
+        runtime[field] = info.get(field).ok_or("runtime provenance")?.clone();
+    }
+    println!("Inputs {pin} {wheel} {runtime}");
+    let groups = batches(&pairs)?;
+    observer.send(json!({"pilot":pilot,"pairs":pairs}))?;
+    let mut actual = Actual::new();
+    let mut progress = Progress::new("CPU trials", pairs.len(), false, 0);
+    progress.plan(&groups);
+    for group in groups {
+        record(&group, &observer.read()?, &mut actual)?;
+        progress.update(actual.len());
+    }
+    require(actual.len() == pairs.len(), "candidate coverage")?;
+    let cpu = cpu_summary(&pairs, &actual, !args.timing)?;
+    let maxima = &cpu["max_abs"];
+    println!(
+        "CPU scalar/batch {} pairs, {references} references, {} distinct pairs, {maxima}",
+        actual.len(),
+        identities.len()
+    );
+    if !args.timing {
+        println!("CPU by condition {cpu}");
+    }
+    let mut expected = originals(&pilot, observer.read()?)?;
+    checks::controls(
+        &expected[&identity(&pilot[0])],
+        &expected[&identity(&pilot[1])],
+    )?;
+    report(&pilot, &expected, &actual, "McGill pilot", None)?;
+    if !args.extend && !args.timing {
+        return observer.finish();
+    }
+
+    let start = Instant::now();
+    let mut progress = Progress::new("McGill pairs", identities.len(), true, expected.len());
+    progress.plan(remaining.chunks(args.workers));
+    for group in remaining.chunks(args.workers) {
+        observer.send(json!(group))?;
+        let rows = originals(group, observer.read()?)?;
+        report(
+            group,
+            &rows,
+            &actual,
+            &format!("McGill through {}", expected.len() + rows.len()),
+            None,
+        )?;
+        expected.extend(rows);
+        progress.update(expected.len());
+    }
+    let elapsed = start.elapsed().as_secs_f64();
+    require(
+        expected.len() == identities.len() && identities.iter().all(|k| expected.contains_key(k)),
+        "original coverage",
+    )?;
+    let name = if args.timing {
+        "McGill timing sample"
+    } else {
+        "McGill full"
+    };
+    let aggregate = report(
+        &pairs,
+        &expected,
+        &actual,
+        name,
+        (!args.timing).then_some(&cpu),
+    )?;
+    observer.finish()?;
+    if args.timing {
+        let timing = receipt::timing_receipt(wheel, pin, &runtime, &remaining, elapsed)?;
+        println!("ODAQ TIMING ONLY {timing}");
+    } else if let Some(candidate) = candidate {
+        let receipt =
+            receipt::candidate_receipt(candidate, wheel, pin, &runtime, &aggregate, maxima)?;
+        let summary = env::var_os("GITHUB_STEP_SUMMARY").ok_or("missing summary path")?;
+        let outputs = env::var_os("GITHUB_OUTPUT").ok_or("missing outputs path")?;
+        receipt::write_receipt(&receipt, Path::new(&summary), Path::new(&outputs))?;
+    }
+    Ok(())
+}
+
+fn run(args: Options) -> Result<()> {
+    let directory = args
+        .candidate
+        .clone()
+        .unwrap_or_else(|| args.product.join("dist"));
+    let candidate: Option<Value> = if args.candidate.is_some() {
+        let bytes =
+            fs::read(directory.join("identity.json")).map_err(|_| "candidate identity file")?;
+        Some(serde_json::from_slice(&bytes).map_err(|_| "candidate identity JSON")?)
+    } else {
+        None
+    };
+    let digest = match &candidate {
+        Some(record) => record["wheel_sha256"].as_str().ok_or("candidate digest")?,
+        None => DEVELOPMENT_WHEEL,
+    };
+    let mut wheels = Vec::new();
+    for entry in fs::read_dir(directory).map_err(|_| "wheel directory")? {
+        let path = entry.map_err(|_| "wheel entry")?.path();
+        if path.extension().is_some_and(|ext| ext == "whl") {
+            wheels.push(path);
+        }
+    }
+    let [wheel] = wheels.as_slice() else {
+        return Err("expected one wheel".into());
+    };
+    let mut observer = Observer::start(&args.product, wheel)?;
+    let lock = observer.read()?;
+    require(
+        lock["wheel"] == digest && lock["limits"] == checks::limits(),
+        "candidate lock",
+    )?;
+    println!("Installed wheel verified {digest}");
+    if args.wheel_only {
+        synthetic(observer)
+    } else {
+        study(args, observer, digest, candidate.as_ref())
+    }
+}
+
+fn main() -> ExitCode {
+    if env::args_os().skip(1).any(|a| a == "--help" || a == "-h") {
+        println!("{USAGE}");
+        return ExitCode::SUCCESS;
+    }
+    let args = env::args_os()
+        .skip(1)
+        .map(|a| a.into_string().map_err(|_| USAGE))
+        .collect::<std::result::Result<Vec<_>, _>>();
+    let Ok(args) = args
+        .map_err(Into::into)
+        .and_then(|a| options(a.into_iter()))
+    else {
+        eprintln!("{USAGE}");
+        return ExitCode::from(2);
+    };
+    match run(args) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("ODAQ failed: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pilot_uses_sorted_names_within_each_trial() {
+        let mut inventory = Vec::new();
+        for (prefix, _) in PILOT {
+            for i in (0..7).rev() {
+                inventory.push(json!({"id":format!("{prefix}{i}.wav")}));
+            }
+        }
+        let chosen = pilot(&inventory).unwrap();
+        for (pair, index) in chosen.iter().zip([0, 2, 4, 6]) {
+            assert!(
+                pair["id"]
+                    .as_str()
+                    .unwrap()
+                    .ends_with(&format!("/{index}.wav"))
+            );
+        }
+        inventory.pop();
+        assert!(pilot(&inventory).is_err());
+    }
+
+    #[test]
+    fn batches_follow_first_length_then_manifest_order() {
+        let mut pairs: Vec<_> = (0..15)
+            .map(|i| json!({"id":i,"samples_per_channel":8}))
+            .collect();
+        pairs.insert(1, json!({"id":15,"samples_per_channel":4}));
+        let groups = batches(&pairs).unwrap();
+        assert_eq!(groups.iter().map(Vec::len).collect::<Vec<_>>(), [14, 1, 1]);
+        for (i, pair) in groups.iter().flatten().enumerate() {
+            assert_eq!(pair["id"], i);
+        }
+    }
+
+    #[test]
+    fn original_padding_and_coverage() {
+        let group = ["a", "b"].map(|id| {
+            json!({
+                "reference_sha256":"ref","estimate_sha256":id,"samples_per_channel":3000
+            })
+        });
+        let rows = json!([
+            {"pair":["ref","a"],"reads":[[0,0,0],[1024,1024,1]]},
+            {"pair":["ref","b"],"reads":[[0,0,0]]}
+        ]);
+        let expected = originals(&group, rows.clone()).unwrap();
+        assert_eq!(expected[&identity(&group[0])]["padding"], 72);
+        assert_eq!(expected[&identity(&group[1])]["padding"], 0);
+        assert!(originals(&group, json!([rows[0]])).is_err());
+        assert!(originals(&group, json!([rows[1], rows[0]])).is_err());
+    }
+}

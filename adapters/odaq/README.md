@@ -8,8 +8,14 @@ We compare numerical outputs. Listening grades play no part in our verdict.
 
 ## Reproduce the check
 
-Run the [ODAQ workflow](../../.github/workflows/odaq.yml) manually for
-permitted noncommercial research only. Each processed file inherits its
+For a synthetic check without recordings we dispatch the
+[ODAQ workflow](../../.github/workflows/odaq.yml) with `wheel_only=true`,
+`noncommercial_research=false` and `extend=false`. We run the Rust driver
+[`replay_odaq`](replay.rs) with `--check-wheel-only` to check the installation,
+scalar and batch calls, regrouping and rejection of altered observations.
+
+For permitted noncommercial research we set `noncommercial_research=true`
+and `wheel_only=false`. Each processed file inherits its
 source terms, including noncommercial restrictions. We keep the original
 credits and notices with the stage. The worker discards all recordings,
 individual results, grades and traces. We publish only aggregate measurements.
@@ -21,8 +27,14 @@ count. We reproduce the [development wheel](https://github.com/turian/torch2fmod
 and check its SHA-256 before installation. The comparison uses the installed
 code outside the source tree. A change to any pinned bytes needs a new review.
 
-The default run checks all 210 trial pairs in scalar and equal-length
-batched mode and runs four independent original-driver comparisons.
+The workflow pins two torch2fmodel checkouts separately. We use `product`
+for the historical McGill tools and `observers/experiments/verification`
+for the Python observer. It calls the installed wheel and streams observations
+over private pipes. Rust selects trials, applies the [comparison rules](checks.rs)
+and writes the [aggregate receipt](receipt.rs) for a full candidate replay.
+
+In the audio pilot we check all 210 trial pairs in scalar and equal-length
+batched mode and run four independent original-driver comparisons.
 The [preregistration](https://github.com/turian/verify2fmodel/issues/30#issuecomment-7727462981)
 fixes the pilot selection and tolerances. With `extend` enabled, the worker
 continues after the pilot passes, reusing original-driver results only for
@@ -42,8 +54,8 @@ The aggregate candidate receipt keeps its original schema.
 
 The [hosted offline checks](../../.github/workflows/boundaries.yml) exercise
 input integrity, an exchange of PCM payloads under unchanged identifiers,
-and mixed-group counts and errors. The wheel-only check exercises the actual
-scorer on synthetic inputs.
+and mixed-group counts and errors. On a prepared worker we run
+`cargo test --locked --offline --bin replay_odaq` for the comparison controls.
 
 ## Reuse private inputs offline
 
@@ -73,11 +85,12 @@ echo "bc670a4788caaf0b81de3788fde2794a0ece854aa354fc31cb07424bfdcac24d  $decoder
 python3 -I "$decoder" "$DATA/ODAQ.zip" "$DATA/ODAQ_v1_BSU.zip" "$STAGE"
 ```
 
-We build the reader in the verifier checkout on the worker. We check the
-whole directory before a study and again when the scoring adapter starts.
+We build both binaries together in the verifier checkout on the worker.
+We check the whole directory before a study. At replay time `replay_odaq`
+runs `check_stage` from the same directory as the executable.
 
 ```sh
-cargo build --locked --bin check_stage
+cargo build --locked --bin check_stage --bin replay_odaq
 target/debug/check_stage "$STAGE"
 ```
 
@@ -95,7 +108,9 @@ permitted noncommercial research and passes its source revision, run ID and atte
 artifact ID, ZIP digest and both distribution hashes. We check that handoff with the
 [shared archive reader](../release/bundle.rs). We install the exact wheel from the archive
 and compare its Python files with the installed modules before fetching any recordings.
-The observer and numerical environment stay at the development study’s separate pins.
+We use the candidate’s dependency lock. The receipt’s `runtime.observer_revision`
+identifies the historical `product` checkout. We recover the separate Python
+observer pin from the workflow at the recorded verifier revision.
 
 We require the full original-driver replay for the candidate. The job returns
 `receipt_sha256` only after all 210 trial entries, 194 distinct PCM pairs and 22 references
@@ -114,12 +129,15 @@ we can compare 16 and 24 single-threaded workers. We set OpenMP, MKL and
 OpenBLAS to one thread before importing Torch. Each worker runs pristine
 and instrumented Octave in sequence. We keep the pinned `reader.py` and
 `extras/mcgill.tar.gz` in the working directory as in the
-[hosted workflow](../../.github/workflows/odaq.yml). The stage defaults
-to `./stage`. An explicit path lets both runs use the same files.
+[hosted workflow](../../.github/workflows/odaq.yml). Outside Actions we export
+`PYTHON` for the locked interpreter and `OBSERVERS` for the workflow’s
+`observers` checkout. We set `VERIFY` and `PRODUCT` to the verifier and
+historical product roots, `CANDIDATE` to the directory with the wheel and
+`identity.json`, and `STAGE` to the shared private stage.
 
 ```sh
-env -u EXTEND "$PYTHON" -I "$VERIFY/adapters/odaq/replay.py" "$PRODUCT" --candidate-dir "$CANDIDATE" --stage "$STAGE" --workers 16 --timing-only
-env -u EXTEND "$PYTHON" -I "$VERIFY/adapters/odaq/replay.py" "$PRODUCT" --candidate-dir "$CANDIDATE" --stage "$STAGE" --workers 24 --timing-only
+env -u EXTEND "$VERIFY/target/debug/replay_odaq" "$PRODUCT" --candidate-dir "$CANDIDATE" --stage "$STAGE" --workers 16 --timing-only
+env -u EXTEND "$VERIFY/target/debug/replay_odaq" "$PRODUCT" --candidate-dir "$CANDIDATE" --stage "$STAGE" --workers 24 --timing-only
 ```
 
 We keep the [prespecified selection](https://github.com/turian/verify2fmodel/issues/32#issuecomment-7732379364)

@@ -46,7 +46,7 @@ The boundary job includes offline ODAQ controls. We run the
 [waveform study](../adapters/odaq/README.md) separately.
 
 With Rust and `bakery` installed, `make verify`, `make test` and `make check`
-compile a [receipt reader](../src/bin/suite.rs) in a temporary directory.
+build the [receipt reader](../src/bin/suite.rs) at `target/suite` on first use.
 It checks the clean checkout, repository, run URL, commit and status.
 It reports PASS (0), FAIL (1), BLOCKED (2) or PENDING (3). Make returns
 2 for a failed recipe. Use `make verify-extraction` for the separately named extraction workflow.
