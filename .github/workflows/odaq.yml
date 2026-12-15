@@ -79,13 +79,18 @@ jobs:
           version: "0.13.10"
           checksum: bf65ac1a0af10f92c522d91ac096c7c0a39657647b155577e7836c2cbbb4526c
           enable-cache: false
+      - name: Get the candidate dependency lock separately from the pinned historical observer
+        if: github.repository == 'turian/torch2fmodel'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: turian/torch2fmodel
+          ref: ${{ inputs.source_sha }}
+          path: candidate-runtime
+          persist-credentials: false
       - name: Install the locked CPU dependencies without installing the product
-        working-directory: product
         env:
-          UV_CONFIG_FILE: ${{ github.workspace }}/.github/producer-uv.toml
-        run: |
-          export UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/env"
-          uv sync --locked --no-default-groups --no-install-project --python 3.12.12
+          RUNTIME: ${{ github.repository == 'turian/torch2fmodel' && 'candidate-runtime' || 'product' }}
+        run: bash adapters/release/sync-runtime.sh "$RUNTIME"
       - name: Reproduce the original development wheel for the standalone study
         if: github.repository == 'turian/verify2fmodel'
         working-directory: product
