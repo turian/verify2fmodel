@@ -6,14 +6,14 @@ use std::io::{self, Write};
 use std::path::Path;
 use std::process::Command;
 
-fn kit() -> &'static Path {
+fn verifier_kit() -> &'static Path {
     Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/verification"))
 }
 
 pub fn file_hashes() -> Result<Value> {
     let mut hashes = json!({});
     for name in ["fixtures.json", "fixtures.rs", "check.rs", "compare.rs"] {
-        hashes[name] = json!(sha256(&fs::read(kit().join(name))?));
+        hashes[name] = json!(sha256(&fs::read(verifier_kit().join(name))?));
     }
     Ok(hashes)
 }
@@ -46,11 +46,21 @@ fn cases(pack: &Value, inclusive: bool) -> Result<(Vec<Value>, Vec<String>)> {
     Ok((inputs, expected))
 }
 
+fn check_revision(data: &[u8], wheel_hash: &str) -> Result<()> {
+    let line = data.split(|b| *b == b'\n').next().ok_or("missing header")?;
+    let header: Value = serde_json::from_slice(line)?;
+    if header["implementation"] != "torch2fmodel" || header["revision"] != wheel_hash {
+        return Err("portable observations identify a different wheel".into());
+    }
+    Ok(())
+}
+
 pub fn compare(python: &Path, wheel: &Path, name: &str) -> Result<String> {
-    let pack = serde_json::from_slice(&fs::read(kit().join("fixtures.json"))?)?;
+    let pack = serde_json::from_slice(&fs::read(verifier_kit().join("fixtures.json"))?)?;
     let inclusive = name == "inclusive";
     let (inputs, mut expected) = cases(&pack, inclusive)?;
     let data = observe(python, wheel, &serde_json::to_vec(&inputs)?, true)?;
+    check_revision(&data, &sha256(&fs::read(wheel)?))?;
     let results = format!("{name}.jsonl");
     fs::write(&results, &data)?;
     let run = Command::new("./portable-check")
@@ -79,6 +89,13 @@ pub fn compare(python: &Path, wheel: &Path, name: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stale_wheel_identity_fails_even_with_the_same_rows() {
+        let data = b"{\"implementation\":\"torch2fmodel\",\"revision\":\"a\"}\n{}\n";
+        check_revision(data, "a").unwrap();
+        assert!(check_revision(data, "b").is_err());
+    }
 
     #[test]
     fn only_recipes_cross_to_the_observer() -> Result<()> {

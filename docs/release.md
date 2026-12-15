@@ -2,8 +2,9 @@
 
 We release a source tag and [cleared aggregates](https://github.com/turian/verify2fmodel/issues/3).
 The [research paper](https://github.com/turian/verify2fmodel/issues/20) has a separate publication decision.
-Use a verifier checkout with `origin` pointing to `turian/verify2fmodel`, Python 3 and
-authenticated `gh`. Run each block separately. Stop on a failed command.
+We use a verifier checkout with `origin` pointing to `turian/verify2fmodel`,
+the [pinned Rust toolchain](../rust-toolchain.toml) and authenticated `gh`.
+Run each block separately. Stop on a failed command.
 
 ## Qualify a verifier revision
 
@@ -62,6 +63,9 @@ The [product qualification job](https://github.com/turian/torch2fmodel/blob/7d41
 calls our [synthetic replay](../adapters/release/README.md). We install the exact wheel
 and check the sdist digest. Public qualification also requires the
 [full candidate ODAQ receipt](../adapters/odaq/README.md#qualifying-a-release-candidate).
+For new replays we take the Python observer revision from the `observers`
+checkout in the [synthetic](../.github/workflows/verify-candidate.yml) or
+[ODAQ](../.github/workflows/odaq.yml) workflow at the tested verifier commit.
 Save the producer run and attempt, source and verifier SHAs, artifact ID, expiry and
 SHA-256 digests of the ZIP, wheel, sdist and receipts in the
 [product record](https://github.com/turian/torch2fmodel/issues/141).

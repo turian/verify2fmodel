@@ -16,8 +16,8 @@ files at one revision, verify the [Git blob IDs](records.rs) and require
 six ordered pairs and 2,748 retained frames. We fetch no audio or scoring
 software. With an existing product checkout we use
 `--checkout /absolute/path/to/torch2fmodel` in place of `--pinned`.
-With no arguments we run synthetic controls only. We need Python 3.10+
-and the repository's Rust toolchain. We write no trace files.
+With no arguments we run synthetic controls only. We use the pinned Rust
+toolchain, Git for blob IDs and curl for downloads. We write no trace files.
 
 ## Reading the six rows
 

@@ -24,6 +24,7 @@ We hash that UTF-8 line including its final LF to obtain `receipt_sha256`.
 | Receipt mode | What we check |
 | --- | --- |
 | `development-control` | In verifier CI we build a pinned historical checkout with the [historical uv configuration](../../.github/producer-uv.toml), require the frozen wheel digest and exercise the replay. A PR receipt identifies its tested merge revision. |
+| `pypi-compatibility` | In verifier CI we also fetch the published 0.9.0 wheel, check its frozen digest before installation and repeat the same synthetic checks in a separate environment. This gives a new compatibility result and leaves the original qualification receipt intact. |
 | `private` | The product can rehearse on a branch. We check the caller's exact qualification bundle and use the candidate's own locked configuration. |
 | `public` | We require the same handoff on `main` with public metadata. A change of archive bytes or verifier revision requires a separate receipt. |
 
@@ -34,9 +35,14 @@ wheel and sdist digests, and the identity of the accompanying CPU evidence.
 We install only the supplied wheel. The product checks its sdist build and
 any later download from a package index separately.
 
+The workflow pins `experiments/verification` from torch2fmodel in a separate
+`observers` checkout. We send only inputs to these Python scripts, which
+call the installed wheel in an isolated interpreter. We keep expectations,
+mutations and verdicts in Rust.
+
 ## Why this pair distinguishes preroll
 
-We [generate](observe.py) two 48 kHz stereo PCM16 signals with 65,536 samples
+We [generate](replay.rs) two 48 kHz stereo PCM16 signals with 65,536 samples
 per channel. Only the test signal's left channel differs, at zero-based
 samples 0 through 1,023. The first retained frame starts at sample 1,024.
 The disturbance can affect the score only through earlier processing.
@@ -53,7 +59,7 @@ The [Rust checker](check.rs) requires exact WAV hashes, bounds, read offsets,
 retained-relative indices and stored frame indices. We keep the cross-fixture
 absolute tolerances of 1e−8 for AvgModDiff1B, 1e−9 for ADBB and 4e−8 for each
 score. The adapter observes the public read plan separately from the waveform
-calls to `features` and `score`. We run outside both checkouts, reject a missing
+calls to `features` and `score`. We run outside the checkouts, reject a missing
 feature, reordered frames, a changed wheel digest and an installed scorer
 that compares the reference to itself. After reinstalling the original wheel
 we require byte-identical observations. [Scope and remaining work](https://github.com/turian/verify2fmodel/issues/7)
@@ -71,9 +77,9 @@ separately. The 0.9.0 stereo receipt above predates it.
 
 Our [version 2 replay](replay.rs) uses the same isolated installation and
 [portable comparator](../../verification/README.md) for two calibrations and
-five historical boundary cases. We pass only the recipes and their identifiers
-to [the observer](observe_gate.py). We hash the actual input bytes in stereo
-PCM16 or binary64 feature order. The observer calls `score_from_features`
+five historical boundary cases. The [Rust adapter](portable.rs) sends the
+observer only the recipes and their identifiers. We hash the input bytes
+in stereo PCM16 or binary64 feature order. The observer calls `score_from_features`
 and `mcgill_frames`. We leave the two publication-only window decisions
 unmeasured because the public selector returns historical endpoints.
 The sum-200 and sum-201 expectations are predictions from the historical
@@ -96,9 +102,9 @@ does not extend the coverage of that earlier qualification.
 
 ### Recover the synthetic submissions
 
-We record the SHA-256 of the fixture manifest, Python decoder and Rust
-comparator source in `portable_files_sha256`. In the same job we print each
-JSONL row, including the header with the installed wheel digest. To check
+We record the SHA-256 of the fixture manifest and the Rust sources for
+decoding, validation and comparison in `portable_files_sha256`. We print
+each JSONL row, including the header with the installed wheel digest. To check
 `portable_jsonl_sha256`, we save the raw job log and remove the timestamp
 and label from each line, preserving row order and one LF per row.
 

@@ -56,6 +56,15 @@ jobs:
           ref: ${{ inputs.source_sha || '491f4d35d0210c5cdd0daead2003980547bd8a46' }}
           path: product
           persist-credentials: false
+      - name: Get the separately pinned installed-wheel observers
+        id: observers
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: turian/torch2fmodel
+          ref: 7e606e1f1a0d11b3a67bdff795806cea9f3db9db
+          path: observers
+          sparse-checkout: experiments/verification
+          persist-credentials: false
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d
         with:
           version: "0.13.10"
@@ -117,5 +126,24 @@ jobs:
       - name: Replay synthetic McGill observations, substitute a wrong wheel and restore
         id: replay
         env:
+          OBSERVER_SHA: ${{ steps.observers.outputs.commit }}
           WHEEL_SHA: ${{ inputs.wheel_sha256 || '19126c1f2ed3f1234b8dc9b3a1c62950b2cd8d7abffdfbf6da223501e9086c19' }}
         run: cd "$RUNNER_TEMP/replay" && "$GITHUB_WORKSPACE/verifier/target/debug/replay"
+      - name: Stage the same checkers in the separate release runtime
+        if: github.repository == 'turian/verify2fmodel'
+        run: install -D -t "$RUNNER_TEMP/lock-control/replay" "$RUNNER_TEMP/replay/"{check,portable-check}
+      - name: Fetch the published wheel for a synthetic compatibility check
+        if: github.repository == 'turian/verify2fmodel'
+        working-directory: ${{ runner.temp }}/lock-control/replay
+        run: curl --proto '=https' -fsS --retry 2 -O https://files.pythonhosted.org/packages/dd/b7/0e39d1cc949d03ab300c6a0c0a755ff5abf65a8cf8827898642f621fdb20/torch2fmodel-0.9.0-py3-none-any.whl
+      - name: Replay the published wheel with the split observers and the same mutations
+        if: github.repository == 'turian/verify2fmodel'
+        working-directory: ${{ runner.temp }}/lock-control/replay
+        env:
+          OBSERVER_SHA: ${{ steps.observers.outputs.commit }}
+          VERIFIER_SHA: ${{ job.workflow_sha }}
+          WHEEL_SHA: 391fed8fa1bcb22439f8a30185ad85dbd3b9905523fa1c79abef211e6c847da3
+        run: >-
+          jq -cn --arg verifier_sha "$VERIFIER_SHA" --arg wheel_sha256 "$WHEEL_SHA"
+          '{mode:"pypi-compatibility",wheel_sha256:$wheel_sha256,source_sha:"db8aaf3b7fcc9f891ed99d7ac1905360dbef516f",verifier_sha:$verifier_sha}' > identity.json &&
+          RUNNER_TEMP="$RUNNER_TEMP/lock-control" "$GITHUB_WORKSPACE/verifier/target/debug/replay"

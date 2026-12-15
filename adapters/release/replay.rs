@@ -27,12 +27,44 @@ fn install(python: &Path, wheel: &str) -> Result<()> {
         .args(["--no-deps", "--no-index", "--reinstall", wheel]))
 }
 
-fn observe(python: &Path, suite: &Path, dest: &str) -> Result<()> {
-    run(Command::new(python)
+// Two interleaved stereo PCM16LE signals, reference first, then early distortion.
+fn stereo_pair() -> Vec<u8> {
+    let mut pcm = Vec::with_capacity(2 * 65_536 * 4);
+    for early in [false, true] {
+        for i in 0..65_536 {
+            let (mut left, mut right) = (0_i16, 0_i16);
+            if i >= 1504 {
+                left = if i / 37 % 2 == 1 { 6000 } else { -6000 };
+                right = if i / 53 % 2 == 1 { 4500 } else { -4500 };
+            }
+            if early && i < 1024 {
+                left = if i / 7 % 2 == 1 { 22000 } else { -22000 };
+            }
+            pcm.extend_from_slice(&left.to_le_bytes());
+            pcm.extend_from_slice(&right.to_le_bytes());
+        }
+    }
+    pcm
+}
+
+fn observe(python: &Path, pcm: &[u8], dest: &str) -> Result<()> {
+    let mut child = Command::new(python)
         .arg("-I")
-        .arg(suite.join("observe.py"))
+        .arg(
+            Path::new(&env::var("GITHUB_WORKSPACE")?)
+                .join("observers/experiments/verification/observe.py"),
+        )
         .arg("runtime.json")
-        .stdout(File::create(dest)?))
+        .stdin(Stdio::piped())
+        .stdout(File::create(dest)?)
+        .spawn()?;
+    let written = child.stdin.take().unwrap().write_all(pcm);
+    let status = child.wait()?;
+    written?;
+    if !status.success() {
+        return Err(format!("installed-wheel observer failed with {status}").into());
+    }
+    Ok(())
 }
 
 fn reject(cmd: &mut Command, expected: &str) -> Result<()> {
@@ -87,6 +119,7 @@ fn receipt(suite: &Path, restored: &str) -> Result<()> {
     let runtime: Value = serde_json::from_str(&runtime)?;
     let line = receipt_line(json!({
         "schema_version": 2,
+        "observer_sha": env::var("OBSERVER_SHA")?,
         "gate_sha256": sha256(&fs::read("gate.json")?),
         "profile": "mcgill-v1r0-basic",
         "candidate": identity,
@@ -135,7 +168,8 @@ fn main() -> Result<()> {
     run(Command::new(executable.with_file_name("replay_gate"))
         .arg(&python)
         .arg(WHEEL))?;
-    observe(&python, &suite, "original.tsv")?;
+    let pcm = stereo_pair();
+    observe(&python, &pcm, "original.tsv")?;
     run(Command::new("./check").arg("original.tsv"))?;
     let original = fs::read_to_string("original.tsv")?;
     let (reordered, missing) = controls(&original);
@@ -159,11 +193,11 @@ fn main() -> Result<()> {
     fs::write("difference", format!("{difference}\n"))?;
     println!("{difference}");
     install(&python, &wrong)?;
-    observe(&python, &suite, "wrong.tsv")?;
+    observe(&python, &pcm, "wrong.tsv")?;
     reject(Command::new("./check").arg("wrong.tsv"), "raw: expected")?;
 
     install(&python, WHEEL)?;
-    observe(&python, &suite, "restored.tsv")?;
+    observe(&python, &pcm, "restored.tsv")?;
     run(Command::new("./check").arg("restored.tsv"))?;
     let restored = fs::read_to_string("restored.tsv")?;
     if original != restored {

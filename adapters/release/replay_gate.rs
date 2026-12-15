@@ -49,7 +49,10 @@ fn feed(cmd: &mut Command, bytes: &[u8]) -> Result<Output> {
 fn observe(python: &Path, wheel: &Path, input: &[u8], portable: bool) -> Result<Vec<u8>> {
     let mut cmd = Command::new(python);
     cmd.arg("-IB")
-        .arg(suite().join("observe_gate.py"))
+        .arg(
+            Path::new(&env::var("GITHUB_WORKSPACE")?)
+                .join("observers/experiments/verification/observe_gate.py"),
+        )
         .arg(wheel);
     if portable {
         cmd.arg("--portable");
