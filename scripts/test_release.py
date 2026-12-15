@@ -48,7 +48,11 @@ class CandidateRecord(unittest.TestCase):
             self.assertEqual((row["tests"], row["examples"], row["modules"]), (len(tests), 37, 15))
             self.assertIs(row["checkout_rejected_and_restored"], True)
         replay = json.loads((folder / "independent.json").read_bytes())
-        study = json.loads((folder / "odaq.json").read_bytes())
+        odaq = (folder / "odaq.json").read_bytes()
+        self.assertEqual(hashlib.sha256(odaq).hexdigest(),
+                         "5663bf174ebcff21782e5b32408b3cef890a138bde0e1b7477364c72ef4cee36")
+        study = json.loads(odaq)
+        self.assertEqual(study["retained_frames"], 121191)
         identity = dict(replay["candidate"])
         self.assertIs(identity.pop("include_odaq"), True)
         self.assertEqual(study["candidate"], identity)

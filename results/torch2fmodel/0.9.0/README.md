@@ -1,7 +1,7 @@
 # torch2fmodel 0.9.0 qualification
 
-**Pending.** We still need [the candidate ODAQ receipt](https://github.com/turian/torch2fmodel/actions/runs/49541653586/job/152536615932)
-and the final qualification verdict. The record checksum list depends on both.
+**The [public candidate passed qualification](https://github.com/turian/torch2fmodel/actions/runs/49541653586/attempts/1).**
+The verdict covers the two archives below. It does not establish publication.
 
 We tested [one distribution build](https://github.com/turian/torch2fmodel/actions/runs/49541653586/attempts/1)
 from [commit `db8aaf3b7fcc`](https://github.com/turian/torch2fmodel/tree/db8aaf3b7fcc9f891ed99d7ac1905360dbef516f).
@@ -38,13 +38,29 @@ of at most 0.0005 from the published decimal. The six detailed cases overlap
 the 182-pair set. The [CPU record](evidence.json) includes input fingerprints,
 observed maxima, environments and controls.
 
+## How close were the ODAQ scores?
+
+We checked the [same installed wheel](odaq.json) against the [original driver](https://github.com/turian/torch2fmodel/actions/runs/49541653586/job/152536615932)
+on 210 ODAQ v1 and BSU trials. The 194 distinct decoded pairs span 22
+references. Counting repeated trials gives 121,191 retained frames.
+We compared both features and scores without using listening grades.
+
+| Maximum absolute error, rounded up | AvgModDiff1B | ADBB | Raw score | Clipped score |
+| --- | ---: | ---: | ---: | ---: |
+| CPU against original | 3.56 × 10⁻¹⁴ | 4.45 × 10⁻¹⁶ | 2.85 × 10⁻¹⁴ | 2.85 × 10⁻¹⁴ |
+| Scalar against batch CPU | 1.43 × 10⁻¹⁴ | 4.45 × 10⁻¹⁶ | 1.43 × 10⁻¹⁴ | 1.43 × 10⁻¹⁴ |
+
+We retain only the aggregate result. Reproduction requires
+[permitted noncommercial access and the pinned decoder](../../../adapters/odaq/README.md).
+These recordings had already been used during development.
+
 ## What do these numbers cover?
 
 The [research index](https://github.com/turian/torch2fmodel/blob/db8aaf3b7fcc9f891ed99d7ac1905360dbef516f/docs/verification.md)
 separates 188 supplied feature pairs from waveform execution. It also
 identifies the 12 fixed and 32 structured probes, 14 real frame schedules
 and the historical Rust onset theorem with its 2,043-sample bound.
-On the installed wheel the largest absolute errors in AvgModDiff1B were
+On SASSEC the largest absolute errors in AvgModDiff1B were
 1.14 × 10⁻¹³ for scalar CPU and 1.71 × 10⁻¹³ for batch CPU. Both modes
 differed from the original ADBB by at most 4.45 × 10⁻¹⁶.
 

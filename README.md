@@ -11,7 +11,7 @@ the result for that commit. For reproduction and publication, use the
 
 ## What did we test?
 
-**Qualification in progress.** We are waiting for [the full ODAQ comparison](https://github.com/turian/torch2fmodel/actions/runs/49541653586/job/152536615932).
+**0.9.0 passed the release checks**, including [the full ODAQ comparison](https://github.com/turian/torch2fmodel/actions/runs/49541653586/job/152536615932).
 
 The [torch2fmodel 0.9.0 qualification record](results/torch2fmodel/0.9.0/README.md)
 links the source, both distribution hashes, test environments, numerical
@@ -25,14 +25,14 @@ model fall outside this study.
 | [Installed wheel](results/torch2fmodel/0.9.0/matrix.json) | On Linux x86-64, six Python and Torch environments each passed 26 tests and 37 examples. We observed different derivatives at the exact clipping endpoints on Torch 2.13 and 2.15. |
 | [CPU scoring](results/torch2fmodel/0.9.0/evidence.json) | Both scalar and batch calls matched 182/182 SASSEC targets across 14 references. We checked 2,748 retained frames on six pairs. We separately tested five mono cases and a duplicated stereo control. |
 | [Independent wheel replay](results/torch2fmodel/0.9.0/independent.json) | A synthetic stereo pair gave 64 reads, 63 retained frames and the expected features and score. An altered scorer failed. Restoring the original installation restored agreement. |
-| ODAQ v1 and BSU, pending | The full CPU study requires 210 trial entries, 194 distinct decoded pairs and 22 references. We compare numerical results with the original driver. We do not use listener ratings. |
+| [ODAQ v1 and BSU](results/torch2fmodel/0.9.0/odaq.json) | Across 210 trials, 194 distinct decoded pairs and 22 references we compared 121,191 retained frames. Raw and clipped CPU scores differed from McGill by at most 2.85 × 10⁻¹⁴ points. We used no listener ratings. |
 | [A100 scoring and gradients](results/torch2fmodel/0.9.0/cuda.json) | All 182 published scores matched. Strict branch agreement failed at 141 detector decisions. Fixed-branch derivatives passed. On the sustained fixture the samplewise gradient comparison failed at 29,165 of 131,072 coordinates on CPU and 59,804 on A100. |
 | [Rust and Lean](docs/omnibus.md#independent-statement-check) | Six kernel checks accepted the model statements for the five-sample magnitude bound and [reverse endpoint](formal/lean/ReverseEndpoint.lean). The [extracted Rust proof](docs/omnibus.md#the-extracted-five-sample-gate) covers the scalar gate. Regenerating a non-strict comparison changed the result at 200 and broke that proof. |
 
 The [earlier ODAQ research study](https://github.com/turian/verify2fmodel/actions/runs/49491634987/attempts/1)
 also passed against McGill v1r0 on a development wheel. Its CPU inventory
 records the 22 references. Only the [product qualification](https://github.com/turian/torch2fmodel/issues/140)
-connects the complete release checks to the two submitted archives.
+connects the complete release checks to the two tested archives.
 
 ## Check another implementation
 
