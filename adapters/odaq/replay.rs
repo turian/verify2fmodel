@@ -209,8 +209,13 @@ fn batches(pairs: &[Value]) -> Result<Vec<Vec<Value>>> {
         .collect())
 }
 
-fn detected(p: &Value) -> Result<bool> {
-    Ok(p.as_f64().ok_or("missing probability")? > 0.5)
+// We infer the "detected" flags from precursors. The reducer's mask is unobserved.
+fn inferred_detection(p: &Value) -> Result<bool> {
+    let probability = p
+        .as_f64()
+        .filter(|v| v.is_finite() && (0.0..=1.0).contains(v))
+        .ok_or("invalid retained probability")?;
+    Ok(probability > 0.5)
 }
 
 fn decisions(group: &[Value], trace: &Value) -> Result<Vec<Value>> {
@@ -282,13 +287,15 @@ fn decisions(group: &[Value], trace: &Value) -> Result<Vec<Value>> {
         require(mask("eligible")? == eligible, "batch warmup")?;
         let scalar = array(&single["probability"])?;
         require(scalar.len() == stored.len(), "batch detections")?;
-        let flags = scalar.iter().map(detected).collect::<Result<Vec<_>>>()?;
-        for (&frame, &flag) in retained.iter().zip(&flags) {
-            require(
-                detected(&trace["probability"][i][frame])? == flag,
-                "batch detections",
-            )?;
-        }
+        let flags = scalar
+            .iter()
+            .map(inferred_detection)
+            .collect::<Result<Vec<_>>>()?;
+        let batch_flags = retained
+            .iter()
+            .map(|&frame| inferred_detection(&trace["probability"][i][frame]))
+            .collect::<Result<Vec<_>>>()?;
+        require(batch_flags == flags, "batch detections")?;
         require(single["tail_nonzero"] == 0, "nonzero EOF padding")?;
         let padding = 2048_u64
             .checked_sub(
@@ -413,12 +420,12 @@ fn faults(observer: &mut Observer, pairs: &[Value], live: &Value) -> Result<()> 
         rejected(decisions(pairs, &changed), reason)?;
     }
     changed = live.clone();
-    for p in changed["probability"][0]
-        .as_array_mut()
-        .ok_or("probabilities")?
-    {
-        *p = json!(if detected(p)? { 0.0 } else { 1.0 });
-    }
+    let frame = array(&live["retained"][0])?
+        .iter()
+        .position(|bit| bit == true)
+        .ok_or("missing retained frame")?;
+    let p = &mut changed["probability"][0][frame];
+    *p = json!(if inferred_detection(p)? { 0.0 } else { 1.0 });
     rejected(decisions(pairs, &changed), "batch detections")
 }
 

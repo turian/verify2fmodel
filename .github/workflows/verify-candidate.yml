@@ -17,9 +17,11 @@ on:
   pull_request:
     paths: &inputs
       - .github/workflows/verify-candidate.yml
+      - .github/workflows/odaq.yml
       - .github/producer-uv.toml
       - Cargo.toml
       - Cargo.lock
+      - adapters/odaq/**/*.rs
       - adapters/release/**
       - verification/fixtures.json
       - verification/fixtures.rs
@@ -129,6 +131,17 @@ jobs:
           OBSERVER_SHA: ${{ steps.observers.outputs.commit }}
           WHEEL_SHA: ${{ inputs.wheel_sha256 || '19126c1f2ed3f1234b8dc9b3a1c62950b2cd8d7abffdfbf6da223501e9086c19' }}
         run: cd "$RUNNER_TEMP/replay" && "$GITHUB_WORKSPACE/verifier/target/debug/replay"
+      - name: Run synthetic ODAQ controls on the restored development wheel
+        id: odaq
+        if: github.repository == 'turian/verify2fmodel'
+        working-directory: ${{ runner.temp }}
+        shell: bash
+        run: >-
+          "$GITHUB_WORKSPACE/verifier/target/debug/replay_odaq" "$GITHUB_WORKSPACE/product" --check-wheel-only |
+          grep '^Synthetic stereo exact replay and 14 controls passed\.'
+      - name: Require the synthetic ODAQ controls to have run
+        if: github.repository == 'turian/verify2fmodel' && steps.odaq.outcome != 'success'
+        run: exit 1
       - name: Stage the same checkers in the separate release runtime
         if: github.repository == 'turian/verify2fmodel'
         run: install -D -t "$RUNNER_TEMP/lock-control/replay" "$RUNNER_TEMP/replay/"{check,portable-check}
