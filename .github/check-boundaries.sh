@@ -67,3 +67,4 @@ grep -Fq 'right: Ok(Some(8))' "$work/off-by-one"
 grep -Fq '0 passed; 1 failed' "$work/off-by-one"
 reverse
 lean -DwarningAsError=true formal/lean/ReverseEndpoint.lean
+lean -DwarningAsError=true Challenge.lean

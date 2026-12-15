@@ -84,12 +84,12 @@ private theorem scan_correct (l r : Channel) (n d k : Nat) (width : d + k + 4 = 
       simp only [hit, decide_eq_true_eq, reverse_mass l n d _ align, reverse_mass r n d _ align]
     rw [scan]
     by_cases found : hit (rev n l) (rev n r) d = true
-    · rw [if_pos found, show n - 1 - d = k + 4 by omega]
+    · rw [ite_eq_left found, show n - 1 - d = k + 4 by omega]
       refine ⟨⟨by omega, by omega, active.mp found⟩, ?_⟩
       intro e he
       have := he.2.1
       omega
-    · rw [if_neg found, show k.succ + 4 = (k + 4) + 1 by omega]
+    · rw [ite_eq_right found, show k.succ + 4 = (k + 4) + 1 by omega]
       exact extend_miss l r (k + 4) _ (fun h => found (active.mpr h))
         (ih (d + 1) (by omega))
 

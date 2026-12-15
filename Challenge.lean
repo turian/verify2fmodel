@@ -81,14 +81,14 @@ private theorem covers (l r : Channel) (n d k : Nat) (span : d + k + 4 = n) :
       simp only [hit, decide_eq_true_eq, reflect, Eligible, show n - 1 - d - 4 = k by omega]
       exact ⟨fun h => ⟨by omega, by omega, h⟩, fun h => h.2.2⟩
     by_cases active : hit (rev n l) (rev n r) d = true
-    · rw [scan, if_pos active]
+    · rw [scan, ite_eq_left active]
       constructor
       · intro u found
         rw [← Option.some.inj found]
         exact cursor.mp active
       · intro e _ lt
         exact ⟨_, rfl, by omega⟩
-    · rw [scan, if_neg active]
+    · rw [scan, ite_eq_right active]
       have rest := ih (d + 1) (by omega)
       refine ⟨rest.1, ?_⟩
       intro e he lt
