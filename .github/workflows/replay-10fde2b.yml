@@ -1,0 +1,60 @@
+name: Diagnose the retained 10fde2b product archives
+on:
+  push:
+    branches: ['diagnostic/candidate-lock-10fde2b']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  replay:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    env:
+      WHEEL_SHA: 9e4e26ee41f61c988ae7b4b1307ab0390116aabbe1387435aabf993b826a0d89
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: turian/verify2fmodel
+          ref: dde86eedca586c4999013614af5db7f4603f6a6f
+          path: verifier
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: turian/torch2fmodel
+          ref: 10fde2bbe45e42e341e0e8c9216fad8e1d5759bf
+          path: product
+          persist-credentials: false
+      - name: Authenticate and unpack the previously retained distribution bytes for diagnosis
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir "$RUNNER_TEMP/replay"
+          cd "$RUNNER_TEMP/replay"
+          gh api repos/turian/torch2fmodel/actions/artifacts/16867119590/zip > saved.zip
+          echo 'f19e1160fc31a9e485f82d981144077687922ac8eb6ed9981f6dfd487d27afb0  saved.zip' | sha256sum --check
+          python3 -I - "$GITHUB_WORKSPACE/verifier/adapters/release" <<'PY'
+          import json, os, pathlib, sys
+          sys.path.insert(0,sys.argv[1])
+          import bundle
+          old_source = "10fde2bbe45e42e341e0e8c9216fad8e1d5759bf"
+          old_verifier = "96f6673cc6c200c890160c43fc0acd79dbc98a30"
+          wheel = os.environ["WHEEL_SHA"]
+          sdist = "62c8ca8e0b6734ee803124853afc6b6907c57f319414003f9f98cdc4c551945a"
+          mode = bundle.unpack("saved.zip", old_source, old_verifier, "49517022826", "1",
+                               {bundle.WHEEL:wheel,bundle.SDIST:sdist})
+          pathlib.Path("identity.json").write_text(json.dumps(dict(mode="diagnostic-replay-only",
+              original_mode=mode, original_run=49517022826, original_attempt=1, original_artifact=16867119590,
+              source_sha=old_source, original_verifier_sha=old_verifier,
+              verifier_sha="dde86eedca586c4999013614af5db7f4603f6a6f", wheel_sha256=wheel, sdist_sha256=sdist)))
+          PY
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d
+        with:
+          version: "0.13.10"
+          checksum: bf65ac1a0af10f92c522d91ac096c7c0a39657647b155577e7836c2cbbb4526c
+          enable-cache: false
+      - name: Use the proposed dependency selection and exercise this installed candidate
+        run: |
+          bash verifier/adapters/release/sync-runtime.sh product
+          (cd verifier && rustc --edition=2021 adapters/release/check.rs -o "$RUNNER_TEMP/replay/check")
+          cd "$RUNNER_TEMP/replay"
+          bash "$GITHUB_WORKSPACE/verifier/adapters/release/replay.sh"
