@@ -20,6 +20,10 @@ name = "ReverseEndpoint"
 srcDir = "formal/lean"
 
 [[lean_lib]]
+name = "EndpointBridge"
+srcDir = "formal/lean"
+
+[[lean_lib]]
 name = "Model"
 srcDir = "formal/lean"
 

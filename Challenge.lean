@@ -1,11 +1,19 @@
 import Std
 
--- Frozen without importing the scanner. Five signed PCM16 magnitudes
--- fit in 163840 counts, including five copies of the signed minimum.
+-- Frozen without importing the model modules. Every public definition and theorem
+-- statement below is checked against `Model` by Lean Comparator.
 namespace FirstSlice.PcmBounds
+
+abbrev Stereo := Int16 × Int16
+abbrev Reference := List Stereo
+
+def magnitude (x : Int16) : Nat := x.toInt.natAbs
 
 def fiveMagnitudeSum (a b c d e : Int) : Nat :=
   a.natAbs + b.natAbs + c.natAbs + d.natAbs + e.natAbs
+
+def fiveSampleHit (a b c d e : Int) : Bool :=
+  decide (200 < fiveMagnitudeSum a b c d e)
 
 theorem fiveMagnitudeSum_le (a b c d e : Int)
     (ha : -32768 ≤ a ∧ a ≤ 32767) (hb : -32768 ≤ b ∧ b ≤ 32767)
@@ -21,6 +29,175 @@ theorem fiveMagnitudeSum_le (a b c d e : Int)
   have := bound d hd
   have := bound e he
   omega
+
+def channelHit (ch : Stereo → Int16) : Reference → Bool
+  | a :: b :: c :: d :: e :: _ =>
+    fiveSampleHit (ch a).toInt (ch b).toInt (ch c).toInt (ch d).toInt (ch e).toInt
+  | _ => false
+
+def qualifies (suffix : Reference) : Bool :=
+  channelHit Prod.fst suffix || channelHit Prod.snd suffix
+
+def scan (index : Nat) : Reference → List Nat
+  | [] => []
+  | sample :: tail =>
+    let rest := scan (index + 1) tail
+    if qualifies (sample :: tail) then index :: rest else rest
+
+def starts (r : Reference) : List Nat := scan 0 r
+
+def endpoints (hits : List Nat) : Option (Nat × Nat) := do
+  let first ← hits.head?
+  let last ← hits.getLast?
+  return (first, last + 4)
+
+def bounds (r : Reference) : Option (Nat × Nat) := endpoints (starts r)
+
+def exchange (s : Stereo) : Stereo := (s.2, s.1)
+
+theorem channelHit_exchange (ch : Stereo → Int16) : ∀ suffix : Reference,
+    channelHit ch (suffix.map exchange) = channelHit (fun s => ch (exchange s)) suffix
+  | [] => rfl
+  | [_] => rfl
+  | [_, _] => rfl
+  | [_, _, _] => rfl
+  | [_, _, _, _] => rfl
+  | _ :: _ :: _ :: _ :: _ :: _ => rfl
+
+theorem qualifies_exchange (suffix : Reference) :
+    qualifies (suffix.map exchange) = qualifies suffix := by
+  unfold qualifies
+  simp only [channelHit_exchange]
+  exact Bool.or_comm _ _
+
+theorem scan_exchange (r : Reference) (index : Nat) :
+    scan index (r.map exchange) = scan index r := by
+  induction r generalizing index with
+  | nil => rfl
+  | cons sample tail ih =>
+    change (if qualifies ((sample :: tail).map exchange) then
+              index :: scan (index + 1) (tail.map exchange)
+            else scan (index + 1) (tail.map exchange)) =
+           (if qualifies (sample :: tail) then index :: scan (index + 1) tail
+            else scan (index + 1) tail)
+    rw [qualifies_exchange, ih]
+
+theorem starts_exchange (r : Reference) : starts (r.map exchange) = starts r :=
+  scan_exchange r 0
+
+theorem bounds_exchange (r : Reference) : bounds (r.map exchange) = bounds r :=
+  congrArg endpoints (starts_exchange r)
+
+def FirstWindow (r : Reference) (i : Nat) : Prop :=
+  qualifies (r.drop i) = true ∧ ∀ j, j < i → qualifies (r.drop j) = false
+
+private theorem firstWindow_zero (r : Reference) :
+    FirstWindow r 0 ↔ qualifies r = true := by
+  simp [FirstWindow]
+
+private theorem firstWindow_succ (x : Stereo) (xs : Reference) (i : Nat) :
+    FirstWindow (x :: xs) (i + 1) ↔
+      qualifies (x :: xs) = false ∧ FirstWindow xs i := by
+  constructor
+  · rintro ⟨hit, earlier⟩
+    exact ⟨earlier 0 (Nat.zero_lt_succ i), hit,
+      fun j hj => earlier (j + 1) (Nat.succ_lt_succ hj)⟩
+  · rintro ⟨skip, hit, earlier⟩
+    refine ⟨hit, ?_⟩
+    intro j hj
+    cases j with
+    | zero => exact skip
+    | succ j => exact earlier j (Nat.lt_of_succ_lt_succ hj)
+
+private theorem scan_head_lower (r : Reference) (base k : Nat)
+    (found : (scan base r).head? = some k) : base ≤ k := by
+  induction r generalizing base with
+  | nil => simp [scan] at found
+  | cons x xs ih =>
+    cases h : qualifies (x :: xs) with
+    | false =>
+      have next : (scan (base + 1) xs).head? = some k := by
+        simpa [scan, h] using found
+      exact Nat.le_trans (Nat.le_succ base) (ih (base + 1) next)
+    | true =>
+      have eqn : base = k := by simpa [scan, h] using found
+      omega
+
+private theorem scan_head_firstWindow (r : Reference) (base i : Nat) :
+    (scan base r).head? = some (base + i) ↔ FirstWindow r i := by
+  induction r generalizing base i with
+  | nil => simp [scan, FirstWindow, qualifies, channelHit]
+  | cons x xs ih =>
+    cases h : qualifies (x :: xs) with
+    | false =>
+      cases i with
+      | zero =>
+        rw [firstWindow_zero]
+        constructor
+        · intro found
+          have next : (scan (base + 1) xs).head? = some base := by
+            simpa [scan, h] using found
+          have lower := scan_head_lower xs (base + 1) base next
+          omega
+        · intro hit
+          simp [h] at hit
+      | succ i =>
+        have step : (scan base (x :: xs)).head? = (scan (base + 1) xs).head? := by
+          simp [scan, h]
+        have shift : base + (i + 1) = (base + 1) + i := by omega
+        rw [step, shift, ih, firstWindow_succ]
+        simp [h]
+    | true =>
+      cases i with
+      | zero => simp [scan, h, firstWindow_zero]
+      | succ i =>
+        rw [firstWindow_succ]
+        constructor
+        · intro found
+          simp [scan, h] at found
+        · rintro ⟨skip, _⟩
+          simp [h] at skip
+
+theorem starts_head_some_iff (r : Reference) (i : Nat) :
+    (starts r).head? = some i ↔ FirstWindow r i := by
+  simpa [starts] using scan_head_firstWindow r 0 i
+
+private theorem all_miss_cons (x : Stereo) (xs : Reference) :
+    (∀ i, qualifies ((x :: xs).drop i) = false) ↔
+      qualifies (x :: xs) = false ∧ ∀ i, qualifies (xs.drop i) = false := by
+  constructor
+  · intro misses
+    exact ⟨misses 0, fun i => misses (i + 1)⟩
+  · rintro ⟨skip, misses⟩ i
+    cases i with
+    | zero => exact skip
+    | succ i => exact misses i
+
+private theorem scan_head_none (r : Reference) (base : Nat) :
+    (scan base r).head? = none ↔ ∀ i, qualifies (r.drop i) = false := by
+  induction r generalizing base with
+  | nil => simp [scan, qualifies, channelHit]
+  | cons x xs ih =>
+    rw [all_miss_cons]
+    cases h : qualifies (x :: xs) <;> simp [scan, h, ih]
+
+theorem starts_head_none_iff (r : Reference) :
+    (starts r).head? = none ↔ ∀ i, qualifies (r.drop i) = false :=
+  scan_head_none r 0
+
+theorem signedMinimum : magnitude (-32768) = 32768 := by decide
+
+theorem thresholdEquality : bounds (List.replicate 5 (-40, -40)) = none := by decide
+
+theorem rightChannelHit : bounds ((0, -41) :: List.replicate 4 (0, -40)) = some (0, 4) := by
+  decide
+
+theorem incompleteWindow : bounds (List.replicate 4 (0, -32768)) = none := by decide
+
+def impulse : Reference := List.replicate 6 (0, 0) ++ [(0, -201)] ++ List.replicate 6 (0, 0)
+
+theorem impulseStarts : starts impulse = [2, 3, 4, 5, 6] := by decide
+theorem impulseBounds : bounds impulse = some (2, 10) := by decide
 
 end FirstSlice.PcmBounds
 
@@ -111,4 +288,514 @@ theorem reverse_correct (l r : Channel) (n : Nat) (h : 5 ≤ n) :
     obtain ⟨v, found, le⟩ := cover e he he.2.1
     exact (Option.some.inj (found.symm.trans result)) ▸ le
 
+theorem reverse_correct_any_length (l r : Channel) (n : Nat) :
+    Correct l r n (upper l r n) := by
+  by_cases h : 5 ≤ n
+  · exact reverse_correct l r n h
+  · unfold upper
+    cases hsub : n - 4 with
+    | zero =>
+      rw [scan]
+      intro e he
+      obtain ⟨lo, hi, _⟩ := he
+      omega
+    | succ k => omega
+
+theorem hit_comm (l r : Channel) (i : Nat) : hit l r i = hit r l i := by
+  unfold hit
+  by_cases hl : 200 < mass l i <;> by_cases hr : 200 < mass r i <;> simp [hl, hr]
+
+theorem scan_exchange (l r : Channel) (n d k : Nat) :
+    scan l r n d k = scan r l n d k := by
+  induction k generalizing d with
+  | zero => rfl
+  | succ k ih =>
+    rw [scan, scan, hit_comm, ih]
+
+theorem upper_exchange (l r : Channel) (n : Nat) :
+    upper l r n = upper r l n :=
+  scan_exchange l r n 0 (n - 4)
+
+theorem eligible_exchange (l r : Channel) (n e : Nat) :
+    Eligible l r n e ↔ Eligible r l n e := by
+  unfold Eligible
+  constructor
+  · rintro ⟨lo, hi, h | h⟩
+    · exact ⟨lo, hi, Or.inr h⟩
+    · exact ⟨lo, hi, Or.inl h⟩
+  · rintro ⟨lo, hi, h | h⟩
+    · exact ⟨lo, hi, Or.inr h⟩
+    · exact ⟨lo, hi, Or.inl h⟩
+
+theorem correct_exchange (l r : Channel) (n : Nat) (result : Option Nat) :
+    Correct l r n result ↔ Correct r l n result := by
+  have elig := eligible_exchange l r n
+  cases result with
+  | none =>
+    constructor
+    · exact fun h e he => h e ((elig e).2 he)
+    · exact fun h e he => h e ((elig e).1 he)
+  | some u =>
+    constructor
+    · rintro ⟨hu, greatest⟩
+      exact ⟨(elig u).1 hu, fun e he => greatest e ((elig e).2 he)⟩
+    · rintro ⟨hu, greatest⟩
+      exact ⟨(elig u).2 hu, fun e he => greatest e ((elig e).1 he)⟩
+
 end FirstSlice.Historical
+
+-- Frozen bridge connecting the list-based `PcmBounds` model with the
+-- function-based `Historical` reverse scan.
+namespace FirstSlice.EndpointBridge
+
+def sampleAt : PcmBounds.Reference → Nat → PcmBounds.Stereo
+  | [], _ => (0, 0)
+  | s :: _, 0 => s
+  | _ :: rest, i + 1 => sampleAt rest i
+
+def leftChannel (r : PcmBounds.Reference) : Historical.Channel := fun i => (sampleAt r i).1
+def rightChannel (r : PcmBounds.Reference) : Historical.Channel := fun i => (sampleAt r i).2
+
+def LastWindow (r : PcmBounds.Reference) (i : Nat) : Prop :=
+  PcmBounds.qualifies (r.drop i) = true ∧ ∀ j, i < j → PcmBounds.qualifies (r.drop j) = false
+
+private theorem sampleAt_drop (r : PcmBounds.Reference) (i k : Nat) :
+    sampleAt (r.drop i) k = sampleAt r (i + k) := by
+  induction r generalizing i with
+  | nil =>
+    cases i <;> rfl
+  | cons _ rest ih =>
+    cases i with
+    | zero =>
+      rw [show 0 + k = k by omega]
+      rfl
+    | succ i =>
+      rw [show i + 1 + k = (i + k) + 1 by omega]
+      exact ih i
+
+private theorem qualifies_iff_five_and_mass : ∀ suffix : PcmBounds.Reference,
+    PcmBounds.qualifies suffix = true ↔
+      5 ≤ suffix.length ∧
+        (200 < Historical.mass (leftChannel suffix) 0 ∨
+          200 < Historical.mass (rightChannel suffix) 0)
+  | [] =>
+    ⟨fun h => by cases h, fun ⟨h, _⟩ => by simp only [List.length_nil] at h; omega⟩
+  | [_] =>
+    ⟨fun h => by cases h, fun ⟨h, _⟩ => by simp only [List.length_cons, List.length_nil] at h; omega⟩
+  | [_, _] =>
+    ⟨fun h => by cases h, fun ⟨h, _⟩ => by simp only [List.length_cons, List.length_nil] at h; omega⟩
+  | [_, _, _] =>
+    ⟨fun h => by cases h, fun ⟨h, _⟩ => by simp only [List.length_cons, List.length_nil] at h; omega⟩
+  | [_, _, _, _] =>
+    ⟨fun h => by cases h, fun ⟨h, _⟩ => by simp only [List.length_cons, List.length_nil] at h; omega⟩
+  | a :: b :: c :: d :: e :: rest => by
+    have hlen : 5 ≤ (a :: b :: c :: d :: e :: rest).length := by
+      simp only [List.length_cons]
+      omega
+    have hq : PcmBounds.qualifies (a :: b :: c :: d :: e :: rest) = true ↔
+        200 < Historical.mass (leftChannel (a :: b :: c :: d :: e :: rest)) 0 ∨
+          200 < Historical.mass (rightChannel (a :: b :: c :: d :: e :: rest)) 0 := by
+      change (decide (200 < Historical.mass (leftChannel (a :: b :: c :: d :: e :: rest)) 0) ||
+        decide (200 < Historical.mass (rightChannel (a :: b :: c :: d :: e :: rest)) 0)) = true ↔ _
+      rw [Bool.or_eq_true, decide_eq_true_eq, decide_eq_true_eq]
+    exact ⟨fun h => ⟨hlen, hq.mp h⟩, fun ⟨_, h⟩ => hq.mpr h⟩
+
+private theorem mass_left_drop (r : PcmBounds.Reference) (i : Nat) :
+    Historical.mass (leftChannel (r.drop i)) 0 = Historical.mass (leftChannel r) i := by
+  unfold Historical.mass leftChannel
+  simp only [sampleAt_drop, Nat.add_zero, Nat.zero_add]
+
+private theorem mass_right_drop (r : PcmBounds.Reference) (i : Nat) :
+    Historical.mass (rightChannel (r.drop i)) 0 = Historical.mass (rightChannel r) i := by
+  unfold Historical.mass rightChannel
+  simp only [sampleAt_drop, Nat.add_zero, Nat.zero_add]
+
+theorem qualifies_drop_iff_eligible (r : PcmBounds.Reference) (i : Nat) :
+    PcmBounds.qualifies (r.drop i) = true ↔
+      Historical.Eligible (leftChannel r) (rightChannel r) r.length (i + 4) := by
+  rw [qualifies_iff_five_and_mass, List.length_drop, mass_left_drop, mass_right_drop]
+  unfold Historical.Eligible
+  rw [show i + 4 - 4 = i by omega]
+  constructor
+  · rintro ⟨hlen, hmass⟩
+    exact ⟨by omega, by omega, hmass⟩
+  · rintro ⟨_, hlt, hmass⟩
+    exact ⟨by omega, hmass⟩
+
+theorem eligible_iff_qualifies_drop (r : PcmBounds.Reference) (e : Nat) :
+    Historical.Eligible (leftChannel r) (rightChannel r) r.length e ↔
+      4 ≤ e ∧ PcmBounds.qualifies (r.drop (e - 4)) = true := by
+  constructor
+  · intro he
+    have lo : 4 ≤ e := he.1
+    have he' : Historical.Eligible (leftChannel r) (rightChannel r) r.length (e - 4 + 4) := by
+      rwa [show e - 4 + 4 = e by omega]
+    exact ⟨lo, (qualifies_drop_iff_eligible r (e - 4)).mpr he'⟩
+  · rintro ⟨lo, hq⟩
+    have he := (qualifies_drop_iff_eligible r (e - 4)).mp hq
+    rwa [show e - 4 + 4 = e by omega] at he
+
+private theorem getLast?_cons_cons {α : Type} (x y : α) (ys : List α) :
+    (x :: y :: ys).getLast? = (y :: ys).getLast? := rfl
+
+private theorem getLast?_eq_none_iff {α : Type} (xs : List α) :
+    xs.getLast? = none ↔ xs = [] := by
+  cases xs with
+  | nil => exact ⟨fun _ => rfl, fun _ => rfl⟩
+  | cons x xs =>
+    induction xs generalizing x with
+    | nil => exact ⟨fun h => by cases h, fun h => by cases h⟩
+    | cons y ys ih =>
+      rw [getLast?_cons_cons]
+      exact ⟨fun h => by cases (ih y).mp h, fun h => by cases h⟩
+
+private theorem getLast?_none_iff_head?_none {α : Type} (xs : List α) :
+    xs.getLast? = none ↔ xs.head? = none := by
+  cases xs with
+  | nil => exact ⟨fun _ => rfl, fun _ => rfl⟩
+  | cons x xs =>
+    exact ⟨fun h => by cases (getLast?_eq_none_iff (x :: xs)).mp h, fun h => by cases h⟩
+
+private theorem getLast?_cons_of_none {α : Type} (x : α) (xs : List α)
+    (h : xs.getLast? = none) : (x :: xs).getLast? = some x := by
+  have hnil := (getLast?_eq_none_iff xs).mp h
+  subst hnil
+  rfl
+
+private theorem getLast?_cons_of_some {α : Type} (x y : α) (xs : List α)
+    (h : xs.getLast? = some y) : (x :: xs).getLast? = some y := by
+  cases xs with
+  | nil => cases h
+  | cons z zs =>
+    rw [getLast?_cons_cons]
+    exact h
+
+private theorem lastWindow_zero (r : PcmBounds.Reference) :
+    LastWindow r 0 ↔
+      PcmBounds.qualifies r = true ∧ ∀ j, PcmBounds.qualifies (r.drop (j + 1)) = false := by
+  unfold LastWindow
+  constructor
+  · rintro ⟨hit, later⟩
+    exact ⟨hit, fun j => later (j + 1) (Nat.zero_lt_succ j)⟩
+  · rintro ⟨hit, later⟩
+    refine ⟨hit, ?_⟩
+    intro j hj
+    cases j with
+    | zero => omega
+    | succ j => exact later j
+
+private theorem lastWindow_succ (x : PcmBounds.Stereo) (xs : PcmBounds.Reference) (i : Nat) :
+    LastWindow (x :: xs) (i + 1) ↔ LastWindow xs i := by
+  unfold LastWindow
+  constructor
+  · rintro ⟨hit, later⟩
+    exact ⟨hit, fun j hj => later (j + 1) (Nat.succ_lt_succ hj)⟩
+  · rintro ⟨hit, later⟩
+    refine ⟨hit, ?_⟩
+    intro j hj
+    cases j with
+    | zero => omega
+    | succ j => exact later j (Nat.lt_of_succ_lt_succ hj)
+
+private theorem scan_getLast_none (r : PcmBounds.Reference) (base : Nat) :
+    (PcmBounds.scan base r).getLast? = none ↔ ∀ i, PcmBounds.qualifies (r.drop i) = false := by
+  rw [getLast?_none_iff_head?_none]
+  induction r generalizing base with
+  | nil =>
+    simp [PcmBounds.scan, PcmBounds.qualifies, PcmBounds.channelHit]
+  | cons x xs ih =>
+    cases h : PcmBounds.qualifies (x :: xs) with
+    | false =>
+      have step : (PcmBounds.scan base (x :: xs)).head? =
+          (PcmBounds.scan (base + 1) xs).head? := by
+        simp [PcmBounds.scan, h]
+      rw [step, ih (base + 1)]
+      constructor
+      · intro all i
+        cases i with
+        | zero => exact h
+        | succ i => exact all i
+      · intro all i
+        exact all (i + 1)
+    | true =>
+      have step : (PcmBounds.scan base (x :: xs)).head? = some base := by
+        simp [PcmBounds.scan, h]
+      rw [step]
+      constructor
+      · intro hnone
+        cases hnone
+      · intro all
+        have := all 0
+        simp [h] at this
+
+private theorem scan_getLast_lower (r : PcmBounds.Reference) (base k : Nat)
+    (found : (PcmBounds.scan base r).getLast? = some k) : base ≤ k := by
+  induction r generalizing base with
+  | nil => simp [PcmBounds.scan] at found
+  | cons x xs ih =>
+    cases h : PcmBounds.qualifies (x :: xs) with
+    | false =>
+      have next : (PcmBounds.scan (base + 1) xs).getLast? = some k := by
+        simpa [PcmBounds.scan, h] using found
+      exact Nat.le_trans (Nat.le_succ base) (ih (base + 1) next)
+    | true =>
+      have eqCons : PcmBounds.scan base (x :: xs) = base :: PcmBounds.scan (base + 1) xs := by
+        simp [PcmBounds.scan, h]
+      rw [eqCons] at found
+      cases hrest : (PcmBounds.scan (base + 1) xs).getLast? with
+      | none =>
+        rw [getLast?_cons_of_none base _ hrest] at found
+        have eqn : base = k := Option.some.inj found
+        omega
+      | some m =>
+        rw [getLast?_cons_of_some base m _ hrest] at found
+        have eqn : m = k := Option.some.inj found
+        have lower := ih (base + 1) hrest
+        omega
+
+private theorem scan_getLast_lastWindow (r : PcmBounds.Reference) (base i : Nat) :
+    (PcmBounds.scan base r).getLast? = some (base + i) ↔ LastWindow r i := by
+  induction r generalizing base i with
+  | nil =>
+    simp [PcmBounds.scan, LastWindow, PcmBounds.qualifies, PcmBounds.channelHit]
+  | cons x xs ih =>
+    cases h : PcmBounds.qualifies (x :: xs) with
+    | false =>
+      have step : (PcmBounds.scan base (x :: xs)).getLast? =
+          (PcmBounds.scan (base + 1) xs).getLast? := by
+        simp [PcmBounds.scan, h]
+      cases i with
+      | zero =>
+        rw [step, lastWindow_zero]
+        constructor
+        · intro found
+          have lower := scan_getLast_lower xs (base + 1) base (by rwa [Nat.add_zero] at found)
+          omega
+        · rintro ⟨hit, _⟩
+          simp [h] at hit
+      | succ i =>
+        rw [step, show base + (i + 1) = (base + 1) + i by omega, ih (base + 1) i, lastWindow_succ]
+    | true =>
+      have eqCons : PcmBounds.scan base (x :: xs) = base :: PcmBounds.scan (base + 1) xs := by
+        simp [PcmBounds.scan, h]
+      rw [eqCons]
+      cases i with
+      | zero =>
+        rw [lastWindow_zero, Nat.add_zero]
+        cases hrest : (PcmBounds.scan (base + 1) xs).getLast? with
+        | none =>
+          rw [getLast?_cons_of_none base _ hrest]
+          have allMiss := (scan_getLast_none xs (base + 1)).mp hrest
+          exact ⟨fun _ => ⟨h, fun j => allMiss j⟩, fun _ => rfl⟩
+        | some m =>
+          rw [getLast?_cons_of_some base m _ hrest]
+          constructor
+          · intro eq
+            have lower := scan_getLast_lower xs (base + 1) m hrest
+            have : m = base := Option.some.inj eq
+            omega
+          · rintro ⟨_, later⟩
+            have hnone := (scan_getLast_none xs (base + 1)).mpr (fun j => later j)
+            rw [hnone] at hrest
+            cases hrest
+      | succ i =>
+        rw [lastWindow_succ, show base + (i + 1) = (base + 1) + i by omega]
+        cases hrest : (PcmBounds.scan (base + 1) xs).getLast? with
+        | none =>
+          rw [getLast?_cons_of_none base _ hrest]
+          have allMiss := (scan_getLast_none xs (base + 1)).mp hrest
+          constructor
+          · intro eq
+            have : base = base + 1 + i := Option.some.inj eq
+            omega
+          · rintro ⟨hit, _⟩
+            have := allMiss i
+            simp [hit] at this
+        | some m =>
+          rw [getLast?_cons_of_some base m _ hrest]
+          rw [← ih (base + 1) i, hrest]
+
+theorem starts_getLast_some_iff (r : PcmBounds.Reference) (i : Nat) :
+    (PcmBounds.starts r).getLast? = some i ↔ LastWindow r i := by
+  simpa [PcmBounds.starts] using scan_getLast_lastWindow r 0 i
+
+theorem starts_getLast_none_iff (r : PcmBounds.Reference) :
+    (PcmBounds.starts r).getLast? = none ↔ ∀ i, PcmBounds.qualifies (r.drop i) = false :=
+  scan_getLast_none r 0
+
+private theorem endpoints_cons_eq (x y : Nat) (xs : List Nat)
+    (hlast : (x :: xs).getLast? = some y) :
+    PcmBounds.endpoints (x :: xs) = some (x, y + 4) := by
+  unfold PcmBounds.endpoints
+  rw [hlast]
+  rfl
+
+private theorem endpoints_map_snd (hits : List Nat) :
+    (PcmBounds.endpoints hits).map Prod.snd = hits.getLast?.map (· + 4) := by
+  cases hits with
+  | nil => rfl
+  | cons x xs =>
+    cases hlast : (x :: xs).getLast? with
+    | none => cases (getLast?_eq_none_iff (x :: xs)).mp hlast
+    | some y =>
+      rw [endpoints_cons_eq x y xs hlast, hlast]
+      rfl
+
+theorem bounds_none_iff (r : PcmBounds.Reference) :
+    PcmBounds.bounds r = none ↔ ∀ i, PcmBounds.qualifies (r.drop i) = false := by
+  rw [← PcmBounds.starts_head_none_iff r]
+  unfold PcmBounds.bounds
+  cases PcmBounds.starts r with
+  | nil => exact ⟨fun _ => rfl, fun _ => rfl⟩
+  | cons x xs =>
+    cases hlast : (x :: xs).getLast? with
+    | none => cases (getLast?_eq_none_iff (x :: xs)).mp hlast
+    | some y =>
+      rw [endpoints_cons_eq x y xs hlast]
+      exact ⟨fun h => by cases h, fun h => by cases h⟩
+
+theorem bounds_some_iff (r : PcmBounds.Reference) (lo hi : Nat) :
+    PcmBounds.bounds r = some (lo, hi) ↔
+      ∃ j, PcmBounds.FirstWindow r lo ∧ LastWindow r j ∧ hi = j + 4 := by
+  constructor
+  · intro hb
+    unfold PcmBounds.bounds at hb
+    cases hs : PcmBounds.starts r with
+    | nil =>
+      rw [hs] at hb
+      cases hb
+    | cons x xs =>
+      rw [hs] at hb
+      cases hlast : (x :: xs).getLast? with
+      | none => cases (getLast?_eq_none_iff (x :: xs)).mp hlast
+      | some y =>
+        rw [endpoints_cons_eq x y xs hlast] at hb
+        have hpair := Option.some.inj hb
+        have hlo : x = lo := congrArg Prod.fst hpair
+        have hhi : y + 4 = hi := congrArg Prod.snd hpair
+        have hfirst : PcmBounds.FirstWindow r lo := by
+          apply (PcmBounds.starts_head_some_iff r lo).mp
+          rw [hs, hlo]
+          rfl
+        have hlastw : LastWindow r y := by
+          apply (starts_getLast_some_iff r y).mp
+          rw [hs]
+          exact hlast
+        exact ⟨y, hfirst, hlastw, hhi.symm⟩
+  · rintro ⟨j, hfirst, hlastw, rfl⟩
+    have hhead : (PcmBounds.starts r).head? = some lo :=
+      (PcmBounds.starts_head_some_iff r lo).mpr hfirst
+    have hlast : (PcmBounds.starts r).getLast? = some j :=
+      (starts_getLast_some_iff r j).mpr hlastw
+    unfold PcmBounds.bounds
+    cases hs : PcmBounds.starts r with
+    | nil =>
+      rw [hs] at hhead
+      cases hhead
+    | cons x xs =>
+      rw [hs] at hhead hlast
+      have hlo : x = lo := Option.some.inj hhead
+      subst hlo
+      exact endpoints_cons_eq x j xs hlast
+
+theorem bounds_valid_interval (r : PcmBounds.Reference) (lo hi : Nat)
+    (hb : PcmBounds.bounds r = some (lo, hi)) :
+    lo + 4 ≤ hi ∧ hi < r.length := by
+  obtain ⟨j, hfirst, hlastw, rfl⟩ := (bounds_some_iff r lo hi).mp hb
+  have hle : lo ≤ j := by
+    by_cases h : lo ≤ j
+    · exact h
+    · have hfalse := hfirst.2 j (by omega)
+      have htrue := hlastw.1
+      rw [htrue] at hfalse
+      cases hfalse
+  have helig := (qualifies_drop_iff_eligible r j).mp hlastw.1
+  exact ⟨by omega, helig.2.1⟩
+
+theorem correct_unique (l r : Historical.Channel) (n : Nat) (a b : Option Nat)
+    (ha : Historical.Correct l r n a) (hb : Historical.Correct l r n b) :
+    a = b := by
+  cases a with
+  | none =>
+    cases b with
+    | none => rfl
+    | some v => exact absurd hb.1 (ha v)
+  | some u =>
+    cases b with
+    | none => exact absurd ha.1 (hb u)
+    | some v =>
+      have h1 : u ≤ v := hb.2 u ha.1
+      have h2 : v ≤ u := ha.2 v hb.1
+      exact congrArg some (Nat.le_antisymm h1 h2)
+
+theorem starts_getLast_correct (r : PcmBounds.Reference) :
+    Historical.Correct (leftChannel r) (rightChannel r) r.length
+      ((PcmBounds.starts r).getLast?.map (· + 4)) := by
+  cases hlast : (PcmBounds.starts r).getLast? with
+  | none =>
+    have allMiss := (starts_getLast_none_iff r).mp hlast
+    intro e he
+    obtain ⟨_, hq⟩ := (eligible_iff_qualifies_drop r e).mp he
+    have hfalse := allMiss (e - 4)
+    rw [hq] at hfalse
+    cases hfalse
+  | some i =>
+    obtain ⟨hit, later⟩ := (starts_getLast_some_iff r i).mp hlast
+    refine ⟨(qualifies_drop_iff_eligible r i).mp hit, ?_⟩
+    intro e he
+    obtain ⟨lo, hq⟩ := (eligible_iff_qualifies_drop r e).mp he
+    by_cases hle : e ≤ i + 4
+    · exact hle
+    · have hfalse := later (e - 4) (by omega)
+      rw [hq] at hfalse
+      cases hfalse
+
+theorem starts_getLast_add_four_eq_upper (r : PcmBounds.Reference) :
+    (PcmBounds.starts r).getLast?.map (· + 4) =
+      Historical.upper (leftChannel r) (rightChannel r) r.length :=
+  correct_unique (leftChannel r) (rightChannel r) r.length _ _
+    (starts_getLast_correct r)
+    (Historical.reverse_correct_any_length (leftChannel r) (rightChannel r) r.length)
+
+theorem bounds_snd_eq_upper (r : PcmBounds.Reference) :
+    (PcmBounds.bounds r).map Prod.snd =
+      Historical.upper (leftChannel r) (rightChannel r) r.length := by
+  unfold PcmBounds.bounds
+  rw [endpoints_map_snd, starts_getLast_add_four_eq_upper]
+
+theorem bounds_snd_eq_upper_of_agree (ref : PcmBounds.Reference) (l r : Historical.Channel)
+    (hl : ∀ j, j < ref.length → l j = (sampleAt ref j).1)
+    (hr : ∀ j, j < ref.length → r j = (sampleAt ref j).2) :
+    (PcmBounds.bounds ref).map Prod.snd = Historical.upper l r ref.length := by
+  unfold PcmBounds.bounds
+  rw [endpoints_map_snd, starts_getLast_add_four_eq_upper]
+  apply correct_unique (leftChannel ref) (rightChannel ref) ref.length
+  · exact Historical.reverse_correct_any_length (leftChannel ref) (rightChannel ref) ref.length
+  · have helig (e : Nat) :
+        Historical.Eligible l r ref.length e ↔
+          Historical.Eligible (leftChannel ref) (rightChannel ref) ref.length e := by
+      unfold Historical.Eligible Historical.mass leftChannel rightChannel
+      constructor
+      · rintro ⟨lo, hi, hmass⟩
+        rw [hl (e - 4) (by omega), hl (e - 4 + 1) (by omega), hl (e - 4 + 2) (by omega),
+          hl (e - 4 + 3) (by omega), hl (e - 4 + 4) (by omega),
+          hr (e - 4) (by omega), hr (e - 4 + 1) (by omega), hr (e - 4 + 2) (by omega),
+          hr (e - 4 + 3) (by omega), hr (e - 4 + 4) (by omega)] at hmass
+        exact ⟨lo, hi, hmass⟩
+      · rintro ⟨lo, hi, hmass⟩
+        rw [← hl (e - 4) (by omega), ← hl (e - 4 + 1) (by omega), ← hl (e - 4 + 2) (by omega),
+          ← hl (e - 4 + 3) (by omega), ← hl (e - 4 + 4) (by omega),
+          ← hr (e - 4) (by omega), ← hr (e - 4 + 1) (by omega), ← hr (e - 4 + 2) (by omega),
+          ← hr (e - 4 + 3) (by omega), ← hr (e - 4 + 4) (by omega)] at hmass
+        exact ⟨lo, hi, hmass⟩
+    have hcorr := Historical.reverse_correct_any_length l r ref.length
+    cases hu : Historical.upper l r ref.length with
+    | none =>
+      rw [hu] at hcorr
+      intro e he
+      exact hcorr e ((helig e).mpr he)
+    | some u =>
+      rw [hu] at hcorr
+      exact ⟨(helig u).mp hcorr.1, fun e he => hcorr.2 e ((helig e).mpr he)⟩
+
+end FirstSlice.EndpointBridge

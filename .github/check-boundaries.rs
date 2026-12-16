@@ -11,18 +11,28 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const CRATE: &str = "formal/rust";
 const I686_TARGET: &str = "i686-unknown-linux-gnu";
 const OVERFLOW_RUSTFLAGS: &str = "-C overflow-checks=yes";
-const REQUIRED_LEAN_LIBS: [&str; 5] = [
+const REQUIRED_LEAN_LIBS: [&str; 6] = [
     "PcmBounds",
     "ReverseEndpoint",
+    "EndpointBridge",
     "Model",
     "Challenge",
     "StatementChecks",
 ];
-const FROZEN_OPTION_FILES: [&str; 4] = [
+const FROZEN_OPTION_FILES: [&str; 5] = [
     "formal/lean/PcmBounds.lean",
     "formal/lean/ReverseEndpoint.lean",
+    "formal/lean/EndpointBridge.lean",
     "formal/lean/Model.lean",
     "Challenge.lean",
+];
+const ALLOWED_AXIOMS: [&str; 3] = ["propext", "Quot.sound", "Classical.choice"];
+const EXTRA_MODEL_AXIOM_THEOREMS: [&str; 5] = [
+    "FirstSlice.PcmBounds.five201At1024",
+    "FirstSlice.PcmBounds.single201At1028",
+    "FirstSlice.Historical.nineSample",
+    "FirstSlice.Historical.lastCursor",
+    "FirstSlice.Historical.thresholdEquality",
 ];
 const SUITES: [(&str, &[&str]); 4] = [
     (
@@ -351,6 +361,145 @@ fn check_lakefile_at(root: &Path) -> Result<()> {
     Ok(())
 }
 
+fn read_comparator_config(text: &str) -> Result<(Vec<String>, BTreeSet<String>)> {
+    let doc: serde_json::Value = serde_json::from_str(text)?;
+    let theorems = doc
+        .get("theorem_names")
+        .and_then(serde_json::Value::as_array)
+        .ok_or("comparator.json missing theorem_names array")?
+        .iter()
+        .map(|v| {
+            v.as_str()
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .ok_or("comparator.json theorem_names must contain non-empty strings")
+        })
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    if theorems.is_empty() {
+        return Err("comparator.json theorem_names must not be empty".into());
+    }
+    let allowed: BTreeSet<&str> = ALLOWED_AXIOMS.into_iter().collect();
+    let mut permitted = BTreeSet::new();
+    let raw_axioms = doc
+        .get("permitted_axioms")
+        .and_then(serde_json::Value::as_array)
+        .ok_or("comparator.json missing permitted_axioms array")?;
+    for val in raw_axioms {
+        let axiom = val
+            .as_str()
+            .ok_or("comparator.json permitted_axioms must contain strings")?;
+        if !allowed.contains(axiom) {
+            return Err(format!("comparator.json permits disallowed axiom {axiom}").into());
+        }
+        permitted.insert(axiom.to_owned());
+    }
+    Ok((theorems, permitted))
+}
+
+fn check_axiom_report(
+    output: &str,
+    expected_theorems: &[&str],
+    permitted_axioms: &BTreeSet<String>,
+) -> Result<()> {
+    let mut seen = BTreeSet::new();
+    for line in output.lines() {
+        if let Some((prefix, _)) = line.split_once("' does not depend on any axioms") {
+            let name = prefix
+                .rsplit('\'')
+                .next()
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| format!("malformed axiom line: {line}"))?;
+            if !seen.insert(name.to_owned()) {
+                return Err(format!("duplicate axiom report for {name}").into());
+            }
+        } else if let Some((prefix, rest)) = line.split_once("' depends on axioms: [") {
+            let name = prefix
+                .rsplit('\'')
+                .next()
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| format!("malformed axiom line: {line}"))?;
+            let body = rest
+                .strip_suffix(']')
+                .ok_or_else(|| format!("unclosed axiom list: {line}"))?;
+            for raw in body.split(',') {
+                let axiom = raw.trim();
+                if axiom.is_empty() {
+                    continue;
+                }
+                if !permitted_axioms.contains(axiom) {
+                    return Err(
+                        format!("theorem {name} depends on disallowed axiom {axiom}").into(),
+                    );
+                }
+            }
+            if !seen.insert(name.to_owned()) {
+                return Err(format!("duplicate axiom report for {name}").into());
+            }
+        }
+    }
+    for &theorem in expected_theorems {
+        if !seen.contains(theorem) {
+            return Err(format!("missing #print axioms report for {theorem}").into());
+        }
+    }
+    Ok(())
+}
+
+fn run_axiom_check(
+    work: &Path,
+    label: &str,
+    module: &str,
+    theorems: &[&str],
+    permitted: &BTreeSet<String>,
+) -> Result<()> {
+    let mut script = format!("import {module}\n");
+    for theorem in theorems {
+        script.push_str(&format!("#print axioms {theorem}\n"));
+    }
+    let path = work.join(format!("check_{label}_axioms.lean"));
+    fs::write(&path, script)?;
+    let output = Command::new("lake")
+        .args([
+            "env",
+            "lean",
+            "-DwarningAsError=true",
+            "-DautoImplicit=false",
+            "-DrelaxedAutoImplicit=false",
+        ])
+        .arg(&path)
+        .output()?;
+    let combined = String::from_utf8([output.stdout, output.stderr].concat())?;
+    print!("{combined}");
+    if !output.status.success() {
+        return Err(format!(
+            "lake env lean axiom check for {module} failed with {}",
+            output.status
+        )
+        .into());
+    }
+    check_axiom_report(&combined, theorems, permitted)?;
+    println!(
+        "Verified #print axioms for {} theorems in {module}.",
+        theorems.len()
+    );
+    Ok(())
+}
+
+fn verify_frozen_axioms(work: &Path) -> Result<()> {
+    let config = fs::read_to_string("comparator.json")?;
+    let (frozen, permitted) = read_comparator_config(&config)?;
+    let frozen_refs: Vec<&str> = frozen.iter().map(String::as_str).collect();
+    let mut model_theorems = frozen_refs.clone();
+    for extra in EXTRA_MODEL_AXIOM_THEOREMS {
+        if !model_theorems.contains(&extra) {
+            model_theorems.push(extra);
+        }
+    }
+    run_axiom_check(work, "model", "Model", &model_theorems, &permitted)?;
+    run_axiom_check(work, "challenge", "Challenge", &frozen_refs, &permitted)?;
+    Ok(())
+}
+
 fn check_witness(log: &str, lines: &[&str], operands: &[&str]) -> Result<()> {
     for expected in lines {
         if !log.lines().any(|line| line == *expected) {
@@ -501,7 +650,8 @@ fn mutations(work: &Path) -> Result<()> {
         ]))?;
     }
     // Build every theorem-bearing library through Lake, which enforces lakefile.toml options.
-    run(Command::new("lake").args(["--wfail", "build", "Challenge", "StatementChecks"]))?;
+    run(Command::new("lake").args(["--wfail", "build", "Model", "Challenge", "StatementChecks"]))?;
+    verify_frozen_axioms(work)?;
     Ok(())
 }
 
@@ -746,6 +896,10 @@ fn lakefile_requires_package_auto_implicit_off_and_rejects_overrides() {
             include_str!("../formal/lean/ReverseEndpoint.lean"),
         ),
         (
+            "formal/lean/EndpointBridge.lean",
+            include_str!("../formal/lean/EndpointBridge.lean"),
+        ),
+        (
             "formal/lean/Model.lean",
             include_str!("../formal/lean/Model.lean"),
         ),
@@ -849,4 +1003,70 @@ fn parse_test_executables_reads_cargo_json_paths() {
         r#"{"reason":"compiler-artifact","target":{"kind":["test"],"name":"scalar"},"executable":"/tmp/other"}"#
     );
     assert!(parse_test_executables(&duplicate).is_err());
+}
+
+#[test]
+fn axiom_report_accepts_permitted_axioms_and_rejects_disallowed_or_missing() {
+    let (theorems, permitted) = read_comparator_config(include_str!("../comparator.json")).unwrap();
+    for required in [
+        "FirstSlice.PcmBounds.fiveMagnitudeSum_le",
+        "FirstSlice.PcmBounds.bounds_exchange",
+        "FirstSlice.PcmBounds.starts_exchange",
+        "FirstSlice.PcmBounds.qualifies_exchange",
+        "FirstSlice.PcmBounds.starts_head_some_iff",
+        "FirstSlice.PcmBounds.starts_head_none_iff",
+        "FirstSlice.Historical.reverse_correct",
+        "FirstSlice.Historical.reverse_correct_any_length",
+        "FirstSlice.Historical.upper_exchange",
+        "FirstSlice.EndpointBridge.starts_getLast_add_four_eq_upper",
+        "FirstSlice.EndpointBridge.bounds_snd_eq_upper",
+    ] {
+        assert!(
+            theorems.iter().any(|name| name == required),
+            "comparator.json must freeze {required}"
+        );
+    }
+
+    let ok_report = "\
+'FirstSlice.PcmBounds.bounds_exchange' depends on axioms: [propext]\n\
+info: /tmp/check.lean:3:0: 'FirstSlice.PcmBounds.signedMinimum' does not depend on any axioms\n\
+'FirstSlice.PcmBounds.starts_head_some_iff' depends on axioms: [propext, Classical.choice, Quot.sound]\n";
+    let expected = [
+        "FirstSlice.PcmBounds.bounds_exchange",
+        "FirstSlice.PcmBounds.signedMinimum",
+        "FirstSlice.PcmBounds.starts_head_some_iff",
+    ];
+    check_axiom_report(ok_report, &expected, &permitted).unwrap();
+
+    // Missing theorem must fail.
+    assert!(
+        check_axiom_report(
+            ok_report,
+            &[
+                "FirstSlice.PcmBounds.bounds_exchange",
+                "FirstSlice.PcmBounds.missing_theorem",
+            ],
+            &permitted
+        )
+        .is_err()
+    );
+
+    // Disallowed axioms (sorryAx, native_decide, custom axiom) must fail.
+    for bad in [
+        "'FirstSlice.PcmBounds.bounds_exchange' depends on axioms: [propext, sorryAx]\n",
+        "'FirstSlice.PcmBounds.bounds_exchange' depends on axioms: [Lean.ofReduceBool, Lean.trustCompiler]\n",
+        "'FirstSlice.PcmBounds.bounds_exchange' depends on axioms: [FirstSlice.PcmBounds.pcm16MagnitudeBound]\n",
+    ] {
+        assert!(
+            check_axiom_report(bad, &["FirstSlice.PcmBounds.bounds_exchange"], &permitted).is_err()
+        );
+    }
+
+    // Reject a comparator config permitting sorryAx.
+    assert!(
+        read_comparator_config(
+            r#"{"theorem_names":["A"],"permitted_axioms":["propext","sorryAx"]}"#
+        )
+        .is_err()
+    );
 }

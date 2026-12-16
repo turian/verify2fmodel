@@ -94,11 +94,18 @@ It reports PASS (0), FAIL (1), BLOCKED (2) or PENDING (3). Make returns
 
 Five signed PCM16 samples have a total magnitude of at most 163,840 counts.
 Five copies of −32,768 attain the bound. We compare
-[`FirstSlice.PcmBounds.fiveMagnitudeSum_le`](../formal/lean/PcmBounds.lean)
-and its sum definition with a [separately written statement](../Challenge.lean).
-In the publication model we also characterize the first qualifying complete
-window on either channel and prove that swapping channels preserves the
-bounds. We describe the magnitude theorem here. Its proof gives no result about window selection.
+[`PcmBounds.lean`](../formal/lean/PcmBounds.lean) (including
+`fiveMagnitudeSum_le`, stereo channel-exchange symmetry, first-window
+characterizations and concrete boundary witnesses),
+[`ReverseEndpoint.lean`](../formal/lean/ReverseEndpoint.lean) (unconditional
+correctness and stereo channel-exchange symmetry) and
+[`EndpointBridge.lean`](../formal/lean/EndpointBridge.lean) (last-window and
+`bounds` characterizations, interval validity and equivalence of the forward
+and reverse upper endpoints) against separately written statements in
+[`Challenge.lean`](../Challenge.lean). The two private-helper examples
+(`five201At1024` and `single201At1028`) remain outside Comparator because their
+statements name module-private definitions; we still verify their `#print axioms`
+reports in [`check-boundaries.rs`](../.github/check-boundaries.rs).
 
 We use [Rust 1.100.1](../rust-toolchain.toml) for the boundary examples and
 [Lean 4.36.0](../lean-toolchain) for the model. The [hosted script](../scripts/check_statement.rs)
@@ -167,7 +174,8 @@ and which shares its structure:
 
 - **Independent of our owned Rust.** The Lean publication model
   ([`PcmBounds.lean`](../formal/lean/PcmBounds.lean),
-  [`ReverseEndpoint.lean`](../formal/lean/ReverseEndpoint.lean) and
+  [`ReverseEndpoint.lean`](../formal/lean/ReverseEndpoint.lean),
+  [`EndpointBridge.lean`](../formal/lean/EndpointBridge.lean) and
   [`Challenge.lean`](../Challenge.lean)) is checked by Lean Comparator and
   independent kernels without executing `src/lib.rs`. The publication
   reference in `profiles.rs` restates that global window search without
