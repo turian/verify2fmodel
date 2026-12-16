@@ -121,6 +121,19 @@ fn check_release(data: &Value, tag: &str) -> Result<()> {
     Ok(())
 }
 
+fn check_metadata(data: &Value, tag: &str, package: &str, notes: &str) -> Result<()> {
+    check_release(data, tag)?;
+    let version = env!("CARGO_PKG_VERSION");
+    let lake: toml::Table = toml::from_str(package)?;
+    if data["version"] != version || lake.get("version").and_then(|v| v.as_str()) != Some(version) {
+        return Err("Expected matching Cargo, Lake and citation versions.".into());
+    }
+    if notes.lines().next() != Some(format!("# verify2fmodel {version}").as_str()) {
+        return Err("Release notes must identify the suite and version.".into());
+    }
+    check_examples(notes, tag).map_err(|e| format!("Release notes: {e}").into())
+}
+
 fn check_examples(text: &str, tag: &str) -> Result<()> {
     let cargo = format!(
         "cargo install --git https://github.com/turian/verify2fmodel.git --tag {tag} \
@@ -128,7 +141,10 @@ fn check_examples(text: &str, tag: &str) -> Result<()> {
     );
     let lake = format!("rev = \"{tag}\"");
     for (prefix, expected) in [("cargo install ", cargo), ("rev =", lake)] {
-        let mut lines = text.lines().map(str::trim).filter(|s| s.starts_with(prefix));
+        let mut lines = text
+            .lines()
+            .map(str::trim)
+            .filter(|s| s.starts_with(prefix));
         if lines.next() != Some(expected.as_str()) || lines.next().is_some() {
             return Err(format!("Expected one consumer example with: {expected}").into());
         }
@@ -238,19 +254,9 @@ fn main() -> Result<()> {
         check_schema(Path::new(path), &data)?;
     }
     if let Some(tag) = tag {
-        check_release(&data, tag)?;
         let version = env!("CARGO_PKG_VERSION");
-        let lake: toml::Table = toml::from_str(include_str!("../lakefile.toml"))?;
-        if data["version"] != version
-            || lake.get("version").and_then(|v| v.as_str()) != Some(version)
-        {
-            return Err("Expected matching Cargo, Lake and citation versions.".into());
-        }
         let notes = fs::read_to_string(Path::new(ROOT).join(format!("docs/release-{version}.md")))?;
-        if notes.lines().next() != Some(format!("# verify2fmodel {version}").as_str()) {
-            return Err("Release notes must identify the suite and version.".into());
-        }
-        check_examples(&notes, tag).map_err(|e| format!("Release notes: {e}"))?;
+        check_metadata(&data, tag, include_str!("../lakefile.toml"), &notes)?;
     }
     let commit = (mode == "--bibtex").then(revision).transpose()?;
     let bib = citation(&data, commit.as_deref())?;
@@ -313,9 +319,45 @@ mod tests {
     }
 
     #[test]
+    fn reject_wrong_lake_version_and_release_heading() {
+        let data = document(CFF).unwrap();
+        let version = env!("CARGO_PKG_VERSION");
+        let tag = format!("v{version}");
+        let package = include_str!("../lakefile.toml");
+        let notes = include_str!(concat!(
+            "../docs/release-",
+            env!("CARGO_PKG_VERSION"),
+            ".md"
+        ));
+        check_metadata(&data, &tag, package, notes).unwrap();
+        assert!(check_metadata(&data, "v0.0.0", package, notes).is_err());
+        let mut lake: toml::Table = toml::from_str(package).unwrap();
+        lake.insert("version".into(), toml::Value::String("0.0.0".into()));
+        let wrong = toml::to_string(&lake).unwrap();
+        assert_eq!(
+            check_metadata(&data, &tag, &wrong, notes)
+                .unwrap_err()
+                .to_string(),
+            "Expected matching Cargo, Lake and citation versions."
+        );
+        let stale = notes.replacen(version, "0.0.0", 1);
+        assert_eq!(
+            check_metadata(&data, &tag, package, &stale)
+                .unwrap_err()
+                .to_string(),
+            "Release notes must identify the suite and version."
+        );
+        check_metadata(&data, &tag, package, notes).unwrap();
+    }
+
+    #[test]
     fn reject_stale_consumer_tags_even_with_the_right_heading() {
         let tag = concat!("v", env!("CARGO_PKG_VERSION"));
-        let notes = include_str!(concat!("../docs/release-", env!("CARGO_PKG_VERSION"), ".md"));
+        let notes = include_str!(concat!(
+            "../docs/release-",
+            env!("CARGO_PKG_VERSION"),
+            ".md"
+        ));
         for text in [notes, README] {
             check_examples(text, tag).unwrap();
             for prefix in ["--tag ", "rev = \""] {

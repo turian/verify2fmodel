@@ -1,5 +1,5 @@
 name: Check a proposed verifier tag
-run-name: ${{ inputs.published_sha && 'Published' || 'Check' }} ${{ inputs.tag }} at ${{ inputs.published_sha || github.sha }}
+run-name: ${{ inputs.published_sha && 'Published' || github.ref == 'refs/heads/main' && 'Check' || 'Rehearse' }} ${{ inputs.tag }} at ${{ inputs.published_sha || github.sha }}
 on:
   workflow_dispatch:
     inputs:
@@ -16,25 +16,34 @@ permissions:
   contents: read
 jobs:
   check:
-    if: inputs.published_sha == ''
+    if: inputs.published_sha == '' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     env:
       TAG: ${{ inputs.tag }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Require the selected main revision
         run: test "$GITHUB_REF" = refs/heads/main && test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-      - run: rustup toolchain install "$(grep '^channel = ' rust-toolchain.toml | cut -d'"' -f2)" --profile minimal --no-self-update
+      - &pin
+        run: echo "RUSTUP_TOOLCHAIN=$(grep '^channel = ' rust-toolchain.toml | cut -d'"' -f2)" >> "$GITHUB_ENV"
+      - &install
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+      - &compiler
+        run: 'rustc --version --verbose | grep -Fx "release: $RUSTUP_TOOLCHAIN"'
       - run: cargo build --locked --bin release --bin citation --bin toolchains --bin check-boundaries --bin portable-controls --bin observe --bin source-visibility
       - name: Confirm the public repository identity
         env:
           GH_TOKEN: ${{ github.token }}
         run: target/debug/source-visibility check
-      - name: Check the citation, README, release notes, Cargo and Lake versions
+      - &metadata
+        name: Check the citation, README, release notes, Cargo and Lake versions
         run: target/debug/citation --check --tag "$TAG"
+      - name: Require the paired qualification manifest
+        run: cd "results/torch2fmodel/${TAG#v}" && sha256sum --strict --check record.sha256
       - name: Confirm the matching scorer tag exists
         run: git ls-remote --exit-code https://github.com/turian/torch2fmodel.git "refs/tags/$TAG"
       - name: Read the completed suite on this revision
@@ -45,12 +54,34 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: target/debug/release --ref "$GITHUB_SHA" --scope extraction
-      - name: Install only the checker from the public Git revision
+      - &checker
+        name: Install only the checker from the public Git revision
         run: cargo install --locked --debug --git https://github.com/turian/verify2fmodel.git --rev "$GITHUB_SHA" --bin portable-check --root "$RUNNER_TEMP/kit" verify2fmodel
+        working-directory: ${{ runner.temp }}
+      - &revision
+        run: grep -F "#$GITHUB_SHA)" "$RUNNER_TEMP/kit/.crates.toml"
       - run: target/debug/portable-controls "$RUNNER_TEMP/kit/bin/portable-check"
       - run: target/debug/toolchains lean
       - name: Import the same public Git revision from a separate Lake package
         run: target/debug/check-boundaries --git-consumer
+  rehearse:
+    if: inputs.published_sha == '' && github.ref != 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      TAG: ${{ inputs.tag }}
+    steps:
+      - *checkout
+      - *pin
+      - *install
+      - *compiler
+      - run: cargo build --locked --bin citation --bin toolchains --bin check-boundaries
+      - run: make update-citation && git diff --exit-code README.md
+      - *metadata
+      - *checker
+      - *revision
+      - run: target/debug/toolchains lean
+      - run: target/debug/check-boundaries --git-consumer
   published:
     if: inputs.published_sha != ''
     runs-on: ubuntu-24.04
@@ -59,14 +90,12 @@ jobs:
       TAG: ${{ inputs.tag }}
       PUBLISHED_SHA: ${{ inputs.published_sha }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
+      - *checkout
       - run: '[[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && "$PUBLISHED_SHA" =~ ^[0-9a-f]{40}$ ]]'
       - run: git fetch --no-tags --depth=1 https://github.com/turian/verify2fmodel.git "refs/tags/$TAG" && test "$(git rev-parse 'FETCH_HEAD^{commit}')" = "$PUBLISHED_SHA"
-      - run: echo "RUSTUP_TOOLCHAIN=$(grep '^channel = ' rust-toolchain.toml | cut -d'"' -f2)" >> "$GITHUB_ENV"
-      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
-      - run: 'rustc --version --verbose | grep -Fx "release: $RUSTUP_TOOLCHAIN"'
+      - *pin
+      - *install
+      - *compiler
       - run: cargo build --locked --bin toolchains --bin check-boundaries
       - run: cargo install --git https://github.com/turian/verify2fmodel.git --tag "$TAG" --locked --bin portable-check --root "$RUNNER_TEMP/kit" verify2fmodel
         working-directory: ${{ runner.temp }}

@@ -5,6 +5,8 @@ between the 2f-model specification, McGill’s reference code,
 [torch2fmodel](https://github.com/turian/torch2fmodel) and common-sense
 expectations.**
 
+[Use the verifier with Rust or Lean](#use-the-verifier)
+
 ## Background
 
 The [2f-model](https://www.audiolabs-erlangen.de/resources/2019-WASPAA-SEBASS)
@@ -316,22 +318,23 @@ For audio scoring, use [torch2fmodel](https://github.com/turian/torch2fmodel#sco
 
 ### Rust
 
-With Rust 1.100.1 we install the [v0.9.0 checker](https://github.com/turian/verify2fmodel/releases/tag/v0.9.0).
-Save the [passing example](docs/omnibus.md#try-a-window-submission) as `results.jsonl`.
+The commands below target v0.9.1 once tagged. For the earlier fixture set we
+use the [v0.9.0 instructions](https://github.com/turian/verify2fmodel/blob/v0.9.0/docs/release-0.9.0.md#use-the-verifier).
+With Rust 1.100.1 we save the [passing example](docs/omnibus.md#try-a-window-submission) as `results.jsonl`.
 
 ```sh
-cargo install --git https://github.com/turian/verify2fmodel.git --tag v0.9.0 --locked --bin portable-check verify2fmodel
+cargo install --git https://github.com/turian/verify2fmodel.git --tag v0.9.1 --locked --bin portable-check verify2fmodel
 portable-check --results results.jsonl
 ```
 
 The checker embeds expectations. For other implementations we use the matching
-[input recipes](https://github.com/turian/verify2fmodel/blob/v0.9.0/verification/fixtures.json)
-and [JSONL format](https://github.com/turian/verify2fmodel/blob/v0.9.0/verification/README.md#submit-observations).
+[input recipes](https://github.com/turian/verify2fmodel/blob/v0.9.1/verification/fixtures.json)
+and [JSONL format](https://github.com/turian/verify2fmodel/blob/v0.9.1/verification/README.md#submit-observations).
 
 ### Lean
 
 For Lean 4.36.0 we put `leanprover/lean4:v4.36.0` in `lean-toolchain` and
-use this `lakefile.toml`. Existing projects need only the `[[require]]` table.
+use this package configuration in `lakefile.toml`. Existing projects need only the `[[require]]` table.
 
 ```toml
 name = "consumer"
@@ -339,7 +342,7 @@ name = "consumer"
 [[require]]
 name = "verify2fmodel"
 git = "https://github.com/turian/verify2fmodel.git"
-rev = "v0.9.0"
+rev = "v0.9.1"
 
 [[lean_lib]]
 name = "Check"
@@ -403,7 +406,7 @@ from the clean checkout used in the study.
 @software{turian_verify2fmodel,
   author = {Turian, Joseph},
   title = {{verify2fmodel}},
-  version = {0.9.0},
+  version = {0.9.1},
   year = {2026},
   url = {https://github.com/turian/verify2fmodel}
 }

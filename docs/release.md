@@ -30,6 +30,20 @@ and the [original 0.9.0 qualification](release-0.9.0.md).
    exist before the public consumer check. We check its target against the
    qualified Torch commit before publishing either GitHub Release.
 
+## Rehearse the consumers before merging
+
+On the proposed branch we set `tag` to the planned `vX.Y.Z` and run
+`gh workflow run check-release.yml --ref "$(git branch --show-current)" -f tag="$tag"`.
+We match the run titled `Rehearse $tag at $ref` to the pushed commit
+(`ref=$(git rev-parse HEAD)`). We check the citation and install the Git
+revision in fresh Cargo and Lake projects. We test the two window rows,
+the changed start and both Lean examples. We keep the historical manifest
+check and check the new one as soon as its directory exists.
+
+This rehearsal leaves the paired tag, required qualification manifest and
+both proof receipts to the merged check below. We replace the draft notes
+with the reviewed qualification and link the new record before that check.
+
 ## Check the merged revision
 
 We set `tag` to the proposed `vX.Y.Z` in the same shell throughout.
@@ -186,8 +200,11 @@ We resume only the missing step and never replace an existing tag.
 ## Check the public tag
 
 We compare the rendered GitHub Release with the reviewed notes, including
-line breaks, code, citation, wheel links and evidence. Outside both checkouts
-on a fresh worker, we repeat the [Cargo install and Lake dependency](../README.md#use-the-verifier)
+line breaks, code, citation, wheel links and evidence. We dispatch
+`gh workflow run check-release.yml -R "$repo" --ref "$tag" -f tag="$tag" -f published_sha="$ref"`
+from the release tag so that the example text and toolchain pins match.
+We record the run titled `Published $tag at $ref` and its attempt.
+Outside both checkouts on a fresh worker, the job repeats the [Cargo install and Lake dependency](../README.md#use-the-verifier)
 using the public tag. We check the [valid and altered JSONL](omnibus.md#try-a-window-submission)
 and build [both threshold proofs](omnibus.md#check-the-threshold-in-lean) in a
 separate Lake project. We compare `git -C .lake/packages/verify2fmodel rev-parse HEAD`
