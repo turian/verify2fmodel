@@ -362,7 +362,10 @@ mod tests {
         let err = bundle::read_bounded(file, claimed, 128)
             .unwrap_err()
             .to_string();
-        assert!(err.contains("Unexpected candidate member size"), "{err}");
+        assert!(
+            err.contains("File is larger than its declared uncompressed size"),
+            "{err}"
+        );
 
         // End-to-end rewrite rejects a wheel member exceeding the read limit.
         let release = bundle::CANDIDATE;
