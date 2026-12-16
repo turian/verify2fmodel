@@ -1647,6 +1647,32 @@ mod tests {
         Ok(out)
     }
 
+    fn insert_gap_before_entry(bytes: &[u8], entry_index: usize, gap: &[u8]) -> Result<Vec<u8>> {
+        let mut zip = ZipArchive::new(Cursor::new(bytes))?;
+        let cd_start = usize::try_from(zip.central_directory_start())?;
+        let split = usize::try_from(zip.by_index_raw(entry_index)?.header_start())?;
+        let delta = u32::try_from(gap.len())?;
+        let mut out = Vec::with_capacity(bytes.len() + gap.len());
+        out.extend_from_slice(&bytes[..split]);
+        out.extend_from_slice(gap);
+        out.extend_from_slice(&bytes[split..]);
+        let mut pos = cd_start + gap.len();
+        while out.get(pos..pos + 4) == Some(b"PK\x01\x02".as_slice()) {
+            let rel = le_u32(&out, pos + 42);
+            if usize::try_from(rel)? >= split {
+                out[pos + 42..pos + 46].copy_from_slice(&(rel + delta).to_le_bytes());
+            }
+            let name_len = usize::from(le_u16(&out, pos + 28));
+            let extra_len = usize::from(le_u16(&out, pos + 30));
+            let comment_len = usize::from(le_u16(&out, pos + 32));
+            pos += 46 + name_len + extra_len + comment_len;
+        }
+        assert_eq!(&out[pos..pos + 4], b"PK\x05\x06");
+        let new_cd = le_u32(&out, pos + 16) + delta;
+        out[pos + 16..pos + 20].copy_from_slice(&new_cd.to_le_bytes());
+        Ok(out)
+    }
+
     fn insert_gap_before_cd(bytes: &[u8], gap: &[u8]) -> Result<Vec<u8>> {
         let cd_start = usize::try_from(
             ZipArchive::new(Cursor::new(bytes))?.central_directory_start(),
@@ -1731,6 +1757,17 @@ mod tests {
             );
         }
 
+        // Local-only flag bits not compared by zip's header validator must still fail.
+        for bit in [0x0002_u16, 0x0800_u16] {
+            let mut mutated = base.clone();
+            let flags = le_u16(&mutated, 6) ^ bit;
+            mutated[6..8].copy_from_slice(&flags.to_le_bytes());
+            rejected(
+                CANDIDATE.check_wheel(wheel_path, &mutated),
+                "unsupported or mismatched ZIP flags",
+            );
+        }
+
         // Unsupported compression method set identically in both local and central headers.
         let mut bad_method = base.clone();
         bad_method[8..10].copy_from_slice(&12_u16.to_le_bytes());
@@ -1781,6 +1818,13 @@ mod tests {
         rejected(
             CANDIDATE.check_wheel(wheel_path, &shifted),
             "unexpected ZIP prefix",
+        );
+
+        // Non-header gap bytes between two local entries with adjusted offsets.
+        let between = insert_gap_before_entry(&base, 1, b"PADDING")?;
+        rejected(
+            CANDIDATE.check_wheel(wheel_path, &between),
+            "non-contiguous local ZIP entry",
         );
 
         // Non-header gap bytes between last local entry and central directory.
