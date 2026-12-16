@@ -6,6 +6,7 @@ mod fixtures;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
 use std::env;
 use std::fs::{self, File};
 use std::io::{Cursor, Read, Write};
@@ -15,7 +16,8 @@ use zip::ZipArchive;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const REPO: &str = "turian/torch2fmodel";
-const MAX_MEMBER: u64 = 64 << 20;
+pub(crate) const MAX_MEMBER: u64 = 64 << 20;
+const B64URL: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 
 // The reviewed verifier selects the release. Neither an archive nor its
 // accompanying receipts can nominate a different version.
@@ -40,24 +42,42 @@ impl Release {
     fn metadata(self, bytes: &[u8]) -> Result<()> {
         // Only the header block identifies the distribution. The Markdown
         // description may itself contain lines beginning with Name or Version.
-        let mut name = None;
-        let mut version = None;
+        let mut name: Option<String> = None;
+        let mut version: Option<String> = None;
+        let mut current: Option<(&str, String)> = None;
+        let mut commit = |header: Option<(&str, String)>| -> Result<()> {
+            if let Some((key, value)) = header {
+                let trimmed = value.trim();
+                if key.eq_ignore_ascii_case("Name") && name.replace(trimmed.to_owned()).is_some() {
+                    return Err("duplicate metadata Name".into());
+                }
+                if key.eq_ignore_ascii_case("Version")
+                    && version.replace(trimmed.to_owned()).is_some()
+                {
+                    return Err("duplicate metadata Version".into());
+                }
+            }
+            Ok(())
+        };
         for line in std::str::from_utf8(bytes)?
             .lines()
             .take_while(|s| !s.is_empty())
         {
+            if line.starts_with([' ', '\t']) {
+                let (_, value) = current.as_mut().ok_or("invalid metadata header")?;
+                value.push('\n');
+                value.push_str(line);
+                continue;
+            }
+            commit(current.take())?;
             let (key, value) = line.split_once(':').ok_or("invalid metadata header")?;
-            if key.is_empty() || key.contains(char::is_whitespace) {
+            if key.is_empty() || !key.bytes().all(|b| b.is_ascii_graphic()) {
                 return Err("invalid metadata header".into());
             }
-            if key.eq_ignore_ascii_case("Name") && name.replace(value.trim()).is_some() {
-                return Err("duplicate metadata Name".into());
-            }
-            if key.eq_ignore_ascii_case("Version") && version.replace(value.trim()).is_some() {
-                return Err("duplicate metadata Version".into());
-            }
+            current = Some((key, value.to_owned()));
         }
-        if name != Some("torch2fmodel") || version != Some(self.0) {
+        commit(current)?;
+        if name.as_deref() != Some("torch2fmodel") || version.as_deref() != Some(self.0) {
             return Err(format!(
                 "expected torch2fmodel {}, observed {name:?} {version:?}",
                 self.0
@@ -78,41 +98,145 @@ impl Release {
         }
         let mut zip = ZipArchive::new(Cursor::new(data))?;
         check_headers(&mut zip, data)?;
-        let info = format!("{}/", self.info());
-        let check_path = |name: &str| -> Result<()> {
-            if name
-                .strip_prefix(&info)
-                .unwrap_or(name)
-                .contains(".dist-info/")
-            {
-                return Err(format!("unexpected wheel metadata path {name}").into());
+        let info_dir = self.info();
+        let info = format!("{info_dir}/");
+        let mut members = BTreeSet::new();
+        for i in 0..zip.len() {
+            let file = zip.by_index_raw(i)?;
+            if file.unix_mode().is_some_and(|m| {
+                let kind = m & 0o170000;
+                kind != 0 && kind != 0o100000 && kind != 0o040000
+            }) {
+                return Err(format!("unsafe wheel entry type {}", file.name()).into());
             }
-            Ok(())
-        };
-        for name in zip.file_names() {
-            check_path(name)?;
+            let is_dir = file.is_dir();
+            let name = file.name().to_owned();
+            check_wheel_path(&name, &info_dir, &info, is_dir)?;
+            if !is_dir && !members.insert(name) {
+                return Err("duplicate wheel member".into());
+            }
         }
         let metadata_path = format!("{info}METADATA");
         let record_path = format!("{info}RECORD");
         self.metadata(&read_member(&mut zip, &metadata_path)?)?;
         let record = read_member(&mut zip, &record_path)?;
-        let mut own = 0;
-        let mut metadata = 0;
+        let mut recorded = BTreeSet::new();
         for row in std::str::from_utf8(&record)?.lines() {
-            // The two required metadata paths are unquoted ASCII in uv wheels.
-            let path = row
-                .rsplitn(3, ',')
-                .nth(2)
-                .ok_or("invalid wheel RECORD row")?;
-            check_path(path)?;
-            own += usize::from(path == record_path);
-            metadata += usize::from(path == metadata_path);
+            let (member, hash, size) = parse_record_row(row)?;
+            check_wheel_path(&member, &info_dir, &info, false)?;
+            if !recorded.insert(member.clone()) {
+                return Err(format!("duplicate wheel RECORD row {member}").into());
+            }
+            if member == record_path {
+                if !hash.is_empty() || !size.is_empty() {
+                    return Err("invalid wheel RECORD row".into());
+                }
+                continue;
+            }
+            if !members.contains(&member) {
+                return Err(format!("missing wheel member {member}").into());
+            }
+            let bytes = read_member(&mut zip, &member)?;
+            if hash != format!("sha256={}", record_digest(&bytes))
+                || size != bytes.len().to_string()
+            {
+                return Err(format!("wheel RECORD digest mismatch for {member}").into());
+            }
         }
-        if (own, metadata) != (1, 1) {
+        if !recorded.contains(&record_path) || !recorded.contains(&metadata_path) {
             return Err("expected one RECORD and METADATA row in wheel RECORD".into());
+        }
+        if recorded != members {
+            return Err("wheel RECORD does not cover all archive members".into());
         }
         Ok(())
     }
+}
+
+fn check_wheel_path(name: &str, info_dir: &str, info_prefix: &str, is_dir: bool) -> Result<()> {
+    if name.is_empty() || name.starts_with('/') || name.contains(['\\', '\0', '\r', '\n']) {
+        return Err(format!("unsafe wheel path {name}").into());
+    }
+    let trimmed = if is_dir {
+        name.strip_suffix('/').unwrap_or(name)
+    } else {
+        if name.ends_with('/') {
+            return Err(format!("unsafe wheel path {name}").into());
+        }
+        name
+    };
+    if trimmed
+        .split('/')
+        .any(|component| component.is_empty() || matches!(component, "." | ".."))
+    {
+        return Err(format!("unsafe wheel path {name}").into());
+    }
+    if trimmed.to_ascii_lowercase().ends_with(".pth") {
+        return Err(format!("unsafe wheel path {name}").into());
+    }
+    if !(is_dir && trimmed == info_dir)
+        && name
+            .strip_prefix(info_prefix)
+            .unwrap_or(name)
+            .split('/')
+            .any(|component| component.to_ascii_lowercase().ends_with(".dist-info"))
+    {
+        return Err(format!("unexpected wheel metadata path {name}").into());
+    }
+    Ok(())
+}
+
+fn parse_record_row(row: &str) -> Result<(String, &str, &str)> {
+    let (path, rest) = if let Some(after_quote) = row.strip_prefix('"') {
+        let mut path = String::new();
+        let mut chars = after_quote.char_indices();
+        let mut rest = None;
+        while let Some((_, ch)) = chars.next() {
+            if ch == '"' {
+                match chars.next() {
+                    Some((_, '"')) => path.push('"'),
+                    Some((comma_idx, ',')) => {
+                        rest = Some(&after_quote[comma_idx + 1..]);
+                        break;
+                    }
+                    _ => return Err("invalid wheel RECORD row".into()),
+                }
+            } else {
+                path.push(ch);
+            }
+        }
+        (path, rest.ok_or("invalid wheel RECORD row")?)
+    } else {
+        let (path, rest) = row.split_once(',').ok_or("invalid wheel RECORD row")?;
+        if path.contains('"') {
+            return Err("invalid wheel RECORD row".into());
+        }
+        (path.to_owned(), rest)
+    };
+    let (hash, size) = rest.split_once(',').ok_or("invalid wheel RECORD row")?;
+    if size.contains(',') || hash.contains('"') || size.contains('"') {
+        return Err("invalid wheel RECORD row".into());
+    }
+    Ok((path, hash, size))
+}
+
+pub(crate) fn record_digest(data: &[u8]) -> String {
+    let digest = Sha256::digest(data);
+    let mut out = String::with_capacity(43);
+    let chunks = digest.chunks_exact(3);
+    let rem = chunks.remainder();
+    for chunk in chunks {
+        let n = (u32::from(chunk[0]) << 16) | (u32::from(chunk[1]) << 8) | u32::from(chunk[2]);
+        out.push(B64URL[((n >> 18) & 0x3f) as usize] as char);
+        out.push(B64URL[((n >> 12) & 0x3f) as usize] as char);
+        out.push(B64URL[((n >> 6) & 0x3f) as usize] as char);
+        out.push(B64URL[(n & 0x3f) as usize] as char);
+    }
+    let n = (u32::from(rem[0]) << 16) | (u32::from(rem[1]) << 8);
+    out.push(B64URL[((n >> 18) & 0x3f) as usize] as char);
+    out.push(B64URL[((n >> 12) & 0x3f) as usize] as char);
+    out.push(B64URL[((n >> 6) & 0x3f) as usize] as char);
+    out
 }
 
 pub(crate) fn sha256(data: &[u8]) -> String {
@@ -369,15 +493,22 @@ fn check_headers(zip: &mut Archive<'_>, data: &[u8]) -> Result<()> {
     Ok(())
 }
 
-fn read_member(zip: &mut Archive<'_>, name: &str) -> Result<Vec<u8>> {
-    let file = zip.by_name(name)?;
-    let size = file.size();
+pub(crate) fn read_bounded(file: impl Read, size: u64, limit: u64) -> Result<Vec<u8>> {
+    if size > limit {
+        return Err("Unexpected candidate member size".into());
+    }
     let mut bytes = Vec::new();
-    file.take(MAX_MEMBER + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 != size {
+    file.take(limit.saturating_add(1)).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > limit || bytes.len() as u64 != size {
         return Err("Unexpected candidate member size".into());
     }
     Ok(bytes)
+}
+
+fn read_member(zip: &mut Archive<'_>, name: &str) -> Result<Vec<u8>> {
+    let file = zip.by_name(name)?;
+    let size = file.size();
+    read_bounded(file, size, MAX_MEMBER)
 }
 
 // Read the authenticated source archive without extracting files into the
@@ -409,17 +540,37 @@ fn check_sdist(data: &[u8]) -> Result<()> {
     let root = format!("{base}/");
     let listing = tar(data, &["-tzf", "-"])?;
     let names: Vec<_> = std::str::from_utf8(&listing)?.lines().collect();
+    let verbose = tar(data, &["-tvzf", "-"])?;
+    let modes: Vec<_> = std::str::from_utf8(&verbose)?.lines().collect();
+    if names.len() != modes.len() {
+        return Err("inconsistent sdist listing".into());
+    }
+    if modes
+        .iter()
+        .any(|line| !matches!(line.as_bytes().first(), Some(b'-' | b'd')))
+    {
+        return Err("unexpected sdist entry type".into());
+    }
     if names.iter().any(|&name| {
+        let trimmed = name.strip_suffix('/').unwrap_or(name);
         (name != base && !name.starts_with(&root))
-            || name
+            || name.contains('\\')
+            || trimmed
                 .split('/')
-                .any(|component| matches!(component, "." | ".."))
+                .any(|component| component.is_empty() || matches!(component, "." | ".."))
     }) {
         return Err(format!("expected sdist root {root}").into());
     }
     for file in ["PKG-INFO", "pyproject.toml", "pyproject.toml.orig"] {
         let path = format!("{root}{file}");
-        if names.iter().filter(|&&name| name == path).count() != 1 {
+        let mut matches = names
+            .iter()
+            .zip(&modes)
+            .filter(|&(&name, _)| name.strip_suffix('/').unwrap_or(name) == path);
+        let Some((_, mode)) = matches.next() else {
+            return Err(format!("expected one sdist {path}").into());
+        };
+        if matches.next().is_some() || !mode.starts_with('-') {
             return Err(format!("expected one sdist {path}").into());
         }
         let bytes = tar(data, &["-xOzf", "-", &path])?;
@@ -620,11 +771,17 @@ mod tests {
         } else {
             "0.9.1"
         };
+        let metadata = format!("Name: torch2fmodel\nVersion: {version}\n");
         let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
         zip.start_file(format!("{info}/METADATA"), SimpleFileOptions::default())?;
-        writeln!(zip, "Name: torch2fmodel\nVersion: {version}")?;
+        zip.write_all(metadata.as_bytes())?;
         zip.start_file(format!("{info}/RECORD"), SimpleFileOptions::default())?;
-        writeln!(zip, "{info}/METADATA,,\n{info}/RECORD,,")?;
+        writeln!(
+            zip,
+            "{info}/METADATA,sha256={},{}\n{info}/RECORD,,",
+            record_digest(metadata.as_bytes()),
+            metadata.len()
+        )?;
         Ok(zip.finish()?.into_inner())
     }
 
@@ -1005,6 +1162,284 @@ mod tests {
         assert_eq!(
             handoff("public", "refs/heads/main", json!({}), json!({}), "").unwrap(),
             "public"
+        );
+    }
+
+    fn ustar_gzip(entries: &[(&str, u8, &str, &[u8])]) -> Result<Vec<u8>> {
+        let mut raw = Vec::new();
+        for &(name, typeflag, linkname, data) in entries {
+            let mut header = [0_u8; 512];
+            header[..name.len()].copy_from_slice(name.as_bytes());
+            let mode = if typeflag == b'5' {
+                b"0000755\0"
+            } else {
+                b"0000644\0"
+            };
+            header[100..108].copy_from_slice(mode);
+            header[108..116].copy_from_slice(b"0000000\0");
+            header[116..124].copy_from_slice(b"0000000\0");
+            let size = format!("{:011o}\0", data.len());
+            header[124..136].copy_from_slice(size.as_bytes());
+            header[136..148].copy_from_slice(b"00000000000\0");
+            header[148..156].copy_from_slice(b"        ");
+            header[156] = typeflag;
+            header[157..157 + linkname.len()].copy_from_slice(linkname.as_bytes());
+            header[257..263].copy_from_slice(b"ustar\0");
+            header[263..265].copy_from_slice(b"00");
+            let sum: u32 = header.iter().map(|&b| u32::from(b)).sum();
+            let checksum = format!("{sum:06o}\0 ");
+            header[148..156].copy_from_slice(checksum.as_bytes());
+            raw.extend_from_slice(&header);
+            raw.extend_from_slice(data);
+            let rem = data.len() % 512;
+            if rem != 0 {
+                raw.resize(raw.len() + 512 - rem, 0);
+            }
+        }
+        raw.resize(raw.len() + 1024, 0);
+        let mut child = Command::new("gzip")
+            .arg("-c")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()?;
+        child.stdin.take().unwrap().write_all(&raw)?;
+        let output = child.wait_with_output()?;
+        assert!(output.status.success());
+        Ok(output.stdout)
+    }
+
+    fn csv_quote(name: &str) -> String {
+        if name.contains([',', '"', '\r', '\n']) {
+            format!("\"{}\"", name.replace('"', "\"\""))
+        } else {
+            name.to_owned()
+        }
+    }
+
+    fn custom_wheel(
+        dirs: &[&str],
+        files: &[(&str, &[u8])],
+        record_override: Option<&str>,
+    ) -> Result<Vec<u8>> {
+        let info = CANDIDATE.info();
+        let metadata_path = format!("{info}/METADATA");
+        let record_path = format!("{info}/RECORD");
+        let metadata = b"Name: torch2fmodel\nVersion: 0.9.1\n";
+        let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+        let options = SimpleFileOptions::default();
+        for &dir in dirs {
+            zip.add_directory(dir, options)?;
+        }
+        zip.start_file(&metadata_path, options)?;
+        zip.write_all(metadata)?;
+        let mut record = format!(
+            "{metadata_path},sha256={},{}\n",
+            record_digest(metadata),
+            metadata.len()
+        );
+        for &(name, data) in files {
+            zip.start_file(name, options)?;
+            zip.write_all(data)?;
+            record.push_str(&format!(
+                "{},sha256={},{}\n",
+                csv_quote(name),
+                record_digest(data),
+                data.len()
+            ));
+        }
+        record.push_str(&format!("{record_path},,\n"));
+        zip.start_file(&record_path, options)?;
+        zip.write_all(record_override.unwrap_or(&record).as_bytes())?;
+        Ok(zip.finish()?.into_inner())
+    }
+
+    #[test]
+    fn sdist_rejects_empty_components_and_nonregular_entries() -> Result<()> {
+        let pkg = b"Name: torch2fmodel\nVersion: 0.9.1\n";
+        let toml = b"[project]\nname='torch2fmodel'\nversion='0.9.1'\n";
+        let base_entries: Vec<(&str, u8, &str, &[u8])> = vec![
+            ("torch2fmodel-0.9.1/", b'5', "", b""),
+            ("torch2fmodel-0.9.1/PKG-INFO", b'0', "", pkg),
+            ("torch2fmodel-0.9.1/pyproject.toml", b'0', "", toml),
+            ("torch2fmodel-0.9.1/pyproject.toml.orig", b'0', "", toml),
+        ];
+        check_sdist(&ustar_gzip(&base_entries)?)?;
+
+        for bad_path in [
+            "torch2fmodel-0.9.1//PKG-INFO",
+            "torch2fmodel-0.9.1/sub//file.py",
+            "torch2fmodel-0.9.1//",
+            "torch2fmodel-0.9.1/./extra.py",
+            "torch2fmodel-0.9.1/../escape.py",
+            "torch2fmodel-0.9.1/sub\\file.py",
+        ] {
+            let mut entries = base_entries.clone();
+            let poisoned = b"Name: torch2fmodel\nVersion: 0.9.0\n";
+            let kind = if bad_path.ends_with('/') { b'5' } else { b'0' };
+            let data: &[u8] = if kind == b'5' { b"" } else { poisoned };
+            entries.push((bad_path, kind, "", data));
+            rejected(check_sdist(&ustar_gzip(&entries)?), "expected sdist root");
+        }
+
+        for (name, kind, target) in [
+            ("torch2fmodel-0.9.1/link", b'2', "PKG-INFO"),
+            (
+                "torch2fmodel-0.9.1/hard",
+                b'1',
+                "torch2fmodel-0.9.1/PKG-INFO",
+            ),
+        ] {
+            let mut entries = base_entries.clone();
+            entries.push((name, kind, target, b""));
+            rejected(
+                check_sdist(&ustar_gzip(&entries)?),
+                "unexpected sdist entry type",
+            );
+        }
+
+        // Also verify a symlink packed directly by the host tar command.
+        let dir = env::temp_dir().join(format!(
+            "sdist-symlink-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let root = dir.join("torch2fmodel-0.9.1");
+        fs::create_dir_all(&root)?;
+        fs::write(root.join("PKG-INFO"), pkg)?;
+        fs::write(root.join("pyproject.toml"), toml)?;
+        fs::write(root.join("pyproject.toml.orig"), toml)?;
+        std::os::unix::fs::symlink("PKG-INFO", root.join("alias"))?;
+        let output = Command::new("tar")
+            .current_dir(&dir)
+            .args(["-czf", "-", "torch2fmodel-0.9.1"])
+            .output()?;
+        fs::remove_dir_all(&dir)?;
+        assert!(output.status.success());
+        rejected(check_sdist(&output.stdout), "unexpected sdist entry type");
+        Ok(())
+    }
+
+    #[test]
+    fn wheel_rejects_unsafe_paths_and_verifies_csv_record() -> Result<()> {
+        let wheel_path = Path::new(WHEEL);
+        let valid = custom_wheel(
+            &["torch2fmodel/", "torch2fmodel-0.9.1.dist-info/"],
+            &[("a,b", b"abc"), ("a\"b,c", b"xyz")],
+            None,
+        )?;
+        CANDIDATE.check_wheel(wheel_path, &valid)?;
+
+        for bad_path in [
+            "../evil.py",
+            "torch2fmodel/../evil.py",
+            "./evil.py",
+            "torch2fmodel//evil.py",
+            "/etc/passwd",
+            "torch2fmodel\\evil.py",
+            "evil.pth",
+            "torch2fmodel/EVIL.PTH",
+        ] {
+            let bytes = custom_wheel(&[], &[(bad_path, b"x")], None)?;
+            rejected(
+                CANDIDATE.check_wheel(wheel_path, &bytes),
+                "unsafe wheel path",
+            );
+        }
+
+        let info = CANDIDATE.info();
+        let metadata = b"Name: torch2fmodel\nVersion: 0.9.1\n";
+        let meta_row = format!(
+            "{info}/METADATA,sha256={},{}\n",
+            record_digest(metadata),
+            metadata.len()
+        );
+        // Member omitted from RECORD.
+        let unlisted = custom_wheel(
+            &[],
+            &[("torch2fmodel/extra.py", b"x")],
+            Some(&format!("{meta_row}{info}/RECORD,,\n")),
+        )?;
+        rejected(
+            CANDIDATE.check_wheel(wheel_path, &unlisted),
+            "does not cover all archive members",
+        );
+
+        // Wrong digest in RECORD.
+        let wrong_digest = custom_wheel(
+            &[],
+            &[("torch2fmodel/extra.py", b"x")],
+            Some(&format!(
+                "{meta_row}torch2fmodel/extra.py,sha256={},1\n{info}/RECORD,,\n",
+                record_digest(b"y")
+            )),
+        )?;
+        rejected(
+            CANDIDATE.check_wheel(wheel_path, &wrong_digest),
+            "digest mismatch",
+        );
+
+        // Missing member referenced by RECORD.
+        let phantom = custom_wheel(
+            &[],
+            &[],
+            Some(&format!(
+                "{meta_row}torch2fmodel/ghost.py,sha256={},1\n{info}/RECORD,,\n",
+                record_digest(b"x")
+            )),
+        )?;
+        rejected(
+            CANDIDATE.check_wheel(wheel_path, &phantom),
+            "missing wheel member",
+        );
+
+        // Duplicate row in RECORD.
+        let duplicate = custom_wheel(
+            &[],
+            &[],
+            Some(&format!("{meta_row}{meta_row}{info}/RECORD,,\n")),
+        )?;
+        rejected(
+            CANDIDATE.check_wheel(wheel_path, &duplicate),
+            "duplicate wheel RECORD row",
+        );
+
+        // Non-empty hash on RECORD's own row.
+        let hashed_record = custom_wheel(
+            &[],
+            &[],
+            Some(&format!("{meta_row}{info}/RECORD,sha256=abc,1\n")),
+        )?;
+        rejected(
+            CANDIDATE.check_wheel(wheel_path, &hashed_record),
+            "invalid wheel RECORD row",
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn metadata_supports_folded_rfc822_headers() {
+        let folded = concat!(
+            "Metadata-Version: 2.3\r\n",
+            "Summary: First line\r\n",
+            " continued with space\r\n",
+            "\tcontinued with tab\r\n",
+            " Name: ignored-continuation\r\n",
+            "Name:\r\n",
+            " torch2fmodel\r\n",
+            "Version:\r\n",
+            "\t0.9.1\r\n",
+            "\r\n",
+            "Name: body-name\r\n",
+        );
+        CANDIDATE.metadata(folded.as_bytes()).unwrap();
+
+        rejected(
+            CANDIDATE.metadata(b" Name: torch2fmodel\nVersion: 0.9.1\n"),
+            "invalid metadata header",
+        );
+        rejected(
+            CANDIDATE.metadata(b"Name: torch2fmodel\n spoofed\nVersion: 0.9.1\n"),
+            "expected torch2fmodel 0.9.1",
         );
     }
 }

@@ -29,7 +29,7 @@ pub fn preflight(stage: &Path, mode: &Mode) -> Result<()> {
         Mode::Reuse(pin) => require(
             file.is_ok_and(|m| m.is_file())
                 && pin.len() == 64
-                && pin.bytes().all(|b| b.is_ascii_hexdigit()),
+                && pin.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')),
             "expected private McGill answers and a trusted SHA-256",
         ),
     }

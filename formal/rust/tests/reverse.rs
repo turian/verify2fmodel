@@ -4,7 +4,9 @@
 
 #![forbid(unsafe_code)]
 
-use pcm_start::{LengthMismatch, mcgill_start, pcm_magnitude};
+use pcm_start::{
+    LengthMismatch, mcgill_start, pcm_magnitude, publications_end_from_reversed,
+};
 
 /// Last inclusive hit within a nonempty block, in block-local coordinates.
 fn channel_end(block: &[i16]) -> Option<usize> {
@@ -101,11 +103,28 @@ fn short_and_mismatched_inputs() {
     assert_eq!(mcgill_end(&[0; 4], &[50, 50, 50, -51]), Ok(Some(3)));
 }
 
+fn rev(samples: &[i16]) -> Vec<i16> {
+    samples.iter().copied().rev().collect()
+}
+
 #[track_caller]
 fn check(left: &[i16], right: &[i16], expected: Option<usize>) {
     let n = left.len();
     assert_eq!(greatest_complete_end(left, right), expected, "whole file, N={n}");
     assert_eq!(mcgill_end(left, right), Ok(expected), "backward blocks, N={n}");
+    assert_eq!(mcgill_end(right, left), Ok(expected), "backward blocks swap, N={n}");
+    let rev_left = rev(left);
+    let rev_right = rev(right);
+    assert_eq!(
+        publications_end_from_reversed(&rev_left, &rev_right),
+        Ok(expected),
+        "publications_end_from_reversed, N={n}"
+    );
+    assert_eq!(
+        publications_end_from_reversed(&rev_right, &rev_left),
+        Ok(expected),
+        "publications_end_from_reversed channel swap, N={n}"
+    );
 }
 
 #[test]
@@ -138,4 +157,152 @@ fn complete_window_endpoints() {
     right[2044] = i16::MIN;
     right[4099] = 201;
     check(&[0; 6149], &right, Some(4103));
+}
+
+#[test]
+fn publications_end_from_reversed_short_and_mismatched() {
+    for (left, right) in [
+        (&[201][..], &[][..]),
+        (&[], &[201]),
+        (&[0; 5], &[0; 6]),
+        (&[0; 6], &[0; 5]),
+    ] {
+        assert_eq!(
+            publications_end_from_reversed(left, right),
+            Err(LengthMismatch)
+        );
+    }
+
+    // Empty input agrees on None.
+    assert_eq!(publications_end_from_reversed(&[], &[]), Ok(None));
+    assert_eq!(mcgill_end(&[], &[]), Ok(None));
+
+    // For N in 1..=4, no complete five-sample window exists: publications_end_from_reversed
+    // always returns Ok(None), whereas mcgill_end sums the available prefix and returns
+    // Ok(Some(N - 1)) when the prefix sum exceeds 200.
+    for n in 1..=4 {
+        let zeros = vec![0_i16; n];
+        let at_threshold = vec![50_i16; n];
+        assert_eq!(mcgill_end(&zeros, &zeros), Ok(None));
+        assert_eq!(publications_end_from_reversed(&zeros, &zeros), Ok(None));
+        assert_eq!(mcgill_end(&at_threshold, &at_threshold), Ok(None));
+        assert_eq!(
+            publications_end_from_reversed(&at_threshold, &at_threshold),
+            Ok(None)
+        );
+
+        for pos in 0..n {
+            for sample in [201_i16, -201, i16::MIN] {
+                let mut active = vec![0_i16; n];
+                active[pos] = sample;
+                let rev_active = rev(&active);
+                assert_eq!(mcgill_end(&active, &zeros), Ok(Some(n - 1)));
+                assert_eq!(mcgill_end(&zeros, &active), Ok(Some(n - 1)));
+                assert_eq!(publications_end_from_reversed(&rev_active, &zeros), Ok(None));
+                assert_eq!(publications_end_from_reversed(&zeros, &rev_active), Ok(None));
+            }
+        }
+    }
+
+    // For N in 5..=9, publications_end_from_reversed agrees with both mcgill_end
+    // and greatest_complete_end across every sample position and threshold edge.
+    for n in 5..=9 {
+        let zeros = vec![0_i16; n];
+        check(&zeros, &zeros, None);
+
+        let equal = vec![40_i16; n];
+        let neg_equal = vec![-40_i16; n];
+        check(&equal, &neg_equal, None);
+
+        for pos in 0..n {
+            let expected = Some((pos + 4).min(n - 1));
+            for sample in [201_i16, -201, i16::MIN] {
+                let mut impulse = vec![0_i16; n];
+                impulse[pos] = sample;
+                check(&impulse, &zeros, expected);
+            }
+        }
+
+        for end in 4..n {
+            let mut split = vec![0_i16; n];
+            split[end - 4] = 100;
+            split[end] = -101;
+            check(&split, &zeros, Some(end));
+
+            // Equality at 200 across the five-sample span remains inactive.
+            split[end] = -100;
+            check(&split, &zeros, None);
+        }
+    }
+
+    // On prefix-9 (left[0] = 400, right[8] = 400), publications_end_from_reversed
+    // selects the later original-time end (8) and is symmetric across channels.
+    let mut left = [0_i16; 9];
+    let mut right = [0_i16; 9];
+    left[0] = 400;
+    right[8] = 400;
+    check(&left, &right, Some(8));
+}
+
+#[test]
+fn publications_end_from_reversed_block_boundaries_and_i16_min() {
+    let lengths = (2043..=2050).chain(4087..=4093);
+    for n in lengths {
+        let zeros = vec![0_i16; n];
+        check(&zeros, &zeros, None);
+
+        // Threshold equality at file start, block stride edges and file end stays None.
+        for pos in [0, 2044, n - 1] {
+            if pos < n {
+                let mut eq = vec![0_i16; n];
+                eq[pos] = -200;
+                check(&eq, &zeros, None);
+            }
+        }
+
+        // Single-impulse hits (including i16::MIN) near start, block edges and end.
+        let mut probes = vec![0, 1, 4, 2042, 2043, 2044, 2045, n - 1];
+        if n > 4087 {
+            probes.extend([4086, 4087, 4088]);
+        }
+        probes.retain(|&p| p < n);
+        probes.sort_unstable();
+        probes.dedup();
+
+        for pos in probes {
+            let expected = Some((pos + 4).min(n - 1));
+            for sample in [201_i16, -201, i16::MIN] {
+                let mut left = vec![0_i16; n];
+                left[pos] = sample;
+                check(&left, &zeros, expected);
+            }
+        }
+
+        // Five consecutive i16::MIN values (sum 5 * 32768 = 163840) must not overflow.
+        for start in [0, 2043, n - 5] {
+            if start + 5 <= n {
+                let mut min_block = vec![0_i16; n];
+                min_block[start..start + 5].fill(i16::MIN);
+                check(&min_block, &zeros, Some((start + 8).min(n - 1)));
+            }
+        }
+
+        // Split-window hits straddling backward block transitions.
+        for end in [2047, 2048, 2049, 4091, 4092] {
+            if end < n {
+                let mut split = vec![0_i16; n];
+                split[end - 4] = 100;
+                split[end] = -101;
+                check(&split, &zeros, Some(end));
+            }
+        }
+
+        // Asymmetric two-channel hits select the later original-time end in either order.
+        let late_pos = (n - 1).min(2044);
+        let mut early = vec![0_i16; n];
+        let mut late = vec![0_i16; n];
+        early[0] = i16::MIN;
+        late[late_pos] = -201;
+        check(&early, &late, Some((late_pos + 4).min(n - 1)));
+    }
 }

@@ -2,8 +2,7 @@
 
 **verify2fmodel uses Rust tests and Lean proofs to find bugs and discrepancies
 between the 2f-model specification, McGill’s reference code,
-[torch2fmodel](https://github.com/turian/torch2fmodel) and common-sense
-expectations.**
+[torch2fmodel](https://github.com/turian/torch2fmodel), and common-sense.**
 
 [Use the verifier with Rust or Lean](#use-the-verifier)
 
