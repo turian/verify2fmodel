@@ -23,6 +23,19 @@ source terms, including noncommercial restrictions. We keep the original
 credits and notices with the stage. The worker discards all recordings,
 individual results, grades and traces. We publish only aggregate measurements.
 
+For a Hub run we set `odaq_source` to the full 40-character dataset commit
+from [the mirror publication](https://github.com/turian/ODAQ/issues/5).
+We keep `odaq_source=zenodo` as the default until we verify a public revision.
+A failed Hub check stops the run. To retry from the original archives we
+select `zenodo` explicitly.
+
+The [shared reader](https://github.com/turian/torchzimtohrli/blob/5fbaf1bf30a3ecb42384e8ad6705c1fd4fd935ae/benchmarks/odaq_collection.py)
+fetches 240 WAVs, 42 XML responses and two notices from the 2024 cohorts.
+We check paths, file hashes and each cohort’s counts and sums before pooling.
+We require the historical decoded manifest. Its ZIP hashes identify the
+original releases. On the Hub path we log the dataset commit and both
+source digests separately because we never download the ZIPs.
+
 We pin the manifest SHA-256 independently from [the previous rollup](https://github.com/turian/verifyzimtohrli/actions/runs/49482834679/job/152330316932).
 The pinned decoder performs the WAV to FLAC conversion and 48 kHz PCM16
 decoding. We require every normalized sample to recover an exact int16
@@ -88,9 +101,18 @@ set -eu
 umask 077
 decoder=$(mktemp)
 trap 'rm -f "$decoder"' EXIT
-git -C "$ZIM" show 917b503ec04293dfcba449989b3929c828a42d9c:adapters/odaq/stage.py > "$decoder"
-echo "bc670a4788caaf0b81de3788fde2794a0ece854aa354fc31cb07424bfdcac24d  $decoder" | sha256sum -c -
+git -C "$ZIM" show 12faae1e7a488eb3cf70db57c981eb1deab1786b:adapters/odaq/stage.py > "$decoder"
+echo "dcbf68560cd6ca26b7708d0fd9627fc8000f79d5976092b5cfa94a7b3851d689  $decoder" | sha256sum -c -
 python3 -I "$decoder" "$DATA/ODAQ.zip" "$DATA/ODAQ_v1_BSU.zip" "$STAGE"
+```
+
+To fetch on the worker itself, we set `REVISION` to the dataset commit
+and `READER` to the shared reader above. We replace the final Python
+command with these two lines and keep the same private directory and checks.
+
+```sh
+echo "6fe39832b43b94cf38b684eff626a6ca160ee06c7a556dcda8b301aed2a690a6  $READER" | sha256sum -c -
+python3 -I "$READER" -- "$REVISION" "$decoder" "$STAGE" 2>"$STAGE.stderr"
 ```
 
 We build both binaries together in the verifier checkout on the worker.
