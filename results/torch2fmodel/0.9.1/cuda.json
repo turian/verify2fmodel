@@ -1,0 +1,340 @@
+{
+  "runtime": {
+    "commit": "006510aff001707d1a0967596a7a48bbf59bc39c",
+    "version": "0.9.1",
+    "wheel": "torch2fmodel-0.9.1-py3-none-any.whl",
+    "sha256": "1d6c42bcde8a061b7a1b1e256d34a9f75c0db0b31b5e5367ce8e32d588b4e6bd",
+    "python": "3.12.3",
+    "platform": "Linux-4.19.0-gvisor-x86_64-with-glibc2.39",
+    "torch": "2.13.0+cu126",
+    "cuda": "12.6",
+    "gpu": "NVIDIA A100-SXM4-40GB",
+    "gpu_bytes": 42434232320,
+    "driver": "620.70.10",
+    "threads": 1
+  },
+  "qualification": {
+    "app_id": "ap-cLYDHDJ6w1dUdZeirtl3FE",
+    "stdout_stderr_sha256": "9bc4f217747d37c7ba2efa1085bd462d726eb254257299c80c7e2e099c68f9dc",
+    "exit_status": 1,
+    "verdict": "FAIL",
+    "first_divergence": {
+      "cases": [
+        "A",
+        "B",
+        "C"
+      ],
+      "frame": 84,
+      "channel": 0,
+      "band": 107,
+      "field": "signed_dB",
+      "cuda_batch": 0,
+      "cpu_scalar": 1
+    },
+    "sassec": {
+      "device": "cuda",
+      "pairs": 182,
+      "identities": 14,
+      "references": 14,
+      "corpus_sha256": "775de730c19f325043748a87db518d4385433238a5d5a9fd3b017efbc957d865",
+      "original_max_abs": {
+        "avg_mod_diff1": 3.410605131648481E-13,
+        "adb": 8.881784197001252E-16,
+        "raw": 2.842170943040401E-14,
+        "clipped": 2.842170943040401E-14
+      }
+    },
+    "traces": {
+      "device": "cuda",
+      "native_traces": 6,
+      "retained_rows": 2748
+    },
+    "backward": {
+      "device": "cuda",
+      "retained": [
+        [
+          1,
+          64
+        ],
+        [
+          30,
+          54
+        ],
+        [
+          0,
+          0
+        ]
+      ],
+      "directional_derivatives": [
+        -2.8040494387208814,
+        -2.8040494387208814
+      ],
+      "cross_item_nonzero": 0
+    },
+    "gradients": [
+      {
+        "fixture": "sustained",
+        "active": 0,
+        "full_gradient_trial": "FAIL",
+        "raw": {
+          "failed": 59804,
+          "max_abs": 0.0000021523105738757883,
+          "index": [
+            1,
+            37895
+          ],
+          "scalar": -0.0000021523105738757883,
+          "batch": 0.0
+        }
+      },
+      {
+        "fixture": "asymmetric",
+        "active": 0,
+        "full_gradient_trial": "PASS",
+        "raw": {
+          "failed": 0,
+          "max_abs": 4.743384504624082E-20,
+          "index": [
+            0,
+            27516
+          ],
+          "scalar": 0.00002073741078951256,
+          "batch": 0.000020737410789512606
+        }
+      },
+      {
+        "fixture": "asymmetric",
+        "active": 1,
+        "full_gradient_trial": "PASS",
+        "raw": {
+          "failed": 0,
+          "max_abs": 4.743384504624082E-20,
+          "index": [
+            0,
+            27516
+          ],
+          "scalar": 0.00002073741078951256,
+          "batch": 0.000020737410789512606
+        }
+      }
+    ],
+    "cross_chunk": [
+      {
+        "mode": "connected",
+        "slope": 46338071.16612242,
+        "neighbor_nonzero": 0
+      },
+      {
+        "mode": "detached",
+        "slope": 0.0,
+        "neighbor_nonzero": 0
+      },
+      {
+        "mode": "restored",
+        "slope": 46338071.16612242,
+        "neighbor_nonzero": 0
+      }
+    ]
+  },
+  "diagnostic": {
+    "app_id": "ap-VKtHbFKgnqJW8OQ3Y4bKjk",
+    "stdout_stderr_sha256": "fa76ae5fd5c587006f0b510b7a12303891e0dcc9d19ca00faf3ceb22147a56e2",
+    "exit_status": 0,
+    "cuda_batch_vs_cpu_scalar": {
+      "A": {
+        "signed_dB": 63,
+        "ref_louder": 47,
+        "positive_level": 0,
+        "truncated_dB": 0,
+        "probability_winners": 0,
+        "step_winners": 0,
+        "detected": 0
+      },
+      "B": {
+        "signed_dB": 63,
+        "ref_louder": 47,
+        "positive_level": 0,
+        "truncated_dB": 0,
+        "probability_winners": 0,
+        "step_winners": 0,
+        "detected": 0
+      },
+      "C": {
+        "signed_dB": 63,
+        "ref_louder": 47,
+        "positive_level": 0,
+        "truncated_dB": 0,
+        "probability_winners": 0,
+        "step_winners": 0,
+        "detected": 0
+      },
+      "D": {
+        "signed_dB": 0,
+        "ref_louder": 0,
+        "positive_level": 0,
+        "truncated_dB": 0,
+        "probability_winners": 0,
+        "step_winners": 0,
+        "detected": 0
+      },
+      "E": {
+        "signed_dB": 0,
+        "ref_louder": 0,
+        "positive_level": 0,
+        "truncated_dB": 0,
+        "probability_winners": 0,
+        "step_winners": 0,
+        "detected": 0
+      }
+    },
+    "affected_cells": {
+      "witnesses": 189,
+      "any_nonzero_probability_or_steps": 0
+    },
+    "maximum_absolute_error_from_original": {
+      "avg_mod_diff1": 7.105427357601002E-15,
+      "adb": 4.440892098500626E-16,
+      "raw": 1.4210854715202004E-14,
+      "clipped": 1.4210854715202004E-14
+    }
+  },
+  "hugging_face": {
+    "job_id": "6b222822b9ed41260c191fc6",
+    "log_sha256": "72a96a58e98ce68409f5bbd6d11b22db12a6f5d76b6959503cc31f8320fa688b",
+    "hardware_check_sha256": "31b7dbb0c1047e0deb28aa76e8112a0c0d5bee7c924dd4346467df38396deada",
+    "runtime": {
+      "commit": "006510aff001707d1a0967596a7a48bbf59bc39c",
+      "version": "0.9.1",
+      "wheel": "torch2fmodel-0.9.1-py3-none-any.whl",
+      "sha256": "1d6c42bcde8a061b7a1b1e256d34a9f75c0db0b31b5e5367ce8e32d588b4e6bd",
+      "python": "3.12.3",
+      "platform": "Linux-6.12.115-140.210.amzn2023.x86_64-x86_64-with-glibc2.39",
+      "torch": "2.13.0+cu126",
+      "cuda": "12.6",
+      "gpu": "NVIDIA A100-SXM4-80GB",
+      "gpu_bytes": 85094825984,
+      "driver": "595.112.13",
+      "threads": 1
+    },
+    "exit_status": 1,
+    "verdict": "FAIL",
+    "first_divergence": {
+      "cases": [
+        "A",
+        "B",
+        "C"
+      ],
+      "frame": 84,
+      "channel": 0,
+      "band": 107,
+      "field": "signed_dB",
+      "cuda_batch": 0,
+      "cpu_scalar": 1
+    },
+    "sassec": {
+      "device": "cuda",
+      "pairs": 182,
+      "identities": 14,
+      "references": 14,
+      "corpus_sha256": "775de730c19f325043748a87db518d4385433238a5d5a9fd3b017efbc957d865",
+      "original_max_abs": {
+        "avg_mod_diff1": 3.410605131648481E-13,
+        "adb": 8.881784197001252E-16,
+        "raw": 2.842170943040401E-14,
+        "clipped": 2.842170943040401E-14
+      }
+    },
+    "traces": {
+      "device": "cuda",
+      "native_traces": 6,
+      "retained_rows": 2748
+    },
+    "backward": {
+      "device": "cuda",
+      "retained": [
+        [
+          1,
+          64
+        ],
+        [
+          30,
+          54
+        ],
+        [
+          0,
+          0
+        ]
+      ],
+      "directional_derivatives": [
+        -2.8040494387208814,
+        -2.8040494387208814
+      ],
+      "cross_item_nonzero": 0
+    },
+    "gradients": [
+      {
+        "fixture": "sustained",
+        "active": 0,
+        "full_gradient_trial": "FAIL",
+        "raw": {
+          "failed": 59804,
+          "max_abs": 0.0000021523105738757883,
+          "index": [
+            1,
+            37895
+          ],
+          "scalar": -0.0000021523105738757883,
+          "batch": 0.0
+        }
+      },
+      {
+        "fixture": "asymmetric",
+        "active": 0,
+        "full_gradient_trial": "PASS",
+        "raw": {
+          "failed": 0,
+          "max_abs": 4.743384504624082E-20,
+          "index": [
+            0,
+            27516
+          ],
+          "scalar": 0.00002073741078951256,
+          "batch": 0.000020737410789512606
+        }
+      },
+      {
+        "fixture": "asymmetric",
+        "active": 1,
+        "full_gradient_trial": "PASS",
+        "raw": {
+          "failed": 0,
+          "max_abs": 4.743384504624082E-20,
+          "index": [
+            0,
+            27516
+          ],
+          "scalar": 0.00002073741078951256,
+          "batch": 0.000020737410789512606
+        }
+      }
+    ],
+    "cross_chunk": [
+      {
+        "mode": "connected",
+        "slope": 46338071.16612242,
+        "neighbor_nonzero": 0
+      },
+      {
+        "mode": "detached",
+        "slope": 0.0,
+        "neighbor_nonzero": 0
+      },
+      {
+        "mode": "restored",
+        "slope": 46338071.16612242,
+        "neighbor_nonzero": 0
+      }
+    ]
+  },
+  "receipt": "https://github.com/turian/torch2fmodel/issues/277#issuecomment-7760967284"
+}
