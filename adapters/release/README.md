@@ -92,9 +92,9 @@ unmeasured because the public selector returns historical endpoints.
 The sum-200 and sum-201 expectations are predictions from the historical
 rules. We have no direct McGill observations for those two cases.
 
-The workflow compiles the checker, installs the original wheel and runs
+The workflow compiles the checker and runs
 `"$GITHUB_WORKSPACE/verifier/target/debug/replay"` in the
-prepared replay directory. With the inclusive-threshold mutation the only
+prepared replay directory, where `replay` installs the original wheel. With the inclusive-threshold mutation the only
 portable mismatch must be the end of the 200-count example, 4 instead of 0.
 After we restore the wheel the two successful JSONL files must be identical.
 Separately, we feed missing and trailing observations directly to the Rust
