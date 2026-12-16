@@ -80,6 +80,57 @@ impl Json<'_> {
         }
     }
 
+    fn number(&mut self) -> Option<Value> {
+        let bytes = self.0.as_bytes();
+        let negative = bytes.first() == Some(&b'-');
+        let mut i = usize::from(negative);
+        match bytes.get(i)? {
+            b'0' => i += 1,
+            b'1'..=b'9' => {
+                i += 1;
+                while bytes.get(i).is_some_and(u8::is_ascii_digit) {
+                    i += 1;
+                }
+            }
+            _ => return None,
+        }
+        if bytes.get(i).is_some_and(u8::is_ascii_digit) {
+            return None;
+        }
+        let mut float = false;
+        if bytes.get(i) == Some(&b'.') {
+            float = true;
+            i += 1;
+            let start = i;
+            while bytes.get(i).is_some_and(u8::is_ascii_digit) {
+                i += 1;
+            }
+            if i == start {
+                return None;
+            }
+        }
+        if matches!(bytes.get(i), Some(b'e' | b'E')) {
+            float = true;
+            i += 1;
+            if matches!(bytes.get(i), Some(b'+' | b'-')) {
+                i += 1;
+            }
+            let start = i;
+            while bytes.get(i).is_some_and(u8::is_ascii_digit) {
+                i += 1;
+            }
+            if i == start {
+                return None;
+            }
+        }
+        let token = &self.0[..i];
+        self.0 = &self.0[i..];
+        if !negative && !float && let Ok(n) = token.parse::<usize>() {
+            return Some(Value::Number(n));
+        }
+        Some(Value::Other)
+    }
+
     fn value(&mut self, depth: u8) -> Option<Value> {
         let depth = depth.checked_sub(1)?;
         if self.take("{") {
@@ -113,14 +164,7 @@ impl Json<'_> {
         } else if self.0.starts_with('"') {
             self.string().map(Value::Text)
         } else {
-            // Lean emits natural numbers for source coordinates.
-            let n = self.0.bytes().take_while(u8::is_ascii_digit).count();
-            if n > 1 && self.0.starts_with('0') {
-                return None;
-            }
-            let number = self.0[..n].parse().ok()?;
-            self.0 = &self.0[n..];
-            Some(Value::Number(number))
+            self.number()
         }
     }
 }
@@ -515,5 +559,40 @@ fn require_exact_failure_and_only_expected_diagnostics() {
         format!("{valid}garbage"),
     ] {
         assert!(check_transcript(proof, &wrong).is_err(), "{wrong}");
+    }
+}
+
+#[test]
+fn json_parser_handles_negative_and_floating_point_numbers() {
+    let parse = |text: &str| {
+        let mut json = Json(text);
+        let value = json.value(8)?;
+        json.0.trim().is_empty().then_some(value)
+    };
+    assert!(matches!(parse("0"), Some(Value::Number(0))));
+    assert!(matches!(parse("42"), Some(Value::Number(42))));
+    for ok in [
+        "-0", "-1", "-42", "0.125", "-0.125", "1e-5", "1E+5", "3.14e2", "0e0",
+    ] {
+        assert!(matches!(parse(ok), Some(Value::Other)), "{ok}");
+    }
+    for bad in [
+        "", "-", "+1", "01", "-01", "00", ".5", "1.", "-1.", "1e", "1e+", "1e-", "1.2.3",
+    ] {
+        assert!(parse(bad).is_none(), "{bad}");
+    }
+    let row = r#"{"severity":"error","fileName":"GateRefinement.lean","pos":{"line":7,"column":3},"data":"msg","delta":-42,"offset":-1,"elapsed":0.125,"tol":1e-5,"samples":[-1,-42,0.125,1e-5]}"#;
+    let parsed = message(row).unwrap();
+    assert_eq!((parsed.line, parsed.column), (7, Some(3)));
+    for bad_pos in [
+        r#"{"line":-1,"column":0}"#,
+        r#"{"line":1,"column":-1}"#,
+        r#"{"line":1.5,"column":0}"#,
+        r#"{"line":1,"column":1e-5}"#,
+    ] {
+        let line = format!(
+            r#"{{"severity":"error","fileName":"GateRefinement.lean","pos":{bad_pos},"data":"msg"}}"#
+        );
+        assert!(message(&line).is_none(), "{bad_pos}");
     }
 }
