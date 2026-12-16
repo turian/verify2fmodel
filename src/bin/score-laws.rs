@@ -200,8 +200,9 @@ fn check_row(
             row.clipped
         ));
     }
+    // Identical waveforms may accumulate ~1e-16 BLAS rounding in modulation difference.
     if same_input
-        && (row.avg_mod_diff_1b != 0.0
+        && (row.avg_mod_diff_1b > 1e-12
             || row.adb_b != 0.0
             || row.raw <= 100.0
             || row.clipped != 100.0)
@@ -407,16 +408,34 @@ mod tests {
                 .unwrap_err()
                 .contains("expected clipped")
         );
-        // Diagonal self-pair requires zero features and raw > 100.0, not merely clipped == 100.0.
-        let exact_self = calibrated(0.0, 0.0);
-        assert!(check_row("diag", &exact_self, "ref", "est", 5, true).is_ok());
-        let forged_self = calibrated(1.0, -1.0);
-        assert_eq!(forged_self.clipped, 100.0);
-        assert!(
-            check_row("diag", &forged_self, "ref", "est", 5, true)
-                .unwrap_err()
-                .contains("self")
+        // Diagonal self-pair allows ~1e-16 BLAS rounding in avg_mod_diff_1b, but rejects
+        // larger modulation differences, nonzero adb_b, or raw <= 100.0.
+        for self_mod in [0.0, 4.004877560690769e-16] {
+            let exact_self = calibrated(self_mod, 0.0);
+            assert!(
+                check_row("diag", &exact_self, "ref", "est", 5, true).is_ok(),
+                "self_mod={self_mod:e}"
+            );
+        }
+        let mut at_hundred = calibrated(
+            0.0,
+            (56.1345 / (1.0 + 0.8628_f64 * 0.8628) + 86.3515 - 100.0) / 27.1451,
         );
+        at_hundred.raw = 100.0;
+        at_hundred.clipped = 100.0;
+        for forged in [
+            calibrated(1e-6, 0.0),
+            calibrated(0.0, 0.5),
+            calibrated(1.0, -1.0),
+            at_hundred,
+        ] {
+            assert_eq!(forged.clipped, 100.0);
+            assert!(
+                check_row("diag", &forged, "ref", "est", 5, true)
+                    .unwrap_err()
+                    .contains("self")
+            );
+        }
     }
 
     #[test]
