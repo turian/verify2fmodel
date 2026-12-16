@@ -1,5 +1,5 @@
 //! A private, independently pinned set of McGill observations. Never a release receipt.
-use super::{Expected, Result, identity, require};
+use super::{Actual, Expected, Result, identity, require};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::fs;
@@ -66,6 +66,11 @@ pub fn source(
             .map(|bytes| digest(&bytes))
             .map_err(|_| "reference input")
     };
+    let data = std::env::var_os("DEVBOX_DATA_DIR").ok_or("missing McGill data root")?;
+    require(
+        runtime["mcgill_archive_sha256"] == hash(&Path::new(&data).join("extras/mcgill.tar.gz"))?,
+        "McGill archive digest",
+    )?;
     let historical = revision(product)?;
     require(
         runtime["observer_revision"] == historical,
@@ -104,12 +109,18 @@ fn projection(row: &Value) -> Value {
     .collect()
 }
 
-pub fn save(stage: &Path, source: &Value, expected: &Expected) -> Result<String> {
+fn encode(source: &Value, expected: &Expected) -> Result<Vec<u8>> {
     require(expected.len() == 194, "incomplete McGill answers")?;
     let mut keys: Vec<_> = expected.keys().collect();
     keys.sort_unstable();
     let rows: Vec<_> = keys.iter().map(|k| projection(&expected[*k])).collect();
-    let bytes = serde_json::to_vec(&json!({"source": source, "rows": rows}))?;
+    Ok(serde_json::to_vec(
+        &json!({"source": source, "rows": rows}),
+    )?)
+}
+
+pub fn save(stage: &Path, source: &Value, expected: &Expected) -> Result<String> {
+    let bytes = encode(source, expected)?;
     let mut file = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -124,8 +135,12 @@ pub fn save(stage: &Path, source: &Value, expected: &Expected) -> Result<String>
 
 pub fn load(stage: &Path, pin: &str, source: &Value, pairs: &[Value]) -> Result<Expected> {
     let bytes = fs::read(stage.join(FILE)).map_err(|_| "private answer file")?;
-    require(digest(&bytes) == pin, "McGill answer digest")?;
-    let doc: Value = serde_json::from_slice(&bytes).map_err(|_| "invalid private answers")?;
+    decode(&bytes, pin, source, pairs)
+}
+
+fn decode(bytes: &[u8], pin: &str, source: &Value, pairs: &[Value]) -> Result<Expected> {
+    require(digest(bytes) == pin, "McGill answer digest")?;
+    let doc: Value = serde_json::from_slice(bytes).map_err(|_| "invalid private answers")?;
     require(doc["source"] == *source, "McGill answer provenance")?;
     let mut expected = Expected::new();
     for row in super::array(&doc["rows"])? {
@@ -153,4 +168,46 @@ pub fn check_pilot(saved: &Expected, fresh: &Expected) -> Result<()> {
         )?;
     }
     Ok(())
+}
+
+// Only the parent verifier holds these bytes. A new observer must pass the full
+// comparison before we check parity. This local digest grants no external trust.
+pub struct Trial {
+    answers: Vec<u8>,
+    pin: String,
+    verdict: String,
+}
+
+fn verdict(wheel: &str, actual: &Actual, aggregate: &Value) -> Result<String> {
+    // Include every occurrence, even when the maximum error would not change.
+    let rows: std::collections::BTreeMap<_, _> = actual.iter().collect();
+    Ok(digest(&serde_json::to_vec(&(wheel, rows, aggregate))?))
+}
+
+impl Trial {
+    pub fn cold(
+        source: &Value,
+        expected: &Expected,
+        wheel: &str,
+        actual: &Actual,
+        aggregate: &Value,
+    ) -> Result<Self> {
+        let answers = encode(source, expected)?;
+        Ok(Self {
+            pin: digest(&answers),
+            answers,
+            verdict: verdict(wheel, actual, aggregate)?,
+        })
+    }
+
+    pub fn restore(&self, source: &Value, pairs: &[Value]) -> Result<Expected> {
+        decode(&self.answers, &self.pin, source, pairs)
+    }
+
+    pub fn check(&self, wheel: &str, actual: &Actual, aggregate: &Value) -> Result<()> {
+        require(
+            self.verdict == verdict(wheel, actual, aggregate)?,
+            "cold and warm replay differ",
+        )
+    }
 }

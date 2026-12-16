@@ -26,6 +26,10 @@ on:
         description: Check the pinned installation without fetching audio or running the study
         type: boolean
         default: false
+      compare_reuse:
+        description: Compare full cold and warm runs in memory (requires research confirmation and extend)
+        type: boolean
+        default: false
       extend:
         description: Extend the original-driver pilot to every distinct PCM pair
         type: boolean
@@ -38,7 +42,7 @@ permissions:
 jobs:
   compare:
     name: ODAQ original-driver comparison
-    if: github.repository != 'turian/verify2fmodel' || inputs.source_sha || inputs.noncommercial_research || inputs.wheel_only
+    if: github.repository != 'turian/verify2fmodel' || inputs.source_sha || inputs.noncommercial_research || inputs.wheel_only || inputs.compare_reuse
     outputs:
       receipt_sha256: ${{ steps.replay.outputs.receipt_sha256 }}
     runs-on: ubuntu-24.04
@@ -51,6 +55,9 @@ jobs:
     steps:
       - name: Reject unknown callers before touching candidate files or audio
         run: test "$GITHUB_REPOSITORY" = turian/verify2fmodel || test "$GITHUB_REPOSITORY" = turian/torch2fmodel
+      - name: Require a standalone full study for the in-memory comparison
+        if: inputs.compare_reuse && (github.repository != 'turian/verify2fmodel' || !inputs.noncommercial_research || !inputs.extend || inputs.wheel_only)
+        run: exit 2
       - name: Require the pinned development wheel for standalone runs
         if: &standalone github.repository == 'turian/verify2fmodel'
         env:
@@ -175,4 +182,4 @@ jobs:
           EXTEND: ${{ github.repository == 'turian/torch2fmodel' || inputs.extend }}
           DEVBOX_DATA_DIR: ${{ runner.temp }}
           DEVBOX_OUT_DIR: ${{ runner.temp }}
-        run: umask 077 && "$GITHUB_WORKSPACE/target/debug/replay_odaq" "$GITHUB_WORKSPACE/product" ${{ github.repository == 'turian/torch2fmodel' && '--candidate-dir "$RUNNER_TEMP/candidate"' || '' }}
+        run: umask 077 && "$GITHUB_WORKSPACE/target/debug/replay_odaq" "$GITHUB_WORKSPACE/product" ${{ github.repository == 'turian/torch2fmodel' && '--candidate-dir "$RUNNER_TEMP/candidate"' || '' }} ${{ inputs.compare_reuse && '--compare-reuse' || '' }}
