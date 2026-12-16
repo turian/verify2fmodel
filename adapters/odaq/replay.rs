@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::env;
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, ExitCode, Stdio};
 use std::time::Instant;
@@ -22,6 +22,9 @@ type Actual = HashMap<String, Value>;
 type Expected = HashMap<(String, String), Value>;
 
 const DEVELOPMENT_WHEEL: &str = "19126c1f2ed3f1234b8dc9b3a1c62950b2cd8d7abffdfbf6da223501e9086c19";
+const PINNED_MCGILL: &str = "3ea1d0d6edc72ca5a13566369e011c35a485c81d72b0d4812e6025252a175b7a";
+const MAX_OBSERVER_LINE: u64 = 64 << 20;
+const PROBABILITY_TOLERANCE: f64 = 1e-9;
 const THREADS: [&str; 3] = ["OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"];
 const USAGE: &str = "replay_odaq PRODUCT [--candidate-dir DIR] [--check-wheel-only | --stage DIR] [--workers 4|16|24] [--timing-only | --compare-reuse | --save-answers | --reuse-answers SHA256]";
 const PILOT: [(&str, usize); 4] = [
@@ -127,6 +130,17 @@ fn observer_root() -> PathBuf {
         })
 }
 
+fn read_bounded_json(reader: &mut impl BufRead, limit: u64) -> Result<Value> {
+    let mut line = Vec::new();
+    let read = reader
+        .by_ref()
+        .take(limit.saturating_add(1))
+        .read_until(b'\n', &mut line)
+        .map_err(|_| "observer pipe failed")?;
+    require(read as u64 <= limit, "oversized observer response")?;
+    serde_json::from_slice(&line).map_err(|_| "missing or malformed observer response".into())
+}
+
 impl Observer {
     fn start(product: &Path, wheel: &Path) -> Result<Self> {
         let python = env::var_os("RUNNER_TEMP")
@@ -162,13 +176,8 @@ impl Observer {
     }
 
     fn read(&mut self) -> Result<Value> {
-        let mut line = String::new();
-        self.output
-            .as_mut()
-            .ok_or("observer stdout")?
-            .read_line(&mut line)
-            .map_err(|_| "observer pipe failed")?;
-        serde_json::from_str(&line).map_err(|_| "missing or malformed observer response".into())
+        let output = self.output.as_mut().ok_or("observer stdout")?;
+        read_bounded_json(output, MAX_OBSERVER_LINE)
     }
 
     fn finish(mut self) -> Result<()> {
@@ -234,13 +243,15 @@ fn batches(pairs: &[Value]) -> Result<Vec<Vec<Value>>> {
         .collect())
 }
 
+fn retained_probability(p: &Value) -> Result<f64> {
+    p.as_f64()
+        .filter(|v| v.is_finite() && (0.0..=1.0).contains(v))
+        .ok_or_else(|| "invalid retained probability".into())
+}
+
 // We infer the "detected" flags from precursors. The reducer's mask is unobserved.
 fn inferred_detection(p: &Value) -> Result<bool> {
-    let probability = p
-        .as_f64()
-        .filter(|v| v.is_finite() && (0.0..=1.0).contains(v))
-        .ok_or("invalid retained probability")?;
-    Ok(probability > 0.5)
+    Ok(retained_probability(p)? > 0.5)
 }
 
 fn decisions(group: &[Value], trace: &Value) -> Result<Vec<Value>> {
@@ -258,11 +269,11 @@ fn decisions(group: &[Value], trace: &Value) -> Result<Vec<Value>> {
     )?;
     let plans = array(&trace["plans"])?;
     require(plans.len() == n, "batch plan count")?;
-    let width = plans
+    let stops = plans
         .iter()
-        .filter_map(|p| p["stop"].as_u64())
-        .max()
-        .ok_or("batch read plan")?;
+        .map(|p| p["stop"].as_u64().ok_or("batch read plan"))
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    let width = stops.iter().copied().max().ok_or("batch read plan")?;
     let shape = json!([n, width]);
     require(
         trace["dtypes"] == json!(["torch.bool", "torch.bool"])
@@ -296,6 +307,7 @@ fn decisions(group: &[Value], trace: &Value) -> Result<Vec<Value>> {
         }
         let plan = &single["plan"];
         require(plan == &plans[i], "batch read plan")?;
+        let stop = stops[i];
         let stored = array(&plan["stored"])?;
         let mask = |field: &str| -> Result<Vec<usize>> {
             let mut frames = Vec::new();
@@ -307,20 +319,33 @@ fn decisions(group: &[Value], trace: &Value) -> Result<Vec<Value>> {
             Ok(frames)
         };
         let retained = mask("retained")?;
+        require(
+            retained.iter().all(|&frame| (frame as u64) < stop),
+            "batch retained",
+        )?;
         require(plan["stored"] == json!(retained), "batch retained")?;
         let eligible: Vec<_> = retained.iter().copied().filter(|&f| f >= 24).collect();
         require(mask("eligible")? == eligible, "batch warmup")?;
         let scalar = array(&single["probability"])?;
         require(scalar.len() == stored.len(), "batch detections")?;
-        let flags = scalar
+        let scalar_probs = scalar
             .iter()
-            .map(inferred_detection)
+            .map(retained_probability)
             .collect::<Result<Vec<_>>>()?;
-        let batch_flags = retained
+        let batch_probs = retained
             .iter()
-            .map(|&frame| inferred_detection(&trace["probability"][i][frame]))
+            .map(|&frame| retained_probability(&trace["probability"][i][frame]))
             .collect::<Result<Vec<_>>>()?;
+        let flags: Vec<_> = scalar_probs.iter().map(|&p| p > 0.5).collect();
+        let batch_flags: Vec<_> = batch_probs.iter().map(|&p| p > 0.5).collect();
         require(batch_flags == flags, "batch detections")?;
+        require(
+            scalar_probs
+                .iter()
+                .zip(&batch_probs)
+                .all(|(&s, &b)| (s - b).abs() <= PROBABILITY_TOLERANCE),
+            "batch probability",
+        )?;
         require(single["tail_nonzero"] == 0, "nonzero EOF padding")?;
         let padding = 2048_u64
             .checked_sub(
@@ -594,6 +619,26 @@ fn complete_originals(
     Ok(expected)
 }
 
+fn runtime_provenance(workers: usize, info: &Value) -> Result<Value> {
+    let limits: HashMap<_, _> = THREADS.map(|k| (k, "1")).into_iter().collect();
+    let mut runtime = json!({"workers": workers, "thread_limits": limits});
+    for field in [
+        "python",
+        "torch",
+        "octave",
+        "ffmpeg",
+        "mcgill_archive_sha256",
+        "observer_revision",
+    ] {
+        runtime[field] = info.get(field).ok_or("runtime provenance")?.clone();
+    }
+    require(
+        runtime["mcgill_archive_sha256"].as_str() == Some(PINNED_MCGILL),
+        "McGill archive digest",
+    )?;
+    Ok(runtime)
+}
+
 fn study(
     args: &Options,
     cold: Option<&answers::Trial>,
@@ -626,18 +671,7 @@ fn study(
         .map(|k| &k.0)
         .collect::<HashSet<_>>()
         .len();
-    let limits: HashMap<_, _> = THREADS.map(|k| (k, "1")).into_iter().collect();
-    let mut runtime = json!({"workers": args.workers, "thread_limits": limits});
-    for field in [
-        "python",
-        "torch",
-        "octave",
-        "ffmpeg",
-        "mcgill_archive_sha256",
-        "observer_revision",
-    ] {
-        runtime[field] = info.get(field).ok_or("runtime provenance")?.clone();
-    }
+    let runtime = runtime_provenance(args.workers, &info)?;
     println!("Inputs {pin} {wheel} {runtime}");
     let provenance = (args.compare || args.answers.is_some())
         .then(|| answers::source(&args.product, &observer_root(), pin, &runtime, inventory))
