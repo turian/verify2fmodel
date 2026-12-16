@@ -250,6 +250,54 @@ fn answers_require_a_dedicated_mode_and_explicit_stage() {
         "product --stage data --save-answers --reuse-answers pin",
         "product --stage data --reuse-answers",
     ] {
-        assert!(options(args.split_whitespace().map(String::from)).is_err());
+        assert!(options(args.split_whitespace().map(String::from), true, false).is_err());
     }
+}
+
+#[test]
+fn hosted_comparison_requires_both_full_passes_and_never_reads_or_saves_files() {
+    let parse =
+        |s: &str, extend, hosted| options(s.split_whitespace().map(String::from), extend, hosted);
+    let compare = "product --compare-reuse";
+    assert!(parse(compare, true, true).unwrap().compare);
+    assert!(parse(compare, false, true).is_err());
+    for extra in [
+        "--timing-only --workers 16",
+        "--check-wheel-only",
+        "--compare-reuse",
+        "--stage data --save-answers",
+        "--stage data --reuse-answers pin",
+    ] {
+        assert!(parse(&format!("{compare} {extra}"), true, false).is_err());
+    }
+    for flag in ["--save-answers", "--reuse-answers pin"] {
+        let command = format!("product --stage data {flag}");
+        assert!(parse(&command, true, false).is_ok());
+        assert!(parse(&command, true, true).is_err());
+    }
+}
+
+#[test]
+fn memory_trial_requires_exact_rows_even_below_tolerance() {
+    let (pairs, expected, mut actual) = checks::tests::fixture();
+    let source = json!({"runtime":"pinned"});
+    let summarize = |refs: &Expected, observations: &Actual| {
+        let cpu = cpu_summary(&pairs, observations, true).unwrap();
+        original_summary(&pairs, refs, observations, "comparison", Some(&cpu)).unwrap()
+    };
+    let summary = summarize(&expected, &actual);
+    let trial = answers::Trial::cold(&source, &expected, "wheel", &actual, &summary).unwrap();
+    assert!(trial.restore(&Value::Null, &pairs).is_err());
+    let warm = trial.restore(&source, &pairs).unwrap();
+    assert_eq!(warm, expected);
+    let result = summarize(&warm, &actual);
+    trial.check("wheel", &actual, &result).unwrap();
+    assert!(trial.check("other", &actual, &result).is_err());
+    assert!(trial.check("wheel", &actual, &Value::Null).is_err());
+    // A change on a repeated PCM pair must fail even with the original summary.
+    let row = actual.get_mut(pairs[195]["id"].as_str().unwrap()).unwrap();
+    let raw = row["scalar"]["raw"].as_f64().unwrap();
+    row["scalar"]["raw"] = json!(raw.next_up());
+    summarize(&warm, &actual);
+    assert!(trial.check("wheel", &actual, &result).is_err());
 }

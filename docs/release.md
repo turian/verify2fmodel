@@ -153,6 +153,10 @@ once at the intended `study_ref`. Save the run ID and attempt. Export aggregates
 )
 ```
 
+To [measure reference reuse](../adapters/odaq/README.md#compare-cold-and-warm-runs-in-memory)
+we run a separate standalone comparison. It cannot satisfy `odaq-full` or
+replace the paired candidate receipt.
+
 ## Publish and verify the approved verifier snapshot
 
 We require separate approval of the exact source export and release notes.

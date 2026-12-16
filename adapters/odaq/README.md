@@ -158,22 +158,51 @@ may benefit from warm caches. Timing writes no release summary or output.
 For a full replay we omit `--timing-only`, set `EXTEND=true` and preserve
 the normal candidate handoff and output paths. We repeat the entire study.
 
+## Compare cold and warm runs in memory
+
+For permitted noncommercial research we can test reuse on the pinned development
+wheel in a single [standalone job](../../.github/workflows/odaq.yml).
+
+```sh
+gh workflow run odaq.yml -R turian/verify2fmodel --ref main -f noncommercial_research=true -f extend=true -f compare_reuse=true
+```
+
+We time both passes after installation and staging. The cold pass runs all
+194 originals. Only after it passes do we encode the answers in memory using
+the [offline format](answers.rs). The warm pass starts a new observer,
+checks the wheel, stage, runtime and source again, and repeats both CPU
+modes on all 210 trials. Four fresh McGill observations must match exactly
+before we reuse the other 190. Both passes must independently meet the
+normal tolerances. We also require identical CPU observations for every
+trial and matching aggregate results. Look for `ODAQ parity only` and both
+elapsed times in the successful job. The second pass can benefit from warm
+system caches.
+
+We write no answer file or qualification receipt. The in-memory digest
+checks the round trip within this process. A future run would need an
+independently trusted digest and permission to retain and read the answers.
+[Cross-release reuse](https://github.com/turian/verify2fmodel/issues/94)
+remains unmeasured.
+
 ## Reuse private McGill answers offline
 
-The original 0.9.0 comparison retained aggregates. We need a new full run to
+The 0.9.0 and 0.9.1 comparisons retained aggregates. We need a new full run to
 save individual answers. Before using this option we require a private stage,
 permission to retain the derived data there, an expiry and a separate trusted
 record of the digest. Keep the file out of Git, Actions, caches and artifacts.
 Use the same setup as the timing study with clean, pinned product and observer
-checkouts. We use a dedicated working directory outside both checkouts.
+checkouts. On an approved persistent worker we use a private directory outside
+the checkouts with the original notices and stage. From that directory set
+`DEVBOX_DATA_DIR` and `DEVBOX_OUT_DIR` to `$PWD`. An ephemeral runner cannot
+supply answers to the next release.
 
 ```sh
 EXTEND=true "$VERIFY/target/debug/replay_odaq" "$PRODUCT" --candidate-dir "$CANDIDATE" --stage "$STAGE" --workers 24 --save-answers
 ```
 
 After the full comparison passes, we create `mcgill-answers.json` in the
-stage with owner-only access and print its SHA-256. For a later run, set
-`ANSWER_SHA256` from the trusted record of that successful run. Computing
+stage with owner-only access and print its SHA-256. On the same machine,
+before expiry, set `ANSWER_SHA256` from the independent record of that run. Computing
 it from the file being checked would defeat the integrity check.
 
 ```sh
@@ -185,6 +214,8 @@ driver, comparison code and runtime. We always recompute both CPU paths for
 all 210 trials. We rerun four McGill pairs and require exact agreement with
 the saved pilot before using the other 190. A mismatch stops the comparison.
 A new wheel alone does not invalidate the references. Delete the file at expiry.
+If the file is absent, expired or stale, use a fresh full comparison. Report
+integrity failures before restarting. Never repin a failed file.
 
 These modes emit no release receipt. Before relying on reuse for qualification,
 we need [a matched full comparison and retention agreement](https://github.com/turian/verify2fmodel/issues/94).
