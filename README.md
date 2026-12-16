@@ -255,12 +255,12 @@ changed five of six calibration scores by up to 0.0804 points.
 
 ## What we have tested
 
-**The [published torch2fmodel 0.9.0 wheel](https://pypi.org/project/torch2fmodel/0.9.0/) passed the CPU score comparisons**,
-including [the full ODAQ comparison](https://github.com/turian/torch2fmodel/actions/runs/49541653586/job/152536615932).
+**The [torch2fmodel 0.9.1 wheel](https://pypi.org/project/torch2fmodel/0.9.1/) passed the CPU score comparisons**,
+including [the full ODAQ comparison](https://github.com/turian/torch2fmodel/actions/runs/49720767660/job/153166413222).
 Strict CUDA branch and sustained gradient checks failed. We distinguish this
 product evidence from qualification of the verifier source tag.
 
-The [torch2fmodel 0.9.0 qualification record](https://github.com/turian/verify2fmodel/tree/v0.9.0/results/torch2fmodel/0.9.0)
+The [torch2fmodel 0.9.1 qualification record](https://github.com/turian/verify2fmodel/tree/v0.9.1/results/torch2fmodel/0.9.1)
 links the source, both distribution hashes, test environments, numerical
 differences and failures. We checked the two features used by the April 2020
 AudioLabs regression against McGill PQevalAudio Basic v1r0. The remaining PEAQ
@@ -269,16 +269,16 @@ outside this study.
 
 | Check | Evidence and limits |
 | --- | --- |
-| [Installed wheel](results/torch2fmodel/0.9.0/matrix.json) | On Linux x86-64, six Python and Torch environments each passed 26 tests and 37 examples. We observed different derivatives at the exact clipping endpoints on Torch 2.13 and 2.15. |
-| [CPU scoring](results/torch2fmodel/0.9.0/evidence.json) | Both scalar and batch calls matched 182/182 SASSEC targets across 14 references. We checked 2,748 retained frames on six pairs. We separately tested five mono cases and a duplicated stereo control. |
-| [Independent wheel replay](results/torch2fmodel/0.9.0/independent.json) | A synthetic stereo pair gave 64 reads, 63 retained frames and the expected features and score. An altered scorer failed. Restoring the original installation restored agreement. |
-| [ODAQ v1 and BSU](results/torch2fmodel/0.9.0/odaq.json) | Across 210 trials, 194 distinct decoded pairs and 22 references we compared 121,191 retained frames. Raw and clipped CPU scores differed from McGill by at most 2.85 × 10⁻¹⁴ points. We used no listener ratings. |
-| [A100 scoring and gradients](results/torch2fmodel/0.9.0/cuda.json) | All 182 published scores matched. In a separate five-case comparison, 141 detector decisions differed. Fixed-branch derivatives passed. On the sustained fixture the samplewise gradient comparison failed at 29,165 of 131,072 coordinates on CPU and 59,804 on A100. |
+| [Installed wheel](results/torch2fmodel/0.9.1/matrix.json) | On Linux x86-64, six Python and Torch environments each passed 31 tests and 39 examples. We observed different derivatives at the exact clipping endpoints on Torch 2.13 and 2.15. |
+| [CPU scoring](results/torch2fmodel/0.9.1/evidence.json) | Both scalar and batch calls matched 182/182 SASSEC targets across 14 references. We checked 2,748 retained frames on six pairs. We separately tested five mono cases and a duplicated stereo control. |
+| [Independent wheel replay](results/torch2fmodel/0.9.1/independent.json) | A synthetic stereo pair gave 64 reads, 63 retained frames and the expected features and score. An altered scorer failed. Restoring the original installation restored agreement. |
+| [ODAQ v1 and BSU](results/torch2fmodel/0.9.1/odaq.json) | Across 210 trials, 194 distinct decoded pairs and 22 references we compared 121,191 retained frames. Raw and clipped CPU scores differed from McGill by at most 2.85 × 10⁻¹⁴ points. We used no listener ratings. |
+| [A100 scoring and gradients](results/torch2fmodel/0.9.1/cuda.json) | All 182 published scores matched. In a separate five-case comparison, 141 louder-input choices differed. Fixed-branch derivatives passed. On the sustained fixture the samplewise gradient comparison failed at 41,495 of 131,072 coordinates on CPU and 59,804 on A100. |
 | [Rust and Lean](docs/omnibus.md#independent-statement-check) | Six kernel checks accepted the model statements for the five-sample magnitude bound and [reverse endpoint](formal/lean/ReverseEndpoint.lean). The [extracted Rust proof](docs/omnibus.md#the-extracted-five-sample-gate) covers the scalar gate. Regenerating a non-strict comparison changed the result at 200 and broke that proof. |
 
 The [earlier ODAQ research study](https://github.com/turian/verify2fmodel/actions/runs/49491634987/attempts/1)
 also passed against McGill v1r0 on a development wheel. Its CPU inventory
-records the 22 references. The [product qualification](https://github.com/turian/torch2fmodel/issues/140)
+records the 22 references. The [product qualification](https://github.com/turian/torch2fmodel/issues/277)
 connects the complete release checks to the two tested archives.
 
 ## Why intermediate values matter
@@ -318,7 +318,7 @@ For audio scoring, use [torch2fmodel](https://github.com/turian/torch2fmodel#sco
 
 ### Rust
 
-The commands below target v0.9.1 once tagged. For the earlier fixture set we
+The commands below target v0.9.1. For the earlier fixture set we
 use the [v0.9.0 instructions](https://github.com/turian/verify2fmodel/blob/v0.9.0/docs/release-0.9.0.md#use-the-verifier).
 With Rust 1.100.1 we save the [passing example](docs/omnibus.md#try-a-window-submission) as `results.jsonl`.
 

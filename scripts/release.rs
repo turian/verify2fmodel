@@ -605,7 +605,12 @@ mod tests {
 
     #[test]
     fn records_describe_the_same_candidate() {
-        let folder = Path::new("results/torch2fmodel/0.9.0");
+        check_candidate("0.9.0");
+        check_candidate("0.9.1");
+    }
+
+    fn check_candidate(version: &str) {
+        let folder = Path::new("results/torch2fmodel").join(version);
         let read = |name: &str| fs::read(folder.join(name)).unwrap();
         let record = |name: &str| serde_json::from_slice::<Value>(&read(name)).unwrap();
         let digest = |name: &str| {
@@ -629,21 +634,18 @@ mod tests {
             .collect();
         assert_eq!(read("record.sha256"), expected.as_bytes());
         let manifest = record("qualification.json");
+        assert_eq!(manifest["version"], version);
+        assert_eq!(manifest["mode"], "public");
         assert_eq!(manifest["evidence_sha256"], digest("evidence.json"));
-        assert_eq!(
-            manifest["evidence_sha256"],
-            "afe34760369fa79780e31b0d25786f7836aca6909d3a218b8347ada77ca12224"
-        );
-        assert_eq!(
-            digest("independent.json"),
-            "f9e8b89899e0503c03eb85b7158be9d882d55bf4c27e277e3b6a7a2c1ba46f89"
-        );
         let cpu = record("evidence.json");
+        assert_eq!(cpu["version"], version);
         assert_eq!(cpu["commit"], manifest["source_sha"]);
         assert_eq!(cpu["reference_cpu"]["status"], "passed");
-        let wheel = "torch2fmodel-0.9.0-py3-none-any.whl";
-        let sdist = "torch2fmodel-0.9.0.tar.gz";
+        let wheel = format!("torch2fmodel-{version}-py3-none-any.whl");
+        let sdist = format!("torch2fmodel-{version}.tar.gz");
+        let (wheel, sdist) = (wheel.as_str(), sdist.as_str());
         let artifacts = &manifest["artifacts"];
+        assert_eq!(artifacts.as_object().unwrap().len(), 2);
         let hashes = json!({
             (sdist): artifacts[sdist]["sha256"].as_str().unwrap(),
             (wheel): artifacts[wheel]["sha256"].as_str().unwrap(),
@@ -655,20 +657,82 @@ mod tests {
             .collect();
         assert_eq!(read("checksums.sha256"), checksums.as_bytes());
 
+        let replay = record("independent.json");
+        let study = record("odaq.json");
+        let gpu = record("cuda.json");
+        let (test_count, examples) = if version == "0.9.0" {
+            assert_eq!(
+                manifest["evidence_sha256"],
+                "afe34760369fa79780e31b0d25786f7836aca6909d3a218b8347ada77ca12224"
+            );
+            assert_eq!(
+                digest("independent.json"),
+                "f9e8b89899e0503c03eb85b7158be9d882d55bf4c27e277e3b6a7a2c1ba46f89"
+            );
+            assert_eq!(
+                digest("odaq.json"),
+                "5663bf174ebcff21782e5b32408b3cef890a138bde0e1b7477364c72ef4cee36"
+            );
+            assert_eq!(replay["schema_version"], 1);
+            // The A100 job used this wheel before the CPU compatibility matrix changed.
+            assert_eq!(
+                gpu["runtime"]["commit"],
+                "7d41aacdf1c23d6891f7e429d2929910298824c2"
+            );
+            assert_eq!(
+                gpu["runtime"]["sha256"],
+                "391fed8fa1bcb22439f8a30185ad85dbd3b9905523fa1c79abef211e6c847da3"
+            );
+            (26, 37)
+        } else {
+            assert_eq!(
+                manifest["evidence_sha256"],
+                "c28a6dbe09229f64ca4b750d2b137bf7576689ac1a0b2d3c4b7acf93e83fe5d3"
+            );
+            assert_eq!(
+                digest("independent.json"),
+                "cf8cfb5e99e4d62879e222433c54da24dc249dda6ef2f3b6e8de752af6848f43"
+            );
+            assert_eq!(
+                digest("odaq.json"),
+                "e0986638681758a46147fc68fc4a599b06bd29e927d4de7f70a41684e0cc8b29"
+            );
+            assert_eq!(
+                manifest["verifier"]["revision"],
+                "a2efe7f6944db7355dfbcae6abcd4850d427b6fb"
+            );
+            assert_eq!(replay["schema_version"], 2);
+            assert_eq!(
+                replay["observer_sha"],
+                "b521e8218ca5c45c7656f5a2fdabf150ac8d0c9b"
+            );
+            assert_eq!(
+                replay["gate_sha256"],
+                "1bac2d69910eefde8567b1c72b19fa6c1f829e53a4fd4e2b91020e58fc013820"
+            );
+            assert_eq!(gpu["runtime"]["commit"], manifest["source_sha"]);
+            assert_eq!(gpu["hugging_face"]["runtime"]["sha256"], hashes[wheel]);
+            assert_eq!(gpu["hugging_face"]["verdict"], "FAIL");
+            (31, 39)
+        };
+        assert_eq!(gpu["runtime"]["wheel"], wheel);
+        assert_eq!(gpu["runtime"]["sha256"], hashes[wheel]);
+        assert_eq!(gpu["qualification"]["verdict"], "FAIL");
+
         let matrix = record("matrix.json");
         assert_eq!(matrix["wheel_sha256"], hashes[wheel]);
         for key in ["run_id", "run_attempt", "source_sha"] {
             assert_eq!(matrix.get(key).unwrap(), manifest.get(key).unwrap());
         }
         let tests = rows(&matrix, "passing_tests_in_each_job").unwrap();
-        assert_eq!(tests.len(), 26);
+        assert_eq!(tests.len(), test_count);
         assert_eq!(
             tests
                 .iter()
                 .map(|v| v.as_str().unwrap())
                 .collect::<HashSet<_>>()
                 .len(),
-            26
+            test_count
         );
         let installs = rows(&matrix, "installations").unwrap();
         let mut environments = Vec::new();
@@ -680,7 +744,7 @@ mod tests {
             ));
             jobs.insert(row["job"].as_str().unwrap());
             assert_eq!(row["tests"], tests.len());
-            assert_eq!(row["examples"], 37);
+            assert_eq!(row["examples"], examples);
             assert_eq!(row["modules"], 15);
             assert_eq!(row["checkout_rejected_and_restored"], true);
         }
@@ -698,12 +762,14 @@ mod tests {
         );
         assert_eq!(jobs.len(), 6);
 
-        let replay = record("independent.json");
+        assert_eq!(replay["profile"], "mcgill-v1r0-basic");
+        assert_eq!(study["profile"], "mcgill-v1r0-basic");
+        assert_eq!(study["schema_version"], 1);
+        // ODAQ records the historical product checkout. The workflow pins the observer.
         assert_eq!(
-            digest("odaq.json"),
-            "5663bf174ebcff21782e5b32408b3cef890a138bde0e1b7477364c72ef4cee36"
+            study["runtime"]["observer_revision"],
+            "491f4d35d0210c5cdd0daead2003980547bd8a46"
         );
-        let study = record("odaq.json");
         assert_eq!(study["retained_frames"], 121191);
         maxima("CPU", &study["maximum_absolute_error_between_cpu_modes"]).unwrap();
         maxima("McGill", &study["maximum_absolute_error_from_original"]).unwrap();
@@ -729,18 +795,6 @@ mod tests {
         assert_eq!(study["trials"], 210);
         assert_eq!(study["references"], 22);
         assert_eq!(study["distinct_pcm_pairs"], 194);
-        let gpu = record("cuda.json");
-        assert_eq!(gpu["runtime"]["sha256"], hashes[wheel]);
-        // The A100 job used this wheel before the CPU compatibility matrix changed.
-        assert_eq!(
-            gpu["runtime"]["commit"],
-            "7d41aacdf1c23d6891f7e429d2929910298824c2"
-        );
-        assert_eq!(
-            gpu["runtime"]["sha256"],
-            "391fed8fa1bcb22439f8a30185ad85dbd3b9905523fa1c79abef211e6c847da3"
-        );
-        assert_eq!(gpu["qualification"]["verdict"], "FAIL");
     }
 
     const SHA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
