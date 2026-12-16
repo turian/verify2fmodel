@@ -70,7 +70,7 @@ endpoints and ordered arrays of absolute frame IDs. We compare them exactly.
 
 | Stage and profile | Decision and budget |
 | --- | --- |
-| `calibration` · `audiolabs-2020` | We read `raw` and `clipped` as finite binary64 score points rounded to nearest, ties to even. Each must be within 5.1 × 10⁻¹⁰ of its nine-decimal prediction. The submitted clipped score must also equal the submitted raw score clamped to [0, 100] exactly. |
+| `calibration` · `audiolabs-2020` | We read `raw` and `clipped` as finite binary64 score points rounded to nearest, ties to even. Each must be within 5.1 × 10⁻¹⁰ of its nine-decimal prediction. The submitted clipped score must also equal the submitted raw score clamped to [0, 100] exactly, including the sign of zero. |
 | `window` · `publication-complete-window` | We report the first complete five-sample window whose magnitude sum exceeds 200 on either channel. Only `start: null` means absence. |
 | `boundary` · `mcgill-basic-v1r0` | We take the later qualifying channel start in the first active 2,048-sample block, advancing by 2,044. For these lengths `end` is the latest qualifying complete-window end. We use `[0,0]` for no hit. We retain frames from ⌊start/1024⌋ up to but excluding ⌊(end+1)/1024⌋. |
 
