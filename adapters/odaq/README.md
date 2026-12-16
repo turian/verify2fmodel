@@ -191,15 +191,18 @@ save individual answers. Before using this option we require a private stage,
 permission to retain the derived data there, an expiry and a separate trusted
 record of the digest. Keep the file out of Git, Actions, caches and artifacts.
 Use the same setup as the timing study with clean, pinned product and observer
-checkouts. We use a dedicated working directory outside both checkouts.
+checkouts. On an approved persistent worker we use a private directory outside
+the checkouts with the original notices and stage. From that directory set
+`DEVBOX_DATA_DIR` and `DEVBOX_OUT_DIR` to `$PWD`. An ephemeral runner cannot
+supply answers to the next release.
 
 ```sh
 EXTEND=true "$VERIFY/target/debug/replay_odaq" "$PRODUCT" --candidate-dir "$CANDIDATE" --stage "$STAGE" --workers 24 --save-answers
 ```
 
 After the full comparison passes, we create `mcgill-answers.json` in the
-stage with owner-only access and print its SHA-256. For a later run, set
-`ANSWER_SHA256` from the trusted record of that successful run. Computing
+stage with owner-only access and print its SHA-256. On the same machine,
+before expiry, set `ANSWER_SHA256` from the independent record of that run. Computing
 it from the file being checked would defeat the integrity check.
 
 ```sh
@@ -211,6 +214,8 @@ driver, comparison code and runtime. We always recompute both CPU paths for
 all 210 trials. We rerun four McGill pairs and require exact agreement with
 the saved pilot before using the other 190. A mismatch stops the comparison.
 A new wheel alone does not invalidate the references. Delete the file at expiry.
+If the file is absent, expired or stale, use a fresh full comparison. Report
+integrity failures before restarting. Never repin a failed file.
 
 These modes emit no release receipt. Before relying on reuse for qualification,
 we need [a matched full comparison and retention agreement](https://github.com/turian/verify2fmodel/issues/94).

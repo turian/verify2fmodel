@@ -281,7 +281,7 @@ fn hosted_comparison_requires_both_full_passes_and_never_reads_or_saves_files() 
 fn memory_trial_requires_exact_rows_even_below_tolerance() {
     let (pairs, expected, mut actual) = checks::tests::fixture();
     let source = json!({"runtime":"pinned"});
-    let summarize = |refs, observations| {
+    let summarize = |refs: &Expected, observations: &Actual| {
         let cpu = cpu_summary(&pairs, observations, true).unwrap();
         original_summary(&pairs, refs, observations, "comparison", Some(&cpu)).unwrap()
     };
