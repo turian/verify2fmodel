@@ -178,32 +178,46 @@ trial and matching aggregate results. Look for `ODAQ parity only` and both
 elapsed times in the successful job. The second pass can benefit from warm
 system caches.
 
-We write no answer file or qualification receipt. The in-memory digest
-checks the round trip within this process. A future run would need an
-independently trusted digest and permission to retain and read the answers.
-[Cross-release reuse](https://github.com/turian/verify2fmodel/issues/94)
-remains unmeasured.
+The in-memory digest checks the round trip within this process. The job
+writes no answer file or qualification receipt.
 
 ## Reuse private McGill answers offline
 
-The 0.9.0 and 0.9.1 comparisons retained aggregates. We need a new full run to
-save individual answers. Before using this option we require a private stage,
-permission to retain the derived data there, an expiry and a separate trusted
-record of the digest. Keep the file out of Git, Actions, caches and artifacts.
-Use the same setup as the timing study with clean, pinned product and observer
-checkouts. On an approved persistent worker we use a private directory outside
-the checkouts with the original notices and stage. From that directory set
-`DEVBOX_DATA_DIR` and `DEVBOX_OUT_DIR` to `$PWD`. An ephemeral runner cannot
-supply answers to the next release.
+In [one ODAQ comparison on torch2fmodel 0.9.1](https://github.com/turian/verify2fmodel/issues/94#issuecomment-7779785562),
+reusing 190 McGill answers reduced the time after staging from 49 minutes
+4 seconds to 10 minutes 48 seconds. All 210 scalar and batch observations
+and the four fresh controls matched byte for byte. We ran the fresh pass
+first on the same worker, so the second pass may benefit from warm caches.
+[The 0.9.0 wheel](https://github.com/turian/verify2fmodel/issues/94#issuecomment-7779834389)
+also passed with the same answers on a separate worker. We compared
+aggregates across versions and individual observations within 0.9.1.
+
+We require explicit permission for any retained copy and an expiry.
+[Our private research approval](https://github.com/turian/verify2fmodel/issues/94#issuecomment-7776394089)
+covers one owner-only application data directory on the launching laptop.
+Keep the audio, original notices and answers together there. Approved
+research workers may hold temporary copies only. Keep these files out
+of Git, CI storage, public uploads and caches. Check the permissions
+and expiry before use. Delete the retained copy by March 16, 2027 at
+11:29 a.m. Eastern.
+
+Use the timing study setup with clean, pinned product and observer checkouts.
+On the worker, set `DEVBOX_DATA_DIR` and `DEVBOX_OUT_DIR` to `$PWD`.
+Stage the inputs once for both passes. Check the complete manifest and
+payloads after transfer, even if the file count is correct. We caught
+[a truncated payload](https://github.com/turian/verify2fmodel/issues/67)
+this way. Run the full comparison once to save the answers.
 
 ```sh
 EXTEND=true "$VERIFY/target/debug/replay_odaq" "$PRODUCT" --candidate-dir "$CANDIDATE" --stage "$STAGE" --workers 24 --save-answers
 ```
 
-After the full comparison passes, we create `mcgill-answers.json` in the
-stage with owner-only access and print its SHA-256. On the same machine,
-before expiry, set `ANSWER_SHA256` from the independent record of that run. Computing
-it from the file being checked would defeat the integrity check.
+After a successful comparison we write `mcgill-answers.json` in the
+stage with owner-only access and print its SHA-256. Record that digest
+independently. If using a temporary worker, copy the answers back to the
+approved directory and verify the copy before teardown. Before expiry,
+set `ANSWER_SHA256` from the independent record. Computing it from the
+file under test would defeat the integrity check.
 
 ```sh
 EXTEND=true "$VERIFY/target/debug/replay_odaq" "$PRODUCT" --candidate-dir "$CANDIDATE" --stage "$STAGE" --workers 24 --reuse-answers "$ANSWER_SHA256"
@@ -213,13 +227,16 @@ We revalidate the stage, ordered inputs, reader, historical source, observer,
 driver, comparison code and runtime. We always recompute both CPU paths for
 all 210 trials. We rerun four McGill pairs and require exact agreement with
 the saved pilot before using the other 190. A mismatch stops the comparison.
-A new wheel alone does not invalidate the references. Delete the file at expiry.
-If the file is absent, expired or stale, use a fresh full comparison. Report
+A new wheel alone does not invalidate the references.
+If the file is absent, expired or stale, use a fresh full comparison only
+with permission for the inputs and the new study. Report
 integrity failures before restarting. Never repin a failed file.
 
-These modes emit no release receipt. Before relying on reuse for qualification,
-we need [a matched full comparison and retention agreement](https://github.com/turian/verify2fmodel/issues/94).
-The ordinary hosted path still computes all 194 originals.
+These private noncommercial research modes emit no release receipt.
+The [public qualification workflow](https://github.com/turian/torch2fmodel/blob/c9002cf83cb15c9a35b6efda4ebb7d81d7962e5e/docs/release.md#qualify-once-on-reviewed-torch-main)
+still requires all 194 fresh originals. Any future change would need
+independent review and evidence binding the answer digest and provenance
+to both release archives.
 
 ## When will the replay finish?
 
