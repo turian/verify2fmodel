@@ -135,6 +135,55 @@ fn mutations(work: &Path) -> Result<()> {
         ],
     )?;
     reverse()?;
+
+    // Naive references for both profiles. Each block-rule mutant must fail.
+    let profiles = || {
+        fixtures(
+            "profiles",
+            &[
+                "every_complete_window_lies_in_exactly_one_block",
+                "onsets_near_block_edges",
+                "lengths_near_block_ends",
+                "exhaustive_short_inputs",
+                "threshold_table_on_both_profiles",
+                "mismatched_and_minimal_lengths",
+            ],
+        )
+    };
+    profiles()?;
+    fs::copy(root.join("tests/profiles.rs"), work.join("tests/profiles.rs"))?;
+    for (original, mutant, test) in [
+        (
+            "Some(if l > r { l } else { r })",
+            "Some(if l < r { l } else { r })",
+            "exhaustive_short_inputs",
+        ),
+        (
+            "const STRIDE: usize = BLOCK - (WINDOW - 1);",
+            "const STRIDE: usize = BLOCK;",
+            "onsets_near_block_edges",
+        ),
+        (
+            "return if sum > THRESHOLD { Some(begin) } else { None };",
+            "return None;",
+            "exhaustive_short_inputs",
+        ),
+    ] {
+        if source.matches(original).count() != 1 {
+            return Err(format!("expected one {original}").into());
+        }
+        fs::write(work.join("src/lib.rs"), source.replace(original, mutant))?;
+        let failed = format!("test {test} ... FAILED");
+        reject(
+            work,
+            "profiles",
+            test,
+            &[failed.as_str()],
+            &["McGill profile differs from the reference"],
+        )?;
+        println!("{test} rejected the mutant {mutant}");
+    }
+    fs::copy(root.join("src/lib.rs"), work.join("src/lib.rs"))?;
     for file in ["formal/lean/ReverseEndpoint.lean", "Challenge.lean"] {
         run(Command::new("lean").args(["-DwarningAsError=true", file]))?;
     }
