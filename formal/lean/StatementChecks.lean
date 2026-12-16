@@ -104,13 +104,53 @@ theorem reverse_correct_local (l l' r r' : Channel) (n : Nat)
   rw [upper_local l l' r r' n hl hr]
   exact correct_local l l' r r' n hl hr _
 
-/-- `rev n x j` truncates `n - 1 - j` to zero, so at and beyond the last
-cursor it rereads sample 0 instead of a sample outside the prefix. The theorems
-above show that the scan never evaluates such a cursor. -/
+/-- `rev n x j` truncates `n - 1 - j` to zero, so for `j ≥ n - 1` it reads
+sample 0. At `j = n - 1` the last window reads sample 0 legitimately. For
+`j ≥ n` the read would land inside the prefix, so locality alone cannot
+exclude it; `upper_cursors` below does. -/
 theorem rev_at_or_beyond_last (n j : Nat) (x : Channel) (past : n ≤ j + 1) :
     rev n x j = x 0 := by
   show x (n - 1 - j) = x 0
   rw [show n - 1 - j = 0 by omega]
+
+/-- The scan with its window test supplied as a function of the cursor. -/
+def scanWith (test : Nat → Bool) (n : Nat) : Nat → Nat → Option Nat
+  | _, 0 => none
+  | d, k + 1 => if test d then some (n - 1 - d) else scanWith test n (d + 1) k
+
+theorem scan_eq_scanWith (l r : Channel) (n d k : Nat) :
+    scan l r n d k = scanWith (hit (rev n l) (rev n r)) n d k := by
+  induction k generalizing d with
+  | zero => rfl
+  | succ k ih => rw [scan, scanWith, ih]
+
+/-- Tests that agree at every cursor `c` with `c + 4 ≤ n - 1` give the same scan. -/
+theorem scanWith_cursors (t t' : Nat → Bool) (n d k : Nat) (span : d + k + 4 ≤ n)
+    (agree : ∀ c, c + 4 ≤ n - 1 → t c = t' c) : scanWith t n d k = scanWith t' n d k := by
+  induction k generalizing d with
+  | zero => rfl
+  | succ k ih => rw [scanWith, scanWith, agree d (by omega), ih (d + 1) (by omega)]
+
+/-- VF2. `upper` is unchanged when the window test is replaced arbitrarily at every
+cursor `c` with `c + 4 > n - 1`. The scan therefore evaluates only windows whose
+reversed indices `c, …, c + 4` lie in `[0, n - 1]`, so it never reads a reversed
+index `≥ n` and never relies on truncated subtraction. The fuel `n - 4` in
+`upper` is what bounds the cursor. -/
+theorem upper_cursors (l r : Channel) (n : Nat) (t : Nat → Bool)
+    (agree : ∀ c, c + 4 ≤ n - 1 → t c = hit (rev n l) (rev n r) c) :
+    upper l r n = scanWith t n 0 (n - 4) := by
+  unfold upper
+  rw [scan_eq_scanWith]
+  cases h : n - 4 with
+  | zero => rfl
+  | succ k =>
+    exact scanWith_cursors _ _ n 0 (k + 1) (by omega) (fun c hc => (agree c hc).symm)
+
+/-- The bound is tight: at `n = 5` the answer at cursor 0, where `c + 4 = n - 1`,
+decides the result. -/
+theorem cursorBoundTight :
+    scanWith (fun c => decide (c = 0)) 5 0 1 = some 4 ∧
+      upper (fun _ => 0) (fun _ => 0) 5 = none := by decide
 
 /-- A loud sample at index `n` lies outside the prefix and changes nothing. -/
 theorem sampleAtLengthIgnored :
@@ -162,12 +202,25 @@ theorem noneRefuted : ¬ Correct (fun i => if i = 4 then 201 else 0) (fun _ => 0
   intro h
   exact h 4 ⟨by decide, by decide, Or.inl (by decide)⟩
 
+#print axioms mass_local
+#print axioms rev_local
 #print axioms upper_local
+#print axioms eligible_local
+#print axioms correct_local
 #print axioms reverse_correct_local
 #print axioms rev_at_or_beyond_last
+#print axioms scan_eq_scanWith
+#print axioms scanWith_cursors
+#print axioms upper_cursors
+#print axioms cursorBoundTight
+#print axioms sampleAtLengthIgnored
+#print axioms lastSampleRead
+#print axioms extraCursorRereadsZero
+#print axioms extraCursorIncorrect
 #print axioms upper_short
 #print axioms reverse_correct_any_length
-#print axioms extraCursorRereadsZero
+#print axioms reverse_correct_inhabited
+#print axioms noneRefuted
 
 end FirstSlice.Historical.Checks
 
@@ -270,6 +323,14 @@ theorem allMiss_holds :
 theorem allMiss_fails : ¬ ∀ i, qualifies (impulse.drop i) = false := fun h =>
   absurd (h 2) (by decide)
 
+/-- L6. The forward model reports nothing for any reference of four or fewer samples. -/
+theorem bounds_short (r : Reference) (short : r.length ≤ 4) : bounds r = none := by
+  have hnone : (starts r).head? = none := (starts_head_none_iff r).2 fun i =>
+    qualifies_short _ (by rw [List.length_drop]; omega)
+  show endpoints (starts r) = none
+  unfold endpoints
+  rw [hnone] <;> rfl
+
 /-! ## Shared helpers for both models -/
 
 def sampleAt : Reference → Nat → Stereo
@@ -287,7 +348,7 @@ complement `thresholdEquality`, `rightChannelHit` and `impulseBounds`. -/
 
 def thresholdTable : List (Reference × Option (Nat × Nat)) := [
   -- 199, 200 and 201 in the left channel, with mixed signs
-  ([(40, 0), (40, 0), (40, 0), (40, 0), (39, 0)], none),
+  ([(40, 0), (-40, 0), (40, 0), (-40, 0), (39, 0)], none),
   ([(-40, 0), (40, 0), (-40, 0), (40, 0), (-40, 0)], none),
   ([(40, 0), (-40, 0), (40, 0), (-40, 0), (41, 0)], some (0, 4)),
   -- the same sums in the right channel
@@ -354,11 +415,14 @@ theorem onsetGridRejectsLaterStart : gridAgrees laterStart 9 = false := by decid
 /-! ## L6 · Every short reference on a small alphabet
 
 For lengths 0 through 4 we enumerate every reference over four stereo samples.
-Both publication models report no activity. The McGill rule instead compares
-the sum of every available sample with 200, as `mcgill_channel_start` in
-`formal/rust/src/lib.rs` and `short_and_mismatched_inputs` in
-`formal/rust/tests/reverse.rs` do. This is an intended difference between
-the two profiles, not a defect in either. -/
+Both publication models report no activity, as `upper_short` and `bounds_short`
+prove for every reference. `availablePrefixHit` is our Lean restatement of the
+McGill short-file rule: it compares the sum of every available sample in one
+channel with 200 and returns only whether the file is active. It matches
+`mcgill_channel_start` in `formal/rust/src/lib.rs` and the expectations of
+`short_and_mismatched_inputs` in `formal/rust/tests/reverse.rs` by reading; we
+do not execute the Rust here. The difference between the two profiles is
+intended, not a defect in either. -/
 
 def shortAlphabet : List Stereo := [(0, 0), (41, 0), (0, -32768), (-32768, 201)]
 
@@ -386,16 +450,28 @@ theorem shortMcGillActive :
       [0, 2, 12, 56, 240] := by
   decide +kernel
 
-/-- One signed minimum: McGill reports sample 0, both publication models none. -/
+/-- One signed minimum: the Lean restatement of the McGill rule is active, and
+both publication models report no activity. -/
 theorem oneSampleProfiles :
     availablePrefixHit [(-32768, 0)] = true ∧ bounds [(-32768, 0)] = none ∧
       Historical.upper (leftChannel [(-32768, 0)]) (rightChannel [(-32768, 0)]) 1 = none := by
   decide
 
+#print axioms misspelledTypeIsBound
 #print axioms fiveMagnitudeSum_le_inhabited
 #print axioms needs_a_upper
+#print axioms needs_a_lower
+#print axioms needs_b
+#print axioms needs_c
+#print axioms needs_d
+#print axioms needs_e
 #print axioms firstWindow_holds
+#print axioms firstWindow_fails
 #print axioms qualifies_short
+#print axioms allMiss_holds
+#print axioms allMiss_fails
+#print axioms bounds_short
+#print axioms oneSampleProfiles
 #print axioms thresholdTableHolds
 #print axioms onsetGrid
 #print axioms onsetGridRejectsLaterStart

@@ -139,7 +139,8 @@ this scan and the block traversal in Rust or the PyTorch implementation.
 
 [`StatementChecks.lean`](../formal/lean/StatementChecks.lean) tests the model
 statements without entering the Comparator challenge. The scan and its
-conclusion read only samples below `n`. The hypothesis `5 ≤ n` is redundant:
+conclusion read only samples below `n`, and the fuel `n − 4` keeps every
+window inside the reversed prefix, so truncated subtraction never applies. The hypothesis `5 ≤ n` is redundant:
 with four or fewer samples both publication models report no activity, while
 the McGill rule tests the sum of the available samples. Every hypothesis of
 the magnitude bound is necessary. Lake builds every library with
