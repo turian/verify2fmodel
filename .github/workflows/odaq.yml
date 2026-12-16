@@ -150,10 +150,14 @@ jobs:
           "$GITHUB_WORKSPACE/target/debug/replay_odaq" "$GITHUB_WORKSPACE/product" --check-wheel-only ${{ github.repository == 'turian/torch2fmodel' && '--candidate-dir "$RUNNER_TEMP/candidate"' || '' }}
       - if: &study inputs.noncommercial_research && !inputs.wheel_only
         working-directory: ${{ runner.temp }}
-        run: umask 077 && sudo apt-get -qq update
-      - if: *study
-        working-directory: ${{ runner.temp }}
-        run: umask 077 && sudo apt-get -qy install --no-install-recommends ffmpeg octave
+        run: >-
+          umask 077 &&
+          sources=$(mktemp -d) &&
+          trap 'rm -rf "$sources"' EXIT &&
+          { [ -f /etc/apt/sources.list.d/ubuntu.sources ] || [ -f /etc/apt/sources.list ]; } &&
+          { [ ! -f /etc/apt/sources.list.d/ubuntu.sources ] || cp /etc/apt/sources.list.d/ubuntu.sources "$sources/"; } &&
+          sudo apt-get -o Dir::Etc::sourcelist=/etc/apt/sources.list -o Dir::Etc::sourceparts="$sources" -o APT::Get::List-Cleanup=0 -qq update &&
+          sudo apt-get -o Dir::Etc::sourcelist=/etc/apt/sources.list -o Dir::Etc::sourceparts="$sources" -o APT::Get::List-Cleanup=0 -qy install --no-install-recommends ffmpeg octave
       - if: *study
         working-directory: ${{ runner.temp }}
         run: umask 077 && mkdir extras

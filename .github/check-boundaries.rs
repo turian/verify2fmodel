@@ -1,12 +1,72 @@
 //! Run directly on the Actions worker. Waiting for its own receipt would deadlock.
 //! The separate statement replay follows this job step and checks all six kernels.
+use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::fs;
-use std::path::Path;
+use std::io::{self, Read};
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const CRATE: &str = "formal/rust";
+const I686_TARGET: &str = "i686-unknown-linux-gnu";
+const OVERFLOW_RUSTFLAGS: &str = "-C overflow-checks=yes";
+const REQUIRED_LEAN_LIBS: [&str; 5] = [
+    "PcmBounds",
+    "ReverseEndpoint",
+    "Model",
+    "Challenge",
+    "StatementChecks",
+];
+const FROZEN_OPTION_FILES: [&str; 4] = [
+    "formal/lean/PcmBounds.lean",
+    "formal/lean/ReverseEndpoint.lean",
+    "formal/lean/Model.lean",
+    "Challenge.lean",
+];
+const SUITES: [(&str, &[&str]); 4] = [
+    (
+        "boundaries",
+        &["strict_equality", "later_hit_in_the_first_active_block"],
+    ),
+    (
+        "reverse",
+        &[
+            "nine_sample_reverse_endpoint",
+            "complete_window_endpoints",
+            "short_and_mismatched_inputs",
+        ],
+    ),
+    ("scalar", &["complete_windows"]),
+    (
+        "profiles",
+        &[
+            "every_complete_window_lies_in_exactly_one_block",
+            "onsets_near_block_edges",
+            "lengths_near_block_ends",
+            "exhaustive_short_inputs",
+            "threshold_table_on_both_profiles",
+            "mismatched_and_minimal_lengths",
+        ],
+    ),
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Mode {
+    Debug,
+    ReleaseOverflowChecks,
+    I686Debug,
+}
+
+impl Mode {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Debug => "debug",
+            Self::ReleaseOverflowChecks => "release+overflow-checks",
+            Self::I686Debug => I686_TARGET,
+        }
+    }
+}
 
 fn run(cmd: &mut Command) -> Result<()> {
     let status = cmd.status()?;
@@ -16,41 +76,279 @@ fn run(cmd: &mut Command) -> Result<()> {
     Ok(())
 }
 
-fn cargo(root: &Path, suite: &str) -> Command {
+fn cargo(root: &Path, suite: &str, mode: Mode) -> Command {
     let mut cmd = Command::new("cargo");
     cmd.args(["test", "--offline", "--locked", "--manifest-path"])
         .arg(root.join("Cargo.toml"))
-        .args(["--test", suite, "--"]);
+        .env_remove("CARGO_ENCODED_RUSTFLAGS");
+    match mode {
+        Mode::Debug => {
+            cmd.env_remove("RUSTFLAGS");
+        }
+        Mode::ReleaseOverflowChecks => {
+            cmd.arg("--release").env("RUSTFLAGS", OVERFLOW_RUSTFLAGS);
+        }
+        Mode::I686Debug => {
+            cmd.args(["--target", I686_TARGET]).env_remove("RUSTFLAGS");
+        }
+    }
+    cmd.args(["--test", suite, "--"]);
     cmd
 }
 
-fn fixtures(suite: &str, tests: &[&str]) -> Result<()> {
-    let output = cargo(Path::new(CRATE), suite)
+fn fixtures_in(mode: Mode, suite: &str, tests: &[&str]) -> Result<()> {
+    let output = cargo(Path::new(CRATE), suite, mode)
         .args(["--format", "pretty", "--test-threads=1"])
         .stderr(Stdio::inherit())
         .output()?;
     let log = String::from_utf8(output.stdout)?;
     print!("{log}");
     if !output.status.success() {
-        return Err(format!("{suite} failed with {}", output.status).into());
+        return Err(format!("{suite} ({}) failed with {}", mode.label(), output.status).into());
     }
     for test in tests {
         let expected = format!("test {test} ... ok");
         if !log.lines().any(|line| line == expected) {
-            return Err(format!("missing fixture result {expected}").into());
+            return Err(format!("missing fixture result {expected} ({})", mode.label()).into());
         }
     }
     Ok(())
 }
 
-fn reject(work: &Path, suite: &str, test: &str, lines: &[&str], operands: &[&str]) -> Result<()> {
-    let output = cargo(work, suite).args(["--exact", test]).output()?;
+fn fixtures(suite: &str, tests: &[&str]) -> Result<()> {
+    fixtures_in(Mode::Debug, suite, tests)
+}
+
+fn reject_in(
+    work: &Path,
+    mode: Mode,
+    suite: &str,
+    test: &str,
+    lines: &[&str],
+    operands: &[&str],
+) -> Result<()> {
+    let output = cargo(work, suite, mode).args(["--exact", test]).output()?;
     let log = String::from_utf8([output.stdout, output.stderr].concat())?;
     print!("{log}");
     if output.status.success() {
-        return Err(format!("mutant unexpectedly passed {test}").into());
+        return Err(format!("mutant unexpectedly passed {test} ({})", mode.label()).into());
     }
     check_witness(&log, lines, operands)
+}
+
+fn reject(work: &Path, suite: &str, test: &str, lines: &[&str], operands: &[&str]) -> Result<()> {
+    reject_in(work, Mode::Debug, suite, test, lines, operands)
+}
+
+fn is_elf32_i386(header: &[u8]) -> bool {
+    header.len() >= 20
+        && header[..4] == [0x7f, b'E', b'L', b'F']
+        && header[4] == 1
+        && header[5] == 1
+        && u16::from_le_bytes([header[18], header[19]]) == 3
+}
+
+fn is_elf32_i386_file(path: &Path) -> Result<bool> {
+    let mut header = [0_u8; 20];
+    let mut file = fs::File::open(path)?;
+    match file.read_exact(&mut header) {
+        Ok(()) => Ok(is_elf32_i386(&header)),
+        Err(err) if err.kind() == io::ErrorKind::UnexpectedEof => Ok(false),
+        Err(err) => Err(err.into()),
+    }
+}
+
+fn parse_test_executables(stdout: &str) -> Result<BTreeMap<String, PathBuf>> {
+    let mut executables = BTreeMap::new();
+    for line in stdout.lines().filter(|line| !line.trim().is_empty()) {
+        let msg: serde_json::Value = serde_json::from_str(line)?;
+        if msg.get("reason").and_then(serde_json::Value::as_str) != Some("compiler-artifact") {
+            continue;
+        }
+        let Some(executable) = msg.get("executable").and_then(serde_json::Value::as_str) else {
+            continue;
+        };
+        let Some(target) = msg.get("target") else {
+            continue;
+        };
+        let is_test = target
+            .get("kind")
+            .and_then(serde_json::Value::as_array)
+            .is_some_and(|kinds| kinds.iter().any(|k| k.as_str() == Some("test")));
+        if !is_test {
+            continue;
+        }
+        if let Some(name) = target.get("name").and_then(serde_json::Value::as_str)
+            && executables
+                .insert(name.to_owned(), PathBuf::from(executable))
+                .is_some()
+        {
+            return Err(format!("duplicate test executable reported for {name}").into());
+        }
+    }
+    Ok(executables)
+}
+
+fn verify_i686_elfs(root: &Path) -> Result<()> {
+    let mut cmd = Command::new("cargo");
+    cmd.args(["test", "--offline", "--locked", "--manifest-path"])
+        .arg(root.join("Cargo.toml"))
+        .args([
+            "--target",
+            I686_TARGET,
+            "--no-run",
+            "--message-format=json",
+        ])
+        .env_remove("CARGO_ENCODED_RUSTFLAGS")
+        .env_remove("RUSTFLAGS")
+        .stderr(Stdio::inherit());
+    for (suite, _) in SUITES {
+        cmd.args(["--test", suite]);
+    }
+    let output = cmd.output()?;
+    if !output.status.success() {
+        return Err(
+            format!("cargo test --no-run ({I686_TARGET}) failed with {}", output.status).into(),
+        );
+    }
+    let stdout = String::from_utf8(output.stdout)?;
+    let executables = parse_test_executables(&stdout)?;
+    for (suite, _) in SUITES {
+        let path = executables.get(suite).ok_or_else(|| {
+            format!("missing compiled {I686_TARGET} test binary for {suite} in cargo JSON output")
+        })?;
+        if !is_elf32_i386_file(path)? {
+            return Err(format!("expected 32-bit x86 ELF binary at {}", path.display()).into());
+        }
+    }
+    Ok(())
+}
+
+fn reject_flag_overrides(table: &toml::Table, scope: &str) -> Result<()> {
+    for field in ["moreLeanArgs", "weakLeanArgs"] {
+        if let Some(value) = table.get(field) {
+            let args = value
+                .as_array()
+                .ok_or_else(|| format!("{scope}: {field} must be an array"))?;
+            for arg in args {
+                let text = arg
+                    .as_str()
+                    .ok_or_else(|| format!("{scope}: non-string entry in {field}"))?;
+                if text.contains("autoImplicit") || text.contains("relaxedAutoImplicit") {
+                    return Err(format!(
+                        "{scope}: {field} must not set autoImplicit options ({text})"
+                    )
+                    .into());
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn check_target_options(table: &toml::Table, kind: &str) -> Result<Vec<String>> {
+    let mut names = Vec::new();
+    let Some(entries) = table.get(kind) else {
+        return Ok(names);
+    };
+    let list = entries
+        .as_array()
+        .ok_or_else(|| format!("lakefile.toml: {kind} must be an array of tables"))?;
+    for entry in list {
+        let target = entry
+            .as_table()
+            .ok_or_else(|| format!("lakefile.toml: invalid {kind} entry"))?;
+        let name = target
+            .get("name")
+            .and_then(toml::Value::as_str)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| format!("lakefile.toml: {kind} missing name"))?;
+        if let Some(opts_val) = target.get("leanOptions") {
+            let opts = opts_val
+                .as_table()
+                .ok_or_else(|| format!("{kind} {name}: leanOptions must be a table"))?;
+            for opt in ["autoImplicit", "relaxedAutoImplicit"] {
+                if let Some(val) = opts.get(opt)
+                    && val.as_bool() != Some(false)
+                {
+                    return Err(format!("{kind} {name} overrides {opt} to {val}").into());
+                }
+            }
+        }
+        reject_flag_overrides(target, &format!("{kind} {name}"))?;
+        names.push(name.to_owned());
+    }
+    Ok(names)
+}
+
+fn check_lakefile_options(lakefile_toml: &str, expected_libs: &[&str]) -> Result<()> {
+    let doc: toml::Table = toml::from_str(lakefile_toml)?;
+    let opts = doc
+        .get("leanOptions")
+        .and_then(toml::Value::as_table)
+        .ok_or("lakefile.toml must define package-level [leanOptions]")?;
+    for opt in ["autoImplicit", "relaxedAutoImplicit"] {
+        if opts.get(opt).and_then(toml::Value::as_bool) != Some(false) {
+            return Err(format!("lakefile.toml [leanOptions] must set {opt} = false").into());
+        }
+    }
+    reject_flag_overrides(&doc, "package")?;
+
+    let libs = check_target_options(&doc, "lean_lib")?;
+    let mut declared = BTreeSet::new();
+    for name in libs {
+        if !declared.insert(name.clone()) {
+            return Err(format!("duplicate [[lean_lib]] {name}").into());
+        }
+    }
+    let _ = check_target_options(&doc, "lean_exe")?;
+    for &expected in expected_libs {
+        if !declared.contains(expected) {
+            return Err(format!("lakefile.toml is missing [[lean_lib]] {expected}").into());
+        }
+    }
+    Ok(())
+}
+
+fn check_no_inline_auto_implicit(source: &str, label: &str) -> Result<()> {
+    let tokens: Vec<&str> = source.split_whitespace().collect();
+    for pair in tokens.windows(2) {
+        if pair[0] == "set_option"
+            && (pair[1].contains("autoImplicit") || pair[1].contains("relaxedAutoImplicit"))
+        {
+            return Err(format!("{label} must not override {} inline", pair[1]).into());
+        }
+    }
+    Ok(())
+}
+
+fn check_lakefile_at(root: &Path) -> Result<()> {
+    let mut expected: BTreeSet<String> = REQUIRED_LEAN_LIBS
+        .iter()
+        .map(|&name| name.to_owned())
+        .collect();
+    for entry in fs::read_dir(root.join("formal/lean"))? {
+        let path = entry?.path();
+        if path.extension().and_then(|ext| ext.to_str()) == Some("lean") {
+            let stem = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .ok_or_else(|| format!("invalid Lean file name {}", path.display()))?;
+            expected.insert(stem.to_owned());
+        }
+    }
+    let expected_refs: Vec<&str> = expected.iter().map(String::as_str).collect();
+    let lakefile = fs::read_to_string(root.join("lakefile.toml"))?;
+    check_lakefile_options(&lakefile, &expected_refs)?;
+    for file in FROZEN_OPTION_FILES {
+        let source = fs::read_to_string(root.join(file))?;
+        check_no_inline_auto_implicit(&source, file)?;
+    }
+    println!(
+        "Verified autoImplicit = false and relaxedAutoImplicit = false across {} Lake libraries.",
+        expected_refs.len()
+    );
+    Ok(())
 }
 
 fn check_witness(log: &str, lines: &[&str], operands: &[&str]) -> Result<()> {
@@ -68,14 +366,15 @@ fn check_witness(log: &str, lines: &[&str], operands: &[&str]) -> Result<()> {
 }
 
 fn mutations(work: &Path) -> Result<()> {
-    let boundaries = || {
-        fixtures(
-            "boundaries",
-            &["strict_equality", "later_hit_in_the_first_active_block"],
-        )
-    };
+    check_lakefile_at(Path::new("."))?;
+    let boundaries = || fixtures(SUITES[0].0, SUITES[0].1);
     boundaries()?;
-    run(Command::new("lean").args(["-DwarningAsError=true", "formal/lean/PcmBounds.lean"]))?;
+    run(Command::new("lean").args([
+        "-DwarningAsError=true",
+        "-DautoImplicit=false",
+        "-DrelaxedAutoImplicit=false",
+        "formal/lean/PcmBounds.lean",
+    ]))?;
 
     fs::create_dir(work.join("src"))?;
     fs::create_dir(work.join("tests"))?;
@@ -108,16 +407,7 @@ fn mutations(work: &Path) -> Result<()> {
     boundaries()?;
 
     // The archive records the inclusive end even when neither choice retains a frame.
-    let reverse = || {
-        fixtures(
-            "reverse",
-            &[
-                "nine_sample_reverse_endpoint",
-                "complete_window_endpoints",
-                "short_and_mismatched_inputs",
-            ],
-        )
-    };
+    let reverse = || fixtures(SUITES[1].0, SUITES[1].1);
     reverse()?;
     fs::copy(root.join("src/lib.rs"), work.join("src/lib.rs"))?;
     let test = fs::read_to_string(root.join("tests/reverse.rs"))?;
@@ -137,19 +427,7 @@ fn mutations(work: &Path) -> Result<()> {
     reverse()?;
 
     // Naive references for both profiles. Each block-rule mutant must fail.
-    let profiles = || {
-        fixtures(
-            "profiles",
-            &[
-                "every_complete_window_lies_in_exactly_one_block",
-                "onsets_near_block_edges",
-                "lengths_near_block_ends",
-                "exhaustive_short_inputs",
-                "threshold_table_on_both_profiles",
-                "mismatched_and_minimal_lengths",
-            ],
-        )
-    };
+    let profiles = || fixtures(SUITES[3].0, SUITES[3].1);
     profiles()?;
     fs::copy(root.join("tests/profiles.rs"), work.join("tests/profiles.rs"))?;
     for (original, mutant, test) in [
@@ -184,11 +462,46 @@ fn mutations(work: &Path) -> Result<()> {
         println!("{test} rejected the mutant {mutant}");
     }
     fs::copy(root.join("src/lib.rs"), work.join("src/lib.rs"))?;
-    for file in ["formal/lean/ReverseEndpoint.lean", "Challenge.lean"] {
-        run(Command::new("lean").args(["-DwarningAsError=true", file]))?;
+    fixtures(SUITES[2].0, SUITES[2].1)?;
+
+    println!("Running formal/rust suites in release with overflow checks.");
+    for (suite, tests) in SUITES {
+        fixtures_in(Mode::ReleaseOverflowChecks, suite, tests)?;
     }
-    // Statement checks import the model through Lake, which turns autoImplicit off.
-    run(Command::new("lake").args(["--wfail", "build", "StatementChecks"]))?;
+    // Verify that -C overflow-checks=yes traps an unguarded usize underflow in release.
+    let guard = "let frame = if hop == 0 { 0 } else { hop - 1 };";
+    if source.matches(guard).count() != 1 {
+        return Err(format!("expected one {guard}").into());
+    }
+    fs::write(work.join("src/lib.rs"), source.replace(guard, "let frame = hop - 1;"))?;
+    reject_in(
+        work,
+        Mode::ReleaseOverflowChecks,
+        "boundaries",
+        "strict_equality",
+        &["test strict_equality ... FAILED"],
+        &["attempt to subtract with overflow"],
+    )?;
+    fs::copy(root.join("src/lib.rs"), work.join("src/lib.rs"))?;
+    println!("Release overflow checks rejected an unguarded hop underflow.");
+
+    println!("Running formal/rust suites on {I686_TARGET}.");
+    for (suite, tests) in SUITES {
+        fixtures_in(Mode::I686Debug, suite, tests)?;
+    }
+    verify_i686_elfs(root)?;
+    println!("Verified all four suites as 32-bit ELF binaries on {I686_TARGET}.");
+
+    for file in ["formal/lean/ReverseEndpoint.lean", "Challenge.lean"] {
+        run(Command::new("lean").args([
+            "-DwarningAsError=true",
+            "-DautoImplicit=false",
+            "-DrelaxedAutoImplicit=false",
+            file,
+        ]))?;
+    }
+    // Build every theorem-bearing library through Lake, which enforces lakefile.toml options.
+    run(Command::new("lake").args(["--wfail", "build", "Challenge", "StatementChecks"]))?;
     Ok(())
 }
 
@@ -360,4 +673,180 @@ fn require_named_failure_operands_and_count() {
     for missing in ["test ", "left:", "right:", "0 passed; 1 failed"] {
         assert!(check(&log.replace(missing, "")).is_err());
     }
+}
+
+#[test]
+fn lakefile_requires_package_auto_implicit_off_and_rejects_overrides() {
+    let committed = include_str!("../lakefile.toml");
+    check_lakefile_options(committed, &REQUIRED_LEAN_LIBS).unwrap();
+
+    let reject_toml = |text: &str| {
+        assert!(
+            toml::from_str::<toml::Table>(text).is_ok(),
+            "test fixture must be valid TOML:\n{text}"
+        );
+        assert!(check_lakefile_options(text, &REQUIRED_LEAN_LIBS).is_err());
+    };
+
+    // Removing either package-level option or setting it true must fail.
+    reject_toml(&committed.replace("autoImplicit = false", ""));
+    reject_toml(&committed.replace("relaxedAutoImplicit = false", ""));
+    reject_toml(&committed.replace("autoImplicit = false", "autoImplicit = true"));
+
+    // Moving autoImplicit = false into only StatementChecks leaves other libraries at Lean's default.
+    let per_lib_only = committed
+        .replace(
+            "[leanOptions]\nautoImplicit = false\nrelaxedAutoImplicit = false\n",
+            "",
+        )
+        + "\n[lean_lib.leanOptions]\nautoImplicit = false\nrelaxedAutoImplicit = false\n";
+    reject_toml(&per_lib_only);
+
+    // A per-library override enabling autoImplicit or relaxedAutoImplicit must fail.
+    let pcm_override = committed.replace(
+        "name = \"PcmBounds\"\nsrcDir = \"formal/lean\"",
+        "name = \"PcmBounds\"\nsrcDir = \"formal/lean\"\nleanOptions = { autoImplicit = true }",
+    );
+    reject_toml(&pcm_override);
+
+    let challenge_override = committed.replace(
+        "name = \"Challenge\"",
+        "name = \"Challenge\"\nleanOptions = { relaxedAutoImplicit = true }",
+    );
+    reject_toml(&challenge_override);
+
+    // Passing -DautoImplicit via moreLeanArgs on a library or package must fail.
+    let lib_flag = committed.replace(
+        "name = \"ReverseEndpoint\"\nsrcDir = \"formal/lean\"",
+        "name = \"ReverseEndpoint\"\nsrcDir = \"formal/lean\"\nmoreLeanArgs = [\"-DautoImplicit=true\"]",
+    );
+    reject_toml(&lib_flag);
+
+    let pkg_flag = format!("moreLeanArgs = [\"-D\", \"autoImplicit=true\"]\n{committed}");
+    reject_toml(&pkg_flag);
+
+    // Explicit redundant false on a library remains valid.
+    let explicit_false = committed.replace(
+        "name = \"Challenge\"",
+        "name = \"Challenge\"\nleanOptions = { autoImplicit = false, relaxedAutoImplicit = false }",
+    );
+    check_lakefile_options(&explicit_false, &REQUIRED_LEAN_LIBS).unwrap();
+
+    // Missing a theorem-bearing library must fail.
+    assert!(check_lakefile_options(committed, &["PcmBounds", "MissingLib"]).is_err());
+
+    // None of the frozen model or challenge files may override autoImplicit inline.
+    for (label, source) in [
+        (
+            "formal/lean/PcmBounds.lean",
+            include_str!("../formal/lean/PcmBounds.lean"),
+        ),
+        (
+            "formal/lean/ReverseEndpoint.lean",
+            include_str!("../formal/lean/ReverseEndpoint.lean"),
+        ),
+        (
+            "formal/lean/Model.lean",
+            include_str!("../formal/lean/Model.lean"),
+        ),
+        ("Challenge.lean", include_str!("../Challenge.lean")),
+    ] {
+        check_no_inline_auto_implicit(source, label).unwrap();
+    }
+    assert!(check_no_inline_auto_implicit("set_option autoImplicit true\n", "test").is_err());
+    assert!(
+        check_no_inline_auto_implicit("set_option\n  relaxedAutoImplicit true\n", "test").is_err()
+    );
+}
+
+#[test]
+fn cargo_modes_configure_overflow_checks_and_i686_target() {
+    use std::ffi::OsStr;
+
+    let debug = cargo(Path::new(CRATE), "profiles", Mode::Debug);
+    let debug_args: Vec<&OsStr> = debug.get_args().collect();
+    assert!(!debug_args.contains(&OsStr::new("--release")));
+    assert!(!debug_args.contains(&OsStr::new("--target")));
+    assert!(
+        debug
+            .get_envs()
+            .any(|(k, v)| k == OsStr::new("RUSTFLAGS") && v.is_none())
+    );
+
+    let release = cargo(Path::new(CRATE), "profiles", Mode::ReleaseOverflowChecks);
+    let release_args: Vec<&OsStr> = release.get_args().collect();
+    assert!(release_args.contains(&OsStr::new("--release")));
+    assert!(!release_args.contains(&OsStr::new("--target")));
+    assert!(
+        release
+            .get_envs()
+            .any(|(k, v)| k == OsStr::new("RUSTFLAGS") && v == Some(OsStr::new(OVERFLOW_RUSTFLAGS)))
+    );
+    assert!(
+        release
+            .get_envs()
+            .any(|(k, v)| k == OsStr::new("CARGO_ENCODED_RUSTFLAGS") && v.is_none())
+    );
+
+    let i686 = cargo(Path::new(CRATE), "profiles", Mode::I686Debug);
+    let i686_args: Vec<&OsStr> = i686.get_args().collect();
+    assert!(!i686_args.contains(&OsStr::new("--release")));
+    assert!(
+        i686_args
+            .windows(2)
+            .any(|w| w == [OsStr::new("--target"), OsStr::new(I686_TARGET)])
+    );
+}
+
+#[test]
+fn elf32_header_distinguishes_i686_from_x86_64() {
+    let mut i386 = [0_u8; 20];
+    i386[..6].copy_from_slice(&[0x7f, b'E', b'L', b'F', 1, 1]);
+    i386[18..20].copy_from_slice(&3_u16.to_le_bytes());
+    assert!(is_elf32_i386(&i386));
+
+    let mut x86_64 = i386;
+    x86_64[4] = 2;
+    x86_64[18..20].copy_from_slice(&62_u16.to_le_bytes());
+    assert!(!is_elf32_i386(&x86_64));
+
+    let mut arm32 = i386;
+    arm32[18..20].copy_from_slice(&40_u16.to_le_bytes());
+    assert!(!is_elf32_i386(&arm32));
+
+    assert!(!is_elf32_i386(&i386[..19]));
+}
+
+#[test]
+fn parse_test_executables_reads_cargo_json_paths() {
+    let json = concat!(
+        r#"{"reason":"compiler-artifact","target":{"kind":["lib"],"name":"pcm_start"},"executable":null}"#,
+        "\n",
+        r#"{"reason":"compiler-artifact","target":{"kind":["test"],"name":"profiles"},"executable":"/tmp/target/i686-unknown-linux-gnu/debug/build/pcm_start/abc/out/profiles-abc"}"#,
+        "\n",
+        r#"{"reason":"compiler-artifact","target":{"kind":["test"],"name":"scalar"},"executable":"/tmp/target/i686-unknown-linux-gnu/debug/deps/scalar-def"}"#,
+        "\n",
+        r#"{"reason":"build-finished","success":true}"#,
+        "\n",
+    );
+    let parsed = parse_test_executables(json).unwrap();
+    assert_eq!(parsed.len(), 2);
+    assert_eq!(
+        parsed.get("profiles"),
+        Some(&PathBuf::from(
+            "/tmp/target/i686-unknown-linux-gnu/debug/build/pcm_start/abc/out/profiles-abc"
+        ))
+    );
+    assert_eq!(
+        parsed.get("scalar"),
+        Some(&PathBuf::from(
+            "/tmp/target/i686-unknown-linux-gnu/debug/deps/scalar-def"
+        ))
+    );
+
+    let duplicate = format!(
+        "{json}{}\n",
+        r#"{"reason":"compiler-artifact","target":{"kind":["test"],"name":"scalar"},"executable":"/tmp/other"}"#
+    );
+    assert!(parse_test_executables(&duplicate).is_err());
 }

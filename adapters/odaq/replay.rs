@@ -1,6 +1,9 @@
 //! Replay the installed wheel against McGill. Only aggregates leave the worker.
 mod answers;
 mod checks;
+#[allow(dead_code)]
+#[path = "../../verification/fixtures.rs"]
+mod fixtures;
 mod progress;
 mod receipt;
 #[cfg(test)]
@@ -33,6 +36,94 @@ const PILOT: [(&str, usize); 4] = [
     ("PE_39_clapping/", 4),
     ("SH_13_glockenspiel/", 6),
 ];
+const LOCK_FIELDS: [&str; 2] = ["wheel", "limits"];
+const SYNTHETIC_INFO_FIELDS: [&str; 2] = ["pairs", "threads"];
+const STUDY_INFO_FIELDS: [&str; 7] = [
+    "pairs",
+    "python",
+    "torch",
+    "octave",
+    "ffmpeg",
+    "mcgill_archive_sha256",
+    "observer_revision",
+];
+const PAIR_FIELDS: [&str; 4] = [
+    "id",
+    "samples_per_channel",
+    "reference_sha256",
+    "estimate_sha256",
+];
+const MEASURE_FIELDS: [&str; 3] = ["observation", "calls", "seconds"];
+const TRACE_FIELDS: [&str; 9] = [
+    "calls",
+    "singles",
+    "plans",
+    "shapes",
+    "dtypes",
+    "retained",
+    "eligible",
+    "probability",
+    "restored",
+];
+const GROUP_FIELDS: [&str; 12] = [
+    "rows",
+    "device",
+    "shape",
+    "calls",
+    "singles",
+    "plans",
+    "shapes",
+    "dtypes",
+    "retained",
+    "eligible",
+    "probability",
+    "restored",
+];
+const GROUP_ROW_FIELDS: [&str; 5] = [
+    "id",
+    "reference_sha256",
+    "estimate_sha256",
+    "scalar",
+    "batch",
+];
+const SCORE_FIELDS: [&str; 4] = ["avg_mod_diff_1b", "adb_b", "raw", "clipped"];
+const PLAN_FIELDS: [&str; 5] = ["bounds", "shape", "warmup", "stored", "stop"];
+const SINGLE_FIELDS: [&str; 7] = [
+    "plan",
+    "probability",
+    "reads",
+    "physical",
+    "tail_nonzero",
+    "reference",
+    "estimate",
+];
+const SIGNAL_FIELDS: [&str; 4] = ["lane", "dtype", "device", "staged"];
+const ORIGINAL_ROW_FIELDS: [&str; 10] = [
+    "pair",
+    "bounds",
+    "warmup",
+    "stored",
+    "reads",
+    "detected",
+    "avg_mod_diff_1b",
+    "adb_b",
+    "raw",
+    "clipped",
+];
+const IDENTITY_FIELDS: [&str; 12] = [
+    "source_sha",
+    "verifier_sha",
+    "run_id",
+    "run_attempt",
+    "artifact_id",
+    "artifact_digest",
+    "wheel_sha256",
+    "sdist_sha256",
+    "mode",
+    "version",
+    "odaq_source",
+    "noncommercial_research",
+];
 
 fn require(ok: bool, reason: &'static str) -> Result<()> {
     if !ok {
@@ -45,6 +136,119 @@ fn array(value: &Value) -> Result<&Vec<Value>> {
     value
         .as_array()
         .ok_or_else(|| "missing observation array".into())
+}
+
+fn parse_observer_line(line: &str) -> Result<Value> {
+    fixtures::parse(line).map_err(|_| "missing or malformed observer response".into())
+}
+
+fn check_fields(value: &Value, expected: &[&str], exact: bool) -> Result<()> {
+    let obj = value
+        .as_object()
+        .ok_or("missing or malformed observer response")?;
+    let ok = if exact {
+        obj.len() == expected.len() && expected.iter().all(|key| obj.contains_key(*key))
+    } else {
+        obj.keys().all(|key| expected.contains(&key.as_str()))
+    };
+    require(ok, "unexpected observer fields")
+}
+
+fn check_pairs(pairs: &Value) -> Result<()> {
+    for pair in array(pairs)? {
+        check_fields(pair, &PAIR_FIELDS, true)?;
+    }
+    Ok(())
+}
+
+fn check_trace(trace: &Value, exact: bool) -> Result<()> {
+    check_fields(
+        trace,
+        if exact {
+            &GROUP_FIELDS[..]
+        } else {
+            &TRACE_FIELDS[..]
+        },
+        exact,
+    )?;
+    if let Some(plans) = trace.get("plans") {
+        for plan in array(plans)? {
+            check_fields(plan, &PLAN_FIELDS, true)?;
+        }
+    }
+    if let Some(singles) = trace.get("singles") {
+        for single in array(singles)? {
+            check_fields(single, &SINGLE_FIELDS, exact)?;
+            if let Some(plan) = single.get("plan") {
+                check_fields(plan, &PLAN_FIELDS, true)?;
+            }
+            for role in ["reference", "estimate"] {
+                if let Some(signal) = single.get(role) {
+                    check_fields(signal, &SIGNAL_FIELDS, true)?;
+                }
+            }
+        }
+    }
+    if exact {
+        for row in array(&trace["rows"])? {
+            check_fields(row, &GROUP_ROW_FIELDS, true)?;
+            for mode in ["scalar", "batch"] {
+                check_fields(&row[mode], &SCORE_FIELDS, true)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn parse_lock(line: &str) -> Result<Value> {
+    let value = parse_observer_line(line)?;
+    check_fields(&value, &LOCK_FIELDS, true)?;
+    Ok(value)
+}
+
+fn parse_info(line: &str, expected: &[&str]) -> Result<Value> {
+    let value = parse_observer_line(line)?;
+    check_fields(&value, expected, true)?;
+    check_pairs(&value["pairs"])?;
+    Ok(value)
+}
+
+fn parse_measure(line: &str) -> Result<Value> {
+    let value = parse_observer_line(line)?;
+    check_fields(&value, &MEASURE_FIELDS, true)?;
+    check_trace(&value["observation"], true)?;
+    Ok(value)
+}
+
+fn parse_fault(line: &str) -> Result<Value> {
+    let value = parse_observer_line(line)?;
+    check_trace(&value, false)?;
+    Ok(value)
+}
+
+fn parse_group(line: &str) -> Result<Value> {
+    let value = parse_observer_line(line)?;
+    check_trace(&value, true)?;
+    Ok(value)
+}
+
+fn parse_originals(line: &str) -> Result<Value> {
+    let value = parse_observer_line(line)?;
+    for row in array(&value)? {
+        check_fields(row, &ORIGINAL_ROW_FIELDS, true)?;
+    }
+    Ok(value)
+}
+
+fn parse_identity(bytes: &[u8]) -> Result<Value> {
+    let text = std::str::from_utf8(bytes).map_err(|_| "candidate identity JSON")?;
+    let value = fixtures::parse(text).map_err(|_| "candidate identity JSON")?;
+    let obj = value.as_object().ok_or("candidate identity JSON")?;
+    require(
+        obj.keys().all(|key| IDENTITY_FIELDS.contains(&key.as_str())),
+        "candidate identity fields",
+    )?;
+    Ok(value)
 }
 
 struct Options {
@@ -130,7 +334,7 @@ fn observer_root() -> PathBuf {
         })
 }
 
-fn read_bounded_json(reader: &mut impl BufRead, limit: u64) -> Result<Value> {
+fn read_bounded_line(reader: &mut impl BufRead, limit: u64) -> Result<String> {
     let mut line = Vec::new();
     let read = reader
         .by_ref()
@@ -138,7 +342,7 @@ fn read_bounded_json(reader: &mut impl BufRead, limit: u64) -> Result<Value> {
         .read_until(b'\n', &mut line)
         .map_err(|_| "observer pipe failed")?;
     require(read as u64 <= limit, "oversized observer response")?;
-    serde_json::from_slice(&line).map_err(|_| "missing or malformed observer response".into())
+    String::from_utf8(line).map_err(|_| "missing or malformed observer response".into())
 }
 
 impl Observer {
@@ -175,9 +379,9 @@ impl Observer {
         Ok(())
     }
 
-    fn read(&mut self) -> Result<Value> {
+    fn read_line(&mut self) -> Result<String> {
         let output = self.output.as_mut().ok_or("observer stdout")?;
-        read_bounded_json(output, MAX_OBSERVER_LINE)
+        read_bounded_line(output, MAX_OBSERVER_LINE)
     }
 
     fn finish(mut self) -> Result<()> {
@@ -395,7 +599,7 @@ fn measure(
     passes: usize,
 ) -> Result<(Actual, Value, f64)> {
     observer.send(json!({"indices":indices, "separate":passes == 2}))?;
-    let response = observer.read()?;
+    let response = parse_measure(&observer.read_line()?)?;
     let calls = std::iter::once("batch")
         .chain(std::iter::repeat_n("scalar", indices.len()))
         .collect::<Vec<_>>();
@@ -439,7 +643,7 @@ fn faults(observer: &mut Observer, pairs: &[Value], live: &Value) -> Result<()> 
         (json!([null, 0, 1, 2]), order, reverse, "staged estimate"),
     ] {
         observer.send(json!({"calls":calls,"references":references,"estimates":estimates}))?;
-        let trace = observer.read()?;
+        let trace = parse_fault(&observer.read_line()?)?;
         require(trace["restored"] == true, "observer restoration")?;
         rejected(decisions(pairs, &trace), reason)?;
     }
@@ -490,7 +694,7 @@ fn with_scalar(row: &Value) -> Result<Value> {
 
 fn synthetic(mut observer: Observer) -> Result<()> {
     observer.send(json!({"synthetic":true}))?;
-    let info = observer.read()?;
+    let info = parse_info(&observer.read_line()?, &SYNTHETIC_INFO_FIELDS)?;
     let pairs = array(&info["pairs"])?;
     let threads = info["threads"].as_u64().ok_or("CPU threads")?;
     require(pairs.len() == 3, "synthetic group")?;
@@ -661,7 +865,7 @@ fn study(
     observer.send(json!({
         "manifest": pin, "stage": args.stage.to_str().ok_or("stage path")?, "workers": args.workers
     }))?;
-    let info = observer.read()?;
+    let info = parse_info(&observer.read_line()?, &STUDY_INFO_FIELDS)?;
     let inventory = array(&info["pairs"])?;
     let pilot = pilot(inventory)?;
     let (pairs, remaining) = checks::replay_plan(inventory, &pilot, args.timing)?;
@@ -690,7 +894,7 @@ fn study(
     let mut progress = Progress::new("CPU trials", pairs.len(), false, 0);
     progress.plan(&groups);
     for group in groups {
-        record(&group, &observer.read()?, &mut actual)?;
+        record(&group, &parse_group(&observer.read_line()?)?, &mut actual)?;
         progress.update(actual.len());
     }
     require(actual.len() == pairs.len(), "candidate coverage")?;
@@ -704,7 +908,7 @@ fn study(
     if !args.timing {
         println!("CPU by condition {cpu}");
     }
-    let expected = originals(&pilot, observer.read()?)?;
+    let expected = originals(&pilot, parse_originals(&observer.read_line()?)?)?;
     checks::controls(
         &expected[&identity(&pilot[0])],
         &expected[&identity(&pilot[1])],
@@ -724,7 +928,7 @@ fn study(
         &actual,
         |group| {
             observer.send(json!(group))?;
-            observer.read()
+            parse_originals(&observer.read_line()?)
         },
     )?;
     let elapsed = start.elapsed().as_secs_f64();
@@ -788,7 +992,7 @@ fn pass(args: &Options, cold: Option<&answers::Trial>) -> Result<Option<answers:
     let candidate: Option<Value> = if args.candidate.is_some() {
         let bytes =
             fs::read(directory.join("identity.json")).map_err(|_| "candidate identity file")?;
-        Some(serde_json::from_slice(&bytes).map_err(|_| "candidate identity JSON")?)
+        Some(parse_identity(&bytes)?)
     } else {
         None
     };
@@ -807,7 +1011,7 @@ fn pass(args: &Options, cold: Option<&answers::Trial>) -> Result<Option<answers:
         return Err("expected one wheel".into());
     };
     let mut observer = Observer::start(&args.product, wheel)?;
-    let lock = observer.read()?;
+    let lock = parse_lock(&observer.read_line()?)?;
     require(
         lock["wheel"] == digest && lock["limits"] == checks::limits(),
         "candidate lock",
