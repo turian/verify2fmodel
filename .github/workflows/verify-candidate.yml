@@ -23,6 +23,7 @@ on:
       - Cargo.lock
       - adapters/odaq/**/*.rs
       - adapters/release/**
+      - src/bin/score-laws.rs
       - verification/fixtures.json
       - verification/fixtures.rs
       - verification/check.rs
@@ -162,3 +163,25 @@ jobs:
           jq -cn --arg verifier_sha "$VERIFIER_SHA" --arg wheel_sha256 "$WHEEL_SHA"
           '{mode:"pypi-compatibility",wheel_sha256:$wheel_sha256,source_sha:"db8aaf3b7fcc9f891ed99d7ac1905360dbef516f",verifier_sha:$verifier_sha}' > identity.json &&
           RUNNER_TEMP="$RUNNER_TEMP/lock-control" "$GITHUB_WORKSPACE/verifier/target/debug/replay"
+      - name: Get the independent mono observer for the published wheel
+        if: github.repository == 'turian/verify2fmodel'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: turian/torch2fmodel
+          ref: 273f4273128170fc067347878fc872094923d18b
+          path: mono
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /experiments/verification/score_laws.py
+            /experiments/verification/installation.py
+          persist-credentials: false
+      - name: Replay synthetic score counterexamples on the restored published wheel
+        if: github.repository == 'turian/verify2fmodel'
+        working-directory: ${{ runner.temp }}/lock-control/replay
+        shell: bash
+        env:
+          TORCH2FMODEL_EXPECTED_VERSION: '0.9.0'
+        run: >-
+          "$GITHUB_WORKSPACE/verifier/target/debug/score-laws" inputs |
+          ../env/bin/python -IB "$GITHUB_WORKSPACE/mono/experiments/verification/score_laws.py" torch2fmodel-0.9.0-py3-none-any.whl |
+          "$GITHUB_WORKSPACE/verifier/target/debug/score-laws" check

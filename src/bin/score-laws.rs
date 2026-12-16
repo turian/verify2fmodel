@@ -1,0 +1,225 @@
+//! Synthetic mono PCM16 at 48 kHz. The observer receives only ordered waveform pairs.
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::io::{self, Write};
+
+#[derive(Serialize)]
+struct Pair<'a> {
+    reference: &'a [i16],
+    estimate: &'a [i16],
+}
+
+#[derive(Debug, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct Row {
+    reference_sha256: String,
+    estimate_sha256: String,
+    retained: usize,
+    avg_mod_diff_1b: f64,
+    adb_b: f64,
+    raw: f64,
+    clipped: f64,
+}
+
+type Matrix = [Vec<Row>];
+
+struct Study {
+    name: &'static str,
+    clips: Vec<Vec<i16>>,
+    references: usize,
+    retained: usize,
+    witness: fn(&Matrix) -> bool,
+}
+
+fn wave(i: usize, k: usize) -> i16 {
+    if i / k % 2 == 0 { -1 } else { 1 }
+}
+
+fn square(n: usize, amplitude: i16, k: usize) -> Vec<i16> {
+    (0..n)
+        .map(|i| 200 * wave(i, 24) + amplitude * wave(i, k))
+        .collect()
+}
+
+fn interior(row: &Row) -> bool {
+    row.raw > 0.0 && row.raw < 100.0
+}
+
+fn triangle(m: &Matrix) -> bool {
+    let d = |i: usize, j: usize| 100.0 - m[i][j].clipped;
+    let mean = |i, j| (d(i, j) + d(j, i)) / 2.0;
+    let direct = d(0, 2).min(d(2, 0));
+    let legs = d(0, 1).max(d(1, 0)) + d(1, 2).max(d(2, 1));
+    let excess = mean(0, 2).sqrt() - mean(0, 1).sqrt() - mean(1, 2).sqrt();
+    println!("triangle direct min {direct}, legs max sum {legs}, sqrt(mean) excess {excess}");
+    (0..3).all(|i| (0..3).all(|j| i == j || interior(&m[i][j]))) && direct > legs && excess > 0.0
+}
+
+fn studies() -> [Study; 4] {
+    let a = square(5120, 0, 13);
+    let b = square(5120, 1, 13);
+    assert!(a.iter().zip(&b).all(|(x, y)| x.abs_diff(*y) == 1));
+    [
+        Study {
+            name: "substitution",
+            clips: vec![a.clone(), b, square(5120, 5, 13), square(5120, 6, 11), a],
+            references: 5,
+            retained: 5,
+            witness: |m| {
+                let same = &m[0][0];
+                let mutual = [&m[0][1], &m[1][0], &m[1][1]];
+                same.avg_mod_diff_1b == 0.0
+                    && same.adb_b == 0.0
+                    && same.raw > 100.0
+                    && mutual
+                        .iter()
+                        .all(|r| r.avg_mod_diff_1b == 0.0 && r.adb_b == 0.0 && r.raw == same.raw)
+                    && m[0] == m[4]
+                    && m.iter().all(|row| row[0] == row[4])
+                    && [0, 1].iter().all(|&i| {
+                        [2, 3]
+                            .iter()
+                            .all(|&j| interior(&m[i][j]) && interior(&m[j][i]))
+                    })
+                    && m[0][3].raw > m[0][2].raw
+                    && m[1][2].raw > m[1][3].raw
+                    && m[2][0].raw > m[3][0].raw
+                    && m[3][1].raw > m[2][1].raw
+            },
+        },
+        Study {
+            name: "cycle",
+            clips: [10_i16, -13, -11]
+                .into_iter()
+                .map(|t| {
+                    (0..5120)
+                        .map(|i| {
+                            2000 * wave(i, 24)
+                                + 50 * t * wave(i, 19)
+                                + 51 * t.rem_euclid(7) * wave(i, 11)
+                        })
+                        .collect()
+                })
+                .collect(),
+            references: 3,
+            retained: 5,
+            witness: |m| {
+                (0..3).all(|i| {
+                    let preferred = &m[i][(i + 1) % 3];
+                    let other = &m[i][(i + 2) % 3];
+                    let margin = preferred.raw - other.raw;
+                    println!("cycle reference {i} preference margin {margin}");
+                    interior(preferred) && interior(other) && margin > 0.0
+                })
+            },
+        },
+        Study {
+            name: "halved error",
+            clips: [0_i16, 30720, 15360, 16384, 8192]
+                .into_iter()
+                .map(|e| [16384, -16384, 0, 0, 0, 0, e, -e, 0, 0, 0, 0].repeat(4000))
+                .collect(),
+            references: 1,
+            retained: 46,
+            witness: |m| {
+                m[0][1..].iter().all(interior)
+                    && m[0][1].raw > m[0][2].raw
+                    && m[0][3].raw < m[0][4].raw
+            },
+        },
+        Study {
+            name: "triangle",
+            clips: [8, 12, 16]
+                .into_iter()
+                .map(|a| square(65536, a, 13))
+                .collect(),
+            references: 3,
+            retained: 64,
+            witness: triangle,
+        },
+    ]
+}
+
+fn hash(pcm: &[i16]) -> String {
+    let bytes: Vec<_> = pcm.iter().flat_map(|x| x.to_le_bytes()).collect();
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let inputs = match std::env::args().nth(1).as_deref() {
+        Some("inputs") => true,
+        Some("check") => false,
+        _ => return Err("expected inputs or check".into()),
+    };
+    let mut lines = io::stdin().lines();
+    for study in studies() {
+        let name = study.name;
+        let hashes: Vec<_> = study.clips.iter().map(|x| hash(x)).collect();
+        let mut matrix = Vec::new();
+        for (i, reference) in study.clips[..study.references].iter().enumerate() {
+            let mut rows = Vec::new();
+            for (j, estimate) in study.clips.iter().enumerate() {
+                if inputs {
+                    let mut out = io::stdout().lock();
+                    serde_json::to_writer(
+                        &mut out,
+                        &Pair {
+                            reference,
+                            estimate,
+                        },
+                    )?;
+                    writeln!(out)?;
+                    continue;
+                }
+                let label = format!("{name}[{i},{j}]");
+                let line = lines.next().ok_or_else(|| format!("{label} missing"))??;
+                let row: Row = serde_json::from_str(&line).map_err(|e| format!("{label} {e}"))?;
+                println!(
+                    "{label} {line} raw={:016x} clipped={:016x}",
+                    row.raw.to_bits(),
+                    row.clipped.to_bits()
+                );
+                assert_eq!(row.reference_sha256, hashes[i], "{label} reference");
+                assert_eq!(row.estimate_sha256, hashes[j], "{label} estimate");
+                assert_eq!(row.retained, study.retained, "{label} retained");
+                // AudioLabs April 2020 calibration. Allow binary64 rounding only.
+                let offset = 0.0282 * row.avg_mod_diff_1b + 0.8628;
+                let raw = 56.1345 / (1.0 + offset * offset) - 27.1451 * row.adb_b + 86.3515;
+                assert!(
+                    (raw - row.raw).abs() < 1e-12,
+                    "{label} expected raw {raw}, observed {}",
+                    row.raw
+                );
+                assert_eq!(row.clipped, row.raw.clamp(0.0, 100.0), "{label} clipped");
+                if i == j {
+                    assert_eq!(row.clipped, 100.0, "{label} self");
+                }
+                rows.push(row);
+            }
+            matrix.push(rows);
+        }
+        if !inputs {
+            assert!((study.witness)(&matrix), "{name} witness absent");
+            if name == "substitution" {
+                // B against A's copy would also change the copy control. Change B,B
+                // alone so neither clipping nor a repeated row exposes this fault.
+                let original = matrix[1][1].raw;
+                matrix[1][1].raw = original + 1.0;
+                assert!(!(study.witness)(&matrix), "accepted changed raw self score");
+                matrix[1][1].raw = original;
+            }
+            // Keep hashes and frames in place, exchange two entire scoring results.
+            println!("{name} negative control: swap outputs [0,1] and [0,2]");
+            let (left, right) = matrix[0].split_at_mut(2);
+            let (a, b) = (&mut left[1], &mut right[0]);
+            std::mem::swap(&mut a.estimate_sha256, &mut b.estimate_sha256);
+            std::mem::swap(a, b);
+            assert!(!(study.witness)(&matrix), "{name} accepted swapped scores");
+            println!("{name} passed and rejected swapped scores");
+        }
+    }
+    if !inputs && lines.next().is_some() {
+        return Err("unexpected trailing observation".into());
+    }
+    Ok(())
+}
