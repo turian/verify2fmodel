@@ -167,6 +167,16 @@ fn consumer(work: &Path, git_rev: Option<&str>) -> Result<()> {
             ]))?;
         }
     }
+    let manifest = source.join("lake-manifest.json");
+    let committed = fs::read_to_string(&manifest)?;
+    run(Command::new("lake")
+        .current_dir(&source)
+        .args(["--wfail", "--keep-toolchain", "update"]))?;
+    let generated = fs::read_to_string(manifest)?;
+    if generated != committed {
+        return Err(format!("Stale root lake-manifest.json. Lake generated:\n{generated}").into());
+    }
+    println!("Root lake-manifest.json matches the pinned Lake update.");
     fs::copy(
         source.join("lean-toolchain"),
         consumer.join("lean-toolchain"),

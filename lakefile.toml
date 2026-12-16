@@ -1,5 +1,7 @@
 name = "verify2fmodel"
 version = "0.9.1"
+license = "Apache-2.0"
+licenseFiles = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
 description = "Lean proofs and Rust checks for activity detection in the 2f-model of audio quality"
 keywords = ["audio-quality", "peaq", "2f-model", "formal-verification"]
 defaultTargets = ["Model"]

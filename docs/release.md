@@ -37,7 +37,9 @@ On the proposed branch we set `tag` to the planned `vX.Y.Z` and run
 We match the run titled `Rehearse $tag at $ref` to the pushed commit
 (`ref=$(git rev-parse HEAD)`). We check the citation and install the Git
 revision in fresh Cargo and Lake projects. We test the two window rows,
-the changed start and both Lean examples. We keep the historical manifest
+the changed start and both Lean examples. We run the pinned Lake update in a
+clean source archive and require an unchanged root `lake-manifest.json`.
+We keep the historical manifest
 check and check the new one as soon as its directory exists.
 
 This rehearsal leaves the paired tag, required qualification manifest and
