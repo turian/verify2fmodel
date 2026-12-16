@@ -15,7 +15,9 @@
 //! A block of one to four samples reports its start when its whole magnitude
 //! sum exceeds 200, the short-input convention. The first block with any
 //! report wins and selects the later report. Its frame is the hop that
-//! contains it. Without a report the result is the zero sentinel.
+//! contains it. Without a report the result is the zero sentinel. This
+//! reference shares the block-traversal structure of `src/lib.rs`; independent
+//! McGill evidence comes from running the original program (see `docs/omnibus.md`).
 
 #![forbid(unsafe_code)]
 
@@ -312,6 +314,97 @@ fn every_complete_window_lies_in_exactly_one_block() {
             assert_eq!(count, u8::from(i + 5 <= n), "N={n} window start {i}");
         }
     }
+
+    // Drive both scanners across every complete window of blocks 0 and 1 and
+    // the handoff into block 2, checking that each isolated window is claimed
+    // by its unique block `⌊i / 2044⌋ · 2044`.
+    let n = 2044 + 2048 + 5;
+    let mut left = vec![0_i16; n];
+    let silent = vec![0_i16; n];
+    for i in 0..=n - 5 {
+        impulse_pair(&mut left, i);
+        let expected_block = i / 2044 * 2044;
+        assert_eq!(
+            publications_start(&left, &silent),
+            Ok(Some(Start {
+                sample: i,
+                frame: (i / 1024).saturating_sub(1),
+            })),
+            "publication start at {i}"
+        );
+        assert_eq!(
+            mcgill_start(&left, &silent),
+            Ok(McGillStart::Hit {
+                start: Start {
+                    sample: i,
+                    frame: i / 1024,
+                },
+                block_start: expected_block,
+                left_start: Some(i),
+                right_start: None,
+            }),
+            "McGill block owner at {i}"
+        );
+        left[i] = 0;
+        left[i + 4] = 0;
+    }
+
+    // At each block boundary, the previous block contains `b - 1`, excludes `b`,
+    // and already covers any 1..4-sample tail after `b`.
+    for b in [2044_usize, 4088, 6132] {
+        let len = b + 5;
+        let (mut left, mut right) = (vec![0_i16; len], vec![0_i16; len]);
+        impulse_pair(&mut left, b - 2044);
+        impulse_pair(&mut right, b - 1);
+        assert_eq!(
+            mcgill_start(&left, &right),
+            Ok(McGillStart::Hit {
+                start: Start {
+                    sample: b - 1,
+                    frame: (b - 1) / 1024,
+                },
+                block_start: b - 2044,
+                left_start: Some(b - 2044),
+                right_start: Some(b - 1),
+            }),
+            "last window of block ending before {b}"
+        );
+        right[b - 1] = 0;
+        right[b + 3] = 0;
+        impulse_pair(&mut right, b);
+        assert_eq!(
+            mcgill_start(&left, &right),
+            Ok(McGillStart::Hit {
+                start: Start {
+                    sample: b - 2044,
+                    frame: (b - 2044) / 1024,
+                },
+                block_start: b - 2044,
+                left_start: Some(b - 2044),
+                right_start: None,
+            }),
+            "first window of block {b} must not lie in the previous block"
+        );
+        for tail in 1..5 {
+            let tail_len = b + tail;
+            let mut loud = vec![0_i16; tail_len];
+            loud[tail_len - 1] = 201;
+            let quiet = vec![0_i16; tail_len];
+            assert_eq!(
+                mcgill_start(&loud, &quiet),
+                Ok(McGillStart::Hit {
+                    start: Start {
+                        sample: tail_len - 5,
+                        frame: (tail_len - 5) / 1024,
+                    },
+                    block_start: b - 2044,
+                    left_start: Some(tail_len - 5),
+                    right_start: None,
+                }),
+                "short tail length {tail_len}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -439,8 +532,8 @@ fn threshold_table_on_both_profiles() {
             assert_eq!(both(&silent, &loud), (hit, hit), "sum {total} at {onset}");
         }
     }
-    // Five signed minima sum to 163,840. Four already exceed 200, so every
-    // window that holds one qualifies.
+    // Five signed minima sum to 163,840. A single `i16::MIN` (magnitude 32,768)
+    // already exceeds 200, so the first window reaching index 2049 starts at 2045.
     assert_eq!(both(&[i16::MIN; 5], &[0; 5]), (Some(0), Some(0)));
     let mut late = vec![0_i16; 2054];
     late[2049..].fill(i16::MIN);

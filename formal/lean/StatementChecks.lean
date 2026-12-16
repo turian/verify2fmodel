@@ -134,8 +134,9 @@ theorem scanWith_cursors (t t' : Nat → Bool) (n d k : Nat) (span : d + k + 4 �
 /-- VF2. `upper` is unchanged when the window test is replaced arbitrarily at every
 cursor `c` with `c + 4 > n - 1`. The scan therefore evaluates only windows whose
 reversed indices `c, …, c + 4` lie in `[0, n - 1]`, so it never reads a reversed
-index `≥ n` and never relies on truncated subtraction. The fuel `n - 4` in
-`upper` is what bounds the cursor. -/
+index `≥ n` and the reversed sample index `n - 1 - j` never relies on truncated
+subtraction. The fuel `n - 4` in `upper` (which itself truncates to zero for
+`n ≤ 3`) is what bounds the cursor. -/
 theorem upper_cursors (l r : Channel) (n : Nat) (t : Nat → Bool)
     (agree : ∀ c, c + 4 ≤ n - 1 → t c = hit (rev n l) (rev n r) c) :
     upper l r n = scanWith t n 0 (n - 4) := by
@@ -146,11 +147,23 @@ theorem upper_cursors (l r : Channel) (n : Nat) (t : Nat → Bool)
   | succ k =>
     exact scanWith_cursors _ _ n 0 (k + 1) (by omega) (fun c hc => (agree c hc).symm)
 
-/-- The bound is tight: at `n = 5` the answer at cursor 0, where `c + 4 = n - 1`,
-decides the result. -/
+/-- The bound `c + 4 ≤ n - 1` is tight: strengthening the agreement hypothesis of
+`upper_cursors` to `c + 4 < n - 1` is false at `n = 5`, where cursor 0 has
+`c + 4 = n - 1` and decides the result. -/
 theorem cursorBoundTight :
-    scanWith (fun c => decide (c = 0)) 5 0 1 = some 4 ∧
-      upper (fun _ => 0) (fun _ => 0) 5 = none := by decide
+    ¬ ∀ (l r : Channel) (n : Nat) (t : Nat → Bool),
+      (∀ c : Nat, c + 4 < n - 1 → t c = hit (rev n l) (rev n r) c) →
+      upper l r n = scanWith t n 0 (n - 4) := by
+  intro h
+  have vacuous : ∀ c : Nat, c + 4 < 5 - 1 →
+      decide (c = 0) = hit (rev 5 (fun _ => 0)) (rev 5 (fun _ => 0)) c := by
+    intro c hc
+    omega
+  have eq := h (fun _ => 0) (fun _ => 0) 5 (fun c => decide (c = 0)) vacuous
+  have lhs : upper (fun _ => 0) (fun _ => 0) 5 = none := by decide
+  have rhs : scanWith (fun c => decide (c = 0)) 5 0 (5 - 4) = some 4 := by decide
+  rw [lhs, rhs] at eq
+  cases eq
 
 /-- A loud sample at index `n` lies outside the prefix and changes nothing. -/
 theorem sampleAtLengthIgnored :
@@ -400,17 +413,38 @@ def laterStart (len : Nat) : Option Nat → Option Nat → Option (Nat × Nat)
     some (max (single len p).1 (single len q).1, max (single len p).2 (single len q).2)
   | i, j => earliestStart len i j
 
-def gridAgrees (rule : Nat → Option Nat → Option Nat → Option (Nat × Nat)) (len : Nat) : Bool :=
+/-- A different stereo rule: the earlier of the two last ends. -/
+def earlierEnd (len : Nat) : Option Nat → Option Nat → Option (Nat × Nat)
+  | some p, some q =>
+    some (min (single len p).1 (single len q).1, min (single len p).2 (single len q).2)
+  | i, j => earliestStart len i j
+
+def gridColumnsAgree
+    (boundsRule : Nat → Option Nat → Option Nat → Option (Nat × Nat))
+    (upperRule : Nat → Option Nat → Option Nat → Option Nat)
+    (len : Nat) : Bool :=
   (onsets len).all fun i => (onsets len).all fun j =>
     let r := impulses len i j
-    decide (bounds r = rule len i j) &&
-      decide (Historical.upper (leftChannel r) (rightChannel r) len =
-        (rule len i j).map Prod.snd)
+    decide (bounds r = boundsRule len i j) &&
+      decide (Historical.upper (leftChannel r) (rightChannel r) len = upperRule len i j)
+
+def gridAgrees (rule : Nat → Option Nat → Option Nat → Option (Nat × Nat)) (len : Nat) : Bool :=
+  gridColumnsAgree rule (fun n i j => (rule n i j).map Prod.snd) len
 
 theorem onsetGrid : [5, 6, 9].all (gridAgrees earliestStart) = true := by decide +kernel
 
-/-- The grid distinguishes the later-start rule, so it can fail. -/
+/-- Perturbing only the start column fails while the end and reverse upper columns agree. -/
 theorem onsetGridRejectsLaterStart : gridAgrees laterStart 9 = false := by decide +kernel
+
+/-- Perturbing only the forward end column fails while the start and reverse upper columns agree. -/
+theorem onsetGridRejectsEarlierEnd :
+    gridColumnsAgree earlierEnd (fun n i j => (earliestStart n i j).map Prod.snd) 9 = false := by
+  decide +kernel
+
+/-- Perturbing only the reverse upper column fails while both forward bounds columns agree. -/
+theorem onsetGridRejectsEarlierUpper :
+    gridColumnsAgree earliestStart (fun n i j => (earlierEnd n i j).map Prod.snd) 9 = false := by
+  decide +kernel
 
 /-! ## L6 · Every short reference on a small alphabet
 
@@ -475,6 +509,8 @@ theorem oneSampleProfiles :
 #print axioms thresholdTableHolds
 #print axioms onsetGrid
 #print axioms onsetGridRejectsLaterStart
+#print axioms onsetGridRejectsEarlierEnd
+#print axioms onsetGridRejectsEarlierUpper
 #print axioms shortReferencesInactive
 #print axioms shortMcGillActive
 

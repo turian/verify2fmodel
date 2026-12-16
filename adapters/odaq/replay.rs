@@ -1,6 +1,9 @@
 //! Replay the installed wheel against McGill. Only aggregates leave the worker.
 mod answers;
 mod checks;
+#[allow(dead_code)]
+#[path = "../../verification/fixtures.rs"]
+mod fixtures;
 mod progress;
 mod receipt;
 #[cfg(test)]
@@ -12,7 +15,7 @@ use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::env;
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, ExitCode, Stdio};
 use std::time::Instant;
@@ -22,6 +25,9 @@ type Actual = HashMap<String, Value>;
 type Expected = HashMap<(String, String), Value>;
 
 const DEVELOPMENT_WHEEL: &str = "19126c1f2ed3f1234b8dc9b3a1c62950b2cd8d7abffdfbf6da223501e9086c19";
+const PINNED_MCGILL: &str = "3ea1d0d6edc72ca5a13566369e011c35a485c81d72b0d4812e6025252a175b7a";
+const MAX_OBSERVER_LINE: u64 = 64 << 20;
+const PROBABILITY_TOLERANCE: f64 = 1e-9;
 const THREADS: [&str; 3] = ["OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"];
 const USAGE: &str = "replay_odaq PRODUCT [--candidate-dir DIR] [--check-wheel-only | --stage DIR] [--workers 4|16|24] [--timing-only | --compare-reuse | --save-answers | --reuse-answers SHA256]";
 const PILOT: [(&str, usize); 4] = [
@@ -29,6 +35,94 @@ const PILOT: [(&str, usize); 4] = [
     ("LP_11_guitar/", 2),
     ("PE_39_clapping/", 4),
     ("SH_13_glockenspiel/", 6),
+];
+const LOCK_FIELDS: [&str; 2] = ["wheel", "limits"];
+const SYNTHETIC_INFO_FIELDS: [&str; 2] = ["pairs", "threads"];
+const STUDY_INFO_FIELDS: [&str; 7] = [
+    "pairs",
+    "python",
+    "torch",
+    "octave",
+    "ffmpeg",
+    "mcgill_archive_sha256",
+    "observer_revision",
+];
+const PAIR_FIELDS: [&str; 4] = [
+    "id",
+    "samples_per_channel",
+    "reference_sha256",
+    "estimate_sha256",
+];
+const MEASURE_FIELDS: [&str; 3] = ["observation", "calls", "seconds"];
+const TRACE_FIELDS: [&str; 9] = [
+    "calls",
+    "singles",
+    "plans",
+    "shapes",
+    "dtypes",
+    "retained",
+    "eligible",
+    "probability",
+    "restored",
+];
+const GROUP_FIELDS: [&str; 12] = [
+    "rows",
+    "device",
+    "shape",
+    "calls",
+    "singles",
+    "plans",
+    "shapes",
+    "dtypes",
+    "retained",
+    "eligible",
+    "probability",
+    "restored",
+];
+const GROUP_ROW_FIELDS: [&str; 5] = [
+    "id",
+    "reference_sha256",
+    "estimate_sha256",
+    "scalar",
+    "batch",
+];
+const SCORE_FIELDS: [&str; 4] = ["avg_mod_diff_1b", "adb_b", "raw", "clipped"];
+const PLAN_FIELDS: [&str; 5] = ["bounds", "shape", "warmup", "stored", "stop"];
+const SINGLE_FIELDS: [&str; 7] = [
+    "plan",
+    "probability",
+    "reads",
+    "physical",
+    "tail_nonzero",
+    "reference",
+    "estimate",
+];
+const SIGNAL_FIELDS: [&str; 4] = ["lane", "dtype", "device", "staged"];
+const ORIGINAL_ROW_FIELDS: [&str; 10] = [
+    "pair",
+    "bounds",
+    "warmup",
+    "stored",
+    "reads",
+    "detected",
+    "avg_mod_diff_1b",
+    "adb_b",
+    "raw",
+    "clipped",
+];
+const IDENTITY_FIELDS: [&str; 12] = [
+    "source_sha",
+    "verifier_sha",
+    "run_id",
+    "run_attempt",
+    "artifact_id",
+    "artifact_digest",
+    "wheel_sha256",
+    "sdist_sha256",
+    "mode",
+    "version",
+    "odaq_source",
+    "noncommercial_research",
 ];
 
 fn require(ok: bool, reason: &'static str) -> Result<()> {
@@ -42,6 +136,119 @@ fn array(value: &Value) -> Result<&Vec<Value>> {
     value
         .as_array()
         .ok_or_else(|| "missing observation array".into())
+}
+
+fn parse_observer_line(line: &str) -> Result<Value> {
+    fixtures::parse(line).map_err(|_| "missing or malformed observer response".into())
+}
+
+fn check_fields(value: &Value, expected: &[&str], exact: bool) -> Result<()> {
+    let obj = value
+        .as_object()
+        .ok_or("missing or malformed observer response")?;
+    let ok = if exact {
+        obj.len() == expected.len() && expected.iter().all(|key| obj.contains_key(*key))
+    } else {
+        obj.keys().all(|key| expected.contains(&key.as_str()))
+    };
+    require(ok, "unexpected observer fields")
+}
+
+fn check_pairs(pairs: &Value) -> Result<()> {
+    for pair in array(pairs)? {
+        check_fields(pair, &PAIR_FIELDS, true)?;
+    }
+    Ok(())
+}
+
+fn check_trace(trace: &Value, exact: bool) -> Result<()> {
+    check_fields(
+        trace,
+        if exact {
+            &GROUP_FIELDS[..]
+        } else {
+            &TRACE_FIELDS[..]
+        },
+        exact,
+    )?;
+    if let Some(plans) = trace.get("plans") {
+        for plan in array(plans)? {
+            check_fields(plan, &PLAN_FIELDS, true)?;
+        }
+    }
+    if let Some(singles) = trace.get("singles") {
+        for single in array(singles)? {
+            check_fields(single, &SINGLE_FIELDS, exact)?;
+            if let Some(plan) = single.get("plan") {
+                check_fields(plan, &PLAN_FIELDS, true)?;
+            }
+            for role in ["reference", "estimate"] {
+                if let Some(signal) = single.get(role) {
+                    check_fields(signal, &SIGNAL_FIELDS, true)?;
+                }
+            }
+        }
+    }
+    if exact {
+        for row in array(&trace["rows"])? {
+            check_fields(row, &GROUP_ROW_FIELDS, true)?;
+            for mode in ["scalar", "batch"] {
+                check_fields(&row[mode], &SCORE_FIELDS, true)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn parse_lock(line: &str) -> Result<Value> {
+    let value = parse_observer_line(line)?;
+    check_fields(&value, &LOCK_FIELDS, true)?;
+    Ok(value)
+}
+
+fn parse_info(line: &str, expected: &[&str]) -> Result<Value> {
+    let value = parse_observer_line(line)?;
+    check_fields(&value, expected, true)?;
+    check_pairs(&value["pairs"])?;
+    Ok(value)
+}
+
+fn parse_measure(line: &str) -> Result<Value> {
+    let value = parse_observer_line(line)?;
+    check_fields(&value, &MEASURE_FIELDS, true)?;
+    check_trace(&value["observation"], true)?;
+    Ok(value)
+}
+
+fn parse_fault(line: &str) -> Result<Value> {
+    let value = parse_observer_line(line)?;
+    check_trace(&value, false)?;
+    Ok(value)
+}
+
+fn parse_group(line: &str) -> Result<Value> {
+    let value = parse_observer_line(line)?;
+    check_trace(&value, true)?;
+    Ok(value)
+}
+
+fn parse_originals(line: &str) -> Result<Value> {
+    let value = parse_observer_line(line)?;
+    for row in array(&value)? {
+        check_fields(row, &ORIGINAL_ROW_FIELDS, true)?;
+    }
+    Ok(value)
+}
+
+fn parse_identity(bytes: &[u8]) -> Result<Value> {
+    let text = std::str::from_utf8(bytes).map_err(|_| "candidate identity JSON")?;
+    let value = fixtures::parse(text).map_err(|_| "candidate identity JSON")?;
+    let obj = value.as_object().ok_or("candidate identity JSON")?;
+    require(
+        obj.keys().all(|key| IDENTITY_FIELDS.contains(&key.as_str())),
+        "candidate identity fields",
+    )?;
+    Ok(value)
 }
 
 struct Options {
@@ -127,6 +334,17 @@ fn observer_root() -> PathBuf {
         })
 }
 
+fn read_bounded_line(reader: &mut impl BufRead, limit: u64) -> Result<String> {
+    let mut line = Vec::new();
+    let read = reader
+        .by_ref()
+        .take(limit.saturating_add(1))
+        .read_until(b'\n', &mut line)
+        .map_err(|_| "observer pipe failed")?;
+    require(read as u64 <= limit, "oversized observer response")?;
+    String::from_utf8(line).map_err(|_| "missing or malformed observer response".into())
+}
+
 impl Observer {
     fn start(product: &Path, wheel: &Path) -> Result<Self> {
         let python = env::var_os("RUNNER_TEMP")
@@ -161,14 +379,9 @@ impl Observer {
         Ok(())
     }
 
-    fn read(&mut self) -> Result<Value> {
-        let mut line = String::new();
-        self.output
-            .as_mut()
-            .ok_or("observer stdout")?
-            .read_line(&mut line)
-            .map_err(|_| "observer pipe failed")?;
-        serde_json::from_str(&line).map_err(|_| "missing or malformed observer response".into())
+    fn read_line(&mut self) -> Result<String> {
+        let output = self.output.as_mut().ok_or("observer stdout")?;
+        read_bounded_line(output, MAX_OBSERVER_LINE)
     }
 
     fn finish(mut self) -> Result<()> {
@@ -234,13 +447,15 @@ fn batches(pairs: &[Value]) -> Result<Vec<Vec<Value>>> {
         .collect())
 }
 
+fn retained_probability(p: &Value) -> Result<f64> {
+    p.as_f64()
+        .filter(|v| v.is_finite() && (0.0..=1.0).contains(v))
+        .ok_or_else(|| "invalid retained probability".into())
+}
+
 // We infer the "detected" flags from precursors. The reducer's mask is unobserved.
 fn inferred_detection(p: &Value) -> Result<bool> {
-    let probability = p
-        .as_f64()
-        .filter(|v| v.is_finite() && (0.0..=1.0).contains(v))
-        .ok_or("invalid retained probability")?;
-    Ok(probability > 0.5)
+    Ok(retained_probability(p)? > 0.5)
 }
 
 fn decisions(group: &[Value], trace: &Value) -> Result<Vec<Value>> {
@@ -258,11 +473,11 @@ fn decisions(group: &[Value], trace: &Value) -> Result<Vec<Value>> {
     )?;
     let plans = array(&trace["plans"])?;
     require(plans.len() == n, "batch plan count")?;
-    let width = plans
+    let stops = plans
         .iter()
-        .filter_map(|p| p["stop"].as_u64())
-        .max()
-        .ok_or("batch read plan")?;
+        .map(|p| p["stop"].as_u64().ok_or("batch read plan"))
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    let width = stops.iter().copied().max().ok_or("batch read plan")?;
     let shape = json!([n, width]);
     require(
         trace["dtypes"] == json!(["torch.bool", "torch.bool"])
@@ -296,6 +511,7 @@ fn decisions(group: &[Value], trace: &Value) -> Result<Vec<Value>> {
         }
         let plan = &single["plan"];
         require(plan == &plans[i], "batch read plan")?;
+        let stop = stops[i];
         let stored = array(&plan["stored"])?;
         let mask = |field: &str| -> Result<Vec<usize>> {
             let mut frames = Vec::new();
@@ -307,20 +523,33 @@ fn decisions(group: &[Value], trace: &Value) -> Result<Vec<Value>> {
             Ok(frames)
         };
         let retained = mask("retained")?;
+        require(
+            retained.iter().all(|&frame| (frame as u64) < stop),
+            "batch retained",
+        )?;
         require(plan["stored"] == json!(retained), "batch retained")?;
         let eligible: Vec<_> = retained.iter().copied().filter(|&f| f >= 24).collect();
         require(mask("eligible")? == eligible, "batch warmup")?;
         let scalar = array(&single["probability"])?;
         require(scalar.len() == stored.len(), "batch detections")?;
-        let flags = scalar
+        let scalar_probs = scalar
             .iter()
-            .map(inferred_detection)
+            .map(retained_probability)
             .collect::<Result<Vec<_>>>()?;
-        let batch_flags = retained
+        let batch_probs = retained
             .iter()
-            .map(|&frame| inferred_detection(&trace["probability"][i][frame]))
+            .map(|&frame| retained_probability(&trace["probability"][i][frame]))
             .collect::<Result<Vec<_>>>()?;
+        let flags: Vec<_> = scalar_probs.iter().map(|&p| p > 0.5).collect();
+        let batch_flags: Vec<_> = batch_probs.iter().map(|&p| p > 0.5).collect();
         require(batch_flags == flags, "batch detections")?;
+        require(
+            scalar_probs
+                .iter()
+                .zip(&batch_probs)
+                .all(|(&s, &b)| (s - b).abs() <= PROBABILITY_TOLERANCE),
+            "batch probability",
+        )?;
         require(single["tail_nonzero"] == 0, "nonzero EOF padding")?;
         let padding = 2048_u64
             .checked_sub(
@@ -370,7 +599,7 @@ fn measure(
     passes: usize,
 ) -> Result<(Actual, Value, f64)> {
     observer.send(json!({"indices":indices, "separate":passes == 2}))?;
-    let response = observer.read()?;
+    let response = parse_measure(&observer.read_line()?)?;
     let calls = std::iter::once("batch")
         .chain(std::iter::repeat_n("scalar", indices.len()))
         .collect::<Vec<_>>();
@@ -414,7 +643,7 @@ fn faults(observer: &mut Observer, pairs: &[Value], live: &Value) -> Result<()> 
         (json!([null, 0, 1, 2]), order, reverse, "staged estimate"),
     ] {
         observer.send(json!({"calls":calls,"references":references,"estimates":estimates}))?;
-        let trace = observer.read()?;
+        let trace = parse_fault(&observer.read_line()?)?;
         require(trace["restored"] == true, "observer restoration")?;
         rejected(decisions(pairs, &trace), reason)?;
     }
@@ -465,7 +694,7 @@ fn with_scalar(row: &Value) -> Result<Value> {
 
 fn synthetic(mut observer: Observer) -> Result<()> {
     observer.send(json!({"synthetic":true}))?;
-    let info = observer.read()?;
+    let info = parse_info(&observer.read_line()?, &SYNTHETIC_INFO_FIELDS)?;
     let pairs = array(&info["pairs"])?;
     let threads = info["threads"].as_u64().ok_or("CPU threads")?;
     require(pairs.len() == 3, "synthetic group")?;
@@ -594,6 +823,26 @@ fn complete_originals(
     Ok(expected)
 }
 
+fn runtime_provenance(workers: usize, info: &Value) -> Result<Value> {
+    let limits: HashMap<_, _> = THREADS.map(|k| (k, "1")).into_iter().collect();
+    let mut runtime = json!({"workers": workers, "thread_limits": limits});
+    for field in [
+        "python",
+        "torch",
+        "octave",
+        "ffmpeg",
+        "mcgill_archive_sha256",
+        "observer_revision",
+    ] {
+        runtime[field] = info.get(field).ok_or("runtime provenance")?.clone();
+    }
+    require(
+        runtime["mcgill_archive_sha256"].as_str() == Some(PINNED_MCGILL),
+        "McGill archive digest",
+    )?;
+    Ok(runtime)
+}
+
 fn study(
     args: &Options,
     cold: Option<&answers::Trial>,
@@ -616,7 +865,7 @@ fn study(
     observer.send(json!({
         "manifest": pin, "stage": args.stage.to_str().ok_or("stage path")?, "workers": args.workers
     }))?;
-    let info = observer.read()?;
+    let info = parse_info(&observer.read_line()?, &STUDY_INFO_FIELDS)?;
     let inventory = array(&info["pairs"])?;
     let pilot = pilot(inventory)?;
     let (pairs, remaining) = checks::replay_plan(inventory, &pilot, args.timing)?;
@@ -626,18 +875,7 @@ fn study(
         .map(|k| &k.0)
         .collect::<HashSet<_>>()
         .len();
-    let limits: HashMap<_, _> = THREADS.map(|k| (k, "1")).into_iter().collect();
-    let mut runtime = json!({"workers": args.workers, "thread_limits": limits});
-    for field in [
-        "python",
-        "torch",
-        "octave",
-        "ffmpeg",
-        "mcgill_archive_sha256",
-        "observer_revision",
-    ] {
-        runtime[field] = info.get(field).ok_or("runtime provenance")?.clone();
-    }
+    let runtime = runtime_provenance(args.workers, &info)?;
     println!("Inputs {pin} {wheel} {runtime}");
     let provenance = (args.compare || args.answers.is_some())
         .then(|| answers::source(&args.product, &observer_root(), pin, &runtime, inventory))
@@ -656,7 +894,7 @@ fn study(
     let mut progress = Progress::new("CPU trials", pairs.len(), false, 0);
     progress.plan(&groups);
     for group in groups {
-        record(&group, &observer.read()?, &mut actual)?;
+        record(&group, &parse_group(&observer.read_line()?)?, &mut actual)?;
         progress.update(actual.len());
     }
     require(actual.len() == pairs.len(), "candidate coverage")?;
@@ -670,7 +908,7 @@ fn study(
     if !args.timing {
         println!("CPU by condition {cpu}");
     }
-    let expected = originals(&pilot, observer.read()?)?;
+    let expected = originals(&pilot, parse_originals(&observer.read_line()?)?)?;
     checks::controls(
         &expected[&identity(&pilot[0])],
         &expected[&identity(&pilot[1])],
@@ -690,7 +928,7 @@ fn study(
         &actual,
         |group| {
             observer.send(json!(group))?;
-            observer.read()
+            parse_originals(&observer.read_line()?)
         },
     )?;
     let elapsed = start.elapsed().as_secs_f64();
@@ -754,7 +992,7 @@ fn pass(args: &Options, cold: Option<&answers::Trial>) -> Result<Option<answers:
     let candidate: Option<Value> = if args.candidate.is_some() {
         let bytes =
             fs::read(directory.join("identity.json")).map_err(|_| "candidate identity file")?;
-        Some(serde_json::from_slice(&bytes).map_err(|_| "candidate identity JSON")?)
+        Some(parse_identity(&bytes)?)
     } else {
         None
     };
@@ -773,7 +1011,7 @@ fn pass(args: &Options, cold: Option<&answers::Trial>) -> Result<Option<answers:
         return Err("expected one wheel".into());
     };
     let mut observer = Observer::start(&args.product, wheel)?;
-    let lock = observer.read()?;
+    let lock = parse_lock(&observer.read_line()?)?;
     require(
         lock["wheel"] == digest && lock["limits"] == checks::limits(),
         "candidate lock",
