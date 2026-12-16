@@ -168,7 +168,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: turian/torch2fmodel
-          ref: 273f4273128170fc067347878fc872094923d18b
+          ref: e3187fa9f2718fb8022e86cc23fbe33b5d8e22b7
           path: mono
           sparse-checkout-cone-mode: false
           sparse-checkout: |

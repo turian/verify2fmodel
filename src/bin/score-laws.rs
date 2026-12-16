@@ -1,4 +1,4 @@
-//! Synthetic mono PCM16 at 48 kHz. The observer receives only ordered waveform pairs.
+//! Synthetic mono waveforms at 48 kHz. The observer receives only ordered waveform pairs.
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::io::{self, Write};
@@ -218,8 +218,63 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             println!("{name} passed and rejected swapped scores");
         }
     }
+    normalized(inputs, &mut lines)?;
     if !inputs && lines.next().is_some() {
         return Err("unexpected trailing observation".into());
+    }
+    Ok(())
+}
+// https://github.com/turian/verify2fmodel/issues/167
+// This caller accepts fractional counts and quantizes only the reference.
+fn normalized(
+    inputs: bool,
+    lines: &mut impl Iterator<Item = io::Result<String>>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut x = Vec::new();
+    let mut rounded = Vec::new();
+    for i in 0..26623 {
+        let h = (i % 1024) as f64;
+        let v =
+            (std::f64::consts::TAU / 1024.0 * (12.0 * h + 200.0 * h * h / 2048.0 + 0.125)).cos();
+        let r = 64.0 + (6.0 * v).round_ties_even();
+        let residual = v.signum() * if i < 25088 { 31.0 / 64.0 } else { -31.0 / 64.0 };
+        x.push((r + residual) / 32768.0);
+        rounded.push(r / 32768.0);
+    }
+    let mut one = x.clone();
+    one[25600] = rounded[25600];
+    let digest = |xs: &[f64]| {
+        let mut hash = Sha256::new();
+        for x in xs {
+            hash.update(x.to_le_bytes());
+        }
+        format!("{:x}", hash.finalize())
+    };
+    let mut scores = [0.0; 4];
+    for (i, (reference, estimate)) in [(&x, &x), (&x, &one), (&x, &rounded), (&rounded, &rounded)]
+        .into_iter()
+        .enumerate()
+    {
+        if inputs {
+            println!(
+                "{}",
+                serde_json::json!({"normalized":true,"reference":reference,"estimate":estimate})
+            );
+            continue;
+        }
+        let line = lines.next().ok_or("missing normalized score")??;
+        let row: serde_json::Value = serde_json::from_str(&line)?;
+        assert_eq!(row["reference_sha256"], digest(reference));
+        assert_eq!(row["estimate_sha256"], digest(estimate));
+        scores[i] = row["clipped"]
+            .as_f64()
+            .ok_or("missing normalized quality")?;
+        println!("normalized[{i}] {line}");
+    }
+    if !inputs {
+        let [same, changed, all, control] = scores;
+        assert!(0.0 < same && same < changed && changed < 100.0);
+        assert_eq!((all, control), (100.0, 100.0));
     }
     Ok(())
 }
