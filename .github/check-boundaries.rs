@@ -187,6 +187,8 @@ fn mutations(work: &Path) -> Result<()> {
     for file in ["formal/lean/ReverseEndpoint.lean", "Challenge.lean"] {
         run(Command::new("lean").args(["-DwarningAsError=true", file]))?;
     }
+    // Statement checks import the model through Lake, which turns autoImplicit off.
+    run(Command::new("lake").args(["--wfail", "build", "StatementChecks"]))?;
     Ok(())
 }
 
