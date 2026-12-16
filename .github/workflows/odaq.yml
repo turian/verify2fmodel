@@ -160,19 +160,22 @@ jobs:
       - name: Fetch the pinned Zimtohrli staging adapter
         if: *study
         working-directory: ${{ runner.temp }}
-        run: umask 077 && curl --proto '=https' -fsSL -o prepare.py https://raw.githubusercontent.com/turian/verifyzimtohrli/12faae1e7a488eb3cf70db57c981eb1deab1786b/adapters/odaq/stage.py
+        run: umask 077 && curl --proto '=https' --proto-redir '=https' -fsSL -o prepare.py https://raw.githubusercontent.com/turian/verifyzimtohrli/12faae1e7a488eb3cf70db57c981eb1deab1786b/adapters/odaq/stage.py
       - if: *study
         working-directory: ${{ runner.temp }}
         run: umask 077 && echo 'dcbf68560cd6ca26b7708d0fd9627fc8000f79d5976092b5cfa94a7b3851d689  prepare.py' | sha256sum -c -
       - if: *study
         working-directory: ${{ runner.temp }}
-        run: umask 077 && curl --proto '=https' -fsSL -o reader.py https://raw.githubusercontent.com/turian/torchzimtohrli/ece944926a161d2cd4dab900d4e70b8ee0d942d8/benchmarks/odaq.py
+        run: umask 077 && curl --proto '=https' --proto-redir '=https' -fsSL -o reader.py https://raw.githubusercontent.com/turian/torchzimtohrli/ece944926a161d2cd4dab900d4e70b8ee0d942d8/benchmarks/odaq.py
+      - if: *study
+        working-directory: ${{ runner.temp }}
+        run: umask 077 && echo '0a48b80c61e71ab6cda813679a7c699a1bc679565fdb717f8be33a63c7ee37c3  reader.py' | sha256sum -c -
       - if: &zenodo inputs.noncommercial_research && !inputs.wheel_only && inputs.odaq_source == 'zenodo'
         working-directory: ${{ runner.temp }}
-        run: umask 077 && curl --proto '=https' -fsSL -o ODAQ.zip https://zenodo.org/api/records/10405774/files/ODAQ.zip/content
+        run: umask 077 && curl --proto '=https' --proto-redir '=https' -fsSL -o ODAQ.zip https://zenodo.org/api/records/10405774/files/ODAQ.zip/content
       - if: *zenodo
         working-directory: ${{ runner.temp }}
-        run: umask 077 && curl --proto '=https' -fsSL -o BSU.zip https://zenodo.org/api/records/13377284/files/ODAQ_v1_BSU.zip/content
+        run: umask 077 && curl --proto '=https' --proto-redir '=https' -fsSL -o BSU.zip https://zenodo.org/api/records/13377284/files/ODAQ_v1_BSU.zip/content
       - name: Decode the original Zenodo archives
         if: *zenodo
         working-directory: ${{ runner.temp }}
@@ -180,7 +183,7 @@ jobs:
       - name: Fetch the shared ODAQ collection reader
         if: &hub inputs.noncommercial_research && !inputs.wheel_only && inputs.odaq_source != 'zenodo'
         working-directory: ${{ runner.temp }}
-        run: umask 077 && curl --proto '=https' -fsSL -o collection.py https://raw.githubusercontent.com/turian/torchzimtohrli/5fbaf1bf30a3ecb42384e8ad6705c1fd4fd935ae/benchmarks/odaq_collection.py
+        run: umask 077 && curl --proto '=https' --proto-redir '=https' -fsSL -o collection.py https://raw.githubusercontent.com/turian/torchzimtohrli/5fbaf1bf30a3ecb42384e8ad6705c1fd4fd935ae/benchmarks/odaq_collection.py
       - if: *hub
         working-directory: ${{ runner.temp }}
         run: echo '6fe39832b43b94cf38b684eff626a6ca160ee06c7a556dcda8b301aed2a690a6  collection.py' | sha256sum -c -
@@ -194,7 +197,7 @@ jobs:
       - name: Fetch the original programs and stage the same full-length recordings as Zimtohrli
         if: *study
         working-directory: ${{ runner.temp }}
-        run: umask 077 && curl --proto '=https' -fsSL -o extras/mcgill.tar.gz https://www.mmsp.ece.mcgill.ca/Documents/Downloads/PQevalAudio/PQevalAudio-v1r0.tar.gz && echo '42ad571d4e6d04da2bc067e900d860efbe989fd999d06a306703d695ffc5ab6d  stage/manifest.json' | sha256sum -c -
+        run: umask 077 && curl --proto '=https' --proto-redir '=https' -fsSL -o extras/mcgill.tar.gz https://www.mmsp.ece.mcgill.ca/Documents/Downloads/PQevalAudio/PQevalAudio-v1r0.tar.gz && echo '3ea1d0d6edc72ca5a13566369e011c35a485c81d72b0d4812e6025252a175b7a  extras/mcgill.tar.gz' | sha256sum -c - && echo '42ad571d4e6d04da2bc067e900d860efbe989fd999d06a306703d695ffc5ab6d  stage/manifest.json' | sha256sum -c -
       - name: Replay joint-stereo CPU scoring against the original McGill driver
         id: replay
         if: *study
