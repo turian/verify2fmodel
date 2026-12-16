@@ -379,15 +379,15 @@ private theorem qualifies_iff_five_and_mass : ∀ suffix : PcmBounds.Reference,
         (200 < Historical.mass (leftChannel suffix) 0 ∨
           200 < Historical.mass (rightChannel suffix) 0)
   | [] =>
-    ⟨fun h => by cases h, fun ⟨h, _⟩ => by simp only [List.length_nil] at h; omega⟩
+    ⟨fun h => (by cases h), fun ⟨h, _⟩ => by simp only [List.length_nil] at h; omega⟩
   | [_] =>
-    ⟨fun h => by cases h, fun ⟨h, _⟩ => by simp only [List.length_cons, List.length_nil] at h; omega⟩
+    ⟨fun h => (by cases h), fun ⟨h, _⟩ => by simp only [List.length_cons, List.length_nil] at h; omega⟩
   | [_, _] =>
-    ⟨fun h => by cases h, fun ⟨h, _⟩ => by simp only [List.length_cons, List.length_nil] at h; omega⟩
+    ⟨fun h => (by cases h), fun ⟨h, _⟩ => by simp only [List.length_cons, List.length_nil] at h; omega⟩
   | [_, _, _] =>
-    ⟨fun h => by cases h, fun ⟨h, _⟩ => by simp only [List.length_cons, List.length_nil] at h; omega⟩
+    ⟨fun h => (by cases h), fun ⟨h, _⟩ => by simp only [List.length_cons, List.length_nil] at h; omega⟩
   | [_, _, _, _] =>
-    ⟨fun h => by cases h, fun ⟨h, _⟩ => by simp only [List.length_cons, List.length_nil] at h; omega⟩
+    ⟨fun h => (by cases h), fun ⟨h, _⟩ => by simp only [List.length_cons, List.length_nil] at h; omega⟩
   | a :: b :: c :: d :: e :: rest => by
     have hlen : 5 ≤ (a :: b :: c :: d :: e :: rest).length := by
       simp only [List.length_cons]
@@ -444,17 +444,17 @@ private theorem getLast?_eq_none_iff {α : Type} (xs : List α) :
   | nil => exact ⟨fun _ => rfl, fun _ => rfl⟩
   | cons x xs =>
     induction xs generalizing x with
-    | nil => exact ⟨fun h => by cases h, fun h => by cases h⟩
+    | nil => exact ⟨fun h => (by cases h), fun h => (by cases h)⟩
     | cons y ys ih =>
       rw [getLast?_cons_cons]
-      exact ⟨fun h => by cases (ih y).mp h, fun h => by cases h⟩
+      exact ⟨fun h => (by cases (ih y).mp h), fun h => (by cases h)⟩
 
 private theorem getLast?_none_iff_head?_none {α : Type} (xs : List α) :
     xs.getLast? = none ↔ xs.head? = none := by
   cases xs with
   | nil => exact ⟨fun _ => rfl, fun _ => rfl⟩
   | cons x xs =>
-    exact ⟨fun h => by cases (getLast?_eq_none_iff (x :: xs)).mp h, fun h => by cases h⟩
+    exact ⟨fun h => (by cases (getLast?_eq_none_iff (x :: xs)).mp h), fun h => (by cases h)⟩
 
 private theorem getLast?_cons_of_none {α : Type} (x : α) (xs : List α)
     (h : xs.getLast? = none) : (x :: xs).getLast? = some x := by
@@ -550,6 +550,7 @@ private theorem scan_getLast_lower (r : PcmBounds.Reference) (base k : Nat)
       | some m =>
         rw [getLast?_cons_of_some base m _ hrest] at found
         have eqn : m = k := Option.some.inj found
+        subst eqn
         have lower := ih (base + 1) hrest
         omega
 
@@ -638,7 +639,7 @@ private theorem endpoints_map_snd (hits : List Nat) :
     cases hlast : (x :: xs).getLast? with
     | none => cases (getLast?_eq_none_iff (x :: xs)).mp hlast
     | some y =>
-      rw [endpoints_cons_eq x y xs hlast, hlast]
+      rw [endpoints_cons_eq x y xs hlast]
       rfl
 
 theorem bounds_none_iff (r : PcmBounds.Reference) :
@@ -652,7 +653,7 @@ theorem bounds_none_iff (r : PcmBounds.Reference) :
     | none => cases (getLast?_eq_none_iff (x :: xs)).mp hlast
     | some y =>
       rw [endpoints_cons_eq x y xs hlast]
-      exact ⟨fun h => by cases h, fun h => by cases h⟩
+      exact ⟨fun h => (by cases h), fun h => (by cases h)⟩
 
 theorem bounds_some_iff (r : PcmBounds.Reference) (lo hi : Nat) :
     PcmBounds.bounds r = some (lo, hi) ↔
