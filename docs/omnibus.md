@@ -184,7 +184,7 @@ We run `make check-deps` in CI to check weekly Dependabot coverage, the
 14-day cooldown for routine proposals and consistent GitHub Action pins.
 We review security updates separately.
 
-Run `make audit` in a trusted checkout with uv and the GitHub CLI. We look
+Run `make audit` in a trusted checkout with uv and curl. We look
 up release tags for action commits and send package names, ecosystems and
 versions to [OSV](https://osv.dev/). The [audit script](../scripts/dependencies.rs)
 checks registry entries in `Cargo.lock`, the workflows' uv version and
