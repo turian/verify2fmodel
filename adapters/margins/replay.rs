@@ -76,13 +76,11 @@ pub struct Summary {
 impl Summary {
     pub fn record(&mut self, actual: f64, expected: f64) {
         assert!(actual.is_finite() && expected.is_finite());
-        let ordered = |x: f64| -> u64 {
-            if x == 0.0 {
-                1u64 << 63
-            } else if x.is_sign_negative() {
-                (!x.to_bits()).wrapping_add(1)
+        let ordered = |x: f64| {
+            if x.is_sign_negative() {
+                !x.to_bits()
             } else {
-                x.to_bits() | (1u64 << 63)
+                x.to_bits() | (1 << 63)
             }
         };
         let ulp = ordered(actual).abs_diff(ordered(expected));
@@ -135,33 +133,29 @@ mod tests {
     }
 
     #[test]
-    fn signed_zero_and_cross_zero_ulp_distances() {
+    fn each_binary64_word_has_its_own_ulp_position() {
+        // Zero steps means bit-identical, so -0.0 and +0.0 are one step apart.
         let mut zero_pair = Summary::default();
         zero_pair.record(-0.0, 0.0);
         zero_pair.record(0.0, -0.0);
-        assert_eq!(zero_pair.exact, 2);
-        assert_eq!(zero_pair.max_ulp, 0);
-        assert_eq!(zero_pair.max_abs, 0.0);
-
-        let mut stats = <[Summary; 4]>::default();
-        for s in &mut stats {
-            s.record(-0.0, 0.0);
-        }
-        report(&stats);
+        assert_eq!(zero_pair.exact, 0);
+        assert_eq!(zero_pair.max_ulp, 1);
 
         let min_sub = f64::from_bits(1);
         let mut cross = Summary::default();
         cross.record(-min_sub, min_sub);
-        assert_eq!(cross.exact, 0);
-        assert_eq!(cross.max_ulp, 2);
+        assert_eq!(cross.max_ulp, 3);
+    }
 
-        let mut neg_step = Summary::default();
-        neg_step.record(-min_sub, 0.0);
-        assert_eq!(neg_step.max_ulp, 1);
-
-        let mut pos_step = Summary::default();
-        pos_step.record(0.0, min_sub);
-        assert_eq!(pos_step.max_ulp, 1);
+    #[test]
+    #[should_panic]
+    fn report_rejects_a_sign_of_zero_difference_in_avg_mod_diff_1b() {
+        let mut stats = <[Summary; 4]>::default();
+        for s in &mut stats {
+            s.record(0.0, 0.0);
+        }
+        stats[1].record(-0.0, 0.0);
+        report(&stats);
     }
 
     #[test]

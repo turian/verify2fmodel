@@ -154,7 +154,7 @@ impl serde_json::ser::Formatter for Compact {
         text: &str,
     ) -> std::io::Result<()> {
         for code in text.encode_utf16() {
-            if code < 128 {
+            if code < 127 {
                 writer.write_all(&[code as u8])?;
             } else {
                 write!(writer, "\\u{code:04x}")?;
@@ -397,7 +397,7 @@ mod tests {
         }
         assert_eq!(
             receipt_line(&json!({"del": "\x7f", "hi": "\u{0080}"})).unwrap(),
-            "{\"del\":\"\x7f\",\"hi\":\"\\u0080\"}\n"
+            "{\"del\":\"\\u007f\",\"hi\":\"\\u0080\"}\n"
         );
     }
 }
