@@ -203,7 +203,8 @@ fn message(line: &str) -> Option<Message> {
     };
     let column = match pos.remove("column") {
         Some(Value::Number(col)) if pos.is_empty() => Some(col),
-        _ => None,
+        None if pos.is_empty() => None,
+        _ => return None,
     };
     Some(Message {
         file: file.into(),
@@ -584,11 +585,14 @@ fn json_parser_handles_negative_and_floating_point_numbers() {
     let row = r#"{"severity":"error","fileName":"GateRefinement.lean","pos":{"line":7,"column":3},"data":"msg","delta":-42,"offset":-1,"elapsed":0.125,"tol":1e-5,"samples":[-1,-42,0.125,1e-5]}"#;
     let parsed = message(row).unwrap();
     assert_eq!((parsed.line, parsed.column), (7, Some(3)));
+    let no_col = r#"{"severity":"information","fileName":"GateRefinement.lean","pos":{"line":7},"data":"msg"}"#;
+    assert_eq!(message(no_col).unwrap().column, None);
     for bad_pos in [
         r#"{"line":-1,"column":0}"#,
         r#"{"line":1,"column":-1}"#,
         r#"{"line":1.5,"column":0}"#,
         r#"{"line":1,"column":1e-5}"#,
+        r#"{"line":1,"column":0,"extra":1}"#,
     ] {
         let line = format!(
             r#"{{"severity":"error","fileName":"GateRefinement.lean","pos":{bad_pos},"data":"msg"}}"#
