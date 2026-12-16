@@ -67,6 +67,19 @@ implementation selects and how it processes them.
   The proof covers all 2⁸⁰ PCM16 windows. Changing `>` to `>=`
   [broke the proof](docs/omnibus.md#the-extracted-five-sample-gate).
 
+### Known limitations of torch2fmodel
+
+- **Identical inputs can lose to a changed prediction.** The normalized
+  interface rounds only the reference to PCM16. In [one CPU test of 0.9.0](https://github.com/turian/verify2fmodel/issues/167),
+  identical inputs scored 96.84. Rounding the prediction too raised the score to 100.
+- **Batching can change gradients.** On a sustained stereo signal in 0.9.0,
+  [batched gradients exceeded tolerance](https://github.com/turian/verify2fmodel/blob/main/docs/comparison.md#what-failed-on-our-wheel)
+  at 29,165 of 131,072 samples on CPU and 59,804 on an A100. We compared
+  both with [individual CPU gradients](https://github.com/turian/torch2fmodel/issues/250).
+- **Batching can slow CPU scoring.** In a [single-thread benchmark](https://github.com/turian/torch2fmodel/blob/main/docs/performance.md),
+  we scored eight 1.37-second stereo pairs. Throughput fell from 28.1 pairs
+  per second with individual calls to 26.6 with one batch.
+
 **Open work.** We are tracing
 [CPU and GPU detector differences](#cpu-and-gpu-can-make-different-detector-decisions)
 and [differences in batched gradients](#individual-and-batched-gradients-can-disagree)
@@ -120,7 +133,7 @@ The triangle violation also rules out a directed metric. Distinct clips at
 zero distance rule out a strict divergence, which vanishes only on identical
 inputs.
 
-We [checked two implications in Lean](https://github.com/turian/verifyzimtohrli/issues/212#scope-of-the-implications).
+We [checked two implications in Lean](https://github.com/turian/verifyzimtohrli/blob/8dfa7eeef616025d033af3d5f5e14b42cdeb5bb1/VerifyZimtohrli.lean#L10-L39).
 The directed triangle inequality makes clips at zero distance in both directions
 interchangeable in either argument. A strict ranking cycle rules out every
 symmetric score that preserves those rankings. These proofs concern abstract
