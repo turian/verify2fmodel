@@ -321,7 +321,9 @@ fn read_bounded_stderr(path: &Path) -> String {
         return String::new();
     }
     let mut head = Vec::new();
-    let _ = file.by_ref().take(MAX_STDERR_SLICE).read_to_end(&mut head);
+    let _ = Read::by_ref(&mut file)
+        .take(MAX_STDERR_SLICE)
+        .read_to_end(&mut head);
     let mut tail = Vec::new();
     if file
         .seek(SeekFrom::End(-(MAX_STDERR_SLICE as i64)))
