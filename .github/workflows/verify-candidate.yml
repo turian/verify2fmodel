@@ -92,6 +92,9 @@ jobs:
       - name: Compile the installed-wheel reader
         working-directory: verifier
         run: rustc --edition=2021 adapters/release/check.rs -o "$RUNNER_TEMP/replay/check"
+      - name: Test the installed-wheel reader
+        working-directory: verifier
+        run: rustc --edition=2021 --test adapters/release/check.rs -o "$RUNNER_TEMP/check-test" && "$RUNNER_TEMP/check-test"
       - name: Prepare the locked CPU runtime
         run: verifier/target/debug/sync-runtime product
       - name: Get the release checkout that requires the 14-day resolution cutoff

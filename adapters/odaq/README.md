@@ -61,7 +61,9 @@ have already been used in development.
 We run pristine and observed McGill PQevalAudio Basic v1r0 in separate
 Octave processes with the same compatibility adapter. We require exact
 agreement of their two feature words. We compare both features, raw and clipped scores, bounds, warmup and
-retained indices. The [observer](https://github.com/turian/torch2fmodel/blob/7e606e1f1a0d11b3a67bdff795806cea9f3db9db/experiments/verification/odaq.py)
+retained indices. On observed scalar and batch rows we also require
+`clipped == raw.clamp(0.0, 100.0)` with non-negative zero (rejecting `-0.0`).
+The [observer](https://github.com/turian/torch2fmodel/blob/7e606e1f1a0d11b3a67bdff795806cea9f3db9db/experiments/verification/odaq.py)
 captures the batch retention and eligibility masks. We reconstruct both
 read offsets from the reference plan and check its final padding. We infer
 detection from finite retained probabilities in [0, 1] using a strict

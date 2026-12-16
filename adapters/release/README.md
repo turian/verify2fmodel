@@ -65,7 +65,9 @@ to those features for the expected raw score. This interior case leaves clipping
 The [Rust checker](check.rs) requires exact WAV hashes, bounds, read offsets,
 retained-relative indices and stored frame indices. We keep the cross-fixture
 absolute tolerances of 1e−8 for AvgModDiff1B, 1e−9 for ADBB and 4e−8 for each
-score. The adapter observes the public read plan separately from the waveform
+score. We also require the observed `clipped` score to equal
+`raw.clamp(0.0, 100.0)` with non-negative zero (rejecting `-0.0`). The adapter
+observes the public read plan separately from the waveform
 calls to `features` and `score`. We run outside the checkouts, reject a missing
 feature, reordered frames, a changed wheel digest and an installed scorer
 that compares the reference to itself. After reinstalling the original wheel

@@ -200,7 +200,7 @@ fn check_row(
             row.clipped
         ));
     }
-    // Identical waveforms may accumulate ~1e-16 BLAS rounding in modulation difference.
+    // Identical waveforms showed up to 6.4e-16 avg_mod_diff_1b in CI (cause unmeasured).
     if same_input
         && (row.avg_mod_diff_1b > 1e-12
             || row.adb_b != 0.0
@@ -408,8 +408,8 @@ mod tests {
                 .unwrap_err()
                 .contains("expected clipped")
         );
-        // Diagonal self-pair allows ~1e-16 BLAS rounding in avg_mod_diff_1b, but rejects
-        // larger modulation differences, nonzero adb_b, or raw <= 100.0.
+        // Diagonal self-pair allows up to 1e-12 avg_mod_diff_1b (observed up to 6.4e-16 in CI;
+        // cause unmeasured), while rejecting larger modulation differences, nonzero adb_b, or raw <= 100.0.
         for self_mod in [0.0, 4.004877560690769e-16] {
             let exact_self = calibrated(self_mod, 0.0);
             assert!(
