@@ -1,4 +1,8 @@
 //! Build one isolated wheel control and regenerate its installation manifest.
+#[allow(dead_code)]
+mod bundle;
+
+use bundle::{Release, Replay};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::io::{Cursor, Read, Write};
@@ -55,12 +59,13 @@ fn csv_name(name: &str) -> String {
     }
 }
 
-fn rewrite(wheel: &[u8], fault: &str) -> Result<Vec<u8>> {
+fn rewrite(release: Release, path: &Path, wheel: &[u8], fault: &str) -> Result<Vec<u8>> {
+    release.check_wheel(path, wheel)?;
     let (target, old, new) = mutation(fault)?;
     let mut input = ZipArchive::new(Cursor::new(wheel))?;
     let mut output = ZipWriter::new(Cursor::new(Vec::new()));
     let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
-    let mut record = None;
+    let record = format!("{}/RECORD", release.info());
     let mut rows = Vec::new();
     let mut changed = false;
     for index in 0..input.len() {
@@ -72,10 +77,7 @@ fn rewrite(wheel: &[u8], fault: &str) -> Result<Vec<u8>> {
         }
         let mut data = Vec::new();
         file.read_to_end(&mut data)?;
-        if name.ends_with(".dist-info/RECORD") {
-            if record.replace(name).is_some() {
-                return Err("multiple wheel RECORD files".into());
-            }
+        if name == record {
             continue;
         }
         if name == target {
@@ -103,11 +105,12 @@ fn rewrite(wheel: &[u8], fault: &str) -> Result<Vec<u8>> {
     if !changed {
         return Err(format!("missing wheel member {target}").into());
     }
-    let record = record.ok_or("missing wheel RECORD")?;
     writeln!(rows, "{},,", csv_name(&record))?;
     output.start_file(record, options)?;
     output.write_all(&rows)?;
-    Ok(output.finish()?.into_inner())
+    let bytes = output.finish()?.into_inner();
+    release.check_wheel(path, &bytes)?;
+    Ok(bytes)
 }
 
 fn main() -> Result<()> {
@@ -119,7 +122,10 @@ fn main() -> Result<()> {
         .file_name()
         .ok_or("missing wheel filename")?;
     let path = Path::new(directory).join(filename);
-    let bytes = rewrite(&fs::read(wheel)?, fault)?;
+    let replay = Replay::load()?;
+    let source = fs::read(wheel)?;
+    bundle::expect_sha("control input", &source, &replay.approved)?;
+    let bytes = rewrite(replay.release, Path::new(wheel), &source, fault)?;
     fs::create_dir(directory)?;
     fs::write(&path, &bytes)?;
     println!(
@@ -133,8 +139,6 @@ fn main() -> Result<()> {
 mod tests {
     use super::*;
 
-    const RECORD: &str = "torch2fmodel-0.9.0.dist-info/RECORD";
-
     fn archive(files: &[(&str, &str)]) -> Vec<u8> {
         let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
         for &(name, text) in files {
@@ -146,59 +150,115 @@ mod tests {
 
     #[test]
     fn exact_mutations_and_record_bytes() {
-        for (fault, path, original, expected, hash) in [
-            (
-                "inclusive",
-                FRAMES,
-                ".sum(dim=-1) > 200",
-                ".sum(dim=-1) >= 200",
-                "VPK3AfQ6cIVOZYMiFpQ5tfRH85W14mHKHaEb7u0ueEY",
-            ),
-            (
-                "narrow",
-                FRAMES,
-                ".to(torch.int32).abs()",
-                ".abs().to(torch.int32)",
-                "0EXgK6aZjvdqztxiXYAe2fQaKKk8Zgl1rgnfvs9m6bo",
-            ),
-            (
-                "wrong",
-                WAVEFORM,
-                "return score_from_features(*features(reference, test, sample_rate=sample_rate))",
-                "return score_from_features(*features(reference, reference, sample_rate=sample_rate))",
-                "NoTU6bRF7GBm3v2r0WrgIJ4GAdMGmztK3lZ62OO2XHI",
-            ),
-        ] {
-            let source = archive(&[(RECORD, "stale"), (path, original), ("a,b", "abc")]);
-            let bytes = rewrite(&source, fault).unwrap();
-            let mut zip = ZipArchive::new(Cursor::new(bytes)).unwrap();
-            assert_eq!(zip.len(), 3);
-            let rows = format!(
-                "{path},sha256={hash},{}\n\"a,b\",sha256=ungWv48Bz-pBQUDeXa4iI7ADYaOWF3qctBD_YfIAFa0,3\n{RECORD},,\n",
-                expected.len()
-            );
-            for (name, text) in [(path, expected), ("a,b", "abc"), (RECORD, rows.as_str())] {
-                let mut file = zip.by_name(name).unwrap();
-                assert_eq!(file.compression(), CompressionMethod::Deflated);
-                let mut actual = String::new();
-                file.read_to_string(&mut actual).unwrap();
-                assert_eq!(actual, text);
+        for (release, version) in [(bundle::CONTROL, "0.9.0"), (bundle::CANDIDATE, "0.9.1")] {
+            let wheel = format!("torch2fmodel-{version}-py3-none-any.whl");
+            let record = format!("torch2fmodel-{version}.dist-info/RECORD");
+            let metadata = format!("torch2fmodel-{version}.dist-info/METADATA");
+            let headers = format!("Name: torch2fmodel\nVersion: {version}\n");
+            let original_rows = format!("{metadata},,\n{record},,\n");
+            for (fault, path, original, expected, hash) in [
+                (
+                    "inclusive",
+                    FRAMES,
+                    ".sum(dim=-1) > 200",
+                    ".sum(dim=-1) >= 200",
+                    "VPK3AfQ6cIVOZYMiFpQ5tfRH85W14mHKHaEb7u0ueEY",
+                ),
+                (
+                    "narrow",
+                    FRAMES,
+                    ".to(torch.int32).abs()",
+                    ".abs().to(torch.int32)",
+                    "0EXgK6aZjvdqztxiXYAe2fQaKKk8Zgl1rgnfvs9m6bo",
+                ),
+                (
+                    "wrong",
+                    WAVEFORM,
+                    "return score_from_features(*features(reference, test, sample_rate=sample_rate))",
+                    "return score_from_features(*features(reference, reference, sample_rate=sample_rate))",
+                    "NoTU6bRF7GBm3v2r0WrgIJ4GAdMGmztK3lZ62OO2XHI",
+                ),
+            ] {
+                let source = archive(&[
+                    (&record, &original_rows),
+                    (path, original),
+                    ("a,b", "abc"),
+                    (&metadata, &headers),
+                ]);
+                let bytes = rewrite(release, Path::new(&wheel), &source, fault).unwrap();
+                let mut zip = ZipArchive::new(Cursor::new(bytes)).unwrap();
+                assert_eq!(zip.len(), 4);
+                let rows = format!(
+                    "{path},sha256={hash},{}\n\"a,b\",sha256=ungWv48Bz-pBQUDeXa4iI7ADYaOWF3qctBD_YfIAFa0,3\n{metadata},sha256={},{}\n{record},,\n",
+                    expected.len(),
+                    record_digest(headers.as_bytes()).unwrap(),
+                    headers.len()
+                );
+                for (name, text) in [
+                    (path, expected),
+                    ("a,b", "abc"),
+                    (record.as_str(), rows.as_str()),
+                    (metadata.as_str(), headers.as_str()),
+                ] {
+                    let mut file = zip.by_name(name).unwrap();
+                    assert_eq!(file.compression(), CompressionMethod::Deflated);
+                    let mut actual = String::new();
+                    file.read_to_string(&mut actual).unwrap();
+                    assert_eq!(actual, text);
+                }
             }
         }
     }
 
     #[test]
     fn require_one_site_and_one_record() {
+        let release = bundle::CANDIDATE;
+        let wheel = release.wheel();
+        let record = "torch2fmodel-0.9.1.dist-info/RECORD";
+        let metadata = "torch2fmodel-0.9.1.dist-info/METADATA";
+        let headers = (metadata, "Name: torch2fmodel\nVersion: 0.9.1\n");
+        let rows = format!("{metadata},,\n{record},,\n");
+        let manifest = (record, rows.as_str());
         let site = ".sum(dim=-1) > 200";
         let twice = site.repeat(2);
+        let valid = archive(&[headers, manifest, (FRAMES, site)]);
+        assert!(
+            rewrite(
+                release,
+                Path::new(&bundle::CONTROL.wheel()),
+                &valid,
+                "inclusive"
+            )
+            .is_err()
+        );
         for bytes in [
-            archive(&[(RECORD, "")]),
-            archive(&[(RECORD, ""), (FRAMES, "unrelated")]),
-            archive(&[(RECORD, ""), (FRAMES, &twice)]),
-            archive(&[(FRAMES, site)]),
-            archive(&[(FRAMES, site), (RECORD, ""), ("other.dist-info/RECORD", "")]),
+            archive(&[headers, manifest]),
+            archive(&[headers, manifest, (FRAMES, "unrelated")]),
+            archive(&[headers, manifest, (FRAMES, &twice)]),
+            archive(&[headers, (FRAMES, site)]),
+            archive(&[
+                headers,
+                (FRAMES, site),
+                manifest,
+                ("other.dist-info/RECORD", ""),
+            ]),
+            archive(&[
+                headers,
+                (FRAMES, site),
+                ("torch2fmodel-0.9.0.dist-info/RECORD", &rows),
+            ]),
+            archive(&[
+                headers,
+                (FRAMES, site),
+                (record, &rows.replace("0.9.1", "0.9.0")),
+            ]),
+            archive(&[
+                (metadata, "Name: torch2fmodel\nVersion: 0.9.0\n"),
+                manifest,
+                (FRAMES, site),
+            ]),
         ] {
-            assert!(rewrite(&bytes, "inclusive").is_err());
+            assert!(rewrite(release, Path::new(&wheel), &bytes, "inclusive").is_err());
         }
         assert!(mutation("unknown").is_err());
     }

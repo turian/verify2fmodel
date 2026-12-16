@@ -17,10 +17,13 @@ on:
   pull_request:
     paths: &inputs
       - .github/workflows/verify-candidate.yml
+      - .github/workflows/odaq.yml
       - .github/producer-uv.toml
       - Cargo.toml
       - Cargo.lock
+      - adapters/odaq/**/*.rs
       - adapters/release/**
+      - src/bin/score-laws.rs
       - verification/fixtures.json
       - verification/fixtures.rs
       - verification/check.rs
@@ -43,6 +46,8 @@ jobs:
     timeout-minutes: 12
     outputs:
       receipt_sha256: ${{ steps.replay.outputs.receipt_sha256 }}
+    env:
+      TORCH2FMODEL_EXPECTED_VERSION: ${{ github.repository == 'turian/torch2fmodel' && '0.9.1' || '0.9.0' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -61,7 +66,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: turian/torch2fmodel
-          ref: 7e606e1f1a0d11b3a67bdff795806cea9f3db9db
+          ref: b521e8218ca5c45c7656f5a2fdabf150ac8d0c9b
           path: observers
           sparse-checkout: experiments/verification
           persist-credentials: false
@@ -129,6 +134,17 @@ jobs:
           OBSERVER_SHA: ${{ steps.observers.outputs.commit }}
           WHEEL_SHA: ${{ inputs.wheel_sha256 || '19126c1f2ed3f1234b8dc9b3a1c62950b2cd8d7abffdfbf6da223501e9086c19' }}
         run: cd "$RUNNER_TEMP/replay" && "$GITHUB_WORKSPACE/verifier/target/debug/replay"
+      - name: Run synthetic ODAQ controls on the restored development wheel
+        id: odaq
+        if: github.repository == 'turian/verify2fmodel'
+        working-directory: ${{ runner.temp }}
+        shell: bash
+        run: >-
+          "$GITHUB_WORKSPACE/verifier/target/debug/replay_odaq" "$GITHUB_WORKSPACE/product" --check-wheel-only |
+          grep '^Synthetic stereo exact replay and 14 controls passed\.'
+      - name: Require the synthetic ODAQ controls to have run
+        if: github.repository == 'turian/verify2fmodel' && steps.odaq.outcome != 'success'
+        run: exit 1
       - name: Stage the same checkers in the separate release runtime
         if: github.repository == 'turian/verify2fmodel'
         run: install -D -t "$RUNNER_TEMP/lock-control/replay" "$RUNNER_TEMP/replay/"{check,portable-check}
@@ -147,3 +163,25 @@ jobs:
           jq -cn --arg verifier_sha "$VERIFIER_SHA" --arg wheel_sha256 "$WHEEL_SHA"
           '{mode:"pypi-compatibility",wheel_sha256:$wheel_sha256,source_sha:"db8aaf3b7fcc9f891ed99d7ac1905360dbef516f",verifier_sha:$verifier_sha}' > identity.json &&
           RUNNER_TEMP="$RUNNER_TEMP/lock-control" "$GITHUB_WORKSPACE/verifier/target/debug/replay"
+      - name: Get the independent mono observer for the published wheel
+        if: github.repository == 'turian/verify2fmodel'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: turian/torch2fmodel
+          ref: e3187fa9f2718fb8022e86cc23fbe33b5d8e22b7
+          path: mono
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /experiments/verification/score_laws.py
+            /experiments/verification/installation.py
+          persist-credentials: false
+      - name: Replay synthetic score counterexamples on the restored published wheel
+        if: github.repository == 'turian/verify2fmodel'
+        working-directory: ${{ runner.temp }}/lock-control/replay
+        shell: bash
+        env:
+          TORCH2FMODEL_EXPECTED_VERSION: '0.9.0'
+        run: >-
+          "$GITHUB_WORKSPACE/verifier/target/debug/score-laws" inputs |
+          ../env/bin/python -IB "$GITHUB_WORKSPACE/mono/experiments/verification/score_laws.py" torch2fmodel-0.9.0-py3-none-any.whl |
+          "$GITHUB_WORKSPACE/verifier/target/debug/score-laws" check

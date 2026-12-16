@@ -9,6 +9,10 @@ The [installed Torch adapter](../adapters/release/README.md#compare-portable-res
 submits calibration and historical boundaries. Read plans, detection masks
 and end-to-end waveforms still use separate checks outside this format.
 
+We pin the fixture manifest with the checker revision. The v1 format is
+unchanged. A submission covering only the earlier two calibration cases
+or five historical cases is incomplete for that stage with this manifest.
+
 ## Replay on a worker
 
 We use the [pinned Rust compiler](../rust-toolchain.toml).
@@ -40,7 +44,7 @@ Look up the recipe by case `id` in `inputs`. We encode `input_sha256` as the
 64 lowercase hexadecimal digits of SHA-256 over the following bytes.
 
 - For calibration we concatenate AvgModDiff1B and ADBB as little-endian
-  IEEE 754 binary64 values. The four input numbers are exact integers.
+  IEEE 754 binary64 values. We round decimal inputs to nearest, ties to even.
 - For the other stages we start with `samples` zeros per channel at 48 kHz.
   A triple `[start, stop, count]` sets the half-open range `[start, stop)`.
   We interleave left then right at each instant, using signed little-endian
@@ -66,7 +70,7 @@ endpoints and ordered arrays of absolute frame IDs. We compare them exactly.
 
 | Stage and profile | Decision and budget |
 | --- | --- |
-| `calibration` · `audiolabs-2020` | We read `raw` and `clipped` as finite binary64 score points rounded to nearest, ties to even. We allow absolute error ≤ 5.1 × 10⁻¹⁰ on the nine-decimal raw predictions. Clipping to 0 or 100 is exact here. |
+| `calibration` · `audiolabs-2020` | We read `raw` and `clipped` as finite binary64 score points rounded to nearest, ties to even. Each must be within 5.1 × 10⁻¹⁰ of its nine-decimal prediction. The submitted clipped score must also equal the submitted raw score clamped to [0, 100] exactly, including the sign of zero. |
 | `window` · `publication-complete-window` | We report the first complete five-sample window whose magnitude sum exceeds 200 on either channel. Only `start: null` means absence. |
 | `boundary` · `mcgill-basic-v1r0` | We take the later qualifying channel start in the first active 2,048-sample block, advancing by 2,044. For these lengths `end` is the latest qualifying complete-window end. We use `[0,0]` for no hit. We retain frames from ⌊start/1024⌋ up to but excluding ⌊(end+1)/1024⌋. |
 
@@ -77,12 +81,25 @@ We use the following records from one pinned source revision.
 
 - **decimal** uses the [independent decimal evaluations](https://github.com/turian/torch2fmodel/blob/bf981afc7336bdd32d0acafd50b7644786ef12f1/experiments/first-slice/torch_smoke.py#L75-L88)
   of the April 2020 mapping and the associated raw-score budget.
+- **april-2020-decimal** evaluates
+  `56.1345 / (1 + (0.0282 M + 0.8628)²) − 27.1451 A + 86.3515`
+  on the decimal feature pairs as rationals, then rounds to nine places.
+  For M = 23.6545 and A = 1.92561 we predict 50.8850353968181151…
+  before rounding. Both saturated examples alone could miss a scorer that
+  reports only 0 or 100. We also probe both sides of each clipping point.
 - **predicate** uses the [publication interpretation](https://github.com/turian/torch2fmodel/blob/bf981afc7336bdd32d0acafd50b7644786ef12f1/research/publications-only/spec.md).
   Both channel sums equal 200. Changing the last right count from −40 to
   −41 raises that sum to 201. **prediction** applies the historical rule
-  above to these same inputs. We have no original-driver measurements here.
+  above to these inputs and to the [stereo cases](https://github.com/turian/verify2fmodel/issues/126)
+  in both channel orders. These rows express predictions for the historical
+  profile. They do not assert an original-driver run.
   The [regenerated threshold mutation](https://github.com/turian/verify2fmodel/issues/4)
   uses a separate positive equality witness.
+- In `four-way` the first qualifying block starts the interval at sample
+  1500. A whole-file maximum would choose 4092. In `last-200` and
+  `last-201` the other channel already qualifies in the first block.
+  In `reverse-hop` reflecting the forward start rule would lose frame 30.
+  In `reverse-nine` the endpoints are 4 and 8 despite an empty frame list.
 - **staggered-driver** uses the [measured McGill interval and relative frames](https://github.com/turian/torch2fmodel/blob/bf981afc7336bdd32d0acafd50b7644786ef12f1/experiments/first-slice/results/blacksmith-49215899305.json)
   for `later-block-4096`. The first absolute frame is zero. A whole-file
   maximum gives 4092 while the first block already qualifies at zero.

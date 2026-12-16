@@ -13,12 +13,28 @@ For a synthetic check without recordings we dispatch the
 `noncommercial_research=false` and `extend=false`. We run the Rust driver
 [`replay_odaq`](replay.rs) with `--check-wheel-only` to check the installation,
 scalar and batch calls, regrouping and rejection of altered observations.
+On verifier PRs touching the installed replay or ODAQ code, the [archive
+job](../../.github/workflows/verify-candidate.yml) runs the same synthetic
+controls on the restored development wheel. This step needs no ODAQ audio.
 
 For permitted noncommercial research we set `noncommercial_research=true`
 and `wheel_only=false`. Each processed file inherits its
 source terms, including noncommercial restrictions. We keep the original
 credits and notices with the stage. The worker discards all recordings,
 individual results, grades and traces. We publish only aggregate measurements.
+
+For a Hub run we set `odaq_source` to the full 40-character dataset commit
+from [the mirror publication](https://github.com/turian/ODAQ/issues/5).
+We keep `odaq_source=zenodo` as the default until we verify a public revision.
+A failed Hub check stops the run. To retry from the original archives we
+select `zenodo` explicitly.
+
+The [shared reader](https://github.com/turian/torchzimtohrli/blob/5fbaf1bf30a3ecb42384e8ad6705c1fd4fd935ae/benchmarks/odaq_collection.py)
+fetches 240 WAVs, 42 XML responses and two notices from the 2024 cohorts.
+We check paths, file hashes and each cohort’s counts and sums before pooling.
+We require the historical decoded manifest. Its ZIP hashes identify the
+original releases. On the Hub path we log the dataset commit and both
+source digests separately because we never download the ZIPs.
 
 We pin the manifest SHA-256 independently from [the previous rollup](https://github.com/turian/verifyzimtohrli/actions/runs/49482834679/job/152330316932).
 The pinned decoder performs the WAV to FLAC conversion and 48 kHz PCM16
@@ -44,10 +60,15 @@ have already been used in development.
 
 We run pristine and observed McGill PQevalAudio Basic v1r0 in separate
 Octave processes with the same compatibility adapter. We require exact
-agreement of their two feature words. We compare the installed scorer’s
-bounds, retained frames, reads, warmup, EOF padding, detection masks and
-clipping decisions, plus both features and both scores. We derive padding
-from the original read coordinates and file length. For a complete 210-trial comparison we also report maximum absolute differences
+agreement of their two feature words. We compare both features, raw and clipped scores, bounds, warmup and
+retained indices. The [observer](https://github.com/turian/torch2fmodel/blob/7e606e1f1a0d11b3a67bdff795806cea9f3db9db/experiments/verification/odaq.py)
+captures the batch retention and eligibility masks. We reconstruct both
+read offsets from the reference plan and check its final padding. We infer
+detection from finite retained probabilities in [0, 1] using a strict
+threshold of 0.5. These checks leave the samples consumed by each stream
+and the mask used inside the reducer unobserved.
+
+For a complete 210-trial comparison we also report maximum absolute differences
 within each source group (DE, LP, PE, SH, TM and UN). We count repeated PCM
 pairs at their actual trial positions. Partial replays omit group maxima.
 The aggregate candidate receipt keeps its original schema.
@@ -80,9 +101,18 @@ set -eu
 umask 077
 decoder=$(mktemp)
 trap 'rm -f "$decoder"' EXIT
-git -C "$ZIM" show 917b503ec04293dfcba449989b3929c828a42d9c:adapters/odaq/stage.py > "$decoder"
-echo "bc670a4788caaf0b81de3788fde2794a0ece854aa354fc31cb07424bfdcac24d  $decoder" | sha256sum -c -
+git -C "$ZIM" show 12faae1e7a488eb3cf70db57c981eb1deab1786b:adapters/odaq/stage.py > "$decoder"
+echo "dcbf68560cd6ca26b7708d0fd9627fc8000f79d5976092b5cfa94a7b3851d689  $decoder" | sha256sum -c -
 python3 -I "$decoder" "$DATA/ODAQ.zip" "$DATA/ODAQ_v1_BSU.zip" "$STAGE"
+```
+
+To fetch on the worker itself, we set `REVISION` to the dataset commit
+and `READER` to the shared reader above. We replace the final Python
+command with these two lines and keep the same private directory and checks.
+
+```sh
+echo "6fe39832b43b94cf38b684eff626a6ca160ee06c7a556dcda8b301aed2a690a6  $READER" | sha256sum -c -
+python3 -I "$READER" -- "$REVISION" "$decoder" "$STAGE" 2>"$STAGE.stderr"
 ```
 
 We build both binaries together in the verifier checkout on the worker.
@@ -149,6 +179,86 @@ matching selections, wheel hashes and environments. The second run
 may benefit from warm caches. Timing writes no release summary or output.
 For a full replay we omit `--timing-only`, set `EXTEND=true` and preserve
 the normal candidate handoff and output paths. We repeat the entire study.
+
+## Compare cold and warm runs in memory
+
+For permitted noncommercial research we can test reuse on the pinned development
+wheel in a single [standalone job](../../.github/workflows/odaq.yml).
+
+```sh
+gh workflow run odaq.yml -R turian/verify2fmodel --ref main -f noncommercial_research=true -f extend=true -f compare_reuse=true
+```
+
+We time both passes after installation and staging. The cold pass runs all
+194 originals. Only after it passes do we encode the answers in memory using
+the [offline format](answers.rs). The warm pass starts a new observer,
+checks the wheel, stage, runtime and source again, and repeats both CPU
+modes on all 210 trials. Four fresh McGill observations must match exactly
+before we reuse the other 190. Both passes must independently meet the
+normal tolerances. We also require identical CPU observations for every
+trial and matching aggregate results. Look for `ODAQ parity only` and both
+elapsed times in the successful job. The second pass can benefit from warm
+system caches.
+
+The in-memory digest checks the round trip within this process. The job
+writes no answer file or qualification receipt.
+
+## Reuse private McGill answers offline
+
+In [one ODAQ comparison on torch2fmodel 0.9.1](https://github.com/turian/verify2fmodel/issues/94#issuecomment-7779785562),
+reusing 190 McGill answers reduced the time after staging from 49 minutes
+4 seconds to 10 minutes 48 seconds. All 210 scalar and batch observations
+and the four fresh controls matched byte for byte. We ran the fresh pass
+first on the same worker, so the second pass may benefit from warm caches.
+[The 0.9.0 wheel](https://github.com/turian/verify2fmodel/issues/94#issuecomment-7779834389)
+also passed with the same answers on a separate worker. We compared
+aggregates across versions and individual observations within 0.9.1.
+
+We require explicit permission for any retained copy and an expiry.
+[Our private research approval](https://github.com/turian/verify2fmodel/issues/94#issuecomment-7776394089)
+covers one owner-only application data directory on the launching laptop.
+Keep the audio, original notices and answers together there. Approved
+research workers may hold temporary copies only. Keep these files out
+of Git, CI storage, public uploads and caches. Check the permissions
+and expiry before use. Delete the retained copy by March 16, 2027 at
+11:29 a.m. Eastern.
+
+Use the timing study setup with clean, pinned product and observer checkouts.
+On the worker, set `DEVBOX_DATA_DIR` and `DEVBOX_OUT_DIR` to `$PWD`.
+Stage the inputs once for both passes. Check the complete manifest and
+payloads after transfer, even if the file count is correct. We caught
+[a truncated payload](https://github.com/turian/verify2fmodel/issues/67)
+this way. Run the full comparison once to save the answers.
+
+```sh
+EXTEND=true "$VERIFY/target/debug/replay_odaq" "$PRODUCT" --candidate-dir "$CANDIDATE" --stage "$STAGE" --workers 24 --save-answers
+```
+
+After a successful comparison we write `mcgill-answers.json` in the
+stage with owner-only access and print its SHA-256. Record that digest
+independently. If using a temporary worker, copy the answers back to the
+approved directory and verify the copy before teardown. Before expiry,
+set `ANSWER_SHA256` from the independent record. Computing it from the
+file under test would defeat the integrity check.
+
+```sh
+EXTEND=true "$VERIFY/target/debug/replay_odaq" "$PRODUCT" --candidate-dir "$CANDIDATE" --stage "$STAGE" --workers 24 --reuse-answers "$ANSWER_SHA256"
+```
+
+We revalidate the stage, ordered inputs, reader, historical source, observer,
+driver, comparison code and runtime. We always recompute both CPU paths for
+all 210 trials. We rerun four McGill pairs and require exact agreement with
+the saved pilot before using the other 190. A mismatch stops the comparison.
+A new wheel alone does not invalidate the references.
+If the file is absent, expired or stale, use a fresh full comparison only
+with permission for the inputs and the new study. Report
+integrity failures before restarting. Never repin a failed file.
+
+These private noncommercial research modes emit no release receipt.
+The [public qualification workflow](https://github.com/turian/torch2fmodel/blob/c9002cf83cb15c9a35b6efda4ebb7d81d7962e5e/docs/release.md#qualify-once-on-reviewed-torch-main)
+still requires all 194 fresh originals. Any future change would need
+independent review and evidence binding the answer digest and provenance
+to both release archives.
 
 ## When will the replay finish?
 

@@ -144,6 +144,160 @@ fn number(record: &Value, key: &str) -> Evidence<u64> {
     field(record, key)?.as_u64().ok_or("TypeError")
 }
 
+// The pinned study uses the four absolute budgets in adapters/odaq/checks.rs.
+const LIMITS: [(&str, f64); 4] = [
+    ("avg_mod_diff_1b", 1e-8),
+    ("adb_b", 1e-9),
+    ("raw", 4e-8),
+    ("clipped", 4e-8),
+];
+
+fn maxima(label: &str, errors: &Value) -> Result<[f64; 4], Verdict> {
+    let errors = errors
+        .as_object()
+        .ok_or_else(|| (BLOCKED, format!("missing {label} maxima")))?;
+    let mut peaks = [0.0; 4];
+    for (i, (key, limit)) in LIMITS.into_iter().enumerate() {
+        let Some(value) = errors.get(key) else {
+            return Err((BLOCKED, format!("missing {label} {key} maximum")));
+        };
+        let Some(observed) = value.as_f64() else {
+            return Err((FAIL, format!("invalid {label} {key} maximum")));
+        };
+        if !(0.0..=limit).contains(&observed) {
+            return Err((
+                FAIL,
+                format!("invalid {label} {key} maximum {observed:e} outside 0..={limit:e}"),
+            ));
+        }
+        peaks[i] = observed;
+    }
+    if errors.len() != LIMITS.len() {
+        return Err((FAIL, format!("unexpected {label} error fields")));
+    }
+    Ok(peaks)
+}
+
+fn match_maxima(label: &str, observed: [f64; 4], expected: [f64; 4]) -> Result<(), Verdict> {
+    for (i, (key, _)) in LIMITS.into_iter().enumerate() {
+        if observed[i] != expected[i] {
+            return Err((
+                FAIL,
+                format!(
+                    "inconsistent {label} {key} maximum {:e}, expected {:e}",
+                    observed[i], expected[i]
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn study_totals(
+    cpu: &Value,
+    pilot: &Value,
+    full: &Value,
+    groups: Option<&Value>,
+    legacy: bool,
+) -> Result<(), Verdict> {
+    let counts = serde_json::json!({"DE":70,"LP":28,"PE":28,"SH":28,"TM":28,"UN":28});
+    let sample = serde_json::json!({"DE":1,"LP":1,"PE":1,"SH":1});
+    for (label, row, trials, unique, references, frames, conditions) in [
+        ("McGill pilot", pilot, 4, 4, 4, 1814, &sample),
+        ("McGill full", full, 210, 194, 22, 121191, &counts),
+    ] {
+        for (key, expected) in [
+            ("trials", trials),
+            ("unique", unique),
+            ("references", references),
+            ("frames", frames),
+        ] {
+            match row.get(key) {
+                None if legacy && key == "references" => (),
+                None => return Err((BLOCKED, format!("missing {label} {key}"))),
+                Some(value) if value.as_u64() != Some(expected) => {
+                    return Err((FAIL, format!("wrong {label} {key}")));
+                }
+                _ => (),
+            }
+        }
+        if row.get("by_condition").is_none() {
+            return Err((BLOCKED, format!("missing {label} condition coverage")));
+        }
+        if row["by_condition"] != *conditions {
+            return Err((FAIL, format!("wrong {label} condition coverage")));
+        }
+    }
+    let between = maxima("CPU", cpu)?;
+    let subset = maxima("McGill pilot", &pilot["max_abs"])?;
+    let overall = maxima("McGill full", &full["max_abs"])?;
+    for (i, (key, _)) in LIMITS.into_iter().enumerate() {
+        if subset[i] > overall[i] {
+            return Err((
+                FAIL,
+                format!(
+                    "McGill pilot {key} maximum {:e} exceeds full maximum {:e}",
+                    subset[i], overall[i]
+                ),
+            ));
+        }
+    }
+    if legacy
+        && groups.is_none()
+        && full.get("max_abs_by_condition").is_none()
+        && full.get("cpu_max_abs_by_condition").is_none()
+    {
+        return Ok(());
+    }
+    let groups = groups.ok_or_else(|| (BLOCKED, "missing CPU by condition".into()))?;
+    if groups.get("by_condition").is_none() {
+        return Err((BLOCKED, "missing CPU condition coverage".into()));
+    }
+    if groups["by_condition"] != counts {
+        return Err((FAIL, "inconsistent CPU totals".into()));
+    }
+    let grouped = maxima("CPU by condition", &groups["max_abs"])?;
+    match_maxima("CPU by condition", grouped, between)?;
+    for (label, row, expected) in [("CPU", groups, between), ("McGill", full, overall)] {
+        let Some(map) = row["max_abs_by_condition"].as_object() else {
+            return Err((BLOCKED, format!("missing {label} condition maxima")));
+        };
+        let mut peaks = [0.0_f64; 4];
+        let expected_keys = counts.as_object().unwrap();
+        if map.len() != expected_keys.len()
+            || map.keys().any(|key| !expected_keys.contains_key(key))
+        {
+            return Err((FAIL, format!("wrong {label} condition keys")));
+        }
+        for values in map.values() {
+            for (peak, value) in peaks.iter_mut().zip(maxima(label, values)?) {
+                *peak = peak.max(value);
+            }
+        }
+        match_maxima(&format!("{label} condition"), peaks, expected)?;
+    }
+    let Some(copied) = full.get("cpu_max_abs_by_condition") else {
+        return Err((BLOCKED, "missing McGill CPU condition maxima".into()));
+    };
+    let original = &groups["max_abs_by_condition"];
+    if copied != original {
+        for condition in counts.as_object().unwrap().keys() {
+            for (key, _) in LIMITS {
+                let value = &copied[condition][key];
+                if *value != original[condition][key] {
+                    let detail = format!("inconsistent McGill CPU {condition} {key} maximum");
+                    return Err(match value.as_f64() {
+                        Some(observed) => (FAIL, format!("{detail} {observed:e}")),
+                        None => (FAIL, detail),
+                    });
+                }
+            }
+        }
+        return Err((FAIL, "inconsistent CPU condition maxima".into()));
+    }
+    Ok(())
+}
+
 fn full_odaq(log: &str, study: Study<'_>) -> Evidence<Verdict> {
     // Strip the timestamp and read only aggregate stdout records.
     let lines = log
@@ -185,40 +339,46 @@ fn full_odaq(log: &str, study: Study<'_>) -> Evidence<Verdict> {
     if cpu.next().is_some() {
         return Ok((FAIL, "duplicate 210-trial CPU aggregate".into()));
     }
-    if !coverage.starts_with("CPU scalar/batch 210 pairs, 22 references, 194 distinct pairs,") {
+    let Some(errors) =
+        coverage.strip_prefix("CPU scalar/batch 210 pairs, 22 references, 194 distinct pairs,")
+    else {
         return Ok((FAIL, "wrong CPU coverage".into()));
-    }
-    for (label, trials, unique, references) in
-        [("McGill pilot", 4, 4, 4), ("McGill full", 210, 194, 22)]
-    {
+    };
+    let Ok(errors) = json(errors) else {
+        return Ok((BLOCKED, "incomplete CPU aggregate".into()));
+    };
+    let aggregate = |label: &str| -> Result<Option<Value>, Verdict> {
         let prefix = format!("{label} ");
         let mut records = lines.clone().filter_map(|line| line.strip_prefix(&prefix));
         let Some(row) = records.next() else {
-            return Ok((BLOCKED, format!("missing {label} aggregate")));
+            return Ok(None);
         };
         if records.next().is_some() {
-            return Ok((FAIL, format!("duplicate {label} aggregate")));
+            return Err((FAIL, format!("duplicate {label} aggregate")));
         }
-        let Ok(record) = json(row) else {
-            return Ok((BLOCKED, format!("incomplete {label} aggregate")));
-        };
-        let actual = (field(&record, "trials")?, field(&record, "unique")?);
-        if actual.0 != trials || actual.1 != unique {
-            return Ok((FAIL, format!("wrong {label} coverage")));
-        }
-        match record.get("references") {
-            None if study != LEGACY_STUDY => {
-                return Ok((BLOCKED, format!("missing {label} reference count")));
-            }
-            Some(count) if count != references => {
-                return Ok((FAIL, format!("wrong {label} reference count")));
-            }
-            _ => {}
-        }
+        json(row)
+            .map(Some)
+            .map_err(|_| (BLOCKED, format!("incomplete {label} aggregate")))
+    };
+    let validate = || {
+        let pilot = aggregate("McGill pilot")?
+            .ok_or_else(|| (BLOCKED, "missing McGill pilot aggregate".to_owned()))?;
+        let full = aggregate("McGill full")?
+            .ok_or_else(|| (BLOCKED, "missing McGill full aggregate".to_owned()))?;
+        study_totals(
+            &errors,
+            &pilot,
+            &full,
+            aggregate("CPU by condition")?.as_ref(),
+            study == LEGACY_STUDY,
+        )
+    };
+    if let Err(verdict) = validate() {
+        return Ok(verdict);
     }
     Ok((
         PASS,
-        "development wheel, 210 trials, 22 references and 194 original-driver pairs".into(),
+        "development wheel, 210 trials, 22 references, 194 original-driver pairs and 121191 retained frames".into(),
     ))
 }
 
@@ -428,6 +588,13 @@ fn main() -> ExitCode {
 }
 
 #[cfg(test)]
+#[path = "../adapters/odaq"]
+mod odaq {
+    type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+    pub mod checks;
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
@@ -438,7 +605,12 @@ mod tests {
 
     #[test]
     fn records_describe_the_same_candidate() {
-        let folder = Path::new("results/torch2fmodel/0.9.0");
+        check_candidate("0.9.0");
+        check_candidate("0.9.1");
+    }
+
+    fn check_candidate(version: &str) {
+        let folder = Path::new("results/torch2fmodel").join(version);
         let read = |name: &str| fs::read(folder.join(name)).unwrap();
         let record = |name: &str| serde_json::from_slice::<Value>(&read(name)).unwrap();
         let digest = |name: &str| {
@@ -462,21 +634,18 @@ mod tests {
             .collect();
         assert_eq!(read("record.sha256"), expected.as_bytes());
         let manifest = record("qualification.json");
+        assert_eq!(manifest["version"], version);
+        assert_eq!(manifest["mode"], "public");
         assert_eq!(manifest["evidence_sha256"], digest("evidence.json"));
-        assert_eq!(
-            manifest["evidence_sha256"],
-            "afe34760369fa79780e31b0d25786f7836aca6909d3a218b8347ada77ca12224"
-        );
-        assert_eq!(
-            digest("independent.json"),
-            "f9e8b89899e0503c03eb85b7158be9d882d55bf4c27e277e3b6a7a2c1ba46f89"
-        );
         let cpu = record("evidence.json");
+        assert_eq!(cpu["version"], version);
         assert_eq!(cpu["commit"], manifest["source_sha"]);
         assert_eq!(cpu["reference_cpu"]["status"], "passed");
-        let wheel = "torch2fmodel-0.9.0-py3-none-any.whl";
-        let sdist = "torch2fmodel-0.9.0.tar.gz";
+        let wheel = format!("torch2fmodel-{version}-py3-none-any.whl");
+        let sdist = format!("torch2fmodel-{version}.tar.gz");
+        let (wheel, sdist) = (wheel.as_str(), sdist.as_str());
         let artifacts = &manifest["artifacts"];
+        assert_eq!(artifacts.as_object().unwrap().len(), 2);
         let hashes = json!({
             (sdist): artifacts[sdist]["sha256"].as_str().unwrap(),
             (wheel): artifacts[wheel]["sha256"].as_str().unwrap(),
@@ -488,20 +657,82 @@ mod tests {
             .collect();
         assert_eq!(read("checksums.sha256"), checksums.as_bytes());
 
+        let replay = record("independent.json");
+        let study = record("odaq.json");
+        let gpu = record("cuda.json");
+        let (test_count, examples) = if version == "0.9.0" {
+            assert_eq!(
+                manifest["evidence_sha256"],
+                "afe34760369fa79780e31b0d25786f7836aca6909d3a218b8347ada77ca12224"
+            );
+            assert_eq!(
+                digest("independent.json"),
+                "f9e8b89899e0503c03eb85b7158be9d882d55bf4c27e277e3b6a7a2c1ba46f89"
+            );
+            assert_eq!(
+                digest("odaq.json"),
+                "5663bf174ebcff21782e5b32408b3cef890a138bde0e1b7477364c72ef4cee36"
+            );
+            assert_eq!(replay["schema_version"], 1);
+            // The A100 job used this wheel before the CPU compatibility matrix changed.
+            assert_eq!(
+                gpu["runtime"]["commit"],
+                "7d41aacdf1c23d6891f7e429d2929910298824c2"
+            );
+            assert_eq!(
+                gpu["runtime"]["sha256"],
+                "391fed8fa1bcb22439f8a30185ad85dbd3b9905523fa1c79abef211e6c847da3"
+            );
+            (26, 37)
+        } else {
+            assert_eq!(
+                manifest["evidence_sha256"],
+                "c28a6dbe09229f64ca4b750d2b137bf7576689ac1a0b2d3c4b7acf93e83fe5d3"
+            );
+            assert_eq!(
+                digest("independent.json"),
+                "cf8cfb5e99e4d62879e222433c54da24dc249dda6ef2f3b6e8de752af6848f43"
+            );
+            assert_eq!(
+                digest("odaq.json"),
+                "e0986638681758a46147fc68fc4a599b06bd29e927d4de7f70a41684e0cc8b29"
+            );
+            assert_eq!(
+                manifest["verifier"]["revision"],
+                "a2efe7f6944db7355dfbcae6abcd4850d427b6fb"
+            );
+            assert_eq!(replay["schema_version"], 2);
+            assert_eq!(
+                replay["observer_sha"],
+                "b521e8218ca5c45c7656f5a2fdabf150ac8d0c9b"
+            );
+            assert_eq!(
+                replay["gate_sha256"],
+                "1bac2d69910eefde8567b1c72b19fa6c1f829e53a4fd4e2b91020e58fc013820"
+            );
+            assert_eq!(gpu["runtime"]["commit"], manifest["source_sha"]);
+            assert_eq!(gpu["hugging_face"]["runtime"]["sha256"], hashes[wheel]);
+            assert_eq!(gpu["hugging_face"]["verdict"], "FAIL");
+            (31, 39)
+        };
+        assert_eq!(gpu["runtime"]["wheel"], wheel);
+        assert_eq!(gpu["runtime"]["sha256"], hashes[wheel]);
+        assert_eq!(gpu["qualification"]["verdict"], "FAIL");
+
         let matrix = record("matrix.json");
         assert_eq!(matrix["wheel_sha256"], hashes[wheel]);
         for key in ["run_id", "run_attempt", "source_sha"] {
             assert_eq!(matrix.get(key).unwrap(), manifest.get(key).unwrap());
         }
         let tests = rows(&matrix, "passing_tests_in_each_job").unwrap();
-        assert_eq!(tests.len(), 26);
+        assert_eq!(tests.len(), test_count);
         assert_eq!(
             tests
                 .iter()
                 .map(|v| v.as_str().unwrap())
                 .collect::<HashSet<_>>()
                 .len(),
-            26
+            test_count
         );
         let installs = rows(&matrix, "installations").unwrap();
         let mut environments = Vec::new();
@@ -513,7 +744,7 @@ mod tests {
             ));
             jobs.insert(row["job"].as_str().unwrap());
             assert_eq!(row["tests"], tests.len());
-            assert_eq!(row["examples"], 37);
+            assert_eq!(row["examples"], examples);
             assert_eq!(row["modules"], 15);
             assert_eq!(row["checkout_rejected_and_restored"], true);
         }
@@ -531,13 +762,17 @@ mod tests {
         );
         assert_eq!(jobs.len(), 6);
 
-        let replay = record("independent.json");
+        assert_eq!(replay["profile"], "mcgill-v1r0-basic");
+        assert_eq!(study["profile"], "mcgill-v1r0-basic");
+        assert_eq!(study["schema_version"], 1);
+        // ODAQ records the historical product checkout. The workflow pins the observer.
         assert_eq!(
-            digest("odaq.json"),
-            "5663bf174ebcff21782e5b32408b3cef890a138bde0e1b7477364c72ef4cee36"
+            study["runtime"]["observer_revision"],
+            "491f4d35d0210c5cdd0daead2003980547bd8a46"
         );
-        let study = record("odaq.json");
         assert_eq!(study["retained_frames"], 121191);
+        maxima("CPU", &study["maximum_absolute_error_between_cpu_modes"]).unwrap();
+        maxima("McGill", &study["maximum_absolute_error_from_original"]).unwrap();
         let mut identity = replay["candidate"].clone();
         assert_eq!(
             identity.as_object_mut().unwrap().remove("include_odaq"),
@@ -560,18 +795,6 @@ mod tests {
         assert_eq!(study["trials"], 210);
         assert_eq!(study["references"], 22);
         assert_eq!(study["distinct_pcm_pairs"], 194);
-        let gpu = record("cuda.json");
-        assert_eq!(gpu["runtime"]["sha256"], hashes[wheel]);
-        // The A100 job used this wheel before the CPU compatibility matrix changed.
-        assert_eq!(
-            gpu["runtime"]["commit"],
-            "7d41aacdf1c23d6891f7e429d2929910298824c2"
-        );
-        assert_eq!(
-            gpu["runtime"]["sha256"],
-            "391fed8fa1bcb22439f8a30185ad85dbd3b9905523fa1c79abef211e6c847da3"
-        );
-        assert_eq!(gpu["qualification"]["verdict"], "FAIL");
     }
 
     const SHA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -666,7 +889,30 @@ mod tests {
             .join("\n")
     }
 
-    const CPU: &str = "CPU scalar/batch 210 pairs, 22 references, 194 distinct pairs, {}";
+    // Aggregate stdout from run 49491634987, attempt 1, job 152359485312.
+    const CPU: &str = r#"CPU scalar/batch 210 pairs, 22 references, 194 distinct pairs, {"avg_mod_diff_1b": 1.4210854715202004e-14, "adb_b": 4.440892098500626e-16, "raw": 1.4210854715202004e-14, "clipped": 1.4210854715202004e-14}"#;
+    const PILOT: &str = r#"McGill pilot {"trials": 4, "unique": 4, "frames": 1814, "by_condition": {"DE": 1, "LP": 1, "PE": 1, "SH": 1}, "max_abs": {"avg_mod_diff_1b": 2.842170943040401e-14, "adb_b": 0.0, "raw": 1.4210854715202004e-14, "clipped": 0.0}}"#;
+    const FULL: &str = r#"McGill full {"trials": 210, "unique": 194, "frames": 121191, "by_condition": {"DE": 70, "LP": 28, "PE": 28, "SH": 28, "TM": 28, "UN": 28}, "max_abs": {"avg_mod_diff_1b": 2.842170943040401e-14, "adb_b": 4.440892098500626e-16, "raw": 2.1316282072803006e-14, "clipped": 2.1316282072803006e-14}}"#;
+
+    #[test]
+    fn absolute_error_limits_are_inclusive_and_match_replay() {
+        let limits = json!({"avg_mod_diff_1b":1e-8, "adb_b":1e-9, "raw":4e-8, "clipped":4e-8});
+        assert_eq!(odaq::checks::limits(), limits);
+        assert!(maxima("CPU", &limits).is_ok());
+        for (key, value) in limits.as_object().unwrap() {
+            let mut changed = limits.clone();
+            let limit = value.as_f64().unwrap();
+            let observed = limit.next_up();
+            changed[key.as_str()] = json!(observed);
+            let detail = format!("invalid CPU {key} maximum {observed:e} outside 0..={limit:e}");
+            assert_eq!(maxima("CPU", &changed).unwrap_err(), (FAIL, detail));
+            changed[key.as_str()] = json!({"private": "row"});
+            assert_eq!(
+                maxima("CPU", &changed).unwrap_err(),
+                (FAIL, format!("invalid CPU {key} maximum"))
+            );
+        }
+    }
 
     #[test]
     fn only_the_original_job_can_omit_mcgill_reference_counts() {
@@ -679,11 +925,11 @@ mod tests {
         let mut lines = vec![
             format!("Inputs {} 3.12.12 2.13.0+cpu", ODAQ_INPUTS.join(" ")),
             CPU.into(),
-            r#"McGill pilot {"trials":4,"unique":4,"frames":1814}"#.into(),
+            PILOT.into(),
             "McGill through 194 {}".into(),
         ];
         assert_eq!(full_odaq(&log(&lines), study).unwrap().0, BLOCKED);
-        lines.push(r#"McGill full {"trials":210,"unique":194,"frames":121191}"#.into());
+        lines.push(FULL.into());
         let complete = log(&lines);
         assert_eq!(full_odaq(&complete, study).unwrap().0, PASS);
         let (sha, run, attempt, job) = study;
@@ -701,25 +947,57 @@ mod tests {
         );
         let wrong = complete.replace("22 references", "21 references");
         assert_eq!(full_odaq(&wrong, study).unwrap().0, FAIL);
+        for (from, to, code) in [
+            ("1814", "1813", FAIL),
+            ("121191", "121190", FAIL),
+            ("1.4210854715202004e-14", "NaN", BLOCKED),
+            ("4.440892098500626e-16", "1.1e-9", FAIL),
+            (r#""adb_b": 0.0, "#, "", BLOCKED),
+            (r#""clipped": 0.0"#, r#""clipped": -1e-15"#, FAIL),
+            ("2.1316282072803006e-14", "4.1e-8", FAIL),
+            ("2.1316282072803006e-14", "0", FAIL),
+        ] {
+            assert_eq!(
+                full_odaq(&complete.replace(from, to), study).unwrap().0,
+                code,
+                "{from}"
+            );
+        }
     }
 
     #[test]
     fn full_requires_pilot_and_final_aggregate_from_the_pinned_inputs() {
         let [manifest, wheel, mcgill] = ODAQ_INPUTS;
         let runtime = json!({"mcgill_archive_sha256":mcgill});
+        let mut pilot = json(PILOT.strip_prefix("McGill pilot ").unwrap()).unwrap();
+        let mut full = json(FULL.strip_prefix("McGill full ").unwrap()).unwrap();
+        let cpu = json(&CPU[CPU.find('{').unwrap()..]).unwrap();
+        let grouped = |errors: &Value| -> Value {
+            ["DE", "LP", "PE", "SH", "TM", "UN"]
+                .into_iter()
+                .map(|key| (key.to_owned(), errors.clone()))
+                .collect()
+        };
+        pilot["references"] = json!(4);
+        full["max_abs_by_condition"] = grouped(&full["max_abs"]);
+        full["cpu_max_abs_by_condition"] = grouped(&cpu);
+        let groups = json!({"by_condition":full["by_condition"], "max_abs":cpu, "max_abs_by_condition":grouped(&cpu)});
         let mut lines = vec![
             format!("Inputs {manifest} {wheel} {runtime}"),
             CPU.into(),
-            r#"McGill pilot {"trials":4,"unique":4,"references":4}"#.into(),
+            format!("CPU by condition {groups}"),
+            format!("McGill pilot {pilot}"),
             "McGill through 194 {}".into(),
-            r#"McGill full {"trials":210,"unique":194,"frames":121191}"#.into(),
+            format!("McGill full {full}"),
         ];
-        let verdict = |text: &str| full_odaq(text, (SHA, 7, 2, 9)).unwrap().0;
+        let read_log = |text: &str| full_odaq(text, (SHA, 7, 2, 9)).unwrap();
+        let verdict = |text: &str| read_log(text).0;
         assert_eq!(verdict(&log(&lines)), BLOCKED);
-        lines[4] = r#"McGill full {"trials":210,"unique":194,"references":22}"#.into();
+        full["references"] = json!(22);
+        lines[5] = format!("McGill full {full}");
         let complete = log(&lines);
         assert_eq!(verdict(&complete), PASS);
-        for index in [0, 1, 2, 4] {
+        for index in [0, 1, 2, 3, 5] {
             lines.push(lines[index].clone());
             assert_eq!(
                 verdict(&log(&lines)),
@@ -736,9 +1014,72 @@ mod tests {
             (r#""references":22"#, r#""references":21"#),
             (r#""unique":194"#, r#""unique":193"#),
             (r#""trials":210"#, r#""trials":209"#),
+            (r#""trials":210"#, r#""trials":210.0"#),
+            (r#""frames":121191"#, r#""frames":121191.0"#),
+            (r#""DE":70"#, r#""DE":70.0"#),
+            (r#""DE":1"#, r#""DE":2"#),
         ] {
             assert_eq!(verdict(&complete.replace(from, to)), FAIL);
         }
+        let replace_row = |row: &Value, changed: &Value| {
+            read_log(&complete.replace(&row.to_string(), &changed.to_string()))
+        };
+        for (row, key) in [
+            (&groups, "max_abs_by_condition"),
+            (&full, "max_abs_by_condition"),
+            (&full, "cpu_max_abs_by_condition"),
+        ] {
+            let mut missing = row.clone();
+            missing.as_object_mut().unwrap().remove(key).unwrap();
+            assert_eq!(replace_row(row, &missing).0, BLOCKED, "{key}");
+        }
+        for (label, row) in [("CPU", &groups), ("McGill", &full)] {
+            let mut changed = row.clone();
+            let conditions = changed["max_abs_by_condition"].as_object_mut().unwrap();
+            let lp = conditions.remove("LP").unwrap();
+            conditions.insert("XX".into(), lp);
+            assert_eq!(
+                replace_row(row, &changed),
+                (FAIL, format!("wrong {label} condition keys"))
+            );
+
+            let mut changed = row.clone();
+            changed["max_abs_by_condition"]["LP"]["raw"] = json!(1e-9);
+            let expected = row["max_abs"]["raw"].as_f64().unwrap();
+            let detail = format!(
+                "inconsistent {label} condition raw maximum 1e-9, expected {expected:e}"
+            );
+            assert_eq!(replace_row(row, &changed), (FAIL, detail));
+        }
+        let mut changed = pilot.clone();
+        changed["max_abs"]["adb_b"] = json!(1e-10);
+        let detail = "McGill pilot adb_b maximum 1e-10 exceeds full maximum 4.440892098500626e-16";
+        assert_eq!(replace_row(&pilot, &changed), (FAIL, detail.into()));
+        let mut changed = groups.clone();
+        changed["max_abs"]["clipped"] = json!(1e-9);
+        let detail =
+            "inconsistent CPU by condition clipped maximum 1e-9, expected 1.4210854715202004e-14";
+        assert_eq!(replace_row(&groups, &changed), (FAIL, detail.into()));
+        let mut changed = full.clone();
+        changed["cpu_max_abs_by_condition"]["LP"]["raw"] = json!(0);
+        let detail = "inconsistent McGill CPU LP raw maximum 0e0";
+        assert_eq!(replace_row(&full, &changed), (FAIL, detail.into()));
+        changed["cpu_max_abs_by_condition"]["LP"]["raw"] = json!("private");
+        assert_eq!(
+            replace_row(&full, &changed),
+            (FAIL, "inconsistent McGill CPU LP raw maximum".into())
+        );
+        for (path, value, code) in [
+            ("/max_abs_by_condition/LP/adb_b", json!(-1e-16), FAIL),
+            ("/max_abs", json!({}), BLOCKED),
+            ("/max_abs/raw", Value::Null, FAIL),
+        ] {
+            let mut changed = full.clone();
+            *changed.pointer_mut(path).unwrap() = value;
+            assert_eq!(replace_row(&full, &changed).0, code, "{path}");
+        }
+        let empty = "CPU scalar/batch 210 pairs, 22 references, 194 distinct pairs, {}";
+        assert_eq!(verdict(&complete.replace(CPU, empty)), BLOCKED);
         for digest in ODAQ_INPUTS {
             assert_eq!(verdict(&complete.replace(digest, &"b".repeat(64))), FAIL);
         }

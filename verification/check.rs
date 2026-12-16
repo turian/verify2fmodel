@@ -215,4 +215,46 @@ mod tests {
             assert!(start(n).is_err(), "{n}");
         }
     }
+
+    #[test]
+    fn calibration_rows_reach_the_comparator_only_when_finite() {
+        let label = "calibration/below-0";
+        let read = |line: &str| -> Result<Value> {
+            let ok = Ok::<String, std::io::Error>(line.to_owned());
+            row(&mut std::iter::once(ok), label, vec!["raw", "clipped"])
+        };
+        for token in ["NaN", "Infinity", "-Infinity", "1e999", "-1e999"] {
+            let line = format!(r#"{{"raw":-6e-9,"clipped":{token}}}"#);
+            let error = read(&line).unwrap_err().to_string();
+            assert_eq!(error, format!("{label}: expected finite scores"), "{token}");
+        }
+        for line in [
+            r#"{"raw":-6e-9,"clipped":0,"clipped":0}"#,
+            r#"{"raw":-6e-9,"clipped":0,"extra":0}"#,
+            r#"{"raw":-6e-9}"#,
+            r#"{"raw":-6e-9,"clipped":0} {}"#,
+            "\u{feff}{\"raw\":-6e-9,\"clipped\":0}",
+        ] {
+            assert!(read(line).is_err(), "{line}");
+        }
+        let observe = |line: &str| -> std::result::Result<(), String> {
+            let row = read(line).map_err(|e| e.to_string())?;
+            let got = values("calibration", &row, label).map_err(|e| e.to_string())?;
+            compare::compare(label, "-0.000000006 0 5.1e-10", &got)
+        };
+        assert_eq!(observe(r#"{"raw":-6e-9,"clipped":0}"#), Ok(()));
+        assert_eq!(
+            observe(r#"{"raw":"-6e-9","clipped":0}"#),
+            Err(format!("{label}: expected finite scores"))
+        );
+        // The integer token -0 is zero, and 1e-400 rounds to +0.0. A binary64
+        // -0.0 is not the clamp of a negative raw score.
+        assert_eq!(observe(r#"{"raw":-6e-9,"clipped":-0}"#), Ok(()));
+        assert_eq!(observe(r#"{"raw":-6e-9,"clipped":1e-400}"#), Ok(()));
+        for clipped in ["-0.0", "-0e0", "-1e-400"] {
+            let line = format!(r#"{{"raw":-6e-9,"clipped":{clipped}}}"#);
+            let reason = "clipped: expected clamp(-6e-9, 0, 100), observed -0.0";
+            assert_eq!(observe(&line), Err(reason.into()), "{clipped}");
+        }
+    }
 }

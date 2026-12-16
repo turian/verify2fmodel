@@ -28,6 +28,13 @@ We hash that UTF-8 line including its final LF to obtain `receipt_sha256`.
 | `private` | The product can rehearse on a branch. We check the caller's exact qualification bundle and use the candidate's own locked configuration. |
 | `public` | We require the same handoff on `main` with public metadata. A change of archive bytes or verifier revision requires a separate receipt. |
 
+For the next qualification we require **0.9.1** in the source archive,
+wheel metadata and CPU evidence. The two historical controls still require
+**0.9.0**. We select the version from the caller before reading the archives.
+We use the same version when observing the original, altered and restored
+installations. The public 0.9.0 qualification remains reproducible at the
+[original verifier commit](https://github.com/turian/verify2fmodel/tree/ad8246a21c2c8f405012b760e1a99446313bfd60).
+
 The product pins [our workflow](../../.github/workflows/verify-candidate.yml)
 to a commit and supplies `qualified-dist` in the same manual run.
 We [check](bundle.rs) the run, attempt, source, artifact ID, ZIP digest,
@@ -76,8 +83,8 @@ separately. The 0.9.0 stereo receipt above predates it.
 ## Compare portable results from the installed wheel
 
 Our [version 2 replay](replay.rs) uses the same isolated installation and
-[portable comparator](../../verification/README.md) for two calibrations and
-five historical boundary cases. The [Rust adapter](portable.rs) sends the
+[portable comparator](../../verification/README.md) for all calibration and
+historical boundary cases in the manifest. The [Rust adapter](portable.rs) sends the
 observer only the recipes and their identifiers. We hash the input bytes
 in stereo PCM16 or binary64 feature order. The observer calls `score_from_features`
 and `mcgill_frames`. We leave the two publication-only window decisions
@@ -85,9 +92,9 @@ unmeasured because the public selector returns historical endpoints.
 The sum-200 and sum-201 expectations are predictions from the historical
 rules. We have no direct McGill observations for those two cases.
 
-The workflow compiles the checker, installs the original wheel and runs
+The workflow compiles the checker and runs
 `"$GITHUB_WORKSPACE/verifier/target/debug/replay"` in the
-prepared replay directory. With the inclusive-threshold mutation the only
+prepared replay directory, where `replay` installs the original wheel. With the inclusive-threshold mutation the only
 portable mismatch must be the end of the 200-count example, 4 instead of 0.
 After we restore the wheel the two successful JSONL files must be identical.
 Separately, we feed missing and trailing observations directly to the Rust
@@ -106,14 +113,20 @@ We record the SHA-256 of the fixture manifest and the Rust sources for
 decoding, validation and comparison in `portable_files_sha256`. We print
 each JSONL row, including the header with the installed wheel digest. To check
 `portable_jsonl_sha256`, we save the raw job log and remove the timestamp
-and label from each line, preserving row order and one LF per row.
+and label from each line, preserving row order and one LF per row. We use
+the manifest from the tested commit and select one replay at a time.
+In a two-wheel job the published compatibility control is the second replay.
 
 ```sh
 set -eu
 gh api "repos/${repo:?owner/repo}/actions/jobs/${job:?replay job ID}/logs" --allow-escape-sequences > replay.log
+rows=$(jq '[.stages[] | select(.stage=="boundary" or .stage=="calibration") | .cases[]] | length + 1' verification/fixtures.json)
+replay=1
 for name in original inclusive restored; do
-  sed -n "s/^.*Z Portable JSONL $name //p" replay.log > "$name.jsonl"
-  test "$(wc -l < "$name.jsonl")" -eq 8
+  sed -n "s/^.*Z Portable JSONL $name //p" replay.log |
+    sed -n "$(( (replay-1)*rows + 1 )),$(( replay*rows ))p" > "$name.jsonl"
+  test "$(wc -l < "$name.jsonl")" -eq "$rows"
+  head -1 "$name.jsonl" | jq -r .revision
   shasum -a 256 "$name.jsonl"
 done
 cmp original.jsonl restored.jsonl

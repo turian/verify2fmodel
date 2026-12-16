@@ -1,0 +1,824 @@
+{
+  "schema": 1,
+  "version": "0.9.1",
+  "commit": "006510aff001707d1a0967596a7a48bbf59bc39c",
+  "artifacts": {
+    "torch2fmodel-0.9.1.tar.gz": "7c4f0070fb6d06f4da0d9d0f5a269a4bcc7456f1943681425284ddfe60b99767",
+    "torch2fmodel-0.9.1-py3-none-any.whl": "1d6c42bcde8a061b7a1b1e256d34a9f75c0db0b31b5e5367ce8e32d588b4e6bd"
+  },
+  "build_manifest_sha256": "eb047ca4aa3dc1da90f9339d625c826a0d064ee248b149fc7f0860a3e733f93b",
+  "environment": {
+    "python": "3.12.12",
+    "torch": "2.13.0+cpu",
+    "platform": "Linux-7.0.0-1020-azure-x86_64-with-glibc2.39",
+    "architecture": "x86_64",
+    "threads": 1,
+    "interop_threads": 4,
+    "thread_environment": {
+      "OMP_NUM_THREADS": "1",
+      "MKL_NUM_THREADS": "1"
+    },
+    "torch_build": "PyTorch built with:\n  - GCC 13.3\n  - C++ Version: 202002\n  - Intel(R) oneAPI Math Kernel Library Version 2024.2-Product Build 20240605 for Intel(R) 64 architecture applications\n  - Intel(R) MKL-DNN v3.12.0 (Git Hash 80afa71049cd69a3df32adcccb623b12cd7baa22)\n  - OpenMP 201511 (a.k.a. OpenMP 4.5)\n  - LAPACK is enabled (usually provided by MKL)\n  - NNPACK is enabled\n  - CPU capability usage: AVX512\n  - Build settings: BLAS_INFO=mkl, BUILD_TYPE=Release, COMMIT_SHA=cf30153c4c131c8164ee7798e5022d810682e2cb, CUDA_FLAGS= -DLIBCUDACXX_ENABLE_SIMPLIFIED_COMPLEX_OPERATIONS -Xfatbin -compress-all  -Wno-deprecated-gpu-targets --expt-extended-lambda -DCUB_WRAPPED_NAMESPACE=at_cuda_detail -DDISABLE_CUSPARSE_DEPRECATED -DCUDA_HAS_FP16=1 -D__CUDA_NO_HALF_OPERATORS__ -D__CUDA_NO_HALF_CONVERSIONS__ -D__CUDA_NO_HALF2_OPERATORS__ -D__CUDA_NO_BFLOAT16_CONVERSIONS__ -DC10_NODEPRECATED, CXX_COMPILER=/opt/rh/gcc-toolset-13/root/usr/bin/c++, CXX_FLAGS= -fvisibility-inlines-hidden -DUSE_PTHREADPOOL -DNDEBUG -DUSE_KINETO -DUSE_FBGEMM -DUSE_PYTORCH_QNNPACK -DSYMBOLICATE_MOBILE_DEBUG_HANDLE -O2 -fPIC -DC10_NODEPRECATED -Wall -Wextra -Werror=return-type -Werror=non-virtual-dtor -Werror=range-loop-construct -Werror=bool-operation -Wnarrowing -Wno-missing-field-initializers -Wno-unknown-pragmas -Wno-unused-parameter -Wno-strict-overflow -Wno-strict-aliasing -Wno-stringop-overflow -Wsuggest-override -Wno-psabi -Wno-error=old-style-cast -faligned-new -Wno-maybe-uninitialized -fno-math-errno -fno-trapping-math -Werror=format -Wno-dangling-reference -Wno-error=dangling-reference -Wno-stringop-overflow, LAPACK_INFO=mkl, PERF_WITH_AVX=1, PERF_WITH_AVX2=1, TORCH_VERSION=2.13.0, USE_CUDA=0, USE_CUDNN=OFF, USE_CUSPARSELT=OFF, USE_GFLAGS=OFF, USE_GLOG=OFF, USE_GLOO=ON, USE_MKL=ON, USE_MKLDNN=ON, USE_MPI=OFF, USE_NCCL=OFF, USE_NNPACK=ON, USE_OPENMP=ON, USE_ROCM=OFF, USE_ROCM_KERNEL_ASSERT=OFF, USE_XCCL=OFF, USE_XPU=OFF, \n",
+    "private_rehearsal": false
+  },
+  "observed_sha256": {
+    "scalar.jsonl": "ed611dfa5db2019dd750c5873dd1856fc0e6838bb80697e41ca5db5eb582578b",
+    "batch.log": "4105b345fedf42d539cf5c9264bfb7d9eb819d9069b462070b6287a07c4c43aa",
+    "mono.log": "d007e31ea1a856cdd848ffd97a9f9f8712261944139aad0774e1cc9974ffef15",
+    "challenge.log": "edd6fee524c89a62b63e18790df1b9983ec97aba4b3acd239642574298bcd3e7",
+    "gradients.log": "ff86873a455159d7884a6e096a79cdc6af225ed8ae1668ba1d10031dcfedca75",
+    "scalar-gradient.log": "f5e59c629553f9be63bb5480c5565ab49b8a52fc95244944b7cbd7d1cc93e282",
+    "six.log": "d54522a4fa662fb48a3b5d42fa5112ac33cf0d96503d0c77e79778bfb65261eb"
+  },
+  "oracle": {
+    "sha256": "91712672244fc98ab217cb75bbbaab05f9d0e178dc4f474374f751615dcc72e4",
+    "profile": {
+      "scorer": "McGill PQevalAudio Basic v1r0 with Octave WAV compatibility",
+      "mcgill_sha256": "3ea1d0d6edc72ca5a13566369e011c35a485c81d72b0d4812e6025252a175b7a",
+      "sassec_sha256": "775de730c19f325043748a87db518d4385433238a5d5a9fd3b017efbc957d865",
+      "csv_sha256": "1e57c10547e9c7af9e8ded02f21b027951718d380a0d212e9538f8a28fd331ed",
+      "machine": "x86_64",
+      "octave": "GNU Octave, version 8.4.0",
+      "thread_environment": {
+        "OMP_NUM_THREADS": null,
+        "OPENBLAS_NUM_THREADS": null
+      },
+      "numerical_libraries": [
+        "unknown or reference BLAS",
+        "fftw-3.3.10-sse2-avx",
+        "3"
+      ],
+      "source_sha256": {
+        "original-mcgill-182/census.py": "3ffb60e99c74d3d69af3532921afcb298728c13914a54278d9efdb6f77079333",
+        "band-edge-impact/measure.py": "3c114cdbc6ea2f67c55c60a62901c1386d347801a2f11489d827ae2a6376efe4",
+        "first-slice/mcgill/trace.py": "fddb947724477b7682f2971346689f5da917307ad053404404684e420ef4984e",
+        "first-slice/mcgill/trace.m": "17846287d50c3cbeaa970a13e50191b855bba911dc7510ca51f6a9bb919ee81d",
+        "first-slice/mcgill/eof.py": "8a711afaf18b80239bc613b7e37926c5f0441628321bbad3c7393e7de7609ba0",
+        "six-pairs/mcgill_compat.m": "75e022edba8c9bd99e91524a76b5122562f30a05967268432bf05d5f7dddec83",
+        "six-pairs/wavread.m": "5365e39dc719c0a21507c90780e5300ce87912e84c19a014a65ce2699463ac07",
+        "six-pairs/alternatives.py": "15ab52596ba495bd68281f2365fa3c36724022d0d35b1429979fa2b2d4daaf86",
+        "six-pairs/compare.py": "28042688fc9df8d46f71095bd97c859d4faa663d66f3205fe1554bb8282c57e0"
+      }
+    }
+  },
+  "reference_cpu": {
+    "status": "passed",
+    "absolute_budgets": {
+      "avg_mod_diff1": 1e-08,
+      "adb": 1e-09,
+      "raw": 4e-08,
+      "clipped": 4e-08
+    },
+    "scalar": {
+      "pairs": 182,
+      "references": 14,
+      "identities": 14,
+      "interior": 168,
+      "max_abs_original": {
+        "avg_mod_diff1": 1.4210854715202004e-13,
+        "adb": 4.440892098500626e-16,
+        "raw": 2.1316282072803006e-14,
+        "clipped": 2.1316282072803006e-14
+      },
+      "max_abs_published": 0.0004986917492217913
+    },
+    "batch": {
+      "pairs": 182,
+      "references": 14,
+      "identities": 14,
+      "interior": 168,
+      "max_abs_original": {
+        "avg_mod_diff1": 1.4210854715202004e-13,
+        "adb": 4.440892098500626e-16,
+        "raw": 2.1316282072803006e-14,
+        "clipped": 2.1316282072803006e-14
+      },
+      "max_abs_published": 0.0004986917492360021,
+      "order_chunk_matrix": [
+        {
+          "device": "cpu",
+          "order": [
+            "sustained",
+            "late-identity"
+          ],
+          "samples": 65536,
+          "chunk": 16,
+          "strided": false,
+          "processed": [
+            64,
+            54
+          ]
+        },
+        {
+          "device": "cpu",
+          "order": [
+            "sustained"
+          ],
+          "samples": 65536,
+          "chunk": 16,
+          "strided": false,
+          "processed": [
+            64
+          ]
+        },
+        {
+          "device": "cpu",
+          "order": [
+            "sustained",
+            "late-identity",
+            "silent-reference"
+          ],
+          "samples": 65536,
+          "chunk": 16,
+          "strided": false,
+          "processed": [
+            64,
+            54,
+            0
+          ]
+        },
+        {
+          "device": "cpu",
+          "order": [
+            "silent-reference",
+            "late-identity",
+            "sustained"
+          ],
+          "samples": 65536,
+          "chunk": 16,
+          "strided": false,
+          "processed": [
+            0,
+            54,
+            64
+          ]
+        },
+        {
+          "device": "cpu",
+          "order": [
+            "late-identity",
+            "sustained",
+            "late-identity"
+          ],
+          "samples": 65536,
+          "chunk": 16,
+          "strided": false,
+          "processed": [
+            54,
+            64,
+            54
+          ]
+        },
+        {
+          "device": "cpu",
+          "order": [
+            "sustained",
+            "late-identity",
+            "silent-reference"
+          ],
+          "samples": 65536,
+          "chunk": 16,
+          "strided": true,
+          "processed": [
+            64,
+            54,
+            0
+          ]
+        },
+        {
+          "device": "cpu",
+          "order": [
+            "sustained"
+          ],
+          "samples": 65536,
+          "chunk": 1,
+          "strided": false,
+          "processed": [
+            64
+          ]
+        },
+        {
+          "device": "cpu",
+          "order": [
+            "sustained"
+          ],
+          "samples": 65536,
+          "chunk": 7,
+          "strided": false,
+          "processed": [
+            64
+          ]
+        },
+        {
+          "device": "cpu",
+          "order": [
+            "sustained"
+          ],
+          "samples": 65536,
+          "chunk": 65,
+          "strided": false,
+          "processed": [
+            64
+          ]
+        },
+        {
+          "device": "cpu",
+          "order": [
+            "sustained",
+            "late-identity",
+            "silent-reference"
+          ],
+          "samples": 65536,
+          "chunk": 8,
+          "strided": false,
+          "processed": [
+            64,
+            54,
+            0
+          ]
+        },
+        {
+          "device": "cpu",
+          "order": [
+            "silent-reference",
+            "late-identity",
+            "sustained"
+          ],
+          "samples": 65536,
+          "chunk": 5,
+          "strided": false,
+          "processed": [
+            0,
+            54,
+            64
+          ]
+        }
+      ]
+    },
+    "six_pairs": {
+      "pairs": 6,
+      "retained": 2748,
+      "synthetic": 63
+    },
+    "mono": {
+      "identity": {
+        "native": [
+          0.0,
+          0.0,
+          118.53089282462454,
+          100.0
+        ],
+        "scalar": [
+          4.618258923089064e-16,
+          0.0,
+          118.53089282462454,
+          100.0
+        ],
+        "batch": [
+          7.974644520267954e-16,
+          0.0,
+          118.53089282462454,
+          100.0
+        ],
+        "channels": 1,
+        "retained": 61
+      },
+      "broadband": {
+        "native": [
+          72.9641634318849,
+          3.0300211104231343,
+          9.992387266611544,
+          9.992387266611544
+        ],
+        "scalar": [
+          72.96416343188478,
+          3.0300211104231343,
+          9.992387266611559,
+          9.992387266611559
+        ],
+        "batch": [
+          72.96416343188478,
+          3.0300211104231343,
+          9.992387266611559,
+          9.992387266611559
+        ],
+        "channels": 1,
+        "retained": 61
+      },
+      "delayed-identity": {
+        "native": [
+          0.0,
+          0.0,
+          118.53089282462454,
+          100.0
+        ],
+        "scalar": [
+          4.618258782954404e-16,
+          0.0,
+          118.53089282462454,
+          100.0
+        ],
+        "batch": [
+          7.974644257371405e-16,
+          0.0,
+          118.53089282462454,
+          100.0
+        ],
+        "channels": 1,
+        "retained": 53
+      },
+      "preroll": {
+        "native": [
+          0.0028373457157406124,
+          2.410371769624147,
+          53.098563193979615,
+          53.098563193979615
+        ],
+        "scalar": [
+          0.002837345715741069,
+          2.410371769624147,
+          53.098563193979615,
+          53.098563193979615
+        ],
+        "batch": [
+          0.0028373457157414056,
+          2.410371769624147,
+          53.098563193979615,
+          53.098563193979615
+        ],
+        "channels": 1,
+        "retained": 53
+      },
+      "padded-eof": {
+        "native": [
+          1.8759187422999282,
+          2.4177101328117323,
+          51.25515254017603,
+          51.25515254017603
+        ],
+        "scalar": [
+          1.8759187422999288,
+          2.4177101328117323,
+          51.25515254017603,
+          51.25515254017603
+        ],
+        "batch": [
+          1.8759187422999277,
+          2.4177101328117323,
+          51.25515254017603,
+          51.25515254017603
+        ],
+        "channels": 1,
+        "retained": 64
+      },
+      "duplicated-stereo": {
+        "native": [
+          72.9641634318849,
+          3.0300211104231343,
+          9.992387266611544,
+          9.992387266611544
+        ],
+        "scalar": [
+          72.96416343188478,
+          3.0300211104231343,
+          9.992387266611559,
+          9.992387266611559
+        ],
+        "batch": [
+          72.96416343188478,
+          3.0300211104231343,
+          9.992387266611559,
+          9.992387266611559
+        ],
+        "channels": 2,
+        "retained": 61
+      }
+    },
+    "frozen_challenge": {
+      "device": "cpu",
+      "cases": [
+        "A",
+        "B",
+        "C",
+        "D",
+        "E"
+      ],
+      "processed_frames": [
+        184,
+        184,
+        184,
+        184,
+        184
+      ],
+      "retained_frames": [
+        173,
+        173,
+        173,
+        173,
+        71
+      ],
+      "retained_total": 763,
+      "chunk_frames": 16,
+      "physical_samples": 196608
+    },
+    "scalar_gradient": {
+      "raw": 57.23275430556345,
+      "clipped": 57.23275430556345,
+      "autograd": -2.804049438720882,
+      "sweep": [
+        {
+          "h": 0.0001,
+          "centered": -107.93076951522096,
+          "changes": {
+            "minus": {
+              "truncated dB": {
+                "count": 1,
+                "first": [
+                  1,
+                  0,
+                  66
+                ],
+                "base": -11,
+                "side": -10
+              }
+            },
+            "plus": {}
+          },
+          "stable": false
+        },
+        {
+          "h": 1e-05,
+          "centered": -2.8040494385095367,
+          "changes": {
+            "minus": {},
+            "plus": {}
+          },
+          "stable": true
+        },
+        {
+          "h": 1e-06,
+          "centered": -2.804049444193879,
+          "changes": {
+            "minus": {},
+            "plus": {}
+          },
+          "stable": true
+        }
+      ],
+      "detected": 5,
+      "detached_score": 57.23275430556345
+    },
+    "gradient_diagnostics": [
+      {
+        "fixture": "sustained",
+        "active": 0,
+        "device": "cpu",
+        "scalar": {
+          "AvgModDiff1B": 3.7148003214614065e-05,
+          "ADBB": 2.2581646474889836,
+          "raw": 57.23275430556345
+        },
+        "batch": {
+          "AvgModDiff1B": 3.714800321449149e-05,
+          "ADBB": 2.2581646474889836,
+          "raw": 57.23275430556345
+        },
+        "branch_changes": {
+          "envelope change": {
+            "count": 112,
+            "first": [
+              18,
+              0,
+              0,
+              16
+            ],
+            "baseline": 0.0,
+            "other": -3.552713678800501e-15
+          },
+          "modulation difference": {
+            "count": 58,
+            "first": [
+              15,
+              1,
+              108
+            ],
+            "baseline": 1.7024193334344226e-15,
+            "other": 0.0
+          }
+        },
+        "gradients": {
+          "AvgModDiff1B": {
+            "failed": 41670,
+            "max_abs": 2.397674796270453e-06,
+            "index": [
+              1,
+              37895
+            ],
+            "scalar": 2.397674796270453e-06,
+            "batch": 0.0
+          },
+          "ADBB": {
+            "failed": 0,
+            "max_abs": 2.6469779601696886e-23,
+            "index": [
+              0,
+              1005
+            ],
+            "scalar": 1.2647822753652076e-07,
+            "batch": 1.2647822753652073e-07
+          },
+          "raw": {
+            "failed": 41495,
+            "max_abs": 2.152310764822018e-06,
+            "index": [
+              1,
+              37895
+            ],
+            "scalar": -2.152310764822018e-06,
+            "batch": 0.0
+          }
+        },
+        "full_gradient_trial": "FAIL"
+      },
+      {
+        "fixture": "sustained",
+        "signed_prefix_derivatives": [
+          -2.804049438720882,
+          -2.804049438720882
+        ],
+        "sustained_db_ties": {
+          "count": 8,
+          "strict_rule_changes": 0,
+          "max_level_ulps": 1.0,
+          "first": [
+            {
+              "index": [
+                14,
+                0,
+                81
+              ],
+              "scalar": -7.105427357601002e-15,
+              "batch": 0.0
+            },
+            {
+              "index": [
+                14,
+                0,
+                82
+              ],
+              "scalar": 0.0,
+              "batch": -7.105427357601002e-15
+            },
+            {
+              "index": [
+                15,
+                0,
+                25
+              ],
+              "scalar": -7.105427357601002e-15,
+              "batch": 0.0
+            },
+            {
+              "index": [
+                16,
+                0,
+                43
+              ],
+              "scalar": -7.105427357601002e-15,
+              "batch": 0.0
+            },
+            {
+              "index": [
+                22,
+                0,
+                13
+              ],
+              "scalar": 0.0,
+              "batch": -3.552713678800501e-15
+            }
+          ]
+        },
+        "rejected_gradient_faults": [
+          "Nonfinite raw at [0, 0]",
+          "Nonfinite raw at [0, 0]",
+          "Exceeded sustained raw ceiling: {'failed': 41496, 'max_abs': 1.724e-05, 'index': [0, 0], 'scalar': 0.0, 'batch': 1.724e-05}"
+        ]
+      },
+      {
+        "fixture": "sustained",
+        "device": "cpu",
+        "autograd": -2.804049438720882,
+        "bilateral_steps": [
+          {
+            "h": 0.0001,
+            "centered": -107.93076951522096,
+            "changes": {
+              "minus": {
+                "truncated dB": {
+                  "count": 1,
+                  "first": [
+                    1,
+                    0,
+                    66
+                  ],
+                  "baseline": -11.0,
+                  "other": -10.0
+                }
+              },
+              "plus": {}
+            },
+            "fixed": false
+          },
+          {
+            "h": 1e-05,
+            "centered": -2.8040494385095367,
+            "changes": {
+              "minus": {},
+              "plus": {}
+            },
+            "fixed": true
+          },
+          {
+            "h": 1e-06,
+            "centered": -2.804049444193879,
+            "changes": {
+              "minus": {},
+              "plus": {}
+            },
+            "fixed": true
+          }
+        ]
+      },
+      {
+        "fixture": "sustained",
+        "device": "cpu",
+        "chunk_frames": 1,
+        "absolute_frame": 1,
+        "test_left_band": 63,
+        "cross_chunk": [
+          {
+            "mode": "connected",
+            "band": 25207463.720340602,
+            "scores": [
+              [
+                57.23275430556345,
+                118.53089282462454
+              ],
+              [
+                57.23275430556345,
+                100.0
+              ]
+            ],
+            "slope": 46338071.1661224,
+            "neighbor_nonzero": 0
+          },
+          {
+            "mode": "detached",
+            "band": 25207463.720340602,
+            "scores": [
+              [
+                57.23275430556345,
+                118.53089282462454
+              ],
+              [
+                57.23275430556345,
+                100.0
+              ]
+            ],
+            "slope": 0.0,
+            "neighbor_nonzero": 0
+          },
+          {
+            "mode": "restored",
+            "band": 25207463.720340602,
+            "scores": [
+              [
+                57.23275430556345,
+                118.53089282462454
+              ],
+              [
+                57.23275430556345,
+                100.0
+              ]
+            ],
+            "slope": 46338071.1661224,
+            "neighbor_nonzero": 0
+          }
+        ]
+      },
+      {
+        "fixture": "asymmetric",
+        "active": 0,
+        "device": "cpu",
+        "scalar": {
+          "AvgModDiff1B": 4.751776003475117,
+          "ADBB": 2.5307342087771896,
+          "raw": 45.8116733874772
+        },
+        "batch": {
+          "AvgModDiff1B": 4.751776003475116,
+          "ADBB": 2.5307342087771896,
+          "raw": 45.8116733874772
+        },
+        "branch_changes": {},
+        "gradients": {
+          "AvgModDiff1B": {
+            "failed": 0,
+            "max_abs": 1.6940658945086007e-20,
+            "index": [
+              0,
+              28514
+            ],
+            "scalar": 1.772523537723393e-05,
+            "batch": 1.7725235377233946e-05
+          },
+          "ADBB": {
+            "failed": 0,
+            "max_abs": 1.2407709188295415e-24,
+            "index": [
+              0,
+              32710
+            ],
+            "scalar": -3.0902800681288016e-09,
+            "batch": -3.0902800681288028e-09
+          },
+          "raw": {
+            "failed": 0,
+            "max_abs": 1.3552527156068805e-20,
+            "index": [
+              0,
+              27476
+            ],
+            "scalar": -1.0166940577944326e-05,
+            "batch": -1.016694057794434e-05
+          }
+        },
+        "full_gradient_trial": "PASS"
+      },
+      {
+        "fixture": "asymmetric",
+        "active": 1,
+        "device": "cpu",
+        "scalar": {
+          "AvgModDiff1B": 4.751776003475117,
+          "ADBB": 2.5307342087771896,
+          "raw": 45.8116733874772
+        },
+        "batch": {
+          "AvgModDiff1B": 4.751776003475116,
+          "ADBB": 2.5307342087771896,
+          "raw": 45.8116733874772
+        },
+        "branch_changes": {},
+        "gradients": {
+          "AvgModDiff1B": {
+            "failed": 0,
+            "max_abs": 1.6940658945086007e-20,
+            "index": [
+              0,
+              28514
+            ],
+            "scalar": 1.772523537723393e-05,
+            "batch": 1.7725235377233946e-05
+          },
+          "ADBB": {
+            "failed": 0,
+            "max_abs": 1.2407709188295415e-24,
+            "index": [
+              0,
+              32710
+            ],
+            "scalar": -3.0902800681288016e-09,
+            "batch": -3.0902800681288028e-09
+          },
+          "raw": {
+            "failed": 0,
+            "max_abs": 1.3552527156068805e-20,
+            "index": [
+              0,
+              27476
+            ],
+            "scalar": -1.0166940577944326e-05,
+            "batch": -1.016694057794434e-05
+          }
+        },
+        "full_gradient_trial": "PASS"
+      }
+    ]
+  },
+  "candidate_cuda": {
+    "status": "unmeasured",
+    "scope": "CPU qualification job"
+  },
+  "known_gradient_exception": {
+    "status": "mismatch",
+    "commit": "0f779b4fb6cd460d84bda3eb82fbfbb87956e2fa",
+    "torch": "2.13.0+cu126",
+    "device": "NVIDIA A100-SXM4-40GB",
+    "fixture": "sustained",
+    "failed": 59804,
+    "total": 131072,
+    "raw_max_abs": 2.1523105738757883e-06,
+    "source": "https://github.com/turian/torch2fmodel/issues/127#issuecomment-7715480172"
+  }
+}

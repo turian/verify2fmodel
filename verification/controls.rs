@@ -136,6 +136,59 @@ fn controls(rows: &[Value], checker: &Path, results: &Path) -> Result<()> {
         &passes.iter().map(String::as_str).collect::<Vec<_>>(),
     )?;
 
+    // The v1 wire format still allows generic, single-stage submissions.
+    // A submission with just the two old saturated rows is now incomplete.
+    let mut calibration = vec![rows[0].clone()];
+    calibration[0]["stages"] = json!(["calibration"]);
+    calibration.extend(
+        rows[1..]
+            .iter()
+            .filter(|r| r["stage"] == "calibration")
+            .cloned(),
+    );
+    require(
+        &encode(&calibration[..3]),
+        2,
+        &["INCOMPLETE: NOT MEASURED calibration/interior: missing row"],
+    )?;
+    let mut binary = calibration.clone();
+    for row in &mut binary[1..] {
+        row["clipped"] = json!(if row["raw"].as_f64().unwrap() >= 50.0 {
+            100
+        } else {
+            0
+        });
+    }
+    require(
+        &encode(&binary),
+        1,
+        &[
+            "PASS calibration/clip-high",
+            "PASS calibration/clip-low",
+            "FAIL calibration/interior.clipped: expected 50.885035397, observed 100",
+        ],
+    )?;
+
+    // April 2020 decimal coefficients at (23.6545, 1.92561) give
+    // 56.1345 / (1 + 1.5298569²) - 27.1451 * 1.92561 + 86.3515
+    // = 50.8850353968181151… . Both numbers meet the nine-place
+    // prediction budget. Changing clipped alone restores consistency.
+    let interior = calibration
+        .iter()
+        .position(|r| r["id"] == "interior")
+        .unwrap();
+    calibration[interior]["raw"] = json!(50.8850353971);
+    calibration[interior]["clipped"] = json!(50.885035397);
+    require(
+        &encode(&calibration),
+        1,
+        &[
+            "FAIL calibration/interior.clipped: expected clamp(50.8850353971, 0, 100), observed 50.885035397",
+        ],
+    )?;
+    calibration[interior]["clipped"] = json!(50.8850353971);
+    require(&encode(&calibration), 0, &["PASS calibration/interior"])?;
+
     let mut partial = vec![rows[0].clone()];
     partial[0]["stages"] = json!(["window"]);
     partial.extend(rows[1..].iter().filter(|r| r["stage"] == "window").cloned());
@@ -152,7 +205,10 @@ fn controls(rows: &[Value], checker: &Path, results: &Path) -> Result<()> {
     require(
         &encode(&rows[..rows.len() - 1]),
         2,
-        &["INCOMPLETE: NOT MEASURED boundary/right-4092: missing row"],
+        &[&format!(
+            "INCOMPLETE: NOT MEASURED {}: missing row",
+            label(rows.last().unwrap())
+        )],
     )?;
     require(
         &format!("{original}{}\n", rows.last().unwrap()),
@@ -273,6 +329,27 @@ fn controls(rows: &[Value], checker: &Path, results: &Path) -> Result<()> {
         json!(12290),
         1,
         "FAIL boundary/right-4091.end: expected 12291, observed 12290",
+    )?;
+    change(
+        "boundary/four-way",
+        "start",
+        json!(4092),
+        1,
+        "FAIL boundary/four-way.start: expected 1500, observed 4092",
+    )?;
+    change(
+        "boundary/last-201",
+        "start",
+        json!(25600),
+        1,
+        "FAIL boundary/last-201.start: expected 0, observed 25600",
+    )?;
+    change(
+        "boundary/reverse-hop",
+        "end",
+        json!(31742),
+        1,
+        "FAIL boundary/reverse-hop.end: expected 31743, observed 31742",
     )?;
     require(&original, 0, &["PASS boundary/staggered"])
 }

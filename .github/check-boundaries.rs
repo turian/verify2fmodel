@@ -135,13 +135,64 @@ fn mutations(work: &Path) -> Result<()> {
         ],
     )?;
     reverse()?;
+
+    // Naive references for both profiles. Each block-rule mutant must fail.
+    let profiles = || {
+        fixtures(
+            "profiles",
+            &[
+                "every_complete_window_lies_in_exactly_one_block",
+                "onsets_near_block_edges",
+                "lengths_near_block_ends",
+                "exhaustive_short_inputs",
+                "threshold_table_on_both_profiles",
+                "mismatched_and_minimal_lengths",
+            ],
+        )
+    };
+    profiles()?;
+    fs::copy(root.join("tests/profiles.rs"), work.join("tests/profiles.rs"))?;
+    for (original, mutant, test) in [
+        (
+            "Some(if l > r { l } else { r })",
+            "Some(if l < r { l } else { r })",
+            "exhaustive_short_inputs",
+        ),
+        (
+            "const STRIDE: usize = BLOCK - (WINDOW - 1);",
+            "const STRIDE: usize = BLOCK;",
+            "onsets_near_block_edges",
+        ),
+        (
+            "return if sum > THRESHOLD { Some(begin) } else { None };",
+            "return None;",
+            "exhaustive_short_inputs",
+        ),
+    ] {
+        if source.matches(original).count() != 1 {
+            return Err(format!("expected one {original}").into());
+        }
+        fs::write(work.join("src/lib.rs"), source.replace(original, mutant))?;
+        let failed = format!("test {test} ... FAILED");
+        reject(
+            work,
+            "profiles",
+            test,
+            &[failed.as_str()],
+            &["McGill profile differs from the reference"],
+        )?;
+        println!("{test} rejected the mutant {mutant}");
+    }
+    fs::copy(root.join("src/lib.rs"), work.join("src/lib.rs"))?;
     for file in ["formal/lean/ReverseEndpoint.lean", "Challenge.lean"] {
         run(Command::new("lean").args(["-DwarningAsError=true", file]))?;
     }
+    // Statement checks import the model through Lake, which turns autoImplicit off.
+    run(Command::new("lake").args(["--wfail", "build", "StatementChecks"]))?;
     Ok(())
 }
 
-fn consumer(work: &Path) -> Result<()> {
+fn consumer(work: &Path, git_rev: Option<&str>) -> Result<()> {
     let source = work.join("source");
     let consumer = work.join("consumer");
     fs::create_dir(&source)?;
@@ -156,22 +207,48 @@ fn consumer(work: &Path) -> Result<()> {
         .arg(archive)
         .arg("-C")
         .arg(&source))?;
-    run(Command::new("sha256sum")
-        .current_dir(source.join("results/torch2fmodel/0.9.0"))
-        .args(["--strict", "--check", "record.sha256"]))?;
+    let records = source.join("results/torch2fmodel");
+    for version in ["0.9.0", env!("CARGO_PKG_VERSION")] {
+        let path = records.join(version);
+        if version == "0.9.0" || path.try_exists()? {
+            run(Command::new("sha256sum").current_dir(path).args([
+                "--strict",
+                "--check",
+                "record.sha256",
+            ]))?;
+        }
+    }
+    let manifest = source.join("lake-manifest.json");
+    let committed = fs::read_to_string(&manifest)?;
+    run(Command::new("lake")
+        .current_dir(&source)
+        .args(["--wfail", "--keep-toolchain", "update"]))?;
+    let generated = fs::read_to_string(manifest)?;
+    if generated != committed {
+        return Err(format!("Stale root lake-manifest.json. Lake generated:\n{generated}").into());
+    }
+    println!("Root lake-manifest.json matches the pinned Lake update.");
     fs::copy(
         source.join("lean-toolchain"),
         consumer.join("lean-toolchain"),
     )?;
+    let dependency = match git_rev {
+        Some(rev) => {
+            format!("git = \"https://github.com/turian/verify2fmodel.git\"\nrev = \"{rev}\"")
+        }
+        None => r#"path = "../source""#.to_string(),
+    };
     fs::write(
         consumer.join("lakefile.toml"),
-        r#"name = "consumer"
+        format!(
+            r#"name = "consumer"
 [[require]]
 name = "verify2fmodel"
-path = "../source"
+{dependency}
 [[lean_lib]]
 name = "Check"
-"#,
+"#
+        ),
     )?;
     fs::write(
         consumer.join("Check.lean"),
@@ -181,6 +258,9 @@ example : fiveSampleHit 40 40 40 40 40 = false := by decide
 example : fiveSampleHit 40 40 40 40 41 = true := by decide
 ",
     )?;
+    if let Some(rev) = git_rev {
+        git_examples(&consumer, rev)?;
+    }
     run(Command::new("lake")
         .current_dir(&consumer)
         .args(["--keep-toolchain", "update"]))?;
@@ -189,10 +269,68 @@ example : fiveSampleHit 40 40 40 40 41 = true := by decide
         .args(["build", "Check"]))
 }
 
+fn git_examples(dir: &Path, rev: &str) -> Result<()> {
+    let snippet = |text: &'static str, fence: &str| {
+        let (_, rest) = text.split_once(fence).expect("missing consumer example");
+        rest.split_once("\n```")
+            .expect("unclosed consumer example")
+            .0
+    };
+    let guide = include_str!("../docs/omnibus.md");
+    let package = snippet(include_str!("../README.md"), "```toml\n");
+    let config = fs::read_to_string(dir.join("lakefile.toml"))?;
+    let lean = fs::read_to_string(dir.join("Check.lean"))?;
+    let tag = env::var("TAG")?;
+    let expected = package.replace(&format!("rev = \"{tag}\""), &format!("rev = \"{rev}\""));
+    assert_eq!(expected.replace("\n\n", "\n"), config.trim());
+    assert_eq!(snippet(guide, "```lean\n"), lean.trim());
+    let valid = snippet(guide, "```jsonl\n");
+    let changed = valid.replacen("null", "0", 1);
+    let checker = Path::new(&env::var("RUNNER_TEMP")?).join("kit/bin/portable-check");
+    let fail = "FAIL window/sum-200.start: expected null, observed 0";
+    for (input, code, first) in [
+        (valid, 0, "PASS window/sum-200"),
+        (changed.as_str(), 1, fail),
+    ] {
+        fs::write(dir.join("results.jsonl"), input)?;
+        let mut cmd = Command::new(&checker);
+        let out = cmd
+            .current_dir(dir)
+            .args(["--results", "results.jsonl"])
+            .stderr(Stdio::inherit())
+            .output()?;
+        let log = String::from_utf8(out.stdout)?;
+        print!("{log}");
+        assert_eq!(out.status.code(), Some(code));
+        assert!(log.lines().any(|line| line == first));
+        assert!(log.lines().any(|line| line == "PASS window/sum-201"));
+    }
+    Ok(())
+}
+
 fn check(work: &Path) -> Result<()> {
+    if env::args().nth(1).as_deref() == Some("--git-consumer") {
+        let (sha, rev) = match env::var("PUBLISHED_SHA") {
+            Ok(sha) => (sha, env::var("TAG")?),
+            Err(_) => (env::var("GITHUB_SHA")?, env::var("GITHUB_SHA")?),
+        };
+        if sha.len() != 40 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err("Expected a full Git commit".into());
+        }
+        consumer(work, Some(&rev))?;
+        let resolved = Command::new("git")
+            .current_dir(work.join("consumer/.lake/packages/verify2fmodel"))
+            .args(["rev-parse", "HEAD"])
+            .output()?;
+        if !resolved.status.success() || String::from_utf8(resolved.stdout)?.trim() != sha {
+            return Err("Lake resolved a different verifier revision".into());
+        }
+        println!("Lake resolved verify2fmodel at {sha}");
+        return Ok(());
+    }
     run(Command::new("sha256sum").args(["--strict", "--check", "formal/inputs.sha256"]))?;
     mutations(work)?;
-    consumer(work)
+    consumer(work, None)
 }
 
 fn main() -> Result<()> {

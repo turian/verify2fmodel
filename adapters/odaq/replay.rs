@@ -1,4 +1,5 @@
 //! Replay the installed wheel against McGill. Only aggregates leave the worker.
+mod answers;
 mod checks;
 mod progress;
 mod receipt;
@@ -22,7 +23,7 @@ type Expected = HashMap<(String, String), Value>;
 
 const DEVELOPMENT_WHEEL: &str = "19126c1f2ed3f1234b8dc9b3a1c62950b2cd8d7abffdfbf6da223501e9086c19";
 const THREADS: [&str; 3] = ["OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"];
-const USAGE: &str = "replay_odaq PRODUCT [--candidate-dir DIR] [--check-wheel-only | --stage DIR] [--workers 4|16|24] [--timing-only]";
+const USAGE: &str = "replay_odaq PRODUCT [--candidate-dir DIR] [--check-wheel-only | --stage DIR] [--workers 4|16|24] [--timing-only | --compare-reuse | --save-answers | --reuse-answers SHA256]";
 const PILOT: [(&str, usize); 4] = [
     ("DE_ElephantsDream_LD0/", 0),
     ("LP_11_guitar/", 2),
@@ -51,11 +52,15 @@ struct Options {
     wheel_only: bool,
     timing: bool,
     extend: bool,
+    compare: bool,
+    answers: Option<answers::Mode>,
 }
 
-fn options(mut args: impl Iterator<Item = String>) -> Result<Options> {
+fn options(mut args: impl Iterator<Item = String>, extend: bool, hosted: bool) -> Result<Options> {
     let (mut product, mut candidate, mut stage) = (None, None, None);
     let (mut wheel_only, mut timing, mut workers) = (false, false, 4);
+    let mut compare = false;
+    let mut answers = None;
     while let Some(arg) = args.next() {
         let (flag, inline) = arg
             .split_once('=')
@@ -72,13 +77,28 @@ fn options(mut args: impl Iterator<Item = String>) -> Result<Options> {
             "--workers" => workers = value()?.parse().map_err(|_| USAGE)?,
             "--check-wheel-only" if inline.is_none() => wheel_only = true,
             "--timing-only" if inline.is_none() => timing = true,
+            "--compare-reuse" if !compare && inline.is_none() => compare = true,
+            "--save-answers" if answers.is_none() && inline.is_none() => {
+                answers = Some(answers::Mode::Save)
+            }
+            "--reuse-answers" if answers.is_none() => {
+                answers = Some(answers::Mode::Reuse(value()?))
+            }
             _ if !arg.starts_with('-') && product.is_none() => product = Some(PathBuf::from(arg)),
             _ => return Err(USAGE.into()),
         }
     }
     require(!wheel_only || stage.is_none(), USAGE)?;
-    let extend = env::var("EXTEND").as_deref() == Ok("true");
     checks::validate_mode(workers, extend, timing, wheel_only, candidate.is_some())?;
+    if compare {
+        require(extend && !timing && !wheel_only && answers.is_none(), USAGE)?;
+    }
+    if answers.is_some() {
+        require(
+            extend && !timing && !wheel_only && stage.is_some() && !hosted,
+            USAGE,
+        )?;
+    }
     Ok(Options {
         product: product.ok_or(USAGE)?,
         candidate,
@@ -87,6 +107,8 @@ fn options(mut args: impl Iterator<Item = String>) -> Result<Options> {
         timing,
         stage: stage.unwrap_or_else(|| "stage".into()),
         extend,
+        compare,
+        answers,
     })
 }
 
@@ -97,6 +119,14 @@ struct Observer {
     output: Option<BufReader<ChildStdout>>,
 }
 
+fn observer_root() -> PathBuf {
+    env::var_os("GITHUB_WORKSPACE")
+        .map(|p| PathBuf::from(p).join("observers"))
+        .unwrap_or_else(|| {
+            env::var_os("OBSERVERS").map_or_else(|| "observers".into(), PathBuf::from)
+        })
+}
+
 impl Observer {
     fn start(product: &Path, wheel: &Path) -> Result<Self> {
         let python = env::var_os("RUNNER_TEMP")
@@ -104,14 +134,9 @@ impl Observer {
             .unwrap_or_else(|| {
                 env::var_os("PYTHON").map_or_else(|| "env/bin/python".into(), PathBuf::from)
             });
-        let observers = env::var_os("GITHUB_WORKSPACE")
-            .map(|p| PathBuf::from(p).join("observers"))
-            .unwrap_or_else(|| {
-                env::var_os("OBSERVERS").map_or_else(|| "observers".into(), PathBuf::from)
-            });
         let mut child = Command::new(python)
             .arg("-I")
-            .arg(observers.join("experiments/verification/odaq.py"))
+            .arg(observer_root().join("experiments/verification/odaq.py"))
             .arg(product)
             .arg(wheel)
             .envs(THREADS.map(|k| (k, "1")))
@@ -209,8 +234,13 @@ fn batches(pairs: &[Value]) -> Result<Vec<Vec<Value>>> {
         .collect())
 }
 
-fn detected(p: &Value) -> Result<bool> {
-    Ok(p.as_f64().ok_or("missing probability")? > 0.5)
+// We infer the "detected" flags from precursors. The reducer's mask is unobserved.
+fn inferred_detection(p: &Value) -> Result<bool> {
+    let probability = p
+        .as_f64()
+        .filter(|v| v.is_finite() && (0.0..=1.0).contains(v))
+        .ok_or("invalid retained probability")?;
+    Ok(probability > 0.5)
 }
 
 fn decisions(group: &[Value], trace: &Value) -> Result<Vec<Value>> {
@@ -282,13 +312,15 @@ fn decisions(group: &[Value], trace: &Value) -> Result<Vec<Value>> {
         require(mask("eligible")? == eligible, "batch warmup")?;
         let scalar = array(&single["probability"])?;
         require(scalar.len() == stored.len(), "batch detections")?;
-        let flags = scalar.iter().map(detected).collect::<Result<Vec<_>>>()?;
-        for (&frame, &flag) in retained.iter().zip(&flags) {
-            require(
-                detected(&trace["probability"][i][frame])? == flag,
-                "batch detections",
-            )?;
-        }
+        let flags = scalar
+            .iter()
+            .map(inferred_detection)
+            .collect::<Result<Vec<_>>>()?;
+        let batch_flags = retained
+            .iter()
+            .map(|&frame| inferred_detection(&trace["probability"][i][frame]))
+            .collect::<Result<Vec<_>>>()?;
+        require(batch_flags == flags, "batch detections")?;
         require(single["tail_nonzero"] == 0, "nonzero EOF padding")?;
         let padding = 2048_u64
             .checked_sub(
@@ -413,12 +445,12 @@ fn faults(observer: &mut Observer, pairs: &[Value], live: &Value) -> Result<()> 
         rejected(decisions(pairs, &changed), reason)?;
     }
     changed = live.clone();
-    for p in changed["probability"][0]
-        .as_array_mut()
-        .ok_or("probabilities")?
-    {
-        *p = json!(if detected(p)? { 0.0 } else { 1.0 });
-    }
+    let frame = array(&live["retained"][0])?
+        .iter()
+        .position(|bit| bit == true)
+        .ok_or("missing retained frame")?;
+    let p = &mut changed["probability"][0][frame];
+    *p = json!(if inferred_detection(p)? { 0.0 } else { 1.0 });
     rejected(decisions(pairs, &changed), "batch detections")
 }
 
@@ -527,12 +559,48 @@ fn report(
     Ok(summary)
 }
 
+fn complete_originals(
+    mut expected: Expected,
+    saved: Option<Expected>,
+    remaining: &[Value],
+    workers: usize,
+    actual: &Actual,
+    mut observe: impl FnMut(&[Value]) -> Result<Value>,
+) -> Result<Expected> {
+    if let Some(saved) = saved {
+        answers::check_pilot(&saved, &expected)?;
+        println!("Private comparison only. McGill originals: 4 fresh, 190 reused.");
+        return Ok(saved);
+    }
+    let mut progress = Progress::new(
+        "McGill pairs",
+        expected.len() + remaining.len(),
+        true,
+        expected.len(),
+    );
+    progress.plan(remaining.chunks(workers));
+    for group in remaining.chunks(workers) {
+        let rows = originals(group, observe(group)?)?;
+        report(
+            group,
+            &rows,
+            actual,
+            &format!("McGill through {}", expected.len() + rows.len()),
+            None,
+        )?;
+        expected.extend(rows);
+        progress.update(expected.len());
+    }
+    Ok(expected)
+}
+
 fn study(
-    args: Options,
+    args: &Options,
+    cold: Option<&answers::Trial>,
     mut observer: Observer,
     wheel: &str,
     candidate: Option<&Value>,
-) -> Result<()> {
+) -> Result<Option<answers::Trial>> {
     let check_stage = env::current_exe()
         .map_err(|_| "check_stage path")?
         .with_file_name("check_stage");
@@ -571,6 +639,17 @@ fn study(
         runtime[field] = info.get(field).ok_or("runtime provenance")?.clone();
     }
     println!("Inputs {pin} {wheel} {runtime}");
+    let provenance = (args.compare || args.answers.is_some())
+        .then(|| answers::source(&args.product, &observer_root(), pin, &runtime, inventory))
+        .transpose()?;
+    let saved = match (cold, &args.answers, &provenance) {
+        (Some(trial), _, Some(source)) => Some(trial.restore(source, &pairs)?),
+        (None, Some(answers::Mode::Reuse(digest)), Some(source)) => {
+            Some(answers::load(&args.stage, digest, source, &pairs)?)
+        }
+        (None, None | Some(answers::Mode::Save), _) => None,
+        _ => return Err("missing reference provenance".into()),
+    };
     let groups = batches(&pairs)?;
     observer.send(json!({"pilot":pilot,"pairs":pairs}))?;
     let mut actual = Actual::new();
@@ -591,38 +670,37 @@ fn study(
     if !args.timing {
         println!("CPU by condition {cpu}");
     }
-    let mut expected = originals(&pilot, observer.read()?)?;
+    let expected = originals(&pilot, observer.read()?)?;
     checks::controls(
         &expected[&identity(&pilot[0])],
         &expected[&identity(&pilot[1])],
     )?;
     report(&pilot, &expected, &actual, "McGill pilot", None)?;
     if !args.extend && !args.timing {
-        return observer.finish();
+        observer.finish()?;
+        return Ok(None);
     }
 
     let start = Instant::now();
-    let mut progress = Progress::new("McGill pairs", identities.len(), true, expected.len());
-    progress.plan(remaining.chunks(args.workers));
-    for group in remaining.chunks(args.workers) {
-        observer.send(json!(group))?;
-        let rows = originals(group, observer.read()?)?;
-        report(
-            group,
-            &rows,
-            &actual,
-            &format!("McGill through {}", expected.len() + rows.len()),
-            None,
-        )?;
-        expected.extend(rows);
-        progress.update(expected.len());
-    }
+    let expected = complete_originals(
+        expected,
+        saved,
+        &remaining,
+        args.workers,
+        &actual,
+        |group| {
+            observer.send(json!(group))?;
+            observer.read()
+        },
+    )?;
     let elapsed = start.elapsed().as_secs_f64();
     require(
         expected.len() == identities.len() && identities.iter().all(|k| expected.contains_key(k)),
         "original coverage",
     )?;
-    let name = if args.timing {
+    let name = if args.compare || args.answers.is_some() {
+        "Private comparison"
+    } else if args.timing {
         "McGill timing sample"
     } else {
         "McGill full"
@@ -635,7 +713,24 @@ fn study(
         (!args.timing).then_some(&cpu),
     )?;
     observer.finish()?;
-    if args.timing {
+    if args.compare {
+        if let Some(trial) = cold {
+            trial.check(wheel, &actual, &aggregate)?;
+        } else {
+            let source = provenance.as_ref().ok_or("McGill answer provenance")?;
+            return Ok(Some(answers::Trial::cold(
+                source, &expected, wheel, &actual, &aggregate,
+            )?));
+        }
+    } else if let Some(mode) = &args.answers {
+        if let answers::Mode::Save = mode {
+            let source = provenance.as_ref().ok_or("McGill answer provenance")?;
+            let digest = answers::save(&args.stage, source, &expected)?;
+            println!(
+                "Private comparison only. McGill originals: 194 fresh. Answer SHA-256 {digest}"
+            );
+        }
+    } else if args.timing {
         let timing = receipt::timing_receipt(wheel, pin, &runtime, &remaining, elapsed)?;
         println!("ODAQ TIMING ONLY {timing}");
     } else if let Some(candidate) = candidate {
@@ -645,10 +740,13 @@ fn study(
         let outputs = env::var_os("GITHUB_OUTPUT").ok_or("missing outputs path")?;
         receipt::write_receipt(&receipt, Path::new(&summary), Path::new(&outputs))?;
     }
-    Ok(())
+    Ok(None)
 }
 
-fn run(args: Options) -> Result<()> {
+fn pass(args: &Options, cold: Option<&answers::Trial>) -> Result<Option<answers::Trial>> {
+    if let Some(mode) = &args.answers {
+        answers::preflight(&args.stage, mode)?;
+    }
     let directory = args
         .candidate
         .clone()
@@ -682,10 +780,28 @@ fn run(args: Options) -> Result<()> {
     )?;
     println!("Installed wheel verified {digest}");
     if args.wheel_only {
-        synthetic(observer)
+        synthetic(observer)?;
+        Ok(None)
     } else {
-        study(args, observer, digest, candidate.as_ref())
+        study(args, cold, observer, digest, candidate.as_ref())
     }
+}
+
+fn run(args: Options) -> Result<()> {
+    let start = Instant::now();
+    let first = pass(&args, None)?;
+    if args.compare {
+        let trial = first.ok_or("missing full cold comparison")?;
+        let cold = start.elapsed().as_secs_f64();
+        println!("Cold comparison (194 fresh) passed in {cold:.3}s. Starting warm replay.");
+        let start = Instant::now();
+        pass(&args, Some(&trial))?;
+        let warm = start.elapsed().as_secs_f64();
+        println!(
+            "ODAQ parity only. 210 trials, both CPU modes, 4 fresh and 190 reused. Cold {cold:.3}s, warm {warm:.3}s."
+        );
+    }
+    Ok(())
 }
 
 fn main() -> ExitCode {
@@ -697,10 +813,13 @@ fn main() -> ExitCode {
         .skip(1)
         .map(|a| a.into_string().map_err(|_| USAGE))
         .collect::<std::result::Result<Vec<_>, _>>();
-    let Ok(args) = args
-        .map_err(Into::into)
-        .and_then(|a| options(a.into_iter()))
-    else {
+    let Ok(args) = args.map_err(Into::into).and_then(|a| {
+        options(
+            a.into_iter(),
+            env::var("EXTEND").as_deref() == Ok("true"),
+            env::var_os("GITHUB_ACTIONS").is_some(),
+        )
+    }) else {
         eprintln!("{USAGE}");
         return ExitCode::from(2);
     };

@@ -2,6 +2,7 @@ name: ODAQ waveform replication
 on:
   workflow_call:
     inputs:
+      odaq_source: {type: string, default: zenodo}
       noncommercial_research: {type: boolean, required: true}
       source_sha: {type: string, required: true}
       run_id: {type: string, required: true}
@@ -17,6 +18,11 @@ on:
         value: ${{ jobs.compare.outputs.receipt_sha256 }}
   workflow_dispatch:
     inputs:
+      odaq_source:
+        description: "Full Hugging Face dataset commit for turian/ODAQ-Collection, or zenodo for the original archives"
+        type: string
+        required: true
+        default: zenodo
       noncommercial_research:
         description: Run on the ephemeral worker for permitted noncommercial research
         type: boolean
@@ -24,6 +30,10 @@ on:
         default: false
       wheel_only:
         description: Check the pinned installation without fetching audio or running the study
+        type: boolean
+        default: false
+      compare_reuse:
+        description: Compare full cold and warm runs in memory (requires research confirmation and extend)
         type: boolean
         default: false
       extend:
@@ -38,18 +48,22 @@ permissions:
 jobs:
   compare:
     name: ODAQ original-driver comparison
-    if: github.repository != 'turian/verify2fmodel' || inputs.source_sha || inputs.noncommercial_research || inputs.wheel_only
+    if: github.repository != 'turian/verify2fmodel' || inputs.source_sha || inputs.noncommercial_research || inputs.wheel_only || inputs.compare_reuse
     outputs:
       receipt_sha256: ${{ steps.replay.outputs.receipt_sha256 }}
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ (github.repository == 'turian/torch2fmodel' || inputs.extend) && 355 || 65 }}
     env:
+      TORCH2FMODEL_EXPECTED_VERSION: ${{ github.repository == 'turian/torch2fmodel' && '0.9.1' || '0.9.0' }}
       OMP_NUM_THREADS: '1'
       MKL_NUM_THREADS: '1'
       OPENBLAS_NUM_THREADS: '1'
     steps:
       - name: Reject unknown callers before touching candidate files or audio
         run: test "$GITHUB_REPOSITORY" = turian/verify2fmodel || test "$GITHUB_REPOSITORY" = turian/torch2fmodel
+      - name: Require a standalone full study for the in-memory comparison
+        if: inputs.compare_reuse && (github.repository != 'turian/verify2fmodel' || !inputs.noncommercial_research || !inputs.extend || inputs.wheel_only)
+        run: exit 2
       - name: Require the pinned development wheel for standalone runs
         if: &standalone github.repository == 'turian/verify2fmodel'
         env:
@@ -70,7 +84,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: turian/torch2fmodel
-          ref: 7e606e1f1a0d11b3a67bdff795806cea9f3db9db
+          ref: b521e8218ca5c45c7656f5a2fdabf150ac8d0c9b
           path: observers
           sparse-checkout: experiments/verification
           persist-credentials: false
@@ -146,26 +160,41 @@ jobs:
       - name: Fetch the pinned Zimtohrli staging adapter
         if: *study
         working-directory: ${{ runner.temp }}
-        run: umask 077 && curl --proto '=https' -fsSL -o prepare.py https://raw.githubusercontent.com/turian/verifyzimtohrli/917b503ec04293dfcba449989b3929c828a42d9c/adapters/odaq/stage.py
+        run: umask 077 && curl --proto '=https' -fsSL -o prepare.py https://raw.githubusercontent.com/turian/verifyzimtohrli/12faae1e7a488eb3cf70db57c981eb1deab1786b/adapters/odaq/stage.py
       - if: *study
         working-directory: ${{ runner.temp }}
-        run: umask 077 && echo 'bc670a4788caaf0b81de3788fde2794a0ece854aa354fc31cb07424bfdcac24d  prepare.py' | sha256sum -c -
+        run: umask 077 && echo 'dcbf68560cd6ca26b7708d0fd9627fc8000f79d5976092b5cfa94a7b3851d689  prepare.py' | sha256sum -c -
       - if: *study
         working-directory: ${{ runner.temp }}
         run: umask 077 && curl --proto '=https' -fsSL -o reader.py https://raw.githubusercontent.com/turian/torchzimtohrli/ece944926a161d2cd4dab900d4e70b8ee0d942d8/benchmarks/odaq.py
-      - if: *study
-        working-directory: ${{ runner.temp }}
-        run: umask 077 && curl --proto '=https' -fsSL -o extras/mcgill.tar.gz https://www.mmsp.ece.mcgill.ca/Documents/Downloads/PQevalAudio/PQevalAudio-v1r0.tar.gz
-      - if: *study
+      - if: &zenodo inputs.noncommercial_research && !inputs.wheel_only && inputs.odaq_source == 'zenodo'
         working-directory: ${{ runner.temp }}
         run: umask 077 && curl --proto '=https' -fsSL -o ODAQ.zip https://zenodo.org/api/records/10405774/files/ODAQ.zip/content
-      - if: *study
+      - if: *zenodo
         working-directory: ${{ runner.temp }}
         run: umask 077 && curl --proto '=https' -fsSL -o BSU.zip https://zenodo.org/api/records/13377284/files/ODAQ_v1_BSU.zip/content
+      - name: Decode the original Zenodo archives
+        if: *zenodo
+        working-directory: ${{ runner.temp }}
+        run: umask 077 && python3 -I prepare.py ODAQ.zip BSU.zip stage
+      - name: Fetch the shared ODAQ collection reader
+        if: &hub inputs.noncommercial_research && !inputs.wheel_only && inputs.odaq_source != 'zenodo'
+        working-directory: ${{ runner.temp }}
+        run: umask 077 && curl --proto '=https' -fsSL -o collection.py https://raw.githubusercontent.com/turian/torchzimtohrli/5fbaf1bf30a3ecb42384e8ad6705c1fd4fd935ae/benchmarks/odaq_collection.py
+      - if: *hub
+        working-directory: ${{ runner.temp }}
+        run: echo '6fe39832b43b94cf38b684eff626a6ca160ee06c7a556dcda8b301aed2a690a6  collection.py' | sha256sum -c -
+      - name: Stage the two 2024 cohorts from a pinned Hub revision
+        if: *hub
+        working-directory: ${{ runner.temp }}
+        env:
+          REVISION: ${{ inputs.odaq_source }}
+        run: umask 077 && python3 -I collection.py -- "$REVISION" prepare.py stage 2>stage.stderr
+      # The full-study evidence reader requires this step on either source.
       - name: Fetch the original programs and stage the same full-length recordings as Zimtohrli
         if: *study
         working-directory: ${{ runner.temp }}
-        run: umask 077 && python3 -I prepare.py ODAQ.zip BSU.zip stage
+        run: umask 077 && curl --proto '=https' -fsSL -o extras/mcgill.tar.gz https://www.mmsp.ece.mcgill.ca/Documents/Downloads/PQevalAudio/PQevalAudio-v1r0.tar.gz && echo '42ad571d4e6d04da2bc067e900d860efbe989fd999d06a306703d695ffc5ab6d  stage/manifest.json' | sha256sum -c -
       - name: Replay joint-stereo CPU scoring against the original McGill driver
         id: replay
         if: *study
@@ -174,4 +203,4 @@ jobs:
           EXTEND: ${{ github.repository == 'turian/torch2fmodel' || inputs.extend }}
           DEVBOX_DATA_DIR: ${{ runner.temp }}
           DEVBOX_OUT_DIR: ${{ runner.temp }}
-        run: umask 077 && "$GITHUB_WORKSPACE/target/debug/replay_odaq" "$GITHUB_WORKSPACE/product" ${{ github.repository == 'turian/torch2fmodel' && '--candidate-dir "$RUNNER_TEMP/candidate"' || '' }}
+        run: umask 077 && "$GITHUB_WORKSPACE/target/debug/replay_odaq" "$GITHUB_WORKSPACE/product" ${{ github.repository == 'turian/torch2fmodel' && '--candidate-dir "$RUNNER_TEMP/candidate"' || '' }} ${{ inputs.compare_reuse && '--compare-reuse' || '' }}

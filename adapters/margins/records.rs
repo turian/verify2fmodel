@@ -1,5 +1,6 @@
-//! Read the four pinned McGill records. Only aggregate margins leave the process.
+//! Read the pinned McGill records. Only aggregate comparisons leave the process.
 mod check;
+mod replay;
 
 use serde_json::Value;
 use std::env;
@@ -11,7 +12,7 @@ use std::process::{Command, Stdio};
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 const REVISION: &str = "bf981afc7336bdd32d0acafd50b7644786ef12f1";
-const FILES: [(&str, u64, &str); 4] = [
+const FILES: [(&str, u64, &str); 5] = [
     (
         "experiments/six-pairs/inputs.json",
         3457,
@@ -31,6 +32,11 @@ const FILES: [(&str, u64, &str); 4] = [
         "experiments/first-slice/results/sassec-reducer-inputs.tsv",
         296419,
         "42cb57524192dc55cbea23fbf5c60e5aff927178",
+    ),
+    (
+        "experiments/first-slice/results/sassec-start-49235425984.json",
+        10665,
+        "d6b362ebd8fbb817eb1ee02f8e705ab749112114",
     ),
 ];
 const HEADER: &str = "case\tframe\tmt_left\tmt_right\twt_left\twt_right\tpc\tqc";
@@ -87,6 +93,7 @@ struct Pair {
     excluded: usize,
     raw: f64,
     pc: Vec<f64>,
+    result: [f64; 4],
 }
 
 fn frame(value: &Value) -> Option<usize> {
@@ -136,21 +143,24 @@ fn pairs(manifest: &Value, arms: &Value, anchors: &Value, table: &str) -> Result
         {
             return Err(format!("Pair {i} has an invalid interval or score").into());
         }
-        let mut pc = Vec::new();
+        let warmup = frame(&historical["warmup"]).ok_or("Missing warmup")?;
+        let mut retained = Vec::new();
         for k in start..=last {
             let row: Vec<_> = rows.next().unwrap_or_default().split('\t').collect();
             if row.len() != 8 || row[0] != i.to_string() || row[1] != k.to_string() {
                 return Err(format!("Expected pair {i}, absolute frame {k}").into());
             }
             if k >= first {
-                pc.push(check::probability(row[6]));
+                let [ml, mr, wl, wr, qc] = [2, 3, 4, 5, 7].map(|j| replay::word(row[j]));
+                retained.push([ml, mr, wl, wr, check::probability(row[6]), qc]);
             }
         }
         records.push(Pair {
             first,
             excluded: first - start,
             raw,
-            pc,
+            pc: retained.iter().map(|r| r[4]).collect(),
+            result: replay::reduce(&retained, warmup),
         });
     }
     if rows.next().is_some() {
@@ -161,6 +171,7 @@ fn pairs(manifest: &Value, arms: &Value, anchors: &Value, table: &str) -> Result
 
 fn main() -> Result<()> {
     check::smoke();
+    replay::controls();
     let args: Vec<_> = env::args_os().skip(1).collect();
     let root = match args.as_slice() {
         [] => return Ok(()),
@@ -168,7 +179,7 @@ fn main() -> Result<()> {
         [flag, dir] if flag == "--checkout" => Some(Path::new(dir)),
         _ => return Err("Usage: margins [--pinned | --checkout PATH]".into()),
     };
-    let [manifest, arms, trace, table] = FILES;
+    let [manifest, arms, trace, table, scores] = FILES;
     let manifest = serde_json::from_slice(&read_record(root, manifest)?)?;
     let arms = serde_json::from_slice(&read_record(root, arms)?)?;
     let trace: Value = serde_json::from_slice(&read_record(root, trace)?)?;
@@ -183,6 +194,36 @@ fn main() -> Result<()> {
         return Err("Expected six pairs and 2,748 retained frames".into());
     }
     println!("Verified input blobs at turian/torch2fmodel@{REVISION}");
+    let scores: Value = serde_json::from_slice(&read_record(root, scores)?)?;
+    let cases = scores["cases"]
+        .as_array()
+        .ok_or("Missing calibration cases")?;
+    if cases.len() != records.len() {
+        return Err("Wrong calibration coverage".into());
+    }
+    let mut stats = <[replay::Summary; 4]>::default();
+    for (i, p) in records.iter().enumerate() {
+        let bits = &trace["anchors"][i]["original_reducer_bits"];
+        let adb = replay::word(bits[0].as_str().ok_or("Missing ADBB")?);
+        let modulation = replay::word(bits[1].as_str().ok_or("Missing AvgModDiff1B")?);
+        let case = &cases[i];
+        let historical = &case["historical"];
+        if case["reference"] != manifest["cases"][i]["reference"]
+            || case["test"] != manifest["cases"][i]["test"]
+            || historical["feature_bits"] != *bits
+            || historical["raw"].as_f64() != Some(p.raw)
+        {
+            return Err(format!("Inconsistent calibration record for pair {i}").into());
+        }
+        let clipped = historical["clipped"]
+            .as_f64()
+            .ok_or("Missing clipped score")?;
+        let expected = [adb, modulation, p.raw, clipped];
+        for j in 0..4 {
+            stats[j].record(p.result[j], expected[j]);
+        }
+    }
+    replay::report(&stats);
     check::header();
     for (i, p) in records.iter().enumerate() {
         println!("{}", check::row(i, p.first, p.excluded, p.raw, &p.pc));
@@ -198,7 +239,7 @@ mod tests {
     fn fixture() -> (Value, Value, Value) {
         let manifest = json!({"cases": [{"reference":"r","test":"t"}], "sha256":{"r":"a","t":"b"}});
         let arms = json!([{"reference":"r","test":"t","earlier_start":{"first":6,"last":8},
-                           "historical":{"first":7,"last":8,"feature_bits":["x","y"]}}]);
+                           "historical":{"warmup":7,"first":7,"last":8,"feature_bits":["x","y"]}}]);
         let anchors = json!([{"reference":"r","test":"t","raw":101.0,
                               "original_reducer_bits":["x","y"],"instrumented_bits":["x","y"]}]);
         (manifest, arms, anchors)
@@ -206,8 +247,9 @@ mod tests {
 
     fn table(frames: &[usize]) -> String {
         let mut text = format!("{HEADER}\n");
+        let z = "0000000000000000";
         for k in frames {
-            text.push_str(&format!("0\t{k}\t0\t0\t0\t0\t{k:016x}\t0\n"));
+            text.push_str(&format!("0\t{k}\t{z}\t{z}\t{z}\t{z}\t{k:016x}\t{z}\n"));
         }
         text
     }

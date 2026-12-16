@@ -1,19 +1,119 @@
 //! Authenticate the producer and its immutable release bundle before installation.
+#[allow(dead_code)]
+#[path = "../../verification/fixtures.rs"]
+mod fixtures;
+
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::env;
 use std::fs::{self, File};
-use std::io::{Cursor, Read};
+use std::io::{Cursor, Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use zip::ZipArchive;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const REPO: &str = "turian/torch2fmodel";
-pub(crate) const WHEEL: &str = "torch2fmodel-0.9.0-py3-none-any.whl";
-const SDIST: &str = "torch2fmodel-0.9.0.tar.gz";
 const MAX_MEMBER: u64 = 64 << 20;
+
+// The reviewed verifier selects the release. Neither an archive nor its
+// accompanying receipts can nominate a different version.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Release(&'static str);
+pub(crate) const CANDIDATE: Release = Release("0.9.1");
+pub(crate) const CONTROL: Release = Release("0.9.0");
+
+impl Release {
+    fn base(self) -> String {
+        format!("torch2fmodel-{}", self.0)
+    }
+
+    pub(crate) fn wheel(self) -> String {
+        format!("{}-py3-none-any.whl", self.base())
+    }
+
+    pub(crate) fn info(self) -> String {
+        format!("{}.dist-info", self.base())
+    }
+
+    fn metadata(self, bytes: &[u8]) -> Result<()> {
+        // Only the header block identifies the distribution. The Markdown
+        // description may itself contain lines beginning with Name or Version.
+        let mut name = None;
+        let mut version = None;
+        for line in std::str::from_utf8(bytes)?
+            .lines()
+            .take_while(|s| !s.is_empty())
+        {
+            let (key, value) = line.split_once(':').ok_or("invalid metadata header")?;
+            if key.is_empty() || key.contains(char::is_whitespace) {
+                return Err("invalid metadata header".into());
+            }
+            if key.eq_ignore_ascii_case("Name") && name.replace(value.trim()).is_some() {
+                return Err("duplicate metadata Name".into());
+            }
+            if key.eq_ignore_ascii_case("Version") && version.replace(value.trim()).is_some() {
+                return Err("duplicate metadata Version".into());
+            }
+        }
+        if name != Some("torch2fmodel") || version != Some(self.0) {
+            return Err(format!(
+                "expected torch2fmodel {}, observed {name:?} {version:?}",
+                self.0
+            )
+            .into());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn check_wheel(self, path: &Path, data: &[u8]) -> Result<()> {
+        if path.file_name().and_then(|n| n.to_str()) != Some(self.wheel().as_str()) {
+            return Err(format!(
+                "expected wheel {}, observed {}",
+                self.wheel(),
+                path.display()
+            )
+            .into());
+        }
+        let mut zip = ZipArchive::new(Cursor::new(data))?;
+        check_headers(&mut zip, data)?;
+        let info = format!("{}/", self.info());
+        let check_path = |name: &str| -> Result<()> {
+            if name
+                .strip_prefix(&info)
+                .unwrap_or(name)
+                .contains(".dist-info/")
+            {
+                return Err(format!("unexpected wheel metadata path {name}").into());
+            }
+            Ok(())
+        };
+        for name in zip.file_names() {
+            check_path(name)?;
+        }
+        let metadata_path = format!("{info}METADATA");
+        let record_path = format!("{info}RECORD");
+        self.metadata(&read_member(&mut zip, &metadata_path)?)?;
+        let record = read_member(&mut zip, &record_path)?;
+        let mut own = 0;
+        let mut metadata = 0;
+        for row in std::str::from_utf8(&record)?.lines() {
+            // The two required metadata paths are unquoted ASCII in uv wheels.
+            let path = row
+                .rsplitn(3, ',')
+                .nth(2)
+                .ok_or("invalid wheel RECORD row")?;
+            check_path(path)?;
+            own += usize::from(path == record_path);
+            metadata += usize::from(path == metadata_path);
+        }
+        if (own, metadata) != (1, 1) {
+            return Err("expected one RECORD and METADATA row in wheel RECORD".into());
+        }
+        Ok(())
+    }
+}
 
 pub(crate) fn sha256(data: &[u8]) -> String {
     format!("{:x}", Sha256::digest(data))
@@ -39,6 +139,50 @@ fn equal(field: &str, actual: &Value, expected: Value) -> Result<()> {
         return Err(format!("{field}: expected {expected}, observed {actual}").into());
     }
     Ok(())
+}
+
+// The reusable workflows supply the digest independently of identity.json.
+// Keep the identity object unchanged for both the synthetic and ODAQ receipts.
+pub(crate) struct Replay {
+    pub(crate) identity: Value,
+    pub(crate) release: Release,
+    pub(crate) approved: String,
+}
+
+impl Replay {
+    pub(crate) fn load() -> Result<Self> {
+        Self::new(
+            fixtures::parse(&fs::read_to_string("identity.json")?)?,
+            &env::var("GITHUB_REPOSITORY")?,
+            env::var("WHEEL_SHA")?,
+        )
+    }
+
+    fn new(identity: Value, repository: &str, approved: String) -> Result<Self> {
+        equal("replay wheel", &identity["wheel_sha256"], json!(approved))?;
+        let release = match (repository, identity["mode"].as_str()) {
+            (REPO, Some("private" | "public")) => {
+                serde_json::from_value::<Request>(identity.clone())?.validate()?;
+                CANDIDATE
+            }
+            ("turian/verify2fmodel", Some("development-control" | "pypi-compatibility")) => CONTROL,
+            _ => return Err("unexpected replay caller or mode".into()),
+        };
+        if let Some(version) = identity.get("version") {
+            equal("replay version", version, json!(release.0))?;
+        }
+        Ok(Self {
+            identity,
+            release,
+            approved,
+        })
+    }
+
+    pub(crate) fn verify_wheel(&self, path: &Path) -> Result<()> {
+        let data = fs::read(path)?;
+        expect_sha("replay wheel", &data, &self.approved)?;
+        self.release.check_wheel(path, &data)
+    }
 }
 
 #[derive(Deserialize)]
@@ -180,10 +324,10 @@ fn check_header(data: &[u8], central: usize, local: usize, name: &str) -> Result
     Ok(central + 46 + name.len() + length(header, 30) + length(header, 32))
 }
 
-fn check_members(zip: &mut Archive<'_>, data: &[u8]) -> Result<()> {
+fn check_members(zip: &mut Archive<'_>, data: &[u8], wheel: &str, source: &str) -> Result<()> {
     let mut expected = [
-        WHEEL,
-        SDIST,
+        wheel,
+        source,
         "evidence.json",
         "qualification.json",
         "checksums.sha256",
@@ -195,11 +339,15 @@ fn check_members(zip: &mut Archive<'_>, data: &[u8]) -> Result<()> {
         return Err(format!("artifact members: expected {expected:?}, observed {names:?}").into());
     }
 
-    // zip 6 indexes by name, replacing duplicate entries. Require the five
+    check_headers(zip, data)
+}
+
+fn check_headers(zip: &mut Archive<'_>, data: &[u8]) -> Result<()> {
+    // zip 6 indexes by name, replacing duplicate entries. Require the
     // indexed headers to cover the central directory without gaps or extras.
     let invalid = "artifact members: duplicate or inconsistent ZIP entry";
     let mut pos = usize::try_from(zip.central_directory_start())?;
-    for i in 0..expected.len() {
+    for i in 0..zip.len() {
         let member = zip.by_index_raw(i)?;
         if member.size() > MAX_MEMBER {
             return Err("Unexpected candidate member size".into());
@@ -232,17 +380,78 @@ fn read_member(zip: &mut Archive<'_>, name: &str) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
+// Read the authenticated source archive without extracting files into the
+// replay directory. Drain stdout while writing stdin, bounding both outputs.
+fn tar(data: &[u8], args: &[&str]) -> Result<Vec<u8>> {
+    let mut child = Command::new("tar")
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let mut input = child.stdin.take().unwrap();
+    let output = child.stdout.take().unwrap();
+    let mut bytes = Vec::new();
+    let (written, read) = std::thread::scope(|scope| {
+        let writer = scope.spawn(move || input.write_all(data));
+        let read = output.take(MAX_MEMBER + 1).read_to_end(&mut bytes);
+        (writer.join().unwrap(), read)
+    });
+    let status = child.wait()?;
+    written?;
+    if !status.success() || read? as u64 > MAX_MEMBER {
+        return Err("invalid or oversized sdist metadata".into());
+    }
+    Ok(bytes)
+}
+
+fn check_sdist(data: &[u8]) -> Result<()> {
+    let base = CANDIDATE.base();
+    let root = format!("{base}/");
+    let listing = tar(data, &["-tzf", "-"])?;
+    let names: Vec<_> = std::str::from_utf8(&listing)?.lines().collect();
+    if names.iter().any(|&name| {
+        (name != base && !name.starts_with(&root))
+            || name
+                .split('/')
+                .any(|component| matches!(component, "." | ".."))
+    }) {
+        return Err(format!("expected sdist root {root}").into());
+    }
+    for file in ["PKG-INFO", "pyproject.toml", "pyproject.toml.orig"] {
+        let path = format!("{root}{file}");
+        if names.iter().filter(|&&name| name == path).count() != 1 {
+            return Err(format!("expected one sdist {path}").into());
+        }
+        let bytes = tar(data, &["-xOzf", "-", &path])?;
+        if file == "PKG-INFO" {
+            CANDIDATE.metadata(&bytes)?;
+        } else {
+            let config: toml::Value = toml::from_str(std::str::from_utf8(&bytes)?)?;
+            let project = config.get("project").ok_or("missing sdist project")?;
+            if project.get("name").and_then(toml::Value::as_str) != Some("torch2fmodel")
+                || project.get("version").and_then(toml::Value::as_str) != Some(CANDIDATE.0)
+            {
+                return Err(format!("wrong sdist project in {path}").into());
+            }
+        }
+    }
+    Ok(())
+}
+
 fn unpack(data: &[u8], req: &Request, reference: &str, dest: &Path) -> Result<String> {
+    let wheel = CANDIDATE.wheel();
+    let source = format!("{}.tar.gz", CANDIDATE.base());
     let mut zip = ZipArchive::new(Cursor::new(data))?;
-    check_members(&mut zip, data)?;
-    let qual: Value = serde_json::from_slice(&read_member(&mut zip, "qualification.json")?)?;
+    check_members(&mut zip, data, &wheel, &source)?;
+    let qualification = read_member(&mut zip, "qualification.json")?;
+    let qual = fixtures::parse(std::str::from_utf8(&qualification)?)?;
     for (key, expected) in [
         ("schema_version", json!(1)),
         ("repository", json!(REPO)),
         ("source_sha", json!(req.source_sha)),
         ("run_id", json!(req.run_id.parse::<u64>()?)),
         ("run_attempt", json!(req.run_attempt.parse::<u64>()?)),
-        ("version", json!("0.9.0")),
+        ("version", json!(CANDIDATE.0)),
         ("distribution", json!("torch2fmodel")),
     ] {
         equal(key, &qual[key], expected)?;
@@ -271,8 +480,8 @@ fn unpack(data: &[u8], req: &Request, reference: &str, dest: &Path) -> Result<St
     };
 
     let archives = [
-        (WHEEL, req.wheel_sha256.as_str()),
-        (SDIST, req.sdist_sha256.as_str()),
+        (source.as_str(), req.sdist_sha256.as_str()),
+        (wheel.as_str(), req.wheel_sha256.as_str()),
     ];
     let cpu = read_member(&mut zip, "evidence.json")?;
     expect_sha(
@@ -282,17 +491,23 @@ fn unpack(data: &[u8], req: &Request, reference: &str, dest: &Path) -> Result<St
             .as_str()
             .ok_or("missing evidence_sha256")?,
     )?;
-    let evidence: Value = serde_json::from_slice(&cpu)?;
+    let evidence = fixtures::parse(std::str::from_utf8(&cpu)?)?;
+    equal("evidence schema", &evidence["schema"], json!(1))?;
+    equal(
+        "CPU evidence",
+        &evidence["reference_cpu"]["status"],
+        json!("passed"),
+    )?;
     equal(
         "evidence commit",
         &evidence["commit"],
         json!(req.source_sha),
     )?;
-    equal("evidence version", &evidence["version"], json!("0.9.0"))?;
+    equal("evidence version", &evidence["version"], json!(CANDIDATE.0))?;
     equal(
         "evidence archives",
         &evidence["artifacts"],
-        json!({(WHEEL):req.wheel_sha256, (SDIST):req.sdist_sha256}),
+        json!({(wheel.as_str()):req.wheel_sha256, (source.as_str()):req.sdist_sha256}),
     )?;
     equal(
         "evidence profile",
@@ -307,12 +522,11 @@ fn unpack(data: &[u8], req: &Request, reference: &str, dest: &Path) -> Result<St
             .as_str()
             .ok_or("missing build_manifest_sha256")?,
     )?;
-    let mut lines: Vec<_> = std::str::from_utf8(&checksums)?.lines().collect();
-    lines.sort_unstable();
-    let mut expected = archives.map(|(name, sha)| format!("{sha}  {name}"));
-    expected.sort_unstable();
-    if lines != expected {
-        return Err(format!("checksums.sha256: expected {expected:?}, observed {lines:?}").into());
+    let expected = archives
+        .map(|(name, sha)| format!("{sha}  {name}\n"))
+        .concat();
+    if checksums != expected.as_bytes() {
+        return Err("checksums.sha256: expected the exact sdist and wheel manifest".into());
     }
     let declared = qual["artifacts"]
         .as_object()
@@ -324,17 +538,22 @@ fn unpack(data: &[u8], req: &Request, reference: &str, dest: &Path) -> Result<St
     {
         return Err("declared archives differ".into());
     }
-    let mut verified = Vec::new();
-    for (name, digest) in archives {
+    let mut verify = |name: &str, digest: &str| -> Result<Vec<u8>> {
         let bytes = read_member(&mut zip, name)?;
         expect_sha(name, &bytes, digest)?;
-        equal("declared SHA", &declared[name]["sha256"], json!(digest))?;
-        equal("declared size", &declared[name]["size"], json!(bytes.len()))?;
-        verified.push((name, bytes));
-    }
-    for (name, bytes) in verified {
-        fs::write(dest.join(name), bytes)?;
-    }
+        equal(
+            "declared archive",
+            &declared[name],
+            json!({"sha256": digest, "size": bytes.len()}),
+        )?;
+        Ok(bytes)
+    };
+    let source_bytes = verify(&source, &req.sdist_sha256)?;
+    let wheel_bytes = verify(&wheel, &req.wheel_sha256)?;
+    check_sdist(&source_bytes)?;
+    CANDIDATE.check_wheel(Path::new(&wheel), &wheel_bytes)?;
+    fs::write(dest.join(source), source_bytes)?;
+    fs::write(dest.join(wheel), wheel_bytes)?;
     Ok(mode.to_owned())
 }
 
@@ -353,7 +572,10 @@ fn metadata(path: &str) -> Result<Value> {
 }
 
 fn main() -> Result<()> {
-    let mut identity: Value = serde_json::from_str(&env::var("CANDIDATE")?)?;
+    let mut identity = fixtures::parse(&env::var("CANDIDATE")?)?;
+    if let Some(version) = identity.get("version") {
+        equal("requested version", version, json!(CANDIDATE.0))?;
+    }
     let request: Request = serde_json::from_value(identity.clone())?;
     request.validate()?;
     let reference = request.check_caller(|key| Ok(env::var(key)?))?;
@@ -381,12 +603,63 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Write;
     use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
     const BRANCH: &str = "refs/heads/rehearsal";
-    const WHEEL_BYTES: &[u8] = b"synthetic wheel bytes";
-    const SDIST_BYTES: &[u8] = b"synthetic sdist bytes";
+    const WHEEL: &str = "torch2fmodel-0.9.1-py3-none-any.whl";
+    const SDIST: &str = "torch2fmodel-0.9.1.tar.gz";
+
+    fn wheel_bytes(changed: &str) -> Result<Vec<u8>> {
+        let info = if changed == "wheel directory" {
+            "torch2fmodel-0.9.0.dist-info"
+        } else {
+            "torch2fmodel-0.9.1.dist-info"
+        };
+        let version = if changed == "wheel version" {
+            "0.9.0"
+        } else {
+            "0.9.1"
+        };
+        let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+        zip.start_file(format!("{info}/METADATA"), SimpleFileOptions::default())?;
+        writeln!(zip, "Name: torch2fmodel\nVersion: {version}")?;
+        zip.start_file(format!("{info}/RECORD"), SimpleFileOptions::default())?;
+        writeln!(zip, "{info}/METADATA,,\n{info}/RECORD,,")?;
+        Ok(zip.finish()?.into_inner())
+    }
+
+    fn source_bytes(changed: &str) -> Result<Vec<u8>> {
+        let dir = env::temp_dir().join(format!(
+            "source-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let base = "torch2fmodel-0.9.1";
+        let root = dir.join(base);
+        fs::create_dir(&dir)?;
+        fs::create_dir(&root)?;
+        let version = |file| if changed == file { "0.9.0" } else { "0.9.1" };
+        fs::write(
+            root.join("PKG-INFO"),
+            format!("Name: torch2fmodel\nVersion: {}\n", version("PKG-INFO")),
+        )?;
+        for file in ["pyproject.toml", "pyproject.toml.orig"] {
+            fs::write(
+                root.join(file),
+                format!(
+                    "[project]\nname='torch2fmodel'\nversion='{}'\n",
+                    version(file)
+                ),
+            )?;
+        }
+        let output = Command::new("tar")
+            .current_dir(&dir)
+            .args(["-czf", "-", base])
+            .output()?;
+        fs::remove_dir_all(&dir)?;
+        assert!(output.status.success());
+        Ok(output.stdout)
+    }
 
     fn request() -> Request {
         Request {
@@ -396,8 +669,8 @@ mod tests {
             run_attempt: "1".into(),
             artifact_id: "7".into(),
             artifact_digest: format!("sha256:{}", "a".repeat(64)),
-            wheel_sha256: sha256(WHEEL_BYTES),
-            sdist_sha256: sha256(SDIST_BYTES),
+            wheel_sha256: "b".repeat(64),
+            sdist_sha256: "c".repeat(64),
         }
     }
 
@@ -407,6 +680,45 @@ mod tests {
             error.contains(diagnostic),
             "expected {diagnostic}, got {error}"
         );
+    }
+
+    #[test]
+    fn replay_selects_only_the_callers_exact_release() {
+        let verifier = "turian/verify2fmodel";
+        let digest = "b".repeat(64);
+        let mut identity = json!({
+            "source_sha":"1".repeat(40), "verifier_sha":"2".repeat(40),
+            "wheel_sha256": digest,
+        });
+        for mode in ["development-control", "pypi-compatibility"] {
+            identity["mode"] = json!(mode);
+            let replay = Replay::new(identity.clone(), verifier, digest.clone()).unwrap();
+            assert_eq!(
+                replay.release.wheel(),
+                "torch2fmodel-0.9.0-py3-none-any.whl"
+            );
+            assert!(Replay::new(identity.clone(), REPO, digest.clone()).is_err());
+            assert!(Replay::new(identity.clone(), verifier, "0".repeat(64)).is_err());
+            let mut mixed = identity.clone();
+            mixed["version"] = json!("0.9.1");
+            assert!(Replay::new(mixed, verifier, digest.clone()).is_err());
+        }
+        identity["run_id"] = json!("3");
+        identity["run_attempt"] = json!("1");
+        identity["artifact_id"] = json!("7");
+        identity["artifact_digest"] = json!("a".repeat(64));
+        identity["sdist_sha256"] = json!("c".repeat(64));
+        for mode in ["private", "public"] {
+            identity["mode"] = json!(mode);
+            let replay = Replay::new(identity.clone(), REPO, digest.clone()).unwrap();
+            assert_eq!(replay.release.wheel(), WHEEL);
+            assert!(Replay::new(identity.clone(), verifier, digest.clone()).is_err());
+            let mut mixed = identity.clone();
+            mixed["version"] = json!("0.9.0");
+            assert!(Replay::new(mixed, REPO, digest.clone()).is_err());
+        }
+        identity["mode"] = json!("unknown");
+        assert!(Replay::new(identity, REPO, digest).is_err());
     }
 
     #[test]
@@ -472,13 +784,25 @@ mod tests {
         qualification: Value,
         changed: &str,
     ) -> Result<String> {
-        let req = request();
-        let manifest = format!(
-            "{}  {WHEEL}\n{}  {SDIST}\n",
-            req.wheel_sha256, req.sdist_sha256
+        // Rebind every digest for internal substitutions, so only the
+        // independent version and metadata checks can reject the handoff.
+        let wheel = wheel_bytes(changed)?;
+        let source = source_bytes(changed)?;
+        let req = Request {
+            wheel_sha256: sha256(&wheel),
+            sdist_sha256: sha256(&source),
+            ..request()
+        };
+        let mut manifest = format!(
+            "{}  {SDIST}\n{}  {WHEEL}\n",
+            req.sdist_sha256, req.wheel_sha256
         );
+        if changed == "old manifest" {
+            manifest = manifest.replace("0.9.1", "0.9.0");
+        }
         let mut cpu = json!({
-            "commit":req.source_sha, "version":"0.9.0",
+            "schema":1, "reference_cpu":{"status":"passed"},
+            "commit":req.source_sha, "version":"0.9.1",
             "artifacts":{(WHEEL):req.wheel_sha256, (SDIST):req.sdist_sha256},
             "build_manifest_sha256":sha256(manifest.as_bytes()),
             "environment":{"private_rehearsal":mode=="private"},
@@ -490,11 +814,11 @@ mod tests {
         let encoded = serde_json::to_vec(&cpu)?;
         let mut record = json!({
             "schema_version":1, "repository":REPO, "source_sha":req.source_sha, "run_id":3,
-            "run_attempt":1, "version":"0.9.0", "distribution":"torch2fmodel", "mode":mode,
+            "run_attempt":1, "version":"0.9.1", "distribution":"torch2fmodel", "mode":mode,
             "evidence_sha256":sha256(&encoded),
             "artifacts":{
-                (WHEEL):{"sha256":req.wheel_sha256,"size":WHEEL_BYTES.len()},
-                (SDIST):{"sha256":req.sdist_sha256,"size":SDIST_BYTES.len()},
+                (WHEEL):{"sha256":req.wheel_sha256,"size":wheel.len()},
+                (SDIST):{"sha256":req.sdist_sha256,"size":source.len()},
             },
             "verifier":{"repository":"turian/verify2fmodel","revision":req.verifier_sha,
                 "job":"Independent verifier","workflow":".github/workflows/verify-candidate.yml"},
@@ -507,13 +831,18 @@ mod tests {
         let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
         let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
         for (name, bytes) in [
-            (WHEEL, WHEEL_BYTES),
-            (SDIST, SDIST_BYTES),
+            (WHEEL, wheel.as_slice()),
+            (SDIST, source.as_slice()),
             ("evidence.json", &encoded[..]),
             ("qualification.json", &record[..]),
             ("checksums.sha256", manifest.as_bytes()),
         ] {
-            zip.start_file(name, options)?;
+            let member = match (changed, name) {
+                ("old wheel", WHEEL) => "torch2fmodel-0.9.0-py3-none-any.whl",
+                ("old source", SDIST) => "torch2fmodel-0.9.0.tar.gz",
+                _ => name,
+            };
+            zip.start_file(member, options)?;
             zip.write_all(if name == changed { b"changed" } else { bytes })?;
         }
         let alias = WHEEL.replacen("torch", "other", 1);
@@ -522,7 +851,7 @@ mod tests {
             zip.write_all(b"changed")?;
         } else if changed == "duplicate" {
             zip.start_file(alias.as_str(), options)?;
-            zip.write_all(WHEEL_BYTES)?;
+            zip.write_all(&wheel)?;
         }
         let mut data = zip.finish()?.into_inner();
         if changed == "local-name" {
@@ -550,8 +879,8 @@ mod tests {
         fs::create_dir(&dest)?;
         let result = unpack(&data, &req, reference, &dest);
         if result.is_ok() {
-            assert_eq!(fs::read(dest.join(WHEEL))?, WHEEL_BYTES);
-            assert_eq!(fs::read(dest.join(SDIST))?, SDIST_BYTES);
+            assert_eq!(fs::read(dest.join(WHEEL))?, wheel);
+            assert_eq!(fs::read(dest.join(SDIST))?, source);
         } else {
             assert!(fs::read_dir(&dest)?.next().is_none());
         }
@@ -583,10 +912,20 @@ mod tests {
             ("run_attempt", json!(true)),
             ("run_id", json!(3.0)),
             ("source_sha", json!("0".repeat(40))),
+            ("version", json!("0.9.0")),
+            ("distribution", json!("other")),
+            (
+                "artifacts",
+                json!({"torch2fmodel-0.9.0.tar.gz":{}, (WHEEL):{}}),
+            ),
         ] {
             rejected(
                 handoff("private", BRANCH, json!({}), json!({(key):value}), ""),
-                key,
+                if key == "artifacts" {
+                    "declared archives"
+                } else {
+                    key
+                },
             );
         }
         assert_eq!(
@@ -596,13 +935,51 @@ mod tests {
     }
 
     #[test]
+    fn reject_mixed_releases_before_writing_either_archive() {
+        for (changed, reason) in [
+            ("old wheel", "artifact members"),
+            ("old source", "artifact members"),
+            ("old manifest", "checksums.sha256"),
+            ("wheel directory", "wheel metadata path"),
+            ("wheel version", "expected torch2fmodel 0.9.1"),
+            ("PKG-INFO", "expected torch2fmodel 0.9.1"),
+            ("pyproject.toml", "wrong sdist project"),
+            ("pyproject.toml.orig", "wrong sdist project"),
+        ] {
+            rejected(
+                handoff("private", BRANCH, json!({}), json!({}), changed),
+                reason,
+            );
+        }
+    }
+
+    #[test]
+    fn metadata_has_one_name_and_version_in_headers() {
+        let valid = "Name: torch2fmodel\r\nVersion: 0.9.1\r\n";
+        CANDIDATE
+            .metadata(format!("{valid}\r\nVersion: 0.9.0").as_bytes())
+            .unwrap();
+        for invalid in [
+            format!("vErSiOn: 0.9.0\n{valid}"),
+            format!("{valid}NAME: other"),
+            valid.replace("torch2fmodel", "other"),
+            valid.replace("0.9.1", "0.9.1+dev"),
+            valid.replace("Version", "\nVersion"),
+        ] {
+            assert!(CANDIDATE.metadata(invalid.as_bytes()).is_err());
+        }
+    }
+
+    #[test]
     fn evidence_belongs_to_candidate() {
         for (key, value, diagnostic) in [
+            ("schema", json!(true), "evidence schema"),
+            ("reference_cpu", json!({"status":"failed"}), "CPU evidence"),
             ("commit", json!("0".repeat(40)), "evidence commit"),
-            ("version", json!("0.8.0"), "evidence version"),
+            ("version", json!("0.9.0"), "evidence version"),
             (
                 "artifacts",
-                json!({(WHEEL):"0".repeat(64), (SDIST):sha256(SDIST_BYTES)}),
+                json!({(WHEEL):"0".repeat(64), (SDIST):"1".repeat(64)}),
                 "evidence archives",
             ),
             (

@@ -35,6 +35,7 @@
 - **DO: Replay the proof with an independent kernel.** Record the pinned tools, imported
   dependencies and verdict of each checker. For extracted Rust, also change a source
   branch, demonstrate the wrong result, regenerate and restore. State what remains trusted.
+- **DO: Distinguish observed execution from inference.** Label planned reads and recomputed decisions explicitly. Claim that an operation executed only when we observed it in the actual caller.
 
 ## Where things run
 
@@ -47,6 +48,7 @@
 
 ## Writing and review
 
+- **DO: Write our repository and package names in lowercase, even at the start of a sentence.** Preserve the exact case of code identifiers, file paths and environment variables.
 - **DO: Write Markdown in the scientific “we”.** Explain the question, evidence and limitations
   in reading order. Describe disagreements through their technical consequences. Keep review
   names and chronological work logs out of the narrative.
