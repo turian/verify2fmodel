@@ -1,14 +1,322 @@
 # verify2fmodel
 
-We check the **2f-model** against McGill’s historical implementation.
-For scoring, see [torch2fmodel](https://github.com/turian/torch2fmodel/tree/v0.9.0),
-its [PyPI distributions](https://pypi.org/project/torch2fmodel/0.9.0/) and
-the [qualified evidence](https://github.com/turian/verify2fmodel/tree/v0.9.0/results/torch2fmodel/0.9.0).
+**verify2fmodel uses Rust tests and Lean proofs to find bugs and discrepancies
+between the 2f-model specification, McGill’s reference code,
+[torch2fmodel](https://github.com/turian/torch2fmodel) and common-sense
+expectations.**
+
+## Background
+
+The [2f-model](https://www.audiolabs-erlangen.de/resources/2019-WASPAA-SEBASS)
+([Kastner & Herre, 2019](https://doi.org/10.1109/WASPAA.2019.8937179))
+estimates perceptual audio quality relative to an aligned reference recording.
+Activity in the reference determines which frames count toward the 0–100 score.
+
+## Key Findings
+
+Two references can score 100 against each other yet [rank the same two
+predictions in opposite orders](#perfect-scores-can-hide-differences).
+A scorer can behave this way and still follow its specification. We examine
+the mathematical assumptions behind these rankings separately from the
+rules each implementation is meant to follow.
+
+### Mathematical expectations
+
+We test whether $d(x,y) = 100 - S(x,y)$ behaves like a distance. Here $S$ is
+the clipped quality score and $x$ is the reference. We distinguish normalized
+floating-point inputs from samples on the PCM16 grid.
+
+| Property | [torch2fmodel 0.9.0 on CPU](https://github.com/turian/verify2fmodel/issues/162) · 48 kHz mono waveforms |
+| --- | --- |
+| Nonnegativity $d(x,y) \ge 0$ | 🟢 Clipping bounds every finite score between 0 and 100. |
+| Zero self-distance $d(x,x) = 0$ | 🔴 [Identical normalized inputs scored 96.84](#identical-normalized-inputs-can-score-below-100). PCM16 is a separate domain. |
+| Separation $d(x,y) = 0 \Rightarrow x = y$ | 🔴 [Distinct clips scored 100 both ways](#perfect-scores-can-hide-differences) after clipping. |
+| Substitution | 🔴 [Two references scored 100 against each other](#perfect-scores-can-hide-differences) yet ranked two predictions in opposite orders. |
+| Symmetry $d(x,y) = d(y,x)$ | 🔴 [Swapping two clips](#no-symmetric-score-preserves-all-three-rankings) changed $d$ from 35.83 to 17.27. |
+| Can a symmetric score preserve all rankings? | 🔴 [Ranking cycles occurred in 322 of 32,509 speech triples](#no-symmetric-score-preserves-all-three-rankings) from one speaker. |
+| Triangle inequality $d(x,z) \le d(x,y) + d(y,z)$ | 🔴 [On three active clips](#averaging-directions-still-violates-the-triangle-inequality), $16.73 > 4.95 + 4.07$. |
+| Metric or pseudometric | 🔴 Neither. Both require symmetry and the triangle inequality. |
+| Does halving every sample error improve the score? | 🔴 [Quality fell from 52.66 to 43.46](#halving-every-sample-error-can-worsen-the-score) on a one-second example. |
+
+🟡 Zero self-distance on the PCM16 grid remains open. The normalized interface
+has a separate rounding rule.
+
+Violations of the triangle inequality rule out a directed metric.
+A strict divergence need not satisfy that inequality, but it must be zero
+if and only if the inputs are identical. A score of 100 between distinct
+clips gives $d = 0$, so $d$ fails that test too.
+
+### Discrepancies and verified rules
+
+To explain differences in final scores, we trace which frames each
+implementation selects and how it processes them.
+
+- **Unspecified behavior.** We found [no general rule](https://github.com/turian/torch2fmodel/blob/main/research/publications-only/spec.md#initialization-and-temporal-averaging)
+  for scoring a clip when no frames qualify. With a silent reference,
+  [a loud square wave scored 100](#silence-can-yield-a-perfect-score).
+- **Implementation differences.** McGill’s PQevalAudio and audioeval-rs matched
+  [all 182 published SASSEC scores](docs/comparison.md#what-the-182-comparisons-measure).
+  On a separate stereo test, they began scoring
+  [4,092 samples apart](#matching-scores-can-hide-different-start-rules).
+- **Device differences.** Across five synthetic pairs, torch2fmodel 0.9.0 on
+  CPU and an NVIDIA A100 [disagreed on 141 detector decisions](#cpu-and-gpu-can-make-different-detector-decisions).
+  Both assigned zero detection probability at all 141 positions.
+- **Verified rule.** We [proved in Lean](formal/aeneas/GateRefinement.lean)
+  that the extracted [Rust activity test](formal/rust/src/lib.rs#L51-L55)
+  accepts a five-sample window exactly when the magnitudes sum to more than 200.
+  The proof covers all 2⁸⁰ PCM16 windows. Changing `>` to `>=`
+  [broke the proof](docs/omnibus.md#the-extracted-five-sample-gate).
+
+### Known limitations of torch2fmodel
+
+- **Identical inputs can lose to a changed prediction.** The normalized
+  interface rounds only the reference to PCM16. In [one CPU test of 0.9.0](https://github.com/turian/verify2fmodel/issues/167),
+  identical inputs scored 96.84. Rounding the prediction too raised the score to 100.
+- **Batching can change gradients.** On a sustained stereo signal in 0.9.0,
+  [batched gradients exceeded tolerance](https://github.com/turian/verify2fmodel/blob/main/docs/comparison.md#what-failed-on-our-wheel)
+  at 29,165 of 131,072 samples on CPU and 59,804 on an A100. We compared
+  both with [individual CPU gradients](https://github.com/turian/torch2fmodel/issues/250).
+- **Batching can slow CPU scoring.** In a [single-thread benchmark](https://github.com/turian/torch2fmodel/blob/main/docs/performance.md),
+  we scored eight 1.37-second stereo pairs. Throughput fell from 28.1 pairs
+  per second with individual calls to 26.6 with one batch.
+
+**Open work.** We are tracing
+[CPU and GPU detector differences](#cpu-and-gpu-can-make-different-detector-decisions)
+and [differences in batched gradients](#individual-and-batched-gradients-can-disagree)
+in torch2fmodel 0.9.0. An independent McGill replay of the
+[halved-error example](https://github.com/turian/verify2fmodel/issues/166) remains open.
+
+[Evidence](#evidence) · [What we have tested](#what-we-have-tested) · [Use the verifier](#use-the-verifier)
+
+## Evidence
+
+We check ports against [182 published SASSEC scores](docs/comparison.md#what-the-182-comparisons-measure)
+and [210 ODAQ trials](results/torch2fmodel/0.9.0/odaq.json).
+The [ODAQ collection](https://zenodo.org/records/10405774) includes music and
+dialogue mixed with music and effects. On CPU, torch2fmodel 0.9.0 matched
+McGill within 2.85 × 10⁻¹⁴ points across those trials.
+
+### Perfect scores can hide differences
+
+Two [5,120-sample clips](https://github.com/turian/verify2fmodel/issues/164)
+differed by one PCM16 count at every sample. Comparing them in either order
+gave exactly the same two features as comparing each clip with itself.
+Both features were zero. The raw score was 118.53 and the clipped score was 100.
+
+As references, the same clips ranked two predictions in opposite orders.
+The first scored C below D (87.91 versus 88.41). The second scored C above D
+(90.58 versus 89.55). None of these four scores clipped. The reversal also
+held with the argument roles exchanged. An independent replay using McGill
+features agreed within $10^{-12}$ across 25 comparisons.
+
+In a [separate test](https://github.com/turian/verify2fmodel/issues/167),
+raising a pulse from 200 to 201 counts moved the first retained frame
+from 23 to 0. The two references still matched each other perfectly.
+An early error that scored 100 against the first scored 39.43 against the second.
+
+### No symmetric score preserves all three rankings
+
+For [three 5,120-sample generated clips](https://github.com/turian/verify2fmodel/issues/165),
+the model ranked B above C with A as reference, C above A with B as reference
+and A above B with C as reference. A symmetric distance would have to satisfy
+$d(A,B) < d(A,C) < d(B,C) < d(A,B)$. All six cross-scores fell strictly between
+0 and 100, and independent replay through McGill PQevalAudio v1r0 reproduced
+the raw-score cycle with a minimum margin of 4.85 points.
+
+On [59 one-second speech excerpts](https://github.com/turian/verify2fmodel/issues/165#recorded-speech)
+from one [EARS speaker](https://github.com/turian/verifyzimtohrli/issues/214),
+torch2fmodel produced 322 cycles among 32,509 unordered triples of PCM16 clips.
+In 312 cycles, all six scores lay strictly between 0 and 100. These counts
+describe one speaker.
+
+The triangle violation also rules out a directed metric. Distinct clips at
+zero distance rule out a strict divergence, which vanishes only on identical
+inputs.
+
+We [checked two implications in Lean](https://github.com/turian/verifyzimtohrli/blob/8dfa7eeef616025d033af3d5f5e14b42cdeb5bb1/VerifyZimtohrli.lean#L10-L39).
+The directed triangle inequality makes clips at zero distance in both directions
+interchangeable in either argument. A strict ranking cycle rules out every
+symmetric score that preserves those rankings. These proofs concern abstract
+functions. The waveform results are empirical. [Lean Comparator and independent
+kernels accepted both proofs](https://github.com/turian/verifyzimtohrli/actions/runs/49709196641).
+
+### Averaging directions still violates the triangle inequality
+
+On [three generated clips](https://github.com/turian/verify2fmodel/issues/162),
+all 64 frames counted. The smaller of the two direct distances (14.54)
+exceeded the sum of the larger distances on each leg (4.95 and 4.07).
+Even choosing any value between the two directions for each pair cannot
+restore the triangle inequality here.
+
+The arithmetic mean of the two directions also fails the
+[squared Euclidean distance test](https://github.com/turian/verify2fmodel/issues/162#findings-by-property).
+For a matrix $D$ of squared Euclidean distances, vᵀDv must be nonpositive
+whenever the entries of $v$ sum to zero. We obtained +0.41723 for $v = (1,-2,1)$.
+
+### Identical normalized inputs can score below 100
+
+The [normalized interface](https://github.com/turian/verify2fmodel/issues/167)
+rounds only the reference to PCM16. In torch2fmodel 0.9.0, one waveform
+scored **96.84247 against itself**. Rounding just prediction sample 25,600
+raised the score to 96.84923. Rounding every prediction sample gave 100.
+This counterexample depends on inputs between PCM16 levels.
+
+### Halving every sample error can worsen the score
+
+On [one second of generated audio](https://github.com/turian/verify2fmodel/issues/166), halving every
+sample error reduced mean squared error by 75%. With all 46 frames retained,
+torch2fmodel 0.9.0 quality fell from 52.66 to 43.46. Neither score clipped.
+On the same samples, [Google’s Zimtohrli dissimilarity](https://github.com/turian/verifyzimtohrli/issues/221)
+rose from 0.00347 to 0.01246.
+Forcing Google’s scorer to align frames at matching times gave the same result.
+We did not test listener preferences.
+
+### Silence can yield a perfect score
+
+With a silent reference, the
+[historical scorer](https://github.com/turian/verify2fmodel/issues/99#issuecomment-7743702110)
+gave both silence and a loud square wave 100. No frames qualified for
+comparison, so both features were zero and the raw score of 118.53 clipped to
+100. For evaluation, we recommend
+[excluding pairs with no retained frames](https://github.com/turian/torch2fmodel#check-coverage-before-averaging)
+and reporting their count separately.
+
+### Rounding can change which frames count
+
+The normalized PyTorch interface
+[rounds the reference to PCM16](https://github.com/turian/torch2fmodel#score-normalized-model-outputs).
+A constant reference of 40.5 counts rounds to 40, so five magnitudes sum to
+exactly 200 and fail the strict activity test. The next larger float64 value
+rounds to 41 and passes. With the same loud output,
+[the score fell from 100 to 14.93](https://github.com/turian/verify2fmodel/issues/99#issuecomment-7743702110).
+
+### Matching scores can hide different start rules
+
+McGill’s PQevalAudio and audioeval-rs each reproduced
+[all 182 published 2f-model scores](docs/comparison.md#what-the-182-comparisons-measure)
+on SASSEC. On a
+[stereo signal with staggered onsets](docs/comparison.md#which-frame-first-differs),
+McGill selected sample 0 and audioeval-rs selected sample 4,092. McGill searched
+the first active block. audioeval-rs took the later onset across both complete
+channels. The first retained frame changed from 0 to 3. We have not measured the
+score difference on this signal.
+
+### Implementations select different frames
+
+We [read the specification](https://github.com/turian/torch2fmodel/blob/main/research/publications-only/spec.md#reference-samples-and-frame-coordinates)
+as retaining every complete frame that overlaps the active interval. For a
+signal with late activity, that rule selected frames 6–12.
+[McGill, audioeval-rs and PyEvalAudio retained 7–11, and Seabass retained 7–10](https://github.com/turian/torch2fmodel/tree/main/experiments/upstream-paper#results-on-four-pinned-implementations).
+All seven frames fit inside the recording, which rules out end padding as the
+explanation.
+
+### A one-sample delay can move the start earlier
+
+Delaying the right channel by one sample moved the scoring start
+[2,043 samples earlier](https://github.com/turian/torch2fmodel/issues/69#issuecomment-7698822242)
+in McGill and torch2fmodel. The delay moved the right onset outside the first
+active search block, leaving the earlier left onset to determine the start. We
+[proved in Lean](https://github.com/turian/torch2fmodel/blob/main/experiments/frame-pilot/McGillBlock.lean)
+that 2,043 samples is the largest gap between the block rule and the earliest
+qualifying window in our model.
+
+### Published scores differ across ports
+
+McGill, audioeval-rs and torch2fmodel each matched
+[all 182 published SASSEC scores](docs/comparison.md#what-the-182-comparisons-measure)
+at the published precision. Fifteen of
+[Seabass’s archived predictions](https://github.com/turian/torch2fmodel/blob/main/research/implementation-comparison.md#evidence-from-the-seabass-export)
+matched, including all 14 identical pairs. Its largest absolute difference was
+0.72 points on the 0–100 scale.
+
+### Individual and batched gradients can disagree
+
+On a sustained stereo signal, we compared
+[batched waveform gradients](docs/comparison.md#what-failed-on-our-wheel) with
+individual CPU gradients in torch2fmodel 0.9.0. Of 131,072 sample positions,
+29,165 exceeded tolerance on CPU and 59,804 on an NVIDIA A100. Separate
+directional derivative checks with fixed branch decisions passed.
+
+### CPU and GPU can make different detector decisions
+
+Across five synthetic pairs, torch2fmodel 0.9.0 on CPU and an NVIDIA A100
+[disagreed on 141 detector decisions](https://github.com/turian/torch2fmodel/issues/256#issuecomment-7734396333).
+At every affected position, both devices assigned zero detection probability and
+zero disturbance steps.
+
+### Three frequency boundaries differ from the standard
+
+Three of McGill’s frequency band edges differ from
+[ITU-R BS.1387-1, Table 6](https://www.itu.int/dms_pubrec/itu-r/rec/bs/R-REC-BS.1387-1-200111-S%21%21PDF-E.pdf#page=37).
+[Replacing all three together](https://github.com/turian/torch2fmodel/tree/main/experiments/band-edge-impact)
+changed five of six calibration scores by up to 0.0804 points.
+
+## What we have tested
+
+**The [published torch2fmodel 0.9.0 wheel](https://pypi.org/project/torch2fmodel/0.9.0/) passed the CPU score comparisons**,
+including [the full ODAQ comparison](https://github.com/turian/torch2fmodel/actions/runs/49541653586/job/152536615932).
+Strict CUDA branch and sustained gradient checks failed. We distinguish this
+product evidence from qualification of the verifier source tag.
+
+The [torch2fmodel 0.9.0 qualification record](https://github.com/turian/verify2fmodel/tree/v0.9.0/results/torch2fmodel/0.9.0)
+links the source, both distribution hashes, test environments, numerical
+differences and failures. We checked the two features used by the April 2020
+AudioLabs regression against McGill PQevalAudio Basic v1r0. The remaining PEAQ
+features, neural network, Objective Difference Grade and Advanced model fall
+outside this study.
+
+| Check | Evidence and limits |
+| --- | --- |
+| [Installed wheel](results/torch2fmodel/0.9.0/matrix.json) | On Linux x86-64, six Python and Torch environments each passed 26 tests and 37 examples. We observed different derivatives at the exact clipping endpoints on Torch 2.13 and 2.15. |
+| [CPU scoring](results/torch2fmodel/0.9.0/evidence.json) | Both scalar and batch calls matched 182/182 SASSEC targets across 14 references. We checked 2,748 retained frames on six pairs. We separately tested five mono cases and a duplicated stereo control. |
+| [Independent wheel replay](results/torch2fmodel/0.9.0/independent.json) | A synthetic stereo pair gave 64 reads, 63 retained frames and the expected features and score. An altered scorer failed. Restoring the original installation restored agreement. |
+| [ODAQ v1 and BSU](results/torch2fmodel/0.9.0/odaq.json) | Across 210 trials, 194 distinct decoded pairs and 22 references we compared 121,191 retained frames. Raw and clipped CPU scores differed from McGill by at most 2.85 × 10⁻¹⁴ points. We used no listener ratings. |
+| [A100 scoring and gradients](results/torch2fmodel/0.9.0/cuda.json) | All 182 published scores matched. In a separate five-case comparison, 141 detector decisions differed. Fixed-branch derivatives passed. On the sustained fixture the samplewise gradient comparison failed at 29,165 of 131,072 coordinates on CPU and 59,804 on A100. |
+| [Rust and Lean](docs/omnibus.md#independent-statement-check) | Six kernel checks accepted the model statements for the five-sample magnitude bound and [reverse endpoint](formal/lean/ReverseEndpoint.lean). The [extracted Rust proof](docs/omnibus.md#the-extracted-five-sample-gate) covers the scalar gate. Regenerating a non-strict comparison changed the result at 200 and broke that proof. |
+
+The [earlier ODAQ research study](https://github.com/turian/verify2fmodel/actions/runs/49491634987/attempts/1)
+also passed against McGill v1r0 on a development wheel. Its CPU inventory
+records the 22 references. The [product qualification](https://github.com/turian/torch2fmodel/issues/140)
+connects the complete release checks to the two tested archives.
+
+## Why intermediate values matter
+
+A frame can initialize filter memory even when it contributes nothing directly
+to the final averages. Dropping it before filtering changes the state seen by
+later frames. Our comparisons distinguish reads, state updates, retained frames
+and averaging eligibility.
+
+| Source | What we check |
+| --- | --- |
+| [Kastner & Herre (2019)](https://doi.org/10.1109/WASPAA.2019.8937179) and [ITU-R BS.1387-1](https://www.itu.int/dms_pubrec/itu-r/rec/bs/R-REC-BS.1387-1-200111-S%21%21PDF-E.pdf#page=37) | Published framing, band edges and [publications-only reading](https://github.com/turian/torch2fmodel/blob/main/research/publications-only/spec.md#reference-samples-and-frame-coordinates). |
+| [April 2020 calibration](https://www.audiolabs-erlangen.de/resources/2019-WASPAA-SEBASS#NewModelParams) and [McGill PQevalAudio](https://www.mmsp.ece.mcgill.ca/Documents/Reports/2002/KabalR2002v2.pdf) | Historical Basic v1r0 features, activity bounds and [182 SASSEC targets](docs/comparison.md#what-the-182-comparisons-measure). |
+| Independent ports ([audioeval-rs](https://github.com/valadaptive/audioeval-rs), [Seabass](https://github.com/kwatcharasupat/2f-model), [PyEvalAudio](https://github.com/turian/torch2fmodel/tree/main/experiments/upstream-paper#results-on-four-pinned-implementations)) | Start-rule, frame-count and [published score differences](docs/comparison.md). |
+| [torch2fmodel 0.9.0](https://github.com/turian/torch2fmodel) | SASSEC scores on CPU and A100, [ODAQ scores on CPU](results/torch2fmodel/0.9.0/odaq.json), detector decisions and waveform gradients. |
+
+In our [formal model](formal/lean/PcmBounds.lean), we proved that swapping
+stereo channels preserves the activity boundaries. We check the PyTorch
+implementation separately on audio recordings. The
+[PyTorch package](https://github.com/turian/torch2fmodel/issues/138) has its own
+release process and keeps its scoring runtime independent of this suite. A proof
+about selected Rust semantics does not verify the PyTorch kernels. Numerical
+replication and local derivatives establish no claim about listener preference
+or training effectiveness.
+
+The [portable kit](verification/README.md) accepts JSONL from other
+implementations. Its Rust comparator reports the first differing field, with
+separate results for calibration, complete windows and historical framing.
+Omitted stages remain unmeasured. The
+[implementation comparison](docs/comparison.md) explains how matching rounded
+scores can hide different decisions. We document
+[input provenance and reuse](docs/provenance.md) separately.
 
 ## Use the verifier
 
-With Rust 1.100.1 we install just the checker from the public
-[v0.9.0 tag](https://github.com/turian/verify2fmodel/releases/tag/v0.9.0).
+For audio scoring, use [torch2fmodel](https://github.com/turian/torch2fmodel#score-normalized-model-outputs).
+
+### Rust
+
+With Rust 1.100.1 we install the [v0.9.0 checker](https://github.com/turian/verify2fmodel/releases/tag/v0.9.0).
 Save the [passing example](docs/omnibus.md#try-a-window-submission) as `results.jsonl`.
 
 ```sh
@@ -19,6 +327,8 @@ portable-check --results results.jsonl
 The checker embeds expectations. For other implementations we use the matching
 [input recipes](https://github.com/turian/verify2fmodel/blob/v0.9.0/verification/fixtures.json)
 and [JSONL format](https://github.com/turian/verify2fmodel/blob/v0.9.0/verification/README.md#submit-observations).
+
+### Lean
 
 For Lean 4.36.0 we put `leanprover/lean4:v4.36.0` in `lean-toolchain` and
 use this `lakefile.toml`. Existing projects need only the `[[require]]` table.
@@ -35,67 +345,17 @@ rev = "v0.9.0"
 name = "Check"
 ```
 
-We use `import Model` in [Check.lean](docs/omnibus.md#check-the-threshold-in-lean),
-then run `lake --keep-toolchain update` and `lake build Check`.
+The [Check.lean examples](docs/omnibus.md#check-the-threshold-in-lean) use
+`import Model` to evaluate the Lean specification at sums of 200 and 201.
+We run `lake --keep-toolchain update` and `lake build Check`.
 
-## Maintainer checks
+### Maintainer checks
 
 With Rust, `bakery` and GitHub access, `make verify` reads the hosted
 [boundary result](.github/workflows/boundaries.yml) for a clean checkout.
 See the [release runbook](docs/release.md) and [research guide](docs/omnibus.md).
 
-## What did we test?
-
-**The published torch2fmodel 0.9.0 wheel passed the CPU score comparisons**,
-including [the full ODAQ comparison](https://github.com/turian/torch2fmodel/actions/runs/49541653586/job/152536615932).
-Strict CUDA branch and sustained gradient checks failed. We distinguish
-this product evidence from qualification of the verifier source tag.
-
-The [torch2fmodel 0.9.0 qualification record](results/torch2fmodel/0.9.0/README.md)
-links the source, both distribution hashes, test environments, numerical
-differences and failures. We checked the two features used by the April 2020
-AudioLabs regression against McGill PQevalAudio Basic v1r0. The remaining
-PEAQ features, neural network, Objective Difference Grade and Advanced
-model fall outside this study.
-
-| Check | Evidence and limits |
-| --- | --- |
-| [Installed wheel](results/torch2fmodel/0.9.0/matrix.json) | On Linux x86-64, six Python and Torch environments each passed 26 tests and 37 examples. We observed different derivatives at the exact clipping endpoints on Torch 2.13 and 2.15. |
-| [CPU scoring](results/torch2fmodel/0.9.0/evidence.json) | Both scalar and batch calls matched 182/182 SASSEC targets across 14 references. We checked 2,748 retained frames on six pairs. We separately tested five mono cases and a duplicated stereo control. |
-| [Independent wheel replay](results/torch2fmodel/0.9.0/independent.json) | A synthetic stereo pair gave 64 reads, 63 retained frames and the expected features and score. An altered scorer failed. Restoring the original installation restored agreement. |
-| [ODAQ v1 and BSU](results/torch2fmodel/0.9.0/odaq.json) | Across 210 trials, 194 distinct decoded pairs and 22 references we compared 121,191 retained frames. Raw and clipped CPU scores differed from McGill by at most 2.85 × 10⁻¹⁴ points. We used no listener ratings. |
-| [A100 scoring and gradients](results/torch2fmodel/0.9.0/cuda.json) | All 182 published scores matched. In a separate five-case comparison, 141 detector decisions differed. Fixed-branch derivatives passed. On the sustained fixture the samplewise gradient comparison failed at 29,165 of 131,072 coordinates on CPU and 59,804 on A100. |
-| [Rust and Lean](docs/omnibus.md#independent-statement-check) | Six kernel checks accepted the model statements for the five-sample magnitude bound and [reverse endpoint](formal/lean/ReverseEndpoint.lean). The [extracted Rust proof](docs/omnibus.md#the-extracted-five-sample-gate) covers the scalar gate. Regenerating a non-strict comparison changed the result at 200 and broke that proof. |
-
-The [earlier ODAQ research study](https://github.com/turian/verify2fmodel/actions/runs/49491634987/attempts/1)
-also passed against McGill v1r0 on a development wheel. Its CPU inventory
-records the 22 references. Only the [product qualification](https://github.com/turian/torch2fmodel/issues/140)
-connects the complete release checks to the two tested archives.
-
-## Check another implementation
-
-The [portable kit](verification/README.md) accepts JSONL from other
-implementations. Its Rust comparator reports the first differing field,
-with separate results for calibration, complete windows and historical
-framing. Omitted stages remain unmeasured. The [implementation comparison](docs/comparison.md)
-explains why matching rounded scores can hide different decisions.
-We document [input provenance and reuse](docs/provenance.md) separately.
-
-## Why the intermediate values matter
-
-A frame can initialize filter memory even when it contributes nothing
-directly to the final averages. Dropping it before filtering changes the
-state seen by later frames. Our comparisons distinguish reads, state
-updates, retained frames and averaging eligibility.
-
-The [PyTorch package](https://github.com/turian/torch2fmodel/issues/138) has its own release process. Its scoring
-runtime stays independent of this suite. A proof about selected Rust
-semantics does not verify the PyTorch kernels. Numerical replication alone
-establishes no claim about listener preference or training effectiveness.
-
-[Research guide](docs/omnibus.md) · [All issues](https://github.com/turian/verify2fmodel/issues) · [Product evidence record](https://github.com/turian/torch2fmodel/issues/141)
-
-## Read the sources together
+### Read the sources together
 
 For a private audit we run [`./context --all`](context). It prints the reference
 material first, then the verifier under review, with explicit boundaries, the
@@ -129,6 +389,8 @@ We use Git, curl, tar, jq, shasum and, for PDF text, Poppler’s `pdftotext`. We
 SHA-256 on every read and cache downloads in `$XDG_CACHE_HOME/verify2fmodel`
 (default `~/.cache/verify2fmodel`). We keep the output local and
 respect each source’s terms.
+
+[Research guide](docs/omnibus.md) · [All issues](https://github.com/turian/verify2fmodel/issues) · [Product evidence record](https://github.com/turian/torch2fmodel/issues/141)
 
 ## Citation and license
 
