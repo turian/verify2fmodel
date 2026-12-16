@@ -1,6 +1,9 @@
 //! Exercise the installed selector against the independent four-window PCM gate.
 #[allow(dead_code)]
 mod bundle;
+#[allow(dead_code)]
+#[path = "../../verification/fixtures.rs"]
+mod fixtures;
 mod portable;
 
 use bundle::{Replay, sha256};
@@ -207,6 +210,38 @@ fn receipt(candidate: &Value, mut original: Value, portable: Value, controls: Va
     Ok(())
 }
 
+const OBSERVATION_FIELDS: [&str; 7] = [
+    "wheel_sha256",
+    "rows",
+    "module",
+    "module_sha256",
+    "python",
+    "torch",
+    "device",
+];
+const ROW_FIELDS: [&str; 3] = ["pcm_sha256", "bounds", "frames"];
+
+fn exact_fields(value: &Value, expected: &[&str], label: &str) -> Result<()> {
+    let obj = value
+        .as_object()
+        .ok_or_else(|| format!("invalid {label}"))?;
+    if obj.len() != expected.len() || !expected.iter().all(|key| obj.contains_key(*key)) {
+        return Err(format!("{label}: expected fields {expected:?}").into());
+    }
+    Ok(())
+}
+
+fn parse_observation(bytes: &[u8]) -> Result<Value> {
+    let text = std::str::from_utf8(bytes)?;
+    let value = fixtures::parse(text)?;
+    exact_fields(&value, &OBSERVATION_FIELDS, "gate observation")?;
+    let rows = value["rows"].as_array().ok_or("missing gate rows")?;
+    for row in rows {
+        exact_fields(row, &ROW_FIELDS, "gate row")?;
+    }
+    Ok(value)
+}
+
 fn main() -> Result<()> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     let [python, archive] = args.as_slice() else {
@@ -226,12 +261,7 @@ fn main() -> Result<()> {
     }
     let hashes: Vec<_> = inputs.stdout.chunks_exact(10).map(sha256).collect();
     let read = |path: &Path| -> Result<Value> {
-        Ok(serde_json::from_slice(&observe(
-            python,
-            path,
-            &inputs.stdout,
-            false,
-        )?)?)
+        parse_observation(&observe(python, path, &inputs.stdout, false)?)
     };
 
     // replay installed the authenticated archive before calling this binary.
@@ -314,6 +344,80 @@ mod tests {
         reject_stale_rows(&original, "approved", &hashes)?;
         let error = check(&original, "different", &hashes, "").unwrap_err();
         assert!(error.to_string().starts_with("gate wheel:"));
+        Ok(())
+    }
+
+    #[test]
+    fn reject_duplicate_keys_and_unknown_fields_in_gate_observation() -> Result<()> {
+        let valid = concat!(
+            r#"{"wheel_sha256":"approved","#,
+            r#""rows":[{"pcm_sha256":"a","bounds":[0,0],"frames":[]},"#,
+            r#"{"pcm_sha256":"b","bounds":[0,0],"frames":[]},"#,
+            r#"{"pcm_sha256":"c","bounds":[0,4],"frames":[]},"#,
+            r#"{"pcm_sha256":"d","bounds":[0,4],"frames":[]}],"#,
+            r#""module":"/env/torch2fmodel/boundary.py","#,
+            r#""module_sha256":"modsha","#,
+            r#""python":"3.12.12","torch":"2.13.0+cpu","device":"cpu"}"#,
+        );
+        let parsed = parse_observation(valid.as_bytes())?;
+        assert_eq!(parsed["wheel_sha256"], "approved");
+        assert_eq!(parsed["rows"].as_array().unwrap().len(), 4);
+
+        // Failing value first, passing value last: plain serde_json keeps the last value.
+        let dup_wheel = valid.replacen(
+            r#""wheel_sha256":"approved""#,
+            r#""wheel_sha256":"wrong","wheel_sha256":"approved""#,
+            1,
+        );
+        assert_eq!(
+            serde_json::from_str::<Value>(&dup_wheel)?["wheel_sha256"],
+            "approved"
+        );
+        assert_eq!(
+            parse_observation(dup_wheel.as_bytes())
+                .unwrap_err()
+                .to_string(),
+            "duplicate field 'wheel_sha256'"
+        );
+
+        let dup_bounds = valid.replacen(r#""bounds":[0,0]"#, r#""bounds":[0,4],"bounds":[0,0]"#, 1);
+        assert_eq!(
+            serde_json::from_str::<Value>(&dup_bounds)?["rows"][0]["bounds"],
+            json!([0, 0])
+        );
+        assert_eq!(
+            parse_observation(dup_bounds.as_bytes())
+                .unwrap_err()
+                .to_string(),
+            "duplicate field 'bounds'"
+        );
+
+        let dup_hash = valid.replacen(
+            r#""pcm_sha256":"a""#,
+            r#""pcm_sha256":"stale","\u0070cm_sha256":"a""#,
+            1,
+        );
+        assert_eq!(
+            serde_json::from_str::<Value>(&dup_hash)?["rows"][0]["pcm_sha256"],
+            "a"
+        );
+        assert_eq!(
+            parse_observation(dup_hash.as_bytes())
+                .unwrap_err()
+                .to_string(),
+            "duplicate field 'pcm_sha256'"
+        );
+
+        // Unknown top-level, reserved receipt, unknown row and missing fields must fail.
+        for bad in [
+            valid.replacen(r#""device":"cpu"}"#, r#""device":"cpu","extra":1}"#, 1),
+            valid.replacen(r#""device":"cpu"}"#, r#""device":"cpu","restored":true}"#, 1),
+            valid.replacen(r#""frames":[]"#, r#""frames":[],"extra":1"#, 1),
+            valid.replacen(r#","device":"cpu""#, "", 1),
+            valid.replacen(r#","frames":[]"#, "", 1),
+        ] {
+            assert!(parse_observation(bad.as_bytes()).is_err(), "{bad}");
+        }
         Ok(())
     }
 }

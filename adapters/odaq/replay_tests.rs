@@ -301,3 +301,286 @@ fn memory_trial_requires_exact_rows_even_below_tolerance() {
     summarize(&warm, &actual);
     assert!(trial.check("wheel", &actual, &result).is_err());
 }
+
+#[test]
+fn observer_responses_reject_duplicate_keys_and_unknown_fields() {
+    // 1. Original McGill row array: failing raw value first, passing raw value last.
+    let pair = json!({
+        "id": "DE_0", "reference_sha256": "ref", "estimate_sha256": "test",
+        "samples_per_channel": 2048
+    });
+    let valid_original = concat!(
+        r#"[{"pair":["ref","test"],"bounds":[0,2047],"warmup":0,"stored":[0,1],"#,
+        r#""reads":[[0,0,0],[1024,1024,1]],"detected":[true,false],"#,
+        r#""avg_mod_diff_1b":1.5,"adb_b":2.5,"raw":50.0,"clipped":50.0}]"#
+    );
+    let parsed_originals = parse_originals(valid_original).unwrap();
+    let expected = originals(&[pair.clone()], parsed_originals).unwrap();
+    let actual_row = expected[&identity(&pair)].clone();
+    checks::compare(&expected[&identity(&pair)], &actual_row).unwrap();
+
+    let dup_original = valid_original.replacen(r#""raw":50.0"#, r#""raw":12.0,"raw":50.0"#, 1);
+    let loose: Value = serde_json::from_str(&dup_original).unwrap();
+    let loose_expected = originals(&[pair.clone()], loose).unwrap();
+    checks::compare(&loose_expected[&identity(&pair)], &actual_row).unwrap();
+    assert_eq!(
+        parse_originals(&dup_original).unwrap_err().to_string(),
+        "missing or malformed observer response"
+    );
+    let escaped_dup =
+        valid_original.replacen(r#""raw":50.0"#, r#""raw":12.0,"\u0072aw":50.0"#, 1);
+    assert_eq!(
+        parse_originals(&escaped_dup).unwrap_err().to_string(),
+        "missing or malformed observer response"
+    );
+    let extra_original = valid_original.replacen(
+        r#""clipped":50.0}]"#,
+        r#""clipped":50.0,"private_secret":1}]"#,
+        1,
+    );
+    let err = parse_originals(&extra_original).unwrap_err().to_string();
+    assert_eq!(err, "unexpected observer fields");
+    assert!(!err.contains("private_secret"));
+    let missing_original = valid_original.replacen(r#","clipped":50.0"#, "", 1);
+    assert_eq!(
+        parse_originals(&missing_original).unwrap_err().to_string(),
+        "unexpected observer fields"
+    );
+
+    // 2. Group observation (CPU scalar and batch scores with precursor trace).
+    let (group, mut trace) = delayed_lane();
+    trace["rows"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("samples_per_channel");
+    let valid_group = trace.to_string();
+    let parsed_group = parse_group(&valid_group).unwrap();
+    record(&group, &parsed_group, &mut Actual::new()).unwrap();
+
+    for mode in ["scalar", "batch"] {
+        let scores_text = trace["rows"][0][mode].to_string();
+        let needle = format!(r#""{mode}":{scores_text}"#);
+        let replaced = format!(r#""{mode}":{{"raw":12.0,{}"#, &scores_text[1..]);
+        assert!(valid_group.contains(&needle));
+        let dup_group = valid_group.replacen(&needle, &replaced, 1);
+        let loose_group: Value = serde_json::from_str(&dup_group).unwrap();
+        record(&group, &loose_group, &mut Actual::new()).unwrap();
+        assert_eq!(
+            parse_group(&dup_group).unwrap_err().to_string(),
+            "missing or malformed observer response"
+        );
+    }
+    for bad in [
+        {
+            let mut v = trace.clone();
+            v["private_extra"] = json!(1);
+            v
+        },
+        {
+            let mut v = trace.clone();
+            v["rows"][0]["extra"] = json!(1);
+            v
+        },
+        {
+            let mut v = trace.clone();
+            v["rows"][0]["scalar"]["extra"] = json!(1);
+            v
+        },
+        {
+            let mut v = trace.clone();
+            v["plans"][0]["extra"] = json!(1);
+            v
+        },
+        {
+            let mut v = trace.clone();
+            v["singles"][0]["extra"] = json!(1);
+            v
+        },
+        {
+            let mut v = trace.clone();
+            v["singles"][0]["reference"]["extra"] = json!(1);
+            v
+        },
+    ] {
+        let err = parse_group(&bad.to_string()).unwrap_err().to_string();
+        assert_eq!(err, "unexpected observer fields");
+        assert!(!err.contains("private_extra"));
+    }
+
+    // 3. Lock, info, measure and interrupted fault responses.
+    let valid_lock = json!({"wheel": "good", "limits": checks::limits()}).to_string();
+    parse_lock(&valid_lock).unwrap();
+    let dup_lock = valid_lock.replacen(r#""wheel":"good""#, r#""wheel":"bad","wheel":"good""#, 1);
+    assert_eq!(
+        serde_json::from_str::<Value>(&dup_lock).unwrap()["wheel"],
+        "good"
+    );
+    assert_eq!(
+        parse_lock(&dup_lock).unwrap_err().to_string(),
+        "missing or malformed observer response"
+    );
+    assert_eq!(
+        parse_lock(&json!({"wheel": "good", "limits": checks::limits(), "extra": 1}).to_string())
+            .unwrap_err()
+            .to_string(),
+        "unexpected observer fields"
+    );
+
+    let synth_info = json!({"pairs": [pair.clone()], "threads": 1}).to_string();
+    parse_info(&synth_info, &SYNTHETIC_INFO_FIELDS).unwrap();
+    assert_eq!(
+        parse_info(
+            &json!({"pairs": [pair.clone()], "threads": 1, "extra": true}).to_string(),
+            &SYNTHETIC_INFO_FIELDS
+        )
+        .unwrap_err()
+        .to_string(),
+        "unexpected observer fields"
+    );
+    let mut extra_pair = pair.clone();
+    extra_pair["extra"] = json!(1);
+    assert_eq!(
+        parse_info(
+            &json!({"pairs": [extra_pair], "threads": 1}).to_string(),
+            &SYNTHETIC_INFO_FIELDS
+        )
+        .unwrap_err()
+        .to_string(),
+        "unexpected observer fields"
+    );
+
+    let mut study_info_val = json!({
+        "pairs": [pair], "python": "3.12.12", "torch": "2.13.0+cpu",
+        "octave": "GNU Octave, version 8.4.0", "ffmpeg": "6.1.1",
+        "mcgill_archive_sha256": "a", "observer_revision": "b"
+    });
+    let study_info = study_info_val.to_string();
+    parse_info(&study_info, &STUDY_INFO_FIELDS).unwrap();
+    assert_eq!(
+        parse_info(
+            &study_info.replacen(
+                r#""torch":"2.13.0+cpu""#,
+                r#""torch":"bad","torch":"2.13.0+cpu""#,
+                1
+            ),
+            &STUDY_INFO_FIELDS
+        )
+        .unwrap_err()
+        .to_string(),
+        "missing or malformed observer response"
+    );
+    study_info_val["extra"] = json!(1);
+    assert_eq!(
+        parse_info(&study_info_val.to_string(), &STUDY_INFO_FIELDS)
+            .unwrap_err()
+            .to_string(),
+        "unexpected observer fields"
+    );
+
+    let measure_response = json!({
+        "observation": trace, "calls": ["batch", "scalar"], "seconds": 0.25
+    })
+    .to_string();
+    parse_measure(&measure_response).unwrap();
+    let dup_measure = measure_response.replacen(
+        r#""calls":["batch","scalar"]"#,
+        r#""calls":["bad"],"calls":["batch","scalar"]"#,
+        1,
+    );
+    assert_eq!(
+        serde_json::from_str::<Value>(&dup_measure).unwrap()["calls"],
+        json!(["batch", "scalar"])
+    );
+    assert_eq!(
+        parse_measure(&dup_measure).unwrap_err().to_string(),
+        "missing or malformed observer response"
+    );
+    assert_eq!(
+        parse_measure(
+            &json!({
+                "observation": trace, "calls": ["batch", "scalar"], "seconds": 0.25, "extra": 1
+            })
+            .to_string()
+        )
+        .unwrap_err()
+        .to_string(),
+        "unexpected observer fields"
+    );
+
+    // Interrupted fault trace: scalar before batch omits reference and estimate on singles[0].
+    let mut fault = trace;
+    for key in ["rows", "device", "shape"] {
+        fault.as_object_mut().unwrap().remove(key);
+    }
+    fault["singles"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("reference");
+    fault["singles"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("estimate");
+    let valid_fault = fault.to_string();
+    parse_fault(&valid_fault).unwrap();
+    let dup_fault = valid_fault.replacen(
+        r#""restored":true"#,
+        r#""restored":false,"restored":true"#,
+        1,
+    );
+    assert_eq!(
+        serde_json::from_str::<Value>(&dup_fault).unwrap()["restored"],
+        true
+    );
+    assert_eq!(
+        parse_fault(&dup_fault).unwrap_err().to_string(),
+        "missing or malformed observer response"
+    );
+    fault["extra"] = json!(1);
+    assert_eq!(
+        parse_fault(&fault.to_string()).unwrap_err().to_string(),
+        "unexpected observer fields"
+    );
+}
+
+#[test]
+fn candidate_identity_rejects_duplicate_keys_and_unknown_fields() {
+    let archived = include_str!("../../results/torch2fmodel/0.9.1/odaq.json");
+    let study: Value = serde_json::from_str(archived).unwrap();
+    let candidate = study["candidate"].clone();
+    let valid = candidate.to_string();
+    assert_eq!(parse_identity(valid.as_bytes()).unwrap(), candidate);
+
+    let mut with_workflow_inputs = candidate.clone();
+    with_workflow_inputs["odaq_source"] = json!("zenodo");
+    with_workflow_inputs["noncommercial_research"] = json!(true);
+    with_workflow_inputs["version"] = json!("0.9.1");
+    assert_eq!(
+        parse_identity(with_workflow_inputs.to_string().as_bytes()).unwrap(),
+        with_workflow_inputs
+    );
+
+    let good = candidate["wheel_sha256"].as_str().unwrap();
+    let bad = "0".repeat(64);
+    let dup = valid.replacen(
+        &format!(r#""wheel_sha256":"{good}""#),
+        &format!(r#""wheel_sha256":"{bad}","wheel_sha256":"{good}""#),
+        1,
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(dup.as_bytes()).unwrap()["wheel_sha256"],
+        good
+    );
+    assert_eq!(
+        parse_identity(dup.as_bytes()).unwrap_err().to_string(),
+        "candidate identity JSON"
+    );
+
+    let mut extra = candidate;
+    extra["extra"] = json!("unexpected");
+    assert_eq!(
+        parse_identity(extra.to_string().as_bytes())
+            .unwrap_err()
+            .to_string(),
+        "candidate identity fields"
+    );
+}
