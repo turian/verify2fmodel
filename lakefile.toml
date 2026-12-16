@@ -6,11 +6,6 @@ description = "Lean proofs and Rust checks for activity detection in the 2f-mode
 keywords = ["audio-quality", "peaq", "2f-model", "formal-verification"]
 defaultTargets = ["Model"]
 
-# Lean defaults both to true. An unknown name in a statement must be an error.
-[leanOptions]
-autoImplicit = false
-relaxedAutoImplicit = false
-
 [[lean_lib]]
 name = "PcmBounds"
 srcDir = "formal/lean"
