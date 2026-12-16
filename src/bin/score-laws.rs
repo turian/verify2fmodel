@@ -21,6 +21,14 @@ struct Row {
     clipped: f64,
 }
 
+#[derive(Debug, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct NormalizedRow {
+    reference_sha256: String,
+    estimate_sha256: String,
+    clipped: f64,
+}
+
 type Matrix = [Vec<Row>];
 
 struct Study {
@@ -145,6 +153,85 @@ fn hash(pcm: &[i16]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
+fn check_row(
+    label: &str,
+    row: &Row,
+    reference: &str,
+    estimate: &str,
+    retained: usize,
+    same_input: bool,
+) -> Result<(), String> {
+    if row.reference_sha256 != reference {
+        return Err(format!("{label} reference"));
+    }
+    if row.estimate_sha256 != estimate {
+        return Err(format!("{label} estimate"));
+    }
+    if row.retained != retained {
+        return Err(format!("{label} retained"));
+    }
+    if !row.avg_mod_diff_1b.is_finite() || row.avg_mod_diff_1b < 0.0 {
+        return Err(format!(
+            "{label} invalid avg_mod_diff_1b {}",
+            row.avg_mod_diff_1b
+        ));
+    }
+    if !row.adb_b.is_finite() {
+        return Err(format!("{label} invalid adb_b {}", row.adb_b));
+    }
+    if !row.raw.is_finite() || !row.clipped.is_finite() {
+        return Err(format!("{label} non-finite score"));
+    }
+    // AudioLabs April 2020 calibration. Allow binary64 rounding only.
+    let offset = 0.0282 * row.avg_mod_diff_1b + 0.8628;
+    let denom = 1.0 + offset * offset;
+    if !offset.is_finite() || !denom.is_finite() {
+        return Err(format!("{label} calibration overflow"));
+    }
+    let raw = 56.1345 / denom - 27.1451 * row.adb_b + 86.3515;
+    if !raw.is_finite() || (raw - row.raw).abs() >= 1e-12 {
+        return Err(format!("{label} expected raw {raw}, observed {}", row.raw));
+    }
+    let clamped = row.raw.clamp(0.0, 100.0);
+    let clamped = if clamped == 0.0 { 0.0 } else { clamped };
+    if row.clipped != clamped || row.clipped.is_sign_negative() {
+        return Err(format!(
+            "{label} expected clipped {clamped}, observed {}",
+            row.clipped
+        ));
+    }
+    if same_input
+        && (row.avg_mod_diff_1b != 0.0
+            || row.adb_b != 0.0
+            || row.raw <= 100.0
+            || row.clipped != 100.0)
+    {
+        return Err(format!("{label} self"));
+    }
+    Ok(())
+}
+
+fn check_normalized_row(
+    label: &str,
+    row: &NormalizedRow,
+    reference: &str,
+    estimate: &str,
+) -> Result<(), String> {
+    if row.reference_sha256 != reference {
+        return Err(format!("{label} reference"));
+    }
+    if row.estimate_sha256 != estimate {
+        return Err(format!("{label} estimate"));
+    }
+    if !row.clipped.is_finite()
+        || !(0.0..=100.0).contains(&row.clipped)
+        || row.clipped.is_sign_negative()
+    {
+        return Err(format!("{label} invalid clipped {}", row.clipped));
+    }
+    Ok(())
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let inputs = match std::env::args().nth(1).as_deref() {
         Some("inputs") => true,
@@ -179,21 +266,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     row.raw.to_bits(),
                     row.clipped.to_bits()
                 );
-                assert_eq!(row.reference_sha256, hashes[i], "{label} reference");
-                assert_eq!(row.estimate_sha256, hashes[j], "{label} estimate");
-                assert_eq!(row.retained, study.retained, "{label} retained");
-                // AudioLabs April 2020 calibration. Allow binary64 rounding only.
-                let offset = 0.0282 * row.avg_mod_diff_1b + 0.8628;
-                let raw = 56.1345 / (1.0 + offset * offset) - 27.1451 * row.adb_b + 86.3515;
-                assert!(
-                    (raw - row.raw).abs() < 1e-12,
-                    "{label} expected raw {raw}, observed {}",
-                    row.raw
-                );
-                assert_eq!(row.clipped, row.raw.clamp(0.0, 100.0), "{label} clipped");
-                if i == j {
-                    assert_eq!(row.clipped, 100.0, "{label} self");
-                }
+                check_row(&label, &row, &hashes[i], &hashes[j], study.retained, i == j)?;
                 rows.push(row);
             }
             matrix.push(rows);
@@ -262,14 +335,12 @@ fn normalized(
             );
             continue;
         }
+        let label = format!("normalized[{i}]");
         let line = lines.next().ok_or("missing normalized score")??;
-        let row: serde_json::Value = serde_json::from_str(&line)?;
-        assert_eq!(row["reference_sha256"], digest(reference));
-        assert_eq!(row["estimate_sha256"], digest(estimate));
-        scores[i] = row["clipped"]
-            .as_f64()
-            .ok_or("missing normalized quality")?;
-        println!("normalized[{i}] {line}");
+        let row: NormalizedRow = serde_json::from_str(&line).map_err(|e| format!("{label} {e}"))?;
+        check_normalized_row(&label, &row, &digest(reference), &digest(estimate))?;
+        scores[i] = row.clipped;
+        println!("{label} {line}");
     }
     if !inputs {
         let [same, changed, all, control] = scores;
@@ -277,4 +348,101 @@ fn normalized(
         assert_eq!((all, control), (100.0, 100.0));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn calibrated(avg_mod_diff_1b: f64, adb_b: f64) -> Row {
+        let offset = 0.0282 * avg_mod_diff_1b + 0.8628;
+        let raw = 56.1345 / (1.0 + offset * offset) - 27.1451 * adb_b + 86.3515;
+        let clipped = raw.clamp(0.0, 100.0);
+        Row {
+            reference_sha256: "ref".into(),
+            estimate_sha256: "est".into(),
+            retained: 5,
+            avg_mod_diff_1b,
+            adb_b,
+            raw,
+            clipped: if clipped == 0.0 { 0.0 } else { clipped },
+        }
+    }
+
+    #[test]
+    fn row_guards_overflow_negative_modulation_diagonal_and_sign_of_zero() {
+        // Real PCM16 audio can yield adb_b < -0.5; only non-finite adb_b is rejected.
+        for adb in [-3.53, -2.13, 0.0, 2.0] {
+            let row = calibrated(10.0, adb);
+            assert!(check_row("ok", &row, "ref", "est", 5, false).is_ok());
+        }
+        // avg_mod_diff_1b = 1e200 overflows offset * offset to +inf.
+        let overflow = Row {
+            reference_sha256: "ref".into(),
+            estimate_sha256: "est".into(),
+            retained: 5,
+            avg_mod_diff_1b: 1e200,
+            adb_b: 0.0,
+            raw: 86.3515,
+            clipped: 86.3515,
+        };
+        assert!(
+            check_row("ovf", &overflow, "ref", "est", 5, false)
+                .unwrap_err()
+                .contains("calibration overflow")
+        );
+        // Negative avg_mod_diff_1b must be rejected even if raw matches the formula.
+        let neg_mod = calibrated(-1.0, 0.0);
+        assert!(
+            check_row("neg", &neg_mod, "ref", "est", 5, false)
+                .unwrap_err()
+                .contains("invalid avg_mod_diff_1b")
+        );
+        // -0.0 clipped score on a low-clipped row must be rejected.
+        let mut neg_zero = calibrated(0.0, 5.0);
+        assert!(neg_zero.raw < 0.0);
+        neg_zero.clipped = -0.0;
+        assert!(
+            check_row("nz", &neg_zero, "ref", "est", 5, false)
+                .unwrap_err()
+                .contains("expected clipped")
+        );
+        // Diagonal self-pair requires zero features and raw > 100.0, not merely clipped == 100.0.
+        let exact_self = calibrated(0.0, 0.0);
+        assert!(check_row("diag", &exact_self, "ref", "est", 5, true).is_ok());
+        let forged_self = calibrated(1.0, -1.0);
+        assert_eq!(forged_self.clipped, 100.0);
+        assert!(
+            check_row("diag", &forged_self, "ref", "est", 5, true)
+                .unwrap_err()
+                .contains("self")
+        );
+    }
+
+    #[test]
+    fn normalized_row_rejects_unknown_fields_and_invalid_clipped() {
+        let valid: NormalizedRow =
+            serde_json::from_str(r#"{"reference_sha256":"r","estimate_sha256":"e","clipped":50.0}"#)
+                .unwrap();
+        assert!(check_normalized_row("n", &valid, "r", "e").is_ok());
+        assert!(check_normalized_row("n", &valid, "other", "e").is_err());
+        assert!(check_normalized_row("n", &valid, "r", "other").is_err());
+        assert!(
+            serde_json::from_str::<NormalizedRow>(
+                r#"{"reference_sha256":"r","estimate_sha256":"e","clipped":50.0,"extra":1}"#
+            )
+            .is_err()
+        );
+        for bad in [-1e-8, -0.0, 100.00000004, f64::NAN, f64::INFINITY] {
+            let row = NormalizedRow {
+                reference_sha256: "r".into(),
+                estimate_sha256: "e".into(),
+                clipped: bad,
+            };
+            assert!(
+                check_normalized_row("n", &row, "r", "e").is_err(),
+                "bad={bad:?}"
+            );
+        }
+    }
 }

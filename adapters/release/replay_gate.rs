@@ -164,7 +164,7 @@ fn receipt_line(mut receipt: Value) -> String {
     // ASCII escapes for non-ASCII characters in an installed module path.
     let mut line = String::new();
     for unit in receipt.to_string().encode_utf16() {
-        if unit < 127 {
+        if unit < 128 {
             line.push(unit as u8 as char);
         } else {
             line.push_str(&format!("\\u{unit:04x}"));
@@ -296,6 +296,10 @@ mod tests {
                 r#""rows":[{"bounds":[0,4],"frames":[]}]}"#,
                 "\n"
             )
+        );
+        assert_eq!(
+            receipt_line(json!({"del": "\x7f", "hi": "\u{0080}"})),
+            "{\"del\":\"\x7f\",\"hi\":\"\\u0080\"}\n"
         );
     }
 

@@ -1,18 +1,33 @@
 //! McGill Basic on ordered retained frames. Only log10 uses platform libm.
-pub fn word(hex: &str) -> f64 {
-    assert_eq!(hex.len(), 16);
-    let x = f64::from_bits(u64::from_str_radix(hex, 16).unwrap());
-    assert!(x.is_finite());
-    x
+pub fn word(hex: &str) -> Result<f64, String> {
+    if hex.len() != 16 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(format!("invalid binary64 hex word {hex:?}"));
+    }
+    let bits =
+        u64::from_str_radix(hex, 16).map_err(|_| format!("invalid binary64 hex word {hex:?}"))?;
+    let x = f64::from_bits(bits);
+    if !x.is_finite() {
+        return Err(format!("non-finite binary64 word {hex:?}"));
+    }
+    Ok(x)
 }
 
-pub fn reduce(rows: &[[f64; 6]], warmup: usize) -> [f64; 4] {
+pub fn reduce(rows: &[[f64; 6]], warmup: usize) -> Result<[f64; 4], String> {
     let delay = 24usize.saturating_sub(warmup);
     let mut weighted = [0.0; 2];
     let mut weight = [0.0; 2];
     let mut steps = 0.0;
-    let mut detected = 0;
+    let mut detected = 0usize;
     for (i, row) in rows.iter().enumerate() {
+        if !row.iter().all(|v| v.is_finite()) {
+            return Err("non-finite reducer input".into());
+        }
+        if row[2] < 0.0 || row[3] < 0.0 {
+            return Err("negative channel weight".into());
+        }
+        if row[5] < 0.0 {
+            return Err("negative qc".into());
+        }
         if row[4] > 0.5 {
             steps += row[5];
             detected += 1;
@@ -24,6 +39,9 @@ pub fn reduce(rows: &[[f64; 6]], warmup: usize) -> [f64; 4] {
             }
         }
     }
+    if steps < 0.0 || !steps.is_finite() {
+        return Err("invalid detected step sum".into());
+    }
     let adb = if detected == 0 {
         0.0
     } else if steps == 0.0 {
@@ -34,12 +52,18 @@ pub fn reduce(rows: &[[f64; 6]], warmup: usize) -> [f64; 4] {
     let modulation = if rows.len() <= delay {
         0.0
     } else {
+        if !(weight[0] > 0.0 && weight[1] > 0.0) {
+            return Err("non-positive channel weight sum".into());
+        }
         (weighted[0] / weight[0] + weighted[1] / weight[1]) / 2.0
     };
     let x = -0.0282 * modulation - 0.8628;
-    let raw = 56.1345 / (1.0 + x * x) - 27.1451 * adb + 86.3515;
-    assert!(adb.is_finite() && modulation.is_finite() && raw.is_finite());
-    [adb, modulation, raw, raw.clamp(0.0, 100.0)]
+    let denom = 1.0 + x * x;
+    let raw = 56.1345 / denom - 27.1451 * adb + 86.3515;
+    if !(adb.is_finite() && modulation.is_finite() && denom.is_finite() && raw.is_finite()) {
+        return Err("non-finite reducer output".into());
+    }
+    Ok([adb, modulation, raw, raw.clamp(0.0, 100.0)])
 }
 
 #[derive(Default)]
@@ -52,11 +76,13 @@ pub struct Summary {
 impl Summary {
     pub fn record(&mut self, actual: f64, expected: f64) {
         assert!(actual.is_finite() && expected.is_finite());
-        let ordered = |x: f64| {
-            if x.is_sign_negative() {
-                !x.to_bits()
+        let ordered = |x: f64| -> u64 {
+            if x == 0.0 {
+                1u64 << 63
+            } else if x.is_sign_negative() {
+                (!x.to_bits()).wrapping_add(1)
             } else {
-                x.to_bits() | (1 << 63)
+                x.to_bits() | (1u64 << 63)
             }
         };
         let ulp = ordered(actual).abs_diff(ordered(expected));
@@ -90,16 +116,73 @@ pub fn controls() {
         [2., 8., 1., 3., 0.5, 90.],
         [6., 4., 1., 1., 0., 0.],
     ];
-    let [adb, modulation, ..] = reduce(&rows, 23);
+    let [adb, modulation, ..] = reduce(&rows, 23).unwrap();
     assert_eq!(adb, 1.0); // inclusive: log10(50), all-frame denominator: log10(10/3)
     assert_eq!(modulation, 5.5); // means 4 and 7, pooled 36/6
-    let [adb, modulation, raw, clipped] = reduce(&rows[1..], 0);
+    let [adb, modulation, raw, clipped] = reduce(&rows[1..], 0).unwrap();
     assert_eq!([adb, modulation, clipped], [0., 0., 100.]);
     assert!(raw > clipped);
-    assert_eq!(reduce(&[[0., 0., 0., 0., 1., 0.]], 0)[0], -0.5);
+    assert_eq!(reduce(&[[0., 0., 0., 0., 1., 0.]], 0).unwrap()[0], -0.5);
 }
 
-#[test]
-fn synthetic_reducers() {
-    controls();
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn synthetic_reducers() {
+        controls();
+    }
+
+    #[test]
+    fn signed_zero_and_cross_zero_ulp_distances() {
+        let mut zero_pair = Summary::default();
+        zero_pair.record(-0.0, 0.0);
+        zero_pair.record(0.0, -0.0);
+        assert_eq!(zero_pair.exact, 2);
+        assert_eq!(zero_pair.max_ulp, 0);
+        assert_eq!(zero_pair.max_abs, 0.0);
+
+        let mut stats = <[Summary; 4]>::default();
+        for s in &mut stats {
+            s.record(-0.0, 0.0);
+        }
+        report(&stats);
+
+        let min_sub = f64::from_bits(1);
+        let mut cross = Summary::default();
+        cross.record(-min_sub, min_sub);
+        assert_eq!(cross.exact, 0);
+        assert_eq!(cross.max_ulp, 2);
+
+        let mut neg_step = Summary::default();
+        neg_step.record(-min_sub, 0.0);
+        assert_eq!(neg_step.max_ulp, 1);
+
+        let mut pos_step = Summary::default();
+        pos_step.record(0.0, min_sub);
+        assert_eq!(pos_step.max_ulp, 1);
+    }
+
+    #[test]
+    fn word_rejects_sign_prefix_and_non_finite() {
+        assert_eq!(word("3fe0000000000000").unwrap(), 0.5);
+        for bad in [
+            "+000000000000000",
+            "-000000000000000",
+            "000000000000000",
+            "7ff0000000000000",
+            "7ff8000000000000",
+        ] {
+            assert!(word(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn reduce_rejects_zero_channel_weight_and_negative_qc() {
+        assert!(reduce(&[[1.0, 1.0, 0.0, 1.0, 0.0, 0.0]], 24).is_err());
+        assert!(reduce(&[[1.0, 1.0, 1.0, 0.0, 0.0, 0.0]], 24).is_err());
+        assert!(reduce(&[[1.0, 1.0, -1.0, 1.0, 0.0, 0.0]], 24).is_err());
+        assert!(reduce(&[[1.0, 1.0, 1.0, 1.0, 1.0, -1.0]], 24).is_err());
+    }
 }

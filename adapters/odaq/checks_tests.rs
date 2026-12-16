@@ -147,7 +147,6 @@ fn inclusive_limits_and_clip_endpoints() {
         ("avg_mod_diff_1b", 1e-8_f64),
         ("adb_b", 1e-9),
         ("raw", 4e-8),
-        ("clipped", 4e-8),
     ] {
         assert_eq!(limits()[field], limit);
         changed[field] = json!(-limit);
@@ -156,16 +155,87 @@ fn inclusive_limits_and_clip_endpoints() {
         assert_eq!(compare(&first, &changed).unwrap_err().to_string(), field);
         changed[field] = json!(0.0);
     }
+    let clip_limit = 4e-8_f64;
+    assert_eq!(limits()["clipped"], clip_limit);
+    let mut interior = first.clone();
+    interior["raw"] = json!(2.0 * clip_limit);
+    interior["clipped"] = json!(2.0 * clip_limit);
+    let mut shifted = interior.clone();
+    shifted["raw"] = json!(clip_limit);
+    shifted["clipped"] = json!(clip_limit);
+    assert_eq!(compare(&interior, &shifted).unwrap()["clipped"], clip_limit);
+    shifted["raw"] = json!(clip_limit.next_down());
+    shifted["clipped"] = json!(clip_limit.next_down());
+    assert_eq!(compare(&interior, &shifted).unwrap_err().to_string(), "raw");
+
     first["raw"] = json!(100.0);
+    first["clipped"] = json!(100.0);
     changed["raw"] = json!(100.0 - UNIT);
+    changed["clipped"] = json!(100.0 - UNIT);
     assert_eq!(
         compare(&first, &changed).unwrap_err().to_string(),
         "clip branch"
     );
     changed["raw"] = json!(100.0 + UNIT);
+    changed["clipped"] = json!(100.0);
     compare(&first, &changed).unwrap();
     changed.as_object_mut().unwrap().remove("reads");
     assert_eq!(compare(&first, &changed).unwrap_err().to_string(), "reads");
+}
+
+#[test]
+fn rejects_out_of_bounds_and_inconsistent_clipped_scores() {
+    let pair = &pairs()[0];
+    let make = |raw: f64, clipped: f64| {
+        row(
+            pair,
+            &json!({"avg_mod_diff_1b": 0.0, "adb_b": 0.0, "raw": raw, "clipped": clipped}),
+        )
+    };
+    // High-clipped trial: out-of-bounds or diverging clipped within 4e-8 budget must fail.
+    let high = make(102.0, 100.0);
+    for bad_clipped in [100.0 + 3e-8, 100.0 - 3e-8] {
+        let observed = make(102.0, bad_clipped);
+        let error = compare(&high, &observed).unwrap_err();
+        assert_eq!(error.to_string(), "clipped");
+        let witness = error.downcast_ref::<Divergence>().unwrap();
+        assert_eq!(witness._operands, (json!(100.0), json!(bad_clipped)));
+    }
+    // Low-clipped trial: negative, positive, and -0.0 clipped scores must fail.
+    let low = make(-1.0, 0.0);
+    for bad_clipped in [-4e-8, 4e-8, -0.0] {
+        let observed = make(-1.0, bad_clipped);
+        assert_eq!(
+            compare(&low, &observed).unwrap_err().to_string(),
+            "clipped",
+            "bad_clipped={bad_clipped:?}"
+        );
+    }
+    // Interior trial: raw and clipped diverging within 4e-8 of reference must fail.
+    let interior = make(50.0, 50.0);
+    let diverging = make(50.0 + 3e-8, 50.0 - 3e-8);
+    assert_eq!(
+        compare(&interior, &diverging).unwrap_err().to_string(),
+        "clipped"
+    );
+    let shifted_raw = make(50.0 + UNIT, 50.0);
+    assert_eq!(
+        compare(&interior, &shifted_raw).unwrap_err().to_string(),
+        "clipped"
+    );
+    // cpu_summary must reject inconsistent clamping on either scalar or batch.
+    for mode in ["scalar", "batch"] {
+        let (rows, _, mut actual) = fixture();
+        let id = rows[0]["id"].as_str().unwrap().to_owned();
+        actual.get_mut(&id).unwrap()[mode]["clipped"] = json!(100.0 + 3e-8);
+        assert_eq!(
+            cpu_summary(&rows[..1], &actual, false)
+                .unwrap_err()
+                .to_string(),
+            "clipped",
+            "mode={mode}"
+        );
+    }
 }
 
 pub(crate) fn fixture() -> (Vec<Value>, Expected, Actual) {

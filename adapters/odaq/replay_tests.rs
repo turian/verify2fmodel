@@ -208,6 +208,7 @@ fn private_answers_reuse_only_mcgill_and_keep_every_trial() {
         let original = actual[id].clone();
         for mode in ["scalar", "batch"] {
             actual.get_mut(id).unwrap()[mode]["raw"] = json!(51.0);
+            actual.get_mut(id).unwrap()[mode]["clipped"] = json!(51.0);
         }
         let cpu = cpu_summary(&rows, &actual, true).unwrap();
         for refs in [&cold, &warm] {
@@ -298,6 +299,7 @@ fn memory_trial_requires_exact_rows_even_below_tolerance() {
     let row = actual.get_mut(pairs[195]["id"].as_str().unwrap()).unwrap();
     let raw = row["scalar"]["raw"].as_f64().unwrap();
     row["scalar"]["raw"] = json!(raw.next_up());
+    row["scalar"]["clipped"] = json!(raw.next_up());
     summarize(&warm, &actual);
     assert!(trial.check("wheel", &actual, &result).is_err());
 }

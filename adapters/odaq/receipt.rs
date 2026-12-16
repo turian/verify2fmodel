@@ -101,7 +101,7 @@ pub fn candidate_receipt(
 }
 
 // Match the original json.dumps compact encoding, including ASCII escapes and
-// two-digit exponents for small errors. Both affect the public SHA-256.
+// Python's scientific notation thresholds (< 1e-4 and >= 1e16). Both affect the public SHA-256.
 struct Compact;
 impl serde_json::ser::Formatter for Compact {
     fn write_f64<W: Write + ?Sized>(&mut self, writer: &mut W, value: f64) -> std::io::Result<()> {
@@ -110,6 +110,39 @@ impl serde_json::ser::Formatter for Compact {
             .to_string();
         if let Some((base, exponent)) = number.split_once("e-") {
             write!(writer, "{base}e-{exponent:0>2}")
+        } else if let Some((base, exponent)) = number.split_once('e') {
+            let exponent = exponent.strip_prefix('+').unwrap_or(exponent);
+            write!(writer, "{base}e+{exponent:0>2}")
+        } else if value != 0.0 && value.abs() < 1e-4 {
+            let (sign, rest) = number
+                .strip_prefix('-')
+                .map_or(("", number.as_str()), |rest| ("-", rest));
+            if let Some(frac) = rest.strip_prefix("0.") {
+                let zeros = frac.bytes().take_while(|&b| b == b'0').count();
+                let digits = &frac[zeros..];
+                let exp = zeros + 1;
+                let (head, tail) = digits.split_at(1);
+                if tail.is_empty() {
+                    write!(writer, "{sign}{head}e-{exp:02}")
+                } else {
+                    write!(writer, "{sign}{head}.{tail}e-{exp:02}")
+                }
+            } else {
+                writer.write_all(number.as_bytes())
+            }
+        } else if value.abs() >= 1e16 {
+            let (sign, rest) = number
+                .strip_prefix('-')
+                .map_or(("", number.as_str()), |rest| ("-", rest));
+            let int_part = rest.strip_suffix(".0").unwrap_or(rest);
+            let exp = int_part.len() - 1;
+            let trimmed = int_part.trim_end_matches('0');
+            let (head, tail) = trimmed.split_at(1);
+            if tail.is_empty() {
+                write!(writer, "{sign}{head}e+{exp:02}")
+            } else {
+                write!(writer, "{sign}{head}.{tail}e+{exp:02}")
+            }
         } else {
             writer.write_all(number.as_bytes())
         }
@@ -121,7 +154,7 @@ impl serde_json::ser::Formatter for Compact {
         text: &str,
     ) -> std::io::Result<()> {
         for code in text.encode_utf16() {
-            if code < 127 {
+            if code < 128 {
                 writer.write_all(&[code as u8])?;
             } else {
                 write!(writer, "\\u{code:04x}")?;
@@ -337,6 +370,34 @@ mod tests {
         assert_eq!(
             receipt_line(&json!({"z":"é", "a":1e-8})).unwrap(),
             "{\"a\":1e-08,\"z\":\"\\u00e9\"}\n"
+        );
+    }
+
+    #[test]
+    fn compact_matches_python_json_dumps_thresholds_and_ascii_del() {
+        for (value, expected) in [
+            (0.0_f64, "0.0"),
+            (-0.0, "-0.0"),
+            (1e-5, "1e-05"),
+            (-1e-5, "-1e-05"),
+            (3.714800321449183e-5, "3.714800321449183e-05"),
+            (1e-4, "0.0001"),
+            (57.23275430556346, "57.23275430556346"),
+            (1e15, "1000000000000000.0"),
+            (1e16, "1e+16"),
+            (1e20, "1e+20"),
+            (-1.5e20, "-1.5e+20"),
+            (1e100, "1e+100"),
+        ] {
+            assert_eq!(
+                receipt_line(&json!({"v": value})).unwrap(),
+                format!("{{\"v\":{expected}}}\n"),
+                "value={value:?}"
+            );
+        }
+        assert_eq!(
+            receipt_line(&json!({"del": "\x7f", "hi": "\u{0080}"})).unwrap(),
+            "{\"del\":\"\x7f\",\"hi\":\"\\u0080\"}\n"
         );
     }
 }
