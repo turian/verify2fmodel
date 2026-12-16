@@ -156,6 +156,43 @@ synthetic overloaded header), turning `autoImplicit` off could still change
 elaboration if an unknown name appeared inside a failing overload alternative;
 no current statement header contains an overloaded name.
 
+### Boundary sweeps and evidence independence
+
+In [`profiles.rs`](../formal/rust/tests/profiles.rs), we sweep both boundary
+scanners in [`formal/rust/src/lib.rs`](../formal/rust/src/lib.rs) against
+naive references across block edges, block-end lengths, short inputs and
+threshold values, and we check that three block-rule mutants of `src/lib.rs`
+fail. We distinguish which evidence is independent of our owned Rust code
+and which shares its structure:
+
+- **Independent of our owned Rust.** The Lean publication model
+  ([`PcmBounds.lean`](../formal/lean/PcmBounds.lean),
+  [`ReverseEndpoint.lean`](../formal/lean/ReverseEndpoint.lean) and
+  [`Challenge.lean`](../Challenge.lean)) is checked by Lean Comparator and
+  independent kernels without executing `src/lib.rs`. The publication
+  reference in `profiles.rs` restates that global window search without
+  using the scanner loop. The `staggered-driver` and `block-driver` rows in
+  [`verification/fixtures.json`](../verification/fixtures.json), the 64-read
+  synthetic stereo trace in [`adapters/release/check.rs`](../adapters/release/check.rs),
+  and the SASSEC and ODAQ comparisons in [the comparison record](comparison.md)
+  and [`adapters/odaq/README.md`](../adapters/odaq/README.md) come directly
+  from running McGill PQevalAudio Basic v1r0 in Octave. The calibration
+  targets in `verification/fixtures.json` come from independent rational
+  evaluations of the April 2020 mapping.
+- **Sharing McGill block traversal structure.** The McGill reference in
+  `profiles.rs` restates the `boundary` rule from
+  [`verification/README.md`](../verification/README.md) and visits
+  2,048-sample blocks at a 2,044-sample stride in the same way as
+  `mcgill_start` in `src/lib.rs`. That check catches coding slips in
+  `src/lib.rs` (including the three block-rule mutants), but it would miss a
+  misreading of McGill v1r0 shared by both the reference and `src/lib.rs`.
+  The cross-check against the global publication search covers that gap only
+  in part; closing it for a given input requires an observation from the
+  original McGill program. Similarly, `prediction` rows in
+  `verification/fixtures.json` and inputs shorter than five samples have no
+  direct McGill observation, and [`verification/observe.rs`](../verification/observe.rs)
+  exercises the portable checker using `src/lib.rs`.
+
 ## The extracted five-sample gate
 
 For any five signed PCM16 samples of one channel, the translated

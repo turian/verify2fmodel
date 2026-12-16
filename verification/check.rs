@@ -2,7 +2,7 @@
 mod compare;
 mod fixtures;
 
-use fixtures::{Result, SCHEMA, fixture_bytes, pack, parse, sha256};
+use fixtures::{Result, SCHEMA, fixture_bytes, pack, parse, parse_indices, sha256};
 use serde_json::Value;
 use std::io::{self, BufRead};
 use std::process::ExitCode;
@@ -16,7 +16,12 @@ fn row(
     let line = lines
         .next()
         .ok_or_else(|| format!("NOT MEASURED {label}: missing row"))??;
-    let value = match parse(&line) {
+    let parsed = if label.starts_with("window/") || label.starts_with("boundary/") {
+        parse_indices(&line)
+    } else {
+        parse(&line)
+    };
+    let value = match parsed {
         // The original submitter control sends a bare NaN. JSON rejects it
         // before the usual finite-score check can identify the offending case.
         Err(e)
@@ -206,7 +211,8 @@ mod tests {
     #[test]
     fn integer_indices_keep_their_json_type_and_range() {
         let start = |n: &str| {
-            let row = parse(&format!(r#"{{"start":{n}}}"#))?;
+            let ok = Ok::<String, std::io::Error>(format!(r#"{{"start":{n}}}"#));
+            let row = row(&mut std::iter::once(ok), "window/test", vec!["start"])?;
             values("window", &row, "window/test")
         };
         assert_eq!(start("-0").unwrap(), "0");
@@ -214,6 +220,20 @@ mod tests {
         for n in ["-1", "-0.0", "0e-0", "true", "9007199254740992"] {
             assert!(start(n).is_err(), "{n}");
         }
+        let boundary = |line: &str| {
+            let ok = Ok::<String, std::io::Error>(line.to_owned());
+            let row = row(
+                &mut std::iter::once(ok),
+                "boundary/test",
+                vec!["start", "end", "retained"],
+            )?;
+            values("boundary", &row, "boundary/test")
+        };
+        assert_eq!(
+            boundary(r#"{"start":-0,"end":-0,"retained":[-0]}"#).unwrap(),
+            "0 0 0"
+        );
+        assert!(boundary(r#"{"start":0,"end":0,"retained":[-0.0]}"#).is_err());
     }
 
     #[test]
@@ -247,11 +267,10 @@ mod tests {
             observe(r#"{"raw":"-6e-9","clipped":0}"#),
             Err(format!("{label}: expected finite scores"))
         );
-        // The integer token -0 is zero, and 1e-400 rounds to +0.0. A binary64
-        // -0.0 is not the clamp of a negative raw score.
-        assert_eq!(observe(r#"{"raw":-6e-9,"clipped":-0}"#), Ok(()));
+        // 1e-400 rounds to +0.0. Every negative-zero spelling, including JSON -0,
+        // stays binary64 -0.0 and is not the clamp of a negative raw score.
         assert_eq!(observe(r#"{"raw":-6e-9,"clipped":1e-400}"#), Ok(()));
-        for clipped in ["-0.0", "-0e0", "-1e-400"] {
+        for clipped in ["-0", "-0.0", "-0e0", "-1e-400"] {
             let line = format!(r#"{{"raw":-6e-9,"clipped":{clipped}}}"#);
             let reason = "clipped: expected clamp(-6e-9, 0, 100), observed -0.0";
             assert_eq!(observe(&line), Err(reason.into()), "{clipped}");
