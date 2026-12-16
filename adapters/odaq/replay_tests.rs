@@ -17,7 +17,7 @@ fn delayed_lane() -> ([Value; 1], Value) {
     let mut eligible = [false; 25];
     eligible[24] = true;
     let mut probability = [0.0; 25];
-    probability[23] = 0.25;
+    probability[23] = 0.5;
     probability[24] = 0.5_f64.next_up();
     let scores = json!({"avg_mod_diff_1b":1.5, "adb_b":2.5, "raw":50.0, "clipped":50.0});
     let mut row = group[0].clone();
@@ -28,7 +28,8 @@ fn delayed_lane() -> ([Value; 1], Value) {
         "shapes":[[1,25],[1,25],[1,25]], "dtypes":["torch.bool","torch.bool"],
         "retained":[retained], "eligible":[eligible], "probability":[probability],
         "singles":[{"plan":plan, "reference":signal, "estimate":signal,
-                    "reads":delayed_reads(), "physical":1536, "tail_nonzero":0, "probability":[0.5,0.75]}],
+                    "reads":delayed_reads(), "physical":1536, "tail_nonzero":0,
+                    "probability":[0.5, 0.5_f64.next_up()]}],
         "device":"cpu", "shape":[1,4], "rows":[row]
     });
     (group, trace)
@@ -583,4 +584,218 @@ fn candidate_identity_rejects_duplicate_keys_and_unknown_fields() {
             .to_string(),
         "candidate identity fields"
     );
+}
+
+#[test]
+fn batch_and_scalar_probabilities_must_agree_within_tolerance() {
+    let (group, trace) = delayed_lane();
+    // Same boolean flag (both <= 0.5) must still fail when probabilities diverge.
+    let mut diverged = trace.clone();
+    diverged["probability"][0][23] = json!(0.25);
+    assert_eq!(
+        decisions(&group, &diverged).unwrap_err().to_string(),
+        "batch probability"
+    );
+
+    // Same boolean flag (both > 0.5) must also fail when probabilities diverge.
+    let mut upper = trace.clone();
+    upper["probability"][0][24] = json!(0.75);
+    assert_eq!(
+        decisions(&group, &upper).unwrap_err().to_string(),
+        "batch probability"
+    );
+
+    // Differences within PROBABILITY_TOLERANCE on the same side of 0.5 pass; above it fail.
+    let mut close = trace.clone();
+    close["probability"][0][23] = json!(0.5 - 5e-10);
+    decisions(&group, &close).unwrap();
+    close["probability"][0][23] = json!(0.5 - 2e-9);
+    assert_eq!(
+        decisions(&group, &close).unwrap_err().to_string(),
+        "batch probability"
+    );
+}
+
+#[test]
+fn plans_require_valid_stop_per_lane_and_retained_frames_below_stop() {
+    let ([pair], mut trace) = delayed_lane();
+    trace["calls"] = json!(["batch", "scalar", "scalar"]);
+    trace["shapes"] = json!([[2, 25], [2, 25], [2, 25]]);
+    for field in ["plans", "singles", "retained", "eligible", "probability"] {
+        let rows = trace[field].as_array_mut().unwrap();
+        rows.push(rows[0].clone());
+    }
+    let mut plan = trace["plans"][1].clone();
+    plan["bounds"][1] = json!(24575);
+    plan["stored"] = json!([23]);
+    plan["stop"] = json!(24);
+    trace["plans"][1] = plan.clone();
+    trace["singles"][1]["plan"] = plan;
+    trace["singles"][1]["reads"].as_array_mut().unwrap().pop();
+    trace["singles"][1]["physical"] = json!(2048);
+    trace["singles"][1]["probability"] = json!([0.5]);
+    trace["retained"][1][24] = json!(false);
+    trace["eligible"][1][24] = json!(false);
+    let mut shorter = pair.clone();
+    shorter["reference_sha256"] = json!("shorter");
+    let group = [pair, shorter];
+    decisions(&group, &trace).unwrap();
+
+    // Missing or non-integer stop on one lane must not be silently dropped by max().
+    for bad_stop in [Value::Null, json!(-1), json!("24"), json!(24.0)] {
+        let mut bad = trace.clone();
+        bad["plans"][1]["stop"] = bad_stop.clone();
+        bad["singles"][1]["plan"]["stop"] = bad_stop;
+        assert_eq!(
+            decisions(&group, &bad).unwrap_err().to_string(),
+            "batch read plan"
+        );
+    }
+
+    // Retained frame index >= lane's own stop must fail even when stored matches retained.
+    let mut oob = trace.clone();
+    oob["plans"][1]["stored"] = json!([23, 24]);
+    oob["singles"][1]["plan"]["stored"] = json!([23, 24]);
+    oob["retained"][1][24] = json!(true);
+    oob["eligible"][1][24] = json!(true);
+    oob["probability"][1][24] = json!(0.5);
+    oob["singles"][1]["probability"] = json!([0.5, 0.5]);
+    assert_eq!(
+        decisions(&group, &oob).unwrap_err().to_string(),
+        "batch retained"
+    );
+}
+
+#[test]
+fn runtime_provenance_enforces_pinned_mcgill_archive_sha256() {
+    let info = json!({
+        "python": "3.12.12",
+        "torch": "2.13.0+cpu",
+        "octave": "GNU Octave, version 8.4.0",
+        "ffmpeg": "ffmpeg version 6.1.1",
+        "mcgill_archive_sha256": PINNED_MCGILL,
+        "observer_revision": "491f4d35d0210c5cdd0daead2003980547bd8a46",
+    });
+    let runtime = runtime_provenance(4, &info).unwrap();
+    assert_eq!(runtime["mcgill_archive_sha256"], PINNED_MCGILL);
+
+    for bad in [
+        json!("0".repeat(64)),
+        json!(PINNED_MCGILL.to_uppercase()),
+        Value::Null,
+        json!(123),
+    ] {
+        let mut changed = info.clone();
+        changed["mcgill_archive_sha256"] = bad;
+        assert_eq!(
+            runtime_provenance(4, &changed).unwrap_err().to_string(),
+            "McGill archive digest"
+        );
+    }
+
+    let mut missing = info;
+    missing
+        .as_object_mut()
+        .unwrap()
+        .remove("mcgill_archive_sha256");
+    assert_eq!(
+        runtime_provenance(4, &missing).unwrap_err().to_string(),
+        "runtime provenance"
+    );
+}
+
+#[test]
+fn observer_read_bounds_line_length() {
+    use std::io::Cursor;
+
+    assert_eq!(MAX_OBSERVER_LINE, 64 << 20);
+
+    let mut reader = Cursor::new(b"{\"a\":1}\n{\"b\":2}\n".as_slice());
+    let first = read_bounded_line(&mut reader, 16).unwrap();
+    let second = read_bounded_line(&mut reader, 16).unwrap();
+    assert_eq!(parse_observer_line(&first).unwrap(), json!({"a": 1}));
+    assert_eq!(parse_observer_line(&second).unwrap(), json!({"b": 2}));
+
+    // EOF returns an empty line, which strict parsing rejects as missing or malformed.
+    let eof = read_bounded_line(&mut reader, 16).unwrap();
+    assert_eq!(
+        parse_observer_line(&eof).unwrap_err().to_string(),
+        "missing or malformed observer response"
+    );
+
+    let mut exact = Cursor::new(b"{\"a\":1}\n".as_slice());
+    let line = read_bounded_line(&mut exact, 8).unwrap();
+    assert_eq!(parse_observer_line(&line).unwrap(), json!({"a": 1}));
+
+    // Duplicate keys read through the bounded line reader are still rejected.
+    let mut dup = Cursor::new(b"{\"a\":1,\"a\":2}\n".as_slice());
+    let dup_line = read_bounded_line(&mut dup, 16).unwrap();
+    assert_eq!(
+        parse_observer_line(&dup_line).unwrap_err().to_string(),
+        "missing or malformed observer response"
+    );
+
+    // Short invalid UTF-8 within the cap fails as a malformed observer response.
+    let mut bad_utf8 = Cursor::new(b"\xff\n".as_slice());
+    assert_eq!(
+        read_bounded_line(&mut bad_utf8, 16)
+            .unwrap_err()
+            .to_string(),
+        "missing or malformed observer response"
+    );
+
+    let mut over = Cursor::new(b"{\"a\":1}\n".as_slice());
+    assert_eq!(
+        read_bounded_line(&mut over, 7).unwrap_err().to_string(),
+        "oversized observer response"
+    );
+
+    // Runaway infinite ASCII and non-UTF-8 lines must fail cleanly at the cap.
+    let mut infinite = BufReader::new(std::io::repeat(b'x'));
+    assert_eq!(
+        read_bounded_line(&mut infinite, 64)
+            .unwrap_err()
+            .to_string(),
+        "oversized observer response"
+    );
+    let mut non_utf8 = BufReader::new(std::io::repeat(0xff_u8));
+    assert_eq!(
+        read_bounded_line(&mut non_utf8, 64)
+            .unwrap_err()
+            .to_string(),
+        "oversized observer response"
+    );
+}
+
+#[test]
+fn preflight_requires_lowercase_sha256() {
+    use std::fs;
+
+    let dir = std::env::temp_dir().join(format!(
+        "odaq-preflight-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    fs::create_dir(&dir).unwrap();
+    let file = dir.join("mcgill-answers.json");
+    fs::write(&file, b"{}").unwrap();
+    let pin = "0123456789abcdef".repeat(4);
+    answers::preflight(&dir, &answers::Mode::Reuse(pin.clone())).unwrap();
+    for bad in [
+        pin.to_uppercase(),
+        format!("A{}", &pin[1..]),
+        format!("{}F", &pin[..63]),
+        pin[..63].to_owned(),
+        format!("{pin}0"),
+        format!("g{}", &pin[1..]),
+    ] {
+        assert_eq!(
+            answers::preflight(&dir, &answers::Mode::Reuse(bad))
+                .unwrap_err()
+                .to_string(),
+            "expected private McGill answers and a trusted SHA-256"
+        );
+    }
+    fs::remove_file(file).unwrap();
+    fs::remove_dir(dir).unwrap();
 }
