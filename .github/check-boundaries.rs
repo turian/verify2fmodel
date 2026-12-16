@@ -1,10 +1,10 @@
 //! Run directly on the Actions worker. Waiting for its own receipt would deadlock.
 //! The separate statement replay follows this job step and checks all six kernels.
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::fs;
 use std::io::{self, Read};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -158,33 +158,67 @@ fn is_elf32_i386_file(path: &Path) -> Result<bool> {
     }
 }
 
-fn verify_i686_elfs(deps_dir: &Path) -> Result<()> {
-    for (suite, _) in SUITES {
-        let prefix = format!("{suite}-");
-        let mut found = false;
-        for entry in fs::read_dir(deps_dir)? {
-            let entry = entry?;
-            let name = entry.file_name();
-            let Some(name) = name.to_str() else {
-                continue;
-            };
-            if name.starts_with(&prefix) && !name.contains('.') && entry.metadata()?.is_file() {
-                if !is_elf32_i386_file(&entry.path())? {
-                    return Err(format!(
-                        "expected 32-bit x86 ELF binary at {}",
-                        entry.path().display()
-                    )
-                    .into());
-                }
-                found = true;
-            }
+fn parse_test_executables(stdout: &str) -> Result<BTreeMap<String, PathBuf>> {
+    let mut executables = BTreeMap::new();
+    for line in stdout.lines().filter(|line| !line.trim().is_empty()) {
+        let msg: serde_json::Value = serde_json::from_str(line)?;
+        if msg.get("reason").and_then(serde_json::Value::as_str) != Some("compiler-artifact") {
+            continue;
         }
-        if !found {
-            return Err(format!(
-                "missing compiled {I686_TARGET} test binary for {suite} in {}",
-                deps_dir.display()
-            )
-            .into());
+        let Some(executable) = msg.get("executable").and_then(serde_json::Value::as_str) else {
+            continue;
+        };
+        let Some(target) = msg.get("target") else {
+            continue;
+        };
+        let is_test = target
+            .get("kind")
+            .and_then(serde_json::Value::as_array)
+            .is_some_and(|kinds| kinds.iter().any(|k| k.as_str() == Some("test")));
+        if !is_test {
+            continue;
+        }
+        if let Some(name) = target.get("name").and_then(serde_json::Value::as_str)
+            && executables
+                .insert(name.to_owned(), PathBuf::from(executable))
+                .is_some()
+        {
+            return Err(format!("duplicate test executable reported for {name}").into());
+        }
+    }
+    Ok(executables)
+}
+
+fn verify_i686_elfs(root: &Path) -> Result<()> {
+    let mut cmd = Command::new("cargo");
+    cmd.args(["test", "--offline", "--locked", "--manifest-path"])
+        .arg(root.join("Cargo.toml"))
+        .args([
+            "--target",
+            I686_TARGET,
+            "--no-run",
+            "--message-format=json",
+        ])
+        .env_remove("CARGO_ENCODED_RUSTFLAGS")
+        .env_remove("RUSTFLAGS")
+        .stderr(Stdio::inherit());
+    for (suite, _) in SUITES {
+        cmd.args(["--test", suite]);
+    }
+    let output = cmd.output()?;
+    if !output.status.success() {
+        return Err(
+            format!("cargo test --no-run ({I686_TARGET}) failed with {}", output.status).into(),
+        );
+    }
+    let stdout = String::from_utf8(output.stdout)?;
+    let executables = parse_test_executables(&stdout)?;
+    for (suite, _) in SUITES {
+        let path = executables.get(suite).ok_or_else(|| {
+            format!("missing compiled {I686_TARGET} test binary for {suite} in cargo JSON output")
+        })?;
+        if !is_elf32_i386_file(path)? {
+            return Err(format!("expected 32-bit x86 ELF binary at {}", path.display()).into());
         }
     }
     Ok(())
@@ -455,7 +489,7 @@ fn mutations(work: &Path) -> Result<()> {
     for (suite, tests) in SUITES {
         fixtures_in(Mode::I686Debug, suite, tests)?;
     }
-    verify_i686_elfs(&root.join("target").join(I686_TARGET).join("debug/deps"))?;
+    verify_i686_elfs(root)?;
     println!("Verified all four suites as 32-bit ELF binaries on {I686_TARGET}.");
 
     for file in ["formal/lean/ReverseEndpoint.lean", "Challenge.lean"] {
@@ -781,4 +815,38 @@ fn elf32_header_distinguishes_i686_from_x86_64() {
     assert!(!is_elf32_i386(&arm32));
 
     assert!(!is_elf32_i386(&i386[..19]));
+}
+
+#[test]
+fn parse_test_executables_reads_cargo_json_paths() {
+    let json = concat!(
+        r#"{"reason":"compiler-artifact","target":{"kind":["lib"],"name":"pcm_start"},"executable":null}"#,
+        "\n",
+        r#"{"reason":"compiler-artifact","target":{"kind":["test"],"name":"profiles"},"executable":"/tmp/target/i686-unknown-linux-gnu/debug/build/pcm_start/abc/out/profiles-abc"}"#,
+        "\n",
+        r#"{"reason":"compiler-artifact","target":{"kind":["test"],"name":"scalar"},"executable":"/tmp/target/i686-unknown-linux-gnu/debug/deps/scalar-def"}"#,
+        "\n",
+        r#"{"reason":"build-finished","success":true}"#,
+        "\n",
+    );
+    let parsed = parse_test_executables(json).unwrap();
+    assert_eq!(parsed.len(), 2);
+    assert_eq!(
+        parsed.get("profiles"),
+        Some(&PathBuf::from(
+            "/tmp/target/i686-unknown-linux-gnu/debug/build/pcm_start/abc/out/profiles-abc"
+        ))
+    );
+    assert_eq!(
+        parsed.get("scalar"),
+        Some(&PathBuf::from(
+            "/tmp/target/i686-unknown-linux-gnu/debug/deps/scalar-def"
+        ))
+    );
+
+    let duplicate = format!(
+        "{json}{}\n",
+        r#"{"reason":"compiler-artifact","target":{"kind":["test"],"name":"scalar"},"executable":"/tmp/other"}"#
+    );
+    assert!(parse_test_executables(&duplicate).is_err());
 }
