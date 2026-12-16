@@ -83,6 +83,7 @@ jobs:
           sha256sum --strict --check formal/inputs.sha256
           sha256sum formal/aeneas/* formal/rust/tests/scalar.rs
           cargo test --locked --offline --manifest-path formal/rust/Cargo.toml --test scalar
+          RUSTFLAGS="-C overflow-checks=yes" cargo test --locked --offline --release --manifest-path formal/rust/Cargo.toml --test scalar
           "$GITHUB_WORKSPACE/target/debug/extract" five_sample_hit "$GITHUB_WORKSPACE/formal/rust"
           dir="$RUNNER_TEMP/pcm-aeneas/five_sample_hit"
           cd "$AENEAS_BACKEND"

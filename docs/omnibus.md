@@ -139,13 +139,22 @@ this scan and the block traversal in Rust or the PyTorch implementation.
 
 [`StatementChecks.lean`](../formal/lean/StatementChecks.lean) tests the model
 statements without entering the Comparator challenge. The scan and its
-conclusion read only samples below `n`, and the fuel `n − 4` keeps every
-window inside the reversed prefix, so truncated subtraction never applies. The hypothesis `5 ≤ n` is redundant:
-with four or fewer samples both publication models report no activity, while
-the McGill rule tests the sum of the available samples. Every hypothesis of
-the magnitude bound is necessary. Lake builds every library with
-`autoImplicit` and `relaxedAutoImplicit` off, so a misspelled name in a
-statement is an error rather than a new variable.
+conclusion read only samples below `n`, and the fuel `n − 4` (which truncates
+to zero for `n ≤ 3`) keeps every evaluated window inside the reversed prefix,
+so truncated subtraction never applies to the reversed sample index `n − 1 − j`.
+The hypothesis `5 ≤ n` is redundant: with four or fewer samples both
+publication models report no activity, while the McGill rule tests the sum of
+the available samples. Every hypothesis of the magnitude bound is necessary,
+and the two-impulse onset grid includes a separate negative control for the
+start, end and reverse `upper` columns. Lake builds every library with
+`autoImplicit` and `relaxedAutoImplicit` off, and
+[`check-boundaries.rs`](../.github/check-boundaries.rs) verifies that
+[`lakefile.toml`](../lakefile.toml) disables both at package scope with no
+per-library override, so a misspelled name in a statement is an error rather
+than a new variable. By inference from Lean’s elaborator (unmeasured on a
+synthetic overloaded header), turning `autoImplicit` off could still change
+elaboration if an unknown name appeared inside a failing overload alternative;
+no current statement header contains an overloaded name.
 
 ### Boundary sweeps and evidence independence
 

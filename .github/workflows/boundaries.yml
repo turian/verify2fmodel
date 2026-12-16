@@ -28,8 +28,10 @@ jobs:
         run: |
           rust=$(grep -Ex 'channel = "[0-9]+[.][0-9]+[.][0-9]+"' rust-toolchain.toml | cut -d'"' -f2)
           rustup toolchain install "$rust" --profile minimal --no-self-update
+          rustup target add --toolchain "$rust" i686-unknown-linux-gnu
           rustup --version
           rustup show active-toolchain
+          rustup target list --toolchain "$rust" --installed
           rustc --version --verbose | tee "$RUNNER_TEMP/compiler.txt"
           grep -Fx "release: $rust" "$RUNNER_TEMP/compiler.txt"
           cargo --version
@@ -62,6 +64,14 @@ jobs:
         run: |
           target/debug/stage-bubblewrap
           target/debug/toolchains lean
+      - name: Install 32-bit multilib support from signed Ubuntu sources
+        run: >-
+          sources=$(mktemp -d) &&
+          trap 'rm -rf "$sources"' EXIT &&
+          { [ -f /etc/apt/sources.list.d/ubuntu.sources ] || [ -f /etc/apt/sources.list ]; } &&
+          { [ ! -f /etc/apt/sources.list.d/ubuntu.sources ] || cp /etc/apt/sources.list.d/ubuntu.sources "$sources/"; } &&
+          sudo apt-get -o Dir::Etc::sourcelist=/etc/apt/sources.list -o Dir::Etc::sourceparts="$sources" -o APT::Get::List-Cleanup=0 -qq update &&
+          sudo apt-get -o Dir::Etc::sourcelist=/etc/apt/sources.list -o Dir::Etc::sourceparts="$sources" -o APT::Get::List-Cleanup=0 -qy install --no-install-recommends gcc-multilib
       - name: Check the source digests, Rust fixtures, Lean statements and threshold mutation
         run: |
           make help
