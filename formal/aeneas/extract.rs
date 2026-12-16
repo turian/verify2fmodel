@@ -53,6 +53,15 @@ fn modules(dir: &Path, files: &mut Vec<PathBuf>) -> Result<()> {
     Ok(())
 }
 
+fn clear_lean(dir: &Path) -> Result<()> {
+    let mut stale = Vec::new();
+    modules(dir, &mut stale)?;
+    for file in stale {
+        fs::remove_file(file)?;
+    }
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let entry = env::args()
         .nth(1)
@@ -76,6 +85,7 @@ fn main() -> Result<()> {
     let llbc = out.join("pcm_start.llbc");
     let lean = out.join("PcmStart.lean");
     fs::create_dir_all(&generated)?;
+    clear_lean(&generated)?;
     let sysroot = read(
         Command::new("rustc")
             .current_dir(&root)
@@ -129,4 +139,25 @@ fn require_full_charon_revision_and_version() {
     assert!(!pinned(&format!("0.1 ({pin})"), pin));
     assert!(!pinned(&format!("0.1.20 ({pin})"), &"0".repeat(40)));
     assert!(!pinned("0.1.20 (f981ec1)", "f981ec1"));
+}
+
+#[test]
+fn clears_stale_lean_files_before_regeneration() {
+    let root = env::temp_dir().join(format!("verify2fmodel-extract-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let nested = root.join("nested");
+    fs::create_dir_all(&nested).unwrap();
+    fs::write(root.join("Stale.lean"), "-- stale\n").unwrap();
+    fs::write(nested.join("Old.lean"), "-- old\n").unwrap();
+    fs::write(root.join("keep.txt"), "keep\n").unwrap();
+
+    clear_lean(&root).unwrap();
+
+    let mut remaining = Vec::new();
+    modules(&root, &mut remaining).unwrap();
+    assert!(remaining.is_empty());
+    assert!(!root.join("Stale.lean").exists());
+    assert!(!nested.join("Old.lean").exists());
+    assert!(root.join("keep.txt").exists());
+    fs::remove_dir_all(&root).unwrap();
 }
