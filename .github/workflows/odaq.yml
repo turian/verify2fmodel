@@ -1,4 +1,4 @@
-name: ODAQ waveform replication
+name: Generated square waves only
 on:
   workflow_call:
     inputs:
@@ -53,6 +53,8 @@ jobs:
       MKL_NUM_THREADS: '1'
       OPENBLAS_NUM_THREADS: '1'
     steps:
+      - name: Restrict to generated stereo signals on a single branch
+        run: test "$GITHUB_REF" = refs/heads/trial/reuse94 && test "$GITHUB_REPOSITORY" = turian/verify2fmodel && test "${{ inputs.compare_reuse }}" = true
       - name: Reject unknown callers before touching candidate files or audio
         run: test "$GITHUB_REPOSITORY" = turian/verify2fmodel || test "$GITHUB_REPOSITORY" = turian/torch2fmodel
       - name: Require a standalone full study for the in-memory comparison
@@ -151,30 +153,16 @@ jobs:
       - if: *study
         working-directory: ${{ runner.temp }}
         run: umask 077 && mkdir extras
-      - name: Fetch the pinned Zimtohrli staging adapter
-        if: *study
-        working-directory: ${{ runner.temp }}
-        run: umask 077 && curl --proto '=https' -fsSL -o prepare.py https://raw.githubusercontent.com/turian/verifyzimtohrli/917b503ec04293dfcba449989b3929c828a42d9c/adapters/odaq/stage.py
-      - if: *study
-        working-directory: ${{ runner.temp }}
-        run: umask 077 && echo 'bc670a4788caaf0b81de3788fde2794a0ece854aa354fc31cb07424bfdcac24d  prepare.py' | sha256sum -c -
       - if: *study
         working-directory: ${{ runner.temp }}
         run: umask 077 && curl --proto '=https' -fsSL -o reader.py https://raw.githubusercontent.com/turian/torchzimtohrli/ece944926a161d2cd4dab900d4e70b8ee0d942d8/benchmarks/odaq.py
       - if: *study
         working-directory: ${{ runner.temp }}
         run: umask 077 && curl --proto '=https' -fsSL -o extras/mcgill.tar.gz https://www.mmsp.ece.mcgill.ca/Documents/Downloads/PQevalAudio/PQevalAudio-v1r0.tar.gz
-      - if: *study
+      - name: Generate 210 stereo pairs with 194 identities and 22 references
         working-directory: ${{ runner.temp }}
-        run: umask 077 && curl --proto '=https' -fsSL -o ODAQ.zip https://zenodo.org/api/records/10405774/files/ODAQ.zip/content
-      - if: *study
-        working-directory: ${{ runner.temp }}
-        run: umask 077 && curl --proto '=https' -fsSL -o BSU.zip https://zenodo.org/api/records/13377284/files/ODAQ_v1_BSU.zip/content
-      - name: Fetch the original programs and stage the same full-length recordings as Zimtohrli
-        if: *study
-        working-directory: ${{ runner.temp }}
-        run: umask 077 && python3 -I prepare.py ODAQ.zip BSU.zip stage
-      - name: Replay joint-stereo CPU scoring against the original McGill driver
+        run: umask 077 && "$GITHUB_WORKSPACE/target/debug/check_stage" --generate
+      - name: Generated PCM only, live installed wheel and Octave
         id: replay
         if: *study
         working-directory: ${{ runner.temp }}
@@ -183,3 +171,6 @@ jobs:
           DEVBOX_DATA_DIR: ${{ runner.temp }}
           DEVBOX_OUT_DIR: ${{ runner.temp }}
         run: umask 077 && "$GITHUB_WORKSPACE/target/debug/replay_odaq" "$GITHUB_WORKSPACE/product" ${{ github.repository == 'turian/torch2fmodel' && '--candidate-dir "$RUNNER_TEMP/candidate"' || '' }} ${{ inputs.compare_reuse && '--compare-reuse' || '' }}
+      - name: Require absence of an answer file and release receipt
+        working-directory: ${{ runner.temp }}
+        run: test ! -e stage/mcgill-answers.json && test -z "${{ steps.replay.outputs.receipt_sha256 }}"

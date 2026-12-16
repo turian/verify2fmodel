@@ -134,14 +134,83 @@ fn cli(args: &[OsString], pin: &str, notices: &[(&str, &str); 2]) -> (u8, String
     }
 }
 
+// Scratch branch only. This driver accepts only this generated stage on this runner.
+// No ODAQ recordings or licenses are used, no candidate workflow is admitted.
 fn main() -> ExitCode {
+    assert_eq!(
+        env::var("GITHUB_REPOSITORY").unwrap(),
+        "turian/verify2fmodel"
+    );
+    assert_eq!(env::var("GITHUB_REF").unwrap(), "refs/heads/trial/reuse94");
     let args: Vec<_> = env::args_os().skip(1).collect();
-    let (status, stdout, stderr) = cli(&args, PIN, &NOTICES);
+    let dir = Path::new("stage");
+    let create = args == [OsString::from("--generate")];
+    if create {
+        fs::create_dir(dir).unwrap();
+    }
+    let write = |name: &str, data: &[u8]| {
+        if create {
+            fs::write(dir.join(name), data).unwrap();
+        }
+    };
+    let n = 26 * 1024;
+    let waveform = |amplitude: i32, offset: i32| {
+        let mut pcm = Vec::new();
+        for period in [37, 53] {
+            for i in 0..n {
+                let sample = amplitude * ((i / period) % 2 * 2 - 1) + offset;
+                pcm.extend((sample as f32 / 32768.).to_le_bytes());
+            }
+        }
+        let key = format!("{:x}", Sha256::digest(&pcm));
+        write(&format!("{key}.f32le"), &pcm);
+        key
+    };
+    let mut rows = Vec::new();
+    for i in 0..30 {
+        let trial = match i {
+            0 => "DE_ElephantsDream_LD0".to_string(),
+            10 => "LP_11_guitar".to_string(),
+            14 => "PE_39_clapping".to_string(),
+            18 => "SH_13_glockenspiel".to_string(),
+            _ => format!(
+                "{}_generated{i}",
+                match i {
+                    1..=9 => "DE",
+                    11..=13 => "LP",
+                    15..=17 => "PE",
+                    19..=21 => "SH",
+                    22..=25 => "TM",
+                    _ => "UN",
+                }
+            ),
+        };
+        let r = waveform(6000, i % 22);
+        for lane in 0..7 {
+            // Each of the last eight groups repeats two earlier pair identities.
+            let k = if i >= 22 && lane < 2 { i - 22 } else { i };
+            let t = waveform(2000, k * 7 + lane);
+            rows.push(serde_json::json!({"id":format!("{trial}/{lane}.wav"), "reference_sha256":r, "estimate_sha256":t,"channels":2,"samples_per_channel":n}));
+        }
+    }
+    let manifest = serde_json::to_vec(&serde_json::json!({"version":"odaq-v1-bsu", "sample_rate":48000, "ffmpeg":"generated", "pairs":rows})).unwrap();
+    let pin = format!("{:x}", Sha256::digest(&manifest));
+    assert_ne!(pin, PIN);
+    write("manifest.json", &manifest);
+    let notice = b"Generated square waves only. No recordings.";
+    let hash = format!("{:x}", Sha256::digest(notice));
+    let notices = NOTICES.map(|(name, _)| {
+        write(name, notice);
+        (name, hash.as_str())
+    });
+    if create {
+        return ExitCode::SUCCESS;
+    }
+    let (status, stdout, stderr) = cli(&args, &pin, &notices);
     print!("{stdout}");
     eprint!("{stderr}");
     status.into()
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
