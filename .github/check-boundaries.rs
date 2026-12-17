@@ -332,7 +332,21 @@ fn check_no_inline_auto_implicit(source: &str, label: &str) -> Result<()> {
     Ok(())
 }
 
+fn check_no_lakefile_lean(root: &Path) -> Result<()> {
+    let path = root.join("lakefile.lean");
+    match fs::symlink_metadata(&path) {
+        Ok(_) => Err(format!(
+            "unexpected lakefile.lean at {}; Lake reads lakefile.lean in preference to lakefile.toml",
+            path.display()
+        )
+        .into()),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(format!("could not inspect {}: {err}", path.display()).into()),
+    }
+}
+
 fn check_lakefile_at(root: &Path) -> Result<()> {
+    check_no_lakefile_lean(root)?;
     let mut expected: BTreeSet<String> = REQUIRED_LEAN_LIBS
         .iter()
         .map(|&name| name.to_owned())
@@ -911,6 +925,56 @@ fn lakefile_requires_package_auto_implicit_off_and_rejects_overrides() {
     assert!(
         check_no_inline_auto_implicit("set_option\n  relaxedAutoImplicit true\n", "test").is_err()
     );
+}
+
+#[test]
+fn check_lakefile_at_rejects_root_lakefile_lean() {
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = env::temp_dir().join(format!(
+        "check-boundaries-lakefile-lean-{}-{nonce}",
+        std::process::id()
+    ));
+    fs::create_dir_all(dir.join("formal/lean")).unwrap();
+    fs::write(dir.join("lakefile.toml"), include_str!("../lakefile.toml")).unwrap();
+    for (rel, content) in [
+        (
+            "formal/lean/PcmBounds.lean",
+            include_str!("../formal/lean/PcmBounds.lean"),
+        ),
+        (
+            "formal/lean/ReverseEndpoint.lean",
+            include_str!("../formal/lean/ReverseEndpoint.lean"),
+        ),
+        (
+            "formal/lean/EndpointBridge.lean",
+            include_str!("../formal/lean/EndpointBridge.lean"),
+        ),
+        (
+            "formal/lean/Model.lean",
+            include_str!("../formal/lean/Model.lean"),
+        ),
+        ("Challenge.lean", include_str!("../Challenge.lean")),
+    ] {
+        fs::write(dir.join(rel), content).unwrap();
+    }
+    check_lakefile_at(&dir).unwrap();
+
+    let lakefile_lean = dir.join("lakefile.lean");
+    fs::write(&lakefile_lean, "import Lake\nopen Lake DSL\n").unwrap();
+    let err = check_lakefile_at(&dir).unwrap_err().to_string();
+    assert!(err.contains("unexpected lakefile.lean"), "unexpected: {err}");
+    fs::remove_file(&lakefile_lean).unwrap();
+    check_lakefile_at(&dir).unwrap();
+
+    std::os::unix::fs::symlink("missing-lakefile.lean", &lakefile_lean).unwrap();
+    let err = check_lakefile_at(&dir).unwrap_err().to_string();
+    assert!(err.contains("unexpected lakefile.lean"), "unexpected: {err}");
+    fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]

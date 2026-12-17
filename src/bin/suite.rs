@@ -100,6 +100,7 @@ fn required(workflow: &str) -> (&'static str, &'static [&'static str]) {
                 "Check the source context and repository export",
                 "Check detection and clipping margins in six pinned traces",
                 "Check the offline ODAQ comparison controls",
+                "Check Lake package metadata and independent consumer import",
                 "Check the source digests, Rust fixtures, Lean statements and threshold mutation",
                 "Replay the model and reject a weaker theorem in a clean sandbox",
             ],
@@ -635,6 +636,65 @@ mod tests {
                     unexpected_push,
                 ),
                 Err("checkout changed while waiting for CI")
+            );
+        }
+    }
+
+    #[test]
+    fn require_the_lake_check_step_on_the_same_run_before_emitting_pass() {
+        let pass = format!("test-full: PASS 0 run={RUNS}12 sha={HEAD}");
+        let view = finished_for(BOUNDARIES, "12", HEAD).unwrap();
+        let lake =
+            "step\tCheck Lake package metadata and independent consumer import\tcompleted\tsuccess\n";
+        for (evidence, expected) in [
+            (None, BLOCKED),
+            (Some(view.replace(HEAD, EXTRACTION_HEAD)), BLOCKED),
+            (Some(view.replace(lake, "")), BLOCKED),
+            (Some(format!("{view}{lake}")), BLOCKED),
+            (
+                Some(view.replace(lake, &lake.replace("success", "skipped"))),
+                BLOCKED,
+            ),
+            (
+                Some(view.replace(lake, &lake.replace("success", "cancelled"))),
+                BLOCKED,
+            ),
+            (
+                Some(view.replace(lake, &lake.replace("success", "failure"))),
+                FAIL,
+            ),
+            (
+                Some(view.replace(lake, &lake.replace("success", "timed_out"))),
+                FAIL,
+            ),
+            (
+                Some(view.replace("1\tcompleted\tsuccess", "1\tin_progress\t")),
+                PENDING,
+            ),
+            (Some(view.replace("push\tmain", "pull_request\tfeature")), 0),
+            (Some(view.clone()), 0),
+        ] {
+            let result = receipt(
+                "verify",
+                clean,
+                |workflow| {
+                    assert_eq!(workflow, BOUNDARIES);
+                    Some((0, pass.clone()))
+                },
+                |workflow, run_id| {
+                    assert_eq!((workflow, run_id), (BOUNDARIES, "12"));
+                    evidence.clone()
+                },
+                unexpected_push,
+            );
+            let label = LABELS[expected as usize];
+            let source = if expected == 0 { "test-full" } else { "steps" };
+            assert_eq!(
+                result,
+                Ok((
+                    expected,
+                    format!("{source}: {label} {expected} run={RUNS}12 sha={HEAD}")
+                ))
             );
         }
     }

@@ -1,0 +1,1294 @@
+//! Check Lake package metadata, suite versions, manifest drift and a minimal consumer import.
+use serde::Deserialize;
+use serde_json::Value;
+use std::collections::BTreeSet;
+use std::env;
+use std::ffi::OsString;
+use std::fs;
+use std::io;
+use std::os::unix::fs::DirBuilderExt;
+use std::path::{Path, PathBuf};
+use std::process::{self, Command, ExitCode, Output, Stdio};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+const PACKAGE: &str = "verify2fmodel";
+const EXPECTED_TARGETS: [&str; 1] = ["Model"];
+const EXPECTED_LIBS: [&str; 6] = [
+    "PcmBounds",
+    "ReverseEndpoint",
+    "EndpointBridge",
+    "Model",
+    "Challenge",
+    "StatementChecks",
+];
+const NON_DEFAULT_LIBS: [&str; 2] = ["Challenge", "StatementChecks"];
+const LAKEFILE_LEAN_CONTROL: &str = "\
+import Lake
+open Lake DSL
+
+package verify2fmodel where
+  leanOptions := #[⟨`autoImplicit, true⟩]
+";
+const CONSUMER_SOURCE: &str = "\
+import Model
+
+#check (FirstSlice.PcmBounds.fiveSampleHit : Int → Int → Int → Int → Int → Bool)
+#check @FirstSlice.PcmBounds.bounds_exchange
+
+example : FirstSlice.PcmBounds.fiveSampleHit 40 40 40 40 40 = false := by decide
+example : FirstSlice.PcmBounds.fiveSampleHit 40 40 40 40 41 = true := by decide
+";
+const BROKEN_DECLARATION_SOURCE: &str = "\
+import Model
+
+#check FirstSlice.PcmBounds.missing_public_declaration
+";
+const BROKEN_MODULE_SOURCE: &str = "\
+import ModelMissing
+";
+
+#[derive(Deserialize)]
+struct CargoManifest {
+    package: CargoPackage,
+}
+
+#[derive(Deserialize)]
+struct CargoPackage {
+    name: String,
+    version: String,
+}
+
+#[derive(Deserialize)]
+struct CargoLock {
+    package: Vec<CargoPackage>,
+}
+
+#[derive(Deserialize)]
+struct Lakefile {
+    name: String,
+    version: String,
+    #[serde(rename = "defaultTargets")]
+    default_targets: Vec<String>,
+    #[serde(rename = "licenseFiles", default)]
+    license_files: Vec<String>,
+    #[serde(rename = "leanOptions")]
+    lean_options: LeanOptions,
+    #[serde(rename = "moreLeanArgs", default)]
+    more_lean_args: Option<toml::Value>,
+    #[serde(rename = "weakLeanArgs", default)]
+    weak_lean_args: Option<toml::Value>,
+    lean_lib: Vec<LeanTarget>,
+    #[serde(default)]
+    lean_exe: Vec<LeanTarget>,
+}
+
+#[derive(Deserialize)]
+struct LeanOptions {
+    #[serde(rename = "autoImplicit")]
+    auto_implicit: bool,
+    #[serde(rename = "relaxedAutoImplicit")]
+    relaxed_auto_implicit: bool,
+}
+
+#[derive(Deserialize)]
+struct LeanTarget {
+    name: String,
+    #[serde(rename = "leanOptions", default)]
+    lean_options: Option<toml::Value>,
+    #[serde(rename = "moreLeanArgs", default)]
+    more_lean_args: Option<toml::Value>,
+    #[serde(rename = "weakLeanArgs", default)]
+    weak_lean_args: Option<toml::Value>,
+}
+
+#[derive(Deserialize)]
+struct ExtractionPins {
+    lean: LeanPin,
+}
+
+#[derive(Deserialize)]
+struct LeanPin {
+    version: String,
+}
+
+struct MetadataInputs {
+    lakefile: String,
+    cargo_toml: String,
+    cargo_lock: String,
+    citation_cff: String,
+    lake_manifest: String,
+    lean_toolchain: String,
+    extraction_toml: String,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct MetadataSummary {
+    suite_version: String,
+    lean_version: String,
+    license_files: Vec<String>,
+}
+
+struct ScratchDir(PathBuf);
+
+impl ScratchDir {
+    fn new(prefix: &str) -> Result<Self> {
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+        let path = env::temp_dir().join(format!("{prefix}-{}-{nonce}", process::id()));
+        fs::DirBuilder::new().mode(0o700).create(&path)?;
+        Ok(Self(path))
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for ScratchDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn digits(value: &str) -> bool {
+    !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn is_sha(value: &str) -> bool {
+    value.len() == 40
+        && value
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn valid_version(version: &str) -> bool {
+    let (core, pre) = match version.split_once('-') {
+        Some((core, pre)) => (core, Some(pre)),
+        None => (version, None),
+    };
+    let mut parts = core.split('.');
+    let core_ok = matches!(
+        (parts.next(), parts.next(), parts.next(), parts.next()),
+        (Some(maj), Some(min), Some(pat), None) if digits(maj) && digits(min) && digits(pat)
+    );
+    let pre_ok = pre.is_none_or(|p| {
+        !p.is_empty()
+            && p.split('.').all(|seg| {
+                !seg.is_empty()
+                    && seg
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            })
+    });
+    core_ok && pre_ok
+}
+
+fn parse_yaml(text: &str) -> Result<Value> {
+    let mut doc: serde_yaml_ng::Value = serde_yaml_ng::from_str(text)?;
+    doc.apply_merge()?;
+    Ok(serde_json::to_value(doc)?)
+}
+
+fn check_root_manifest(text: &str) -> Result {
+    let manifest: Value = serde_json::from_str(text)?;
+    if manifest["name"].as_str() != Some(PACKAGE) {
+        return Err(format!("lake-manifest.json package name must be {PACKAGE}").into());
+    }
+    let version = manifest["version"]
+        .as_str()
+        .ok_or("lake-manifest.json missing version string")?;
+    let parts: Vec<_> = version.split('.').collect();
+    if parts.len() != 3 || !parts.into_iter().all(digits) {
+        return Err("lake-manifest.json version must be a semantic version".into());
+    }
+    if manifest["packagesDir"].as_str() != Some(".lake/packages")
+        || manifest["lakeDir"].as_str() != Some(".lake")
+    {
+        return Err("lake-manifest.json must use standard .lake directories".into());
+    }
+    let packages = manifest["packages"]
+        .as_array()
+        .ok_or("lake-manifest.json missing packages array")?;
+    if !packages.is_empty() {
+        return Err("root lake-manifest.json must not declare external packages".into());
+    }
+    Ok(())
+}
+
+fn check_toolchain(toolchain: &str, extraction_toml: &str) -> Result<String> {
+    let pins: ExtractionPins = toml::from_str(extraction_toml)?;
+    let parts: Vec<_> = pins.lean.version.split('.').collect();
+    if !matches!(parts.as_slice(), ["4", minor, patch] if digits(minor) && digits(patch)) {
+        return Err("invalid Lean version in extraction.toml".into());
+    }
+    let expected = format!("leanprover/lean4:v{}", pins.lean.version);
+    if toolchain.strip_suffix('\n').unwrap_or(toolchain) != expected {
+        return Err(format!("lean-toolchain must pin {expected}").into());
+    }
+    Ok(pins.lean.version)
+}
+
+fn check_target_overrides(kind: &str, targets: &[LeanTarget]) -> Result<BTreeSet<String>> {
+    let mut names = BTreeSet::new();
+    for target in targets {
+        if !names.insert(target.name.clone()) {
+            return Err(format!("duplicate {kind} {:?} in lakefile.toml", target.name).into());
+        }
+        if target.lean_options.is_some() {
+            return Err(format!(
+                "lakefile.toml [[{kind}]] {:?} must not set leanOptions",
+                target.name
+            )
+            .into());
+        }
+        if target.more_lean_args.is_some() {
+            return Err(format!(
+                "lakefile.toml [[{kind}]] {:?} must not set moreLeanArgs",
+                target.name
+            )
+            .into());
+        }
+        if target.weak_lean_args.is_some() {
+            return Err(format!(
+                "lakefile.toml [[{kind}]] {:?} must not set weakLeanArgs",
+                target.name
+            )
+            .into());
+        }
+    }
+    Ok(names)
+}
+
+fn check_metadata(inputs: &MetadataInputs) -> Result<MetadataSummary> {
+    let cargo: CargoManifest = toml::from_str(&inputs.cargo_toml)?;
+    if cargo.package.name != PACKAGE {
+        return Err(format!("Cargo.toml package name must be {PACKAGE}").into());
+    }
+    let version = cargo.package.version;
+    if !valid_version(&version) {
+        return Err(format!("invalid suite version {version:?} in Cargo.toml").into());
+    }
+
+    let lock: CargoLock = toml::from_str(&inputs.cargo_lock)?;
+    let locked_versions: Vec<_> = lock
+        .package
+        .iter()
+        .filter(|pkg| pkg.name == PACKAGE)
+        .map(|pkg| pkg.version.as_str())
+        .collect();
+    if locked_versions != [version.as_str()] {
+        return Err(format!(
+            "Cargo.lock {PACKAGE} version mismatch: expected [{version:?}], got {locked_versions:?}"
+        )
+        .into());
+    }
+
+    let cff = parse_yaml(&inputs.citation_cff)?;
+    if cff["title"].as_str() != Some(PACKAGE) {
+        return Err(format!("CITATION.cff title must be {PACKAGE}").into());
+    }
+    if cff["version"].as_str() != Some(version.as_str()) {
+        return Err(format!(
+            "CITATION.cff version mismatch: expected {version:?}, got {:?}",
+            cff["version"]
+        )
+        .into());
+    }
+
+    let lake: Lakefile = toml::from_str(&inputs.lakefile)?;
+    if lake.name != PACKAGE {
+        return Err(format!("lakefile.toml package name must be {PACKAGE}").into());
+    }
+    if lake.version != version {
+        return Err(format!(
+            "lakefile.toml version mismatch: expected {version:?}, got {:?}",
+            lake.version
+        )
+        .into());
+    }
+    let expected_targets: Vec<String> = EXPECTED_TARGETS.iter().map(|s| (*s).into()).collect();
+    if lake.default_targets != expected_targets {
+        return Err(format!(
+            "lakefile.toml defaultTargets must be {expected_targets:?}, got {:?}",
+            lake.default_targets
+        )
+        .into());
+    }
+    if lake.lean_options.auto_implicit {
+        return Err("lakefile.toml must set autoImplicit = false".into());
+    }
+    if lake.lean_options.relaxed_auto_implicit {
+        return Err("lakefile.toml must set relaxedAutoImplicit = false".into());
+    }
+    if lake.more_lean_args.is_some() {
+        return Err("lakefile.toml must not set moreLeanArgs".into());
+    }
+    if lake.weak_lean_args.is_some() {
+        return Err("lakefile.toml must not set weakLeanArgs".into());
+    }
+
+    let libs = check_target_overrides("lean_lib", &lake.lean_lib)?;
+    let _ = check_target_overrides("lean_exe", &lake.lean_exe)?;
+    for target in EXPECTED_TARGETS {
+        if !libs.contains(target) {
+            return Err(format!("defaultTarget {target:?} missing from [[lean_lib]]").into());
+        }
+    }
+    for lib in EXPECTED_LIBS {
+        if !libs.contains(lib) {
+            return Err(format!("required library {lib:?} missing from [[lean_lib]]").into());
+        }
+    }
+
+    check_root_manifest(&inputs.lake_manifest)?;
+    let lean_version = check_toolchain(&inputs.lean_toolchain, &inputs.extraction_toml)?;
+
+    Ok(MetadataSummary {
+        suite_version: version,
+        lean_version,
+        license_files: lake.license_files,
+    })
+}
+
+fn check_no_lakefile_lean(dir: &Path) -> Result {
+    let path = dir.join("lakefile.lean");
+    match fs::symlink_metadata(&path) {
+        Ok(_) => Err(format!(
+            "unexpected lakefile.lean at {}; Lake reads lakefile.lean in preference to lakefile.toml",
+            path.display()
+        )
+        .into()),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(format!("could not inspect {}: {err}", path.display()).into()),
+    }
+}
+
+fn check_metadata_dir(dir: &Path) -> Result<MetadataSummary> {
+    check_no_lakefile_lean(dir)?;
+    let inputs = MetadataInputs {
+        lakefile: fs::read_to_string(dir.join("lakefile.toml"))?,
+        cargo_toml: fs::read_to_string(dir.join("Cargo.toml"))?,
+        cargo_lock: fs::read_to_string(dir.join("Cargo.lock"))?,
+        citation_cff: fs::read_to_string(dir.join("CITATION.cff"))?,
+        lake_manifest: fs::read_to_string(dir.join("lake-manifest.json"))?,
+        lean_toolchain: fs::read_to_string(dir.join("lean-toolchain"))?,
+        extraction_toml: fs::read_to_string(dir.join("extraction.toml"))?,
+    };
+    let summary = check_metadata(&inputs)?;
+    for file in &summary.license_files {
+        if !dir.join(file).is_file() {
+            return Err(format!("lakefile.toml license file {file:?} is missing").into());
+        }
+    }
+    Ok(summary)
+}
+
+fn replace_once(source: &str, old: &str, new: &str) -> Result<String> {
+    let (before, after) = source
+        .split_once(old)
+        .ok_or_else(|| format!("missing {old:?}"))?;
+    if after.contains(old) {
+        return Err(format!("ambiguous mutation of {old:?}").into());
+    }
+    Ok(format!("{before}{new}{after}"))
+}
+
+fn mutate_lake_version(lakefile: &str, version: &str) -> Result<String> {
+    let old = format!("version = \"{version}\"");
+    let new = format!("version = \"{version}-mismatch\"");
+    replace_once(lakefile, &old, &new)
+}
+
+fn rename_public_declaration(source: &str) -> Result<String> {
+    let renamed = replace_once(
+        source,
+        "theorem bounds_exchange ",
+        "theorem renamed_exchange ",
+    )?;
+    replace_once(
+        &renamed,
+        "#print axioms bounds_exchange\n",
+        "#print axioms renamed_exchange\n",
+    )
+}
+
+fn consumer_lakefile(repo_path: &str, rev: &str) -> Result<String> {
+    let git = serde_json::to_string(repo_path)?;
+    let rev = serde_json::to_string(rev)?;
+    Ok(format!(
+        "name = \"consumer\"\n\
+defaultTargets = [\"Consumer\"]\n\
+\n\
+[leanOptions]\n\
+autoImplicit = false\n\
+relaxedAutoImplicit = false\n\
+\n\
+[[require]]\n\
+name = \"{PACKAGE}\"\n\
+git = {git}\n\
+rev = {rev}\n\
+\n\
+[[lean_lib]]\n\
+name = \"Consumer\"\n"
+    ))
+}
+
+fn check_consumer_manifest(text: &str, expected_rev: &str) -> Result {
+    let manifest: Value = serde_json::from_str(text)?;
+    let packages = manifest["packages"]
+        .as_array()
+        .ok_or("consumer lake-manifest.json missing packages array")?;
+    let [pkg] = packages.as_slice() else {
+        return Err(format!(
+            "expected exactly one consumer Lake dependency, got {}",
+            packages.len()
+        )
+        .into());
+    };
+    if pkg["name"].as_str() != Some(PACKAGE)
+        || pkg["type"].as_str() != Some("git")
+        || pkg["rev"].as_str() != Some(expected_rev)
+    {
+        return Err(format!(
+            "consumer lake-manifest.json did not resolve {PACKAGE} at {expected_rev}: {pkg}"
+        )
+        .into());
+    }
+    Ok(())
+}
+
+fn require_broken_import_rejection(output: &Output, token: &str) -> Result<String> {
+    if output.status.success() {
+        return Err(format!("expected lake build failure for broken import {token:?}").into());
+    }
+    let combined = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let witness = combined
+        .lines()
+        .map(str::trim)
+        .find(|line| line.starts_with("error:") && line.contains(token))
+        .ok_or_else(|| {
+            format!("broken import failure did not report an error mentioning {token:?}:\n{combined}")
+        })?;
+    Ok(witness.to_owned())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LakeRunner {
+    bwrap: Option<PathBuf>,
+}
+
+impl LakeRunner {
+    fn detect() -> Result<Self> {
+        if let Some(bwrap) = env::var_os("COMPARATOR_BWRAP").filter(|s| !s.is_empty()) {
+            let path = PathBuf::from(bwrap);
+            probe_bwrap(&path)?;
+            return Ok(Self { bwrap: Some(path) });
+        }
+        if env::var_os("GITHUB_ACTIONS").is_some_and(|v| !v.is_empty()) {
+            return Err(
+                "COMPARATOR_BWRAP is unset or empty in CI; cannot enforce network-unshared Lake build"
+                    .into(),
+            );
+        }
+        if cfg!(target_os = "linux") {
+            let path = PathBuf::from("bwrap");
+            if probe_bwrap(&path).is_ok() {
+                return Ok(Self { bwrap: Some(path) });
+            }
+        }
+        Ok(Self { bwrap: None })
+    }
+
+    fn bwrap_args(workdir: &Path, ro_binds: &[&Path], lake_args: &[&str]) -> Vec<OsString> {
+        let mut args: Vec<OsString> = [
+            "--unshare-user",
+            "--unshare-net",
+            "--die-with-parent",
+            "--ro-bind",
+            "/",
+            "/",
+            "--dev",
+            "/dev",
+            "--tmpfs",
+            "/tmp",
+            "--setenv",
+            "TMPDIR",
+            "/tmp",
+            "--setenv",
+            "XDG_CACHE_HOME",
+            "/tmp/xdg-cache",
+        ]
+        .into_iter()
+        .map(OsString::from)
+        .collect();
+        for ro in ro_binds {
+            args.push(OsString::from("--ro-bind"));
+            args.push(ro.as_os_str().to_os_string());
+            args.push(ro.as_os_str().to_os_string());
+        }
+        args.push(OsString::from("--bind"));
+        args.push(workdir.as_os_str().to_os_string());
+        args.push(workdir.as_os_str().to_os_string());
+        args.push(OsString::from("--chdir"));
+        args.push(workdir.as_os_str().to_os_string());
+        args.push(OsString::from("--"));
+        args.push(OsString::from("lake"));
+        args.extend(lake_args.iter().map(OsString::from));
+        args
+    }
+
+    fn command(&self, workdir: &Path, ro_binds: &[&Path], lake_args: &[&str]) -> Command {
+        if let Some(bwrap) = &self.bwrap {
+            let mut cmd = Command::new(bwrap);
+            cmd.args(Self::bwrap_args(workdir, ro_binds, lake_args));
+            cmd
+        } else {
+            let mut cmd = Command::new("lake");
+            cmd.current_dir(workdir).args(lake_args);
+            cmd
+        }
+    }
+
+    fn description(&self) -> &'static str {
+        if self.bwrap.is_some() {
+            "network-unshared bubblewrap"
+        } else {
+            "direct execution (bubblewrap unavailable)"
+        }
+    }
+}
+
+fn probe_bwrap(bwrap: &Path) -> Result {
+    let output = Command::new(bwrap)
+        .args([
+            "--unshare-user",
+            "--unshare-net",
+            "--die-with-parent",
+            "--ro-bind",
+            "/",
+            "/",
+            "--",
+            "/usr/bin/true",
+        ])
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .output()?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!(
+            "bubblewrap network-unshared probe failed for {} ({}): {}",
+            bwrap.display(),
+            output.status,
+            stderr.trim()
+        )
+        .into());
+    }
+    Ok(())
+}
+
+fn capture(cmd: &mut Command) -> Result<String> {
+    let output = cmd.stderr(Stdio::inherit()).output()?;
+    if !output.status.success() {
+        return Err(format!("{cmd:?} failed with {}", output.status).into());
+    }
+    Ok(String::from_utf8(output.stdout)?.trim().to_owned())
+}
+
+fn run_checked(cmd: &mut Command) -> Result {
+    let status = cmd.status()?;
+    if !status.success() {
+        return Err(format!("{cmd:?} failed with {status}").into());
+    }
+    Ok(())
+}
+
+fn clear_consumer_artifacts(consumer: &Path) -> Result {
+    let lib_dir = consumer.join(".lake/build/lib/lean");
+    if !lib_dir.is_dir() {
+        return Ok(());
+    }
+    for entry in fs::read_dir(lib_dir)? {
+        let path = entry?.path();
+        if path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.starts_with("Consumer."))
+        {
+            fs::remove_file(path)?;
+        }
+    }
+    Ok(())
+}
+
+fn copy_relative(src_root: &Path, dst_root: &Path, rel: &str) -> Result {
+    let dst = dst_root.join(rel);
+    if let Some(parent) = dst.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::copy(src_root.join(rel), dst)?;
+    Ok(())
+}
+
+fn check(root: &Path, work: &Path) -> Result {
+    let summary = check_metadata_dir(root)?;
+
+    let actual_lean = capture(Command::new("lean").arg("--version"))?;
+    if !actual_lean.contains(&format!("version {},", summary.lean_version)) {
+        return Err(format!(
+            "active lean binary does not match pinned {}: {actual_lean}",
+            summary.lean_version
+        )
+        .into());
+    }
+
+    let runner = LakeRunner::detect()?;
+
+    let head = capture(Command::new("git").current_dir(root).args([
+        "rev-parse",
+        "--verify",
+        "HEAD",
+    ]))?;
+    if !is_sha(&head) {
+        return Err(format!("expected 40-character HEAD commit SHA, got {head:?}").into());
+    }
+    let shallow = capture(
+        Command::new("git")
+            .current_dir(root)
+            .args(["rev-parse", "--is-shallow-repository"]),
+    )?;
+    if shallow == "true" {
+        return Err(
+            "shallow checkout cannot serve Lake git fetch; checkout with fetch-depth: 0".into(),
+        );
+    }
+
+    // Build the root package in a clean scratch copy and confirm zero manifest drift.
+    let clean_root = work.join("root");
+    fs::create_dir(&clean_root)?;
+    let clean_root = fs::canonicalize(&clean_root)?;
+    for file in [
+        "lakefile.toml",
+        "Cargo.toml",
+        "Cargo.lock",
+        "CITATION.cff",
+        "lake-manifest.json",
+        "lean-toolchain",
+        "extraction.toml",
+        "Challenge.lean",
+        "formal/lean/PcmBounds.lean",
+        "formal/lean/ReverseEndpoint.lean",
+        "formal/lean/EndpointBridge.lean",
+        "formal/lean/Model.lean",
+        "formal/lean/StatementChecks.lean",
+    ] {
+        copy_relative(root, &clean_root, file)?;
+    }
+    for file in &summary.license_files {
+        copy_relative(root, &clean_root, file)?;
+    }
+    let committed_manifest = fs::read(clean_root.join("lake-manifest.json"))?;
+    run_checked(&mut runner.command(&clean_root, &[], &["build"]))?;
+    if fs::read(clean_root.join("lake-manifest.json"))? != committed_manifest {
+        return Err("lake build mutated lake-manifest.json".into());
+    }
+    for target in EXPECTED_TARGETS {
+        let olean = clean_root.join(format!(".lake/build/lib/lean/{target}.olean"));
+        if !olean.is_file() {
+            return Err(format!("default target did not produce {}", olean.display()).into());
+        }
+    }
+    for lib in NON_DEFAULT_LIBS {
+        let olean = clean_root.join(format!(".lake/build/lib/lean/{lib}.olean"));
+        if olean.exists() {
+            return Err(format!("{lib}.olean must not be built by defaultTargets").into());
+        }
+    }
+
+    // Negative control: reject a mismatched Lake version, then restore and pass.
+    let lakefile_path = clean_root.join("lakefile.toml");
+    let original_lakefile = fs::read_to_string(&lakefile_path)?;
+    fs::write(
+        &lakefile_path,
+        mutate_lake_version(&original_lakefile, &summary.suite_version)?,
+    )?;
+    let Err(err) = check_metadata_dir(&clean_root) else {
+        return Err("mismatched Lake version unexpectedly passed".into());
+    };
+    if !err.to_string().contains("lakefile.toml version mismatch") {
+        return Err(format!("unexpected error for mismatched Lake version: {err}").into());
+    }
+    println!("Negative control rejected (mismatched lakefile.toml version): {err}");
+    fs::write(&lakefile_path, &original_lakefile)?;
+    if check_metadata_dir(&clean_root)? != summary {
+        return Err("restored lakefile.toml did not recover the expected metadata".into());
+    }
+
+    // Negative control: reject a root lakefile.lean alongside lakefile.toml, then remove and pass.
+    let lakefile_lean_path = clean_root.join("lakefile.lean");
+    fs::write(&lakefile_lean_path, LAKEFILE_LEAN_CONTROL)?;
+    let Err(err) = check_metadata_dir(&clean_root) else {
+        return Err("root lakefile.lean unexpectedly passed".into());
+    };
+    if !err.to_string().contains("unexpected lakefile.lean") {
+        return Err(format!("unexpected error for root lakefile.lean: {err}").into());
+    }
+    println!("Negative control rejected (root lakefile.lean): {err}");
+    fs::remove_file(&lakefile_lean_path)?;
+    if check_metadata_dir(&clean_root)? != summary {
+        return Err("removing lakefile.lean did not recover the expected metadata".into());
+    }
+
+    // Minimal independent Lake consumer pinned to the checked-out commit revision.
+    let consumer = work.join("consumer");
+    fs::create_dir(&consumer)?;
+    let consumer = fs::canonicalize(&consumer)?;
+    fs::copy(root.join("lean-toolchain"), consumer.join("lean-toolchain"))?;
+    let canonical_root = fs::canonicalize(root)?;
+    let repo_path = canonical_root
+        .to_str()
+        .ok_or("repository path is not valid UTF-8")?;
+    fs::write(
+        consumer.join("lakefile.toml"),
+        consumer_lakefile(repo_path, &head)?,
+    )?;
+    let consumer_lean = consumer.join("Consumer.lean");
+    fs::write(&consumer_lean, CONSUMER_SOURCE)?;
+
+    run_checked(&mut runner.command(&consumer, &[canonical_root.as_path()], &["update"]))?;
+    let consumer_pkg = consumer.join(format!(".lake/packages/{PACKAGE}"));
+    check_no_lakefile_lean(&consumer_pkg)?;
+    let resolved = capture(
+        Command::new("git")
+            .current_dir(&consumer_pkg)
+            .args(["rev-parse", "HEAD"]),
+    )?;
+    if resolved != head {
+        return Err(format!("consumer resolved {resolved}, expected {head}").into());
+    }
+    check_consumer_manifest(
+        &fs::read_to_string(consumer.join("lake-manifest.json"))?,
+        &head,
+    )?;
+    run_checked(&mut runner.command(
+        &consumer,
+        &[canonical_root.as_path()],
+        &["build", "Consumer"],
+    ))?;
+
+    // Negative controls: reject a broken public declaration and missing module, then restore.
+    for (label, source, token) in [
+        (
+            "consumer missing declaration",
+            BROKEN_DECLARATION_SOURCE,
+            "missing_public_declaration",
+        ),
+        (
+            "consumer missing module",
+            BROKEN_MODULE_SOURCE,
+            "ModelMissing",
+        ),
+    ] {
+        fs::write(&consumer_lean, source)?;
+        let output = runner
+            .command(&consumer, &[canonical_root.as_path()], &["build", "Consumer"])
+            .output()?;
+        let witness = require_broken_import_rejection(&output, token)?;
+        println!(
+            "Negative control rejected ({label}, {}): {witness}",
+            output.status
+        );
+    }
+
+    fs::write(&consumer_lean, CONSUMER_SOURCE)?;
+    clear_consumer_artifacts(&consumer)?;
+    run_checked(&mut runner.command(
+        &consumer,
+        &[canonical_root.as_path()],
+        &["build", "Consumer"],
+    ))?;
+
+    // Negative control: rename a public declaration in a scratch commit of the package
+    // and show that the unchanged consumer pinned to that commit fails to build.
+    let mutated_pkg = work.join("mutated-package");
+    run_checked(Command::new("git").args([
+        "clone",
+        "--quiet",
+        "--no-checkout",
+        repo_path,
+        mutated_pkg
+            .to_str()
+            .ok_or("mutated package path is not valid UTF-8")?,
+    ]))?;
+    run_checked(Command::new("git").current_dir(&mutated_pkg).args([
+        "checkout",
+        "--quiet",
+        "-B",
+        "control",
+        &head,
+    ]))?;
+    let mutated_source_path = mutated_pkg.join("formal/lean/PcmBounds.lean");
+    let original_source = fs::read_to_string(&mutated_source_path)?;
+    fs::write(
+        &mutated_source_path,
+        rename_public_declaration(&original_source)?,
+    )?;
+    run_checked(Command::new("git").current_dir(&mutated_pkg).args([
+        "-c",
+        "user.name=verify2fmodel-control",
+        "-c",
+        "user.email=control@invalid",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "--quiet",
+        "--no-verify",
+        "-m",
+        "control: rename bounds_exchange",
+        "--",
+        "formal/lean/PcmBounds.lean",
+    ]))?;
+    let mutated_rev = capture(Command::new("git").current_dir(&mutated_pkg).args([
+        "rev-parse",
+        "--verify",
+        "HEAD",
+    ]))?;
+    if !is_sha(&mutated_rev) || mutated_rev == head {
+        return Err(format!("expected distinct scratch commit SHA, got {mutated_rev:?}").into());
+    }
+    let mutated_pkg = fs::canonicalize(&mutated_pkg)?;
+    let mutated_pkg_path = mutated_pkg
+        .to_str()
+        .ok_or("mutated package path is not valid UTF-8")?;
+
+    let broken_pkg_consumer = work.join("consumer-broken-package");
+    fs::create_dir(&broken_pkg_consumer)?;
+    let broken_pkg_consumer = fs::canonicalize(&broken_pkg_consumer)?;
+    fs::copy(
+        root.join("lean-toolchain"),
+        broken_pkg_consumer.join("lean-toolchain"),
+    )?;
+    fs::write(
+        broken_pkg_consumer.join("lakefile.toml"),
+        consumer_lakefile(mutated_pkg_path, &mutated_rev)?,
+    )?;
+    fs::write(broken_pkg_consumer.join("Consumer.lean"), CONSUMER_SOURCE)?;
+    run_checked(&mut runner.command(
+        &broken_pkg_consumer,
+        &[mutated_pkg.as_path()],
+        &["update"],
+    ))?;
+    let broken_pkg_checkout = broken_pkg_consumer.join(format!(".lake/packages/{PACKAGE}"));
+    check_no_lakefile_lean(&broken_pkg_checkout)?;
+    let resolved_mutated = capture(
+        Command::new("git")
+            .current_dir(&broken_pkg_checkout)
+            .args(["rev-parse", "HEAD"]),
+    )?;
+    if resolved_mutated != mutated_rev {
+        return Err(
+            format!("mutated consumer resolved {resolved_mutated}, expected {mutated_rev}").into(),
+        );
+    }
+    check_consumer_manifest(
+        &fs::read_to_string(broken_pkg_consumer.join("lake-manifest.json"))?,
+        &mutated_rev,
+    )?;
+    let mutated_output = runner
+        .command(
+            &broken_pkg_consumer,
+            &[mutated_pkg.as_path()],
+            &["build", "Consumer"],
+        )
+        .output()?;
+    let mutated_olean = broken_pkg_checkout.join(".lake/build/lib/lean/Model.olean");
+    if !mutated_olean.is_file() {
+        return Err(format!(
+            "mutated package did not compile {} before consumer failure",
+            mutated_olean.display()
+        )
+        .into());
+    }
+    let witness =
+        require_broken_import_rejection(&mutated_output, "FirstSlice.PcmBounds.bounds_exchange")?;
+    println!(
+        "Negative control rejected (package renamed declaration, {}): {witness}",
+        mutated_output.status
+    );
+
+    // Confirm the tracked root manifest has no drift.
+    run_checked(Command::new("git").current_dir(root).args([
+        "diff",
+        "--exit-code",
+        "--",
+        "lake-manifest.json",
+    ]))?;
+
+    println!(
+        "Verified {PACKAGE} {} (Lean {}), zero manifest drift, independent consumer at {head} ({}), and rejected mismatched Lake version, root lakefile.lean, consumer broken imports and package-side renamed declaration before restoring.",
+        summary.suite_version,
+        summary.lean_version,
+        runner.description()
+    );
+    Ok(())
+}
+
+fn main() -> ExitCode {
+    let run = || -> Result {
+        let root = env::current_dir()?;
+        let scratch = ScratchDir::new("check-lake")?;
+        check(&root, scratch.path())
+    };
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("check_lake failed: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::process::ExitStatusExt;
+    use std::process::ExitStatus;
+
+    fn repo_inputs() -> MetadataInputs {
+        MetadataInputs {
+            lakefile: include_str!("../lakefile.toml").into(),
+            cargo_toml: include_str!("../Cargo.toml").into(),
+            cargo_lock: include_str!("../Cargo.lock").into(),
+            citation_cff: include_str!("../CITATION.cff").into(),
+            lake_manifest: include_str!("../lake-manifest.json").into(),
+            lean_toolchain: include_str!("../lean-toolchain").into(),
+            extraction_toml: include_str!("../extraction.toml").into(),
+        }
+    }
+
+    #[test]
+    fn checked_in_metadata_passes_and_rejects_mismatched_lake_version() {
+        let inputs = repo_inputs();
+        let summary = check_metadata(&inputs).unwrap();
+        assert_eq!(summary.suite_version, env!("CARGO_PKG_VERSION"));
+        assert!(!summary.lean_version.is_empty());
+
+        let mut bad_lake = repo_inputs();
+        bad_lake.lakefile = mutate_lake_version(&bad_lake.lakefile, &summary.suite_version).unwrap();
+        let err = check_metadata(&bad_lake).unwrap_err();
+        assert!(err.to_string().contains("lakefile.toml version mismatch"));
+
+        // Restoring the original lakefile recovers the passing summary.
+        bad_lake.lakefile = inputs.lakefile;
+        assert_eq!(check_metadata(&bad_lake).unwrap(), summary);
+    }
+
+    #[test]
+    fn reject_cross_file_metadata_and_manifest_mutations() {
+        let summary = check_metadata(&repo_inputs()).unwrap();
+        let version = &summary.suite_version;
+
+        let mut bad_name = repo_inputs();
+        bad_name.lakefile = bad_name
+            .lakefile
+            .replace("name = \"verify2fmodel\"", "name = \"other\"");
+        assert!(check_metadata(&bad_name).is_err());
+
+        let mut bad_targets = repo_inputs();
+        bad_targets.lakefile = bad_targets.lakefile.replace(
+            "defaultTargets = [\"Model\"]",
+            "defaultTargets = [\"Model\", \"Challenge\"]",
+        );
+        assert!(check_metadata(&bad_targets).is_err());
+
+        let mut bad_lock = repo_inputs();
+        bad_lock.cargo_lock = bad_lock.cargo_lock.replace(
+            &format!("name = \"{PACKAGE}\"\nversion = \"{version}\""),
+            &format!("name = \"{PACKAGE}\"\nversion = \"0.0.0\""),
+        );
+        assert!(check_metadata(&bad_lock).is_err());
+
+        let mut bad_cff = repo_inputs();
+        bad_cff.citation_cff = bad_cff
+            .citation_cff
+            .replace(&format!("version: \"{version}\""), "version: \"0.0.0\"");
+        assert!(check_metadata(&bad_cff).is_err());
+
+        let mut bad_manifest = repo_inputs();
+        bad_manifest.lake_manifest = bad_manifest
+            .lake_manifest
+            .replace("\"packages\": []", "\"packages\": [{\"name\": \"extra\"}]");
+        assert!(check_metadata(&bad_manifest).is_err());
+
+        let mut bad_toolchain = repo_inputs();
+        bad_toolchain.lean_toolchain = "leanprover/lean4:v4.0.0\n".into();
+        assert!(check_metadata(&bad_toolchain).is_err());
+
+        let mut trailing_junk = repo_inputs();
+        trailing_junk.lean_toolchain.push_str("extra\n");
+        assert!(check_metadata(&trailing_junk).is_err());
+    }
+
+    #[test]
+    fn reject_auto_implicit_and_relaxed_auto_implicit_independently() {
+        let mut only_auto = repo_inputs();
+        only_auto.lakefile = replace_once(
+            &only_auto.lakefile,
+            "\nautoImplicit = false\n",
+            "\nautoImplicit = true\n",
+        )
+        .unwrap();
+        let parsed_auto: Lakefile = toml::from_str(&only_auto.lakefile).unwrap();
+        assert!(parsed_auto.lean_options.auto_implicit);
+        assert!(!parsed_auto.lean_options.relaxed_auto_implicit);
+        let err = check_metadata(&only_auto).unwrap_err().to_string();
+        assert!(err.contains("autoImplicit = false"), "unexpected: {err}");
+
+        let mut only_relaxed = repo_inputs();
+        only_relaxed.lakefile = replace_once(
+            &only_relaxed.lakefile,
+            "\nrelaxedAutoImplicit = false\n",
+            "\nrelaxedAutoImplicit = true\n",
+        )
+        .unwrap();
+        let parsed_relaxed: Lakefile = toml::from_str(&only_relaxed.lakefile).unwrap();
+        assert!(!parsed_relaxed.lean_options.auto_implicit);
+        assert!(parsed_relaxed.lean_options.relaxed_auto_implicit);
+        let err = check_metadata(&only_relaxed).unwrap_err().to_string();
+        assert!(
+            err.contains("relaxedAutoImplicit = false"),
+            "unexpected: {err}"
+        );
+    }
+
+    #[test]
+    fn reject_lean_lib_and_package_lean_option_overrides() {
+        let mut lib_inline_opts = repo_inputs();
+        lib_inline_opts.lakefile = replace_once(
+            &lib_inline_opts.lakefile,
+            "name = \"Model\"\n",
+            "name = \"Model\"\nleanOptions = { autoImplicit = true }\n",
+        )
+        .unwrap();
+        let err = check_metadata(&lib_inline_opts).unwrap_err().to_string();
+        assert!(err.contains("leanOptions"), "unexpected: {err}");
+
+        let mut lib_subtable_opts = repo_inputs();
+        lib_subtable_opts.lakefile = replace_once(
+            &lib_subtable_opts.lakefile,
+            "name = \"StatementChecks\"\nsrcDir = \"formal/lean\"",
+            "name = \"StatementChecks\"\nsrcDir = \"formal/lean\"\n[lean_lib.leanOptions]\nrelaxedAutoImplicit = true",
+        )
+        .unwrap();
+        let err = check_metadata(&lib_subtable_opts).unwrap_err().to_string();
+        assert!(err.contains("leanOptions"), "unexpected: {err}");
+
+        let mut lib_more_args = repo_inputs();
+        lib_more_args.lakefile = replace_once(
+            &lib_more_args.lakefile,
+            "name = \"PcmBounds\"\n",
+            "name = \"PcmBounds\"\nmoreLeanArgs = [\"-DautoImplicit=true\"]\n",
+        )
+        .unwrap();
+        let err = check_metadata(&lib_more_args).unwrap_err().to_string();
+        assert!(err.contains("moreLeanArgs"), "unexpected: {err}");
+
+        let mut lib_weak_args = repo_inputs();
+        lib_weak_args.lakefile = replace_once(
+            &lib_weak_args.lakefile,
+            "name = \"Challenge\"\n",
+            "name = \"Challenge\"\nweakLeanArgs = [\"-DrelaxedAutoImplicit=true\"]\n",
+        )
+        .unwrap();
+        let err = check_metadata(&lib_weak_args).unwrap_err().to_string();
+        assert!(err.contains("weakLeanArgs"), "unexpected: {err}");
+
+        let mut exe_opts = repo_inputs();
+        exe_opts.lakefile.push_str(
+            "\n[[lean_exe]]\nname = \"Probe\"\nleanOptions = { autoImplicit = true }\n",
+        );
+        let err = check_metadata(&exe_opts).unwrap_err().to_string();
+        assert!(err.contains("leanOptions"), "unexpected: {err}");
+
+        let mut pkg_more_args = repo_inputs();
+        pkg_more_args.lakefile = format!(
+            "moreLeanArgs = [\"-DautoImplicit=true\"]\n{}",
+            pkg_more_args.lakefile
+        );
+        let err = check_metadata(&pkg_more_args).unwrap_err().to_string();
+        assert!(err.contains("moreLeanArgs"), "unexpected: {err}");
+
+        let mut pkg_weak_args = repo_inputs();
+        pkg_weak_args.lakefile = format!(
+            "weakLeanArgs = [\"-DautoImplicit=true\"]\n{}",
+            pkg_weak_args.lakefile
+        );
+        let err = check_metadata(&pkg_weak_args).unwrap_err().to_string();
+        assert!(err.contains("weakLeanArgs"), "unexpected: {err}");
+    }
+
+    #[test]
+    fn reject_root_lakefile_lean_alongside_lakefile_toml() {
+        let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let committed_summary = check_metadata_dir(repo_root).unwrap();
+
+        let scratch = ScratchDir::new("check-lake-root-lean").unwrap();
+        let inputs = repo_inputs();
+        for (name, content) in [
+            ("lakefile.toml", inputs.lakefile.as_str()),
+            ("Cargo.toml", inputs.cargo_toml.as_str()),
+            ("Cargo.lock", inputs.cargo_lock.as_str()),
+            ("CITATION.cff", inputs.citation_cff.as_str()),
+            ("lake-manifest.json", inputs.lake_manifest.as_str()),
+            ("lean-toolchain", inputs.lean_toolchain.as_str()),
+            ("extraction.toml", inputs.extraction_toml.as_str()),
+        ] {
+            fs::write(scratch.path().join(name), content).unwrap();
+        }
+        for file in &committed_summary.license_files {
+            fs::copy(repo_root.join(file), scratch.path().join(file)).unwrap();
+        }
+        assert_eq!(
+            check_metadata_dir(scratch.path()).unwrap(),
+            committed_summary
+        );
+
+        let lakefile_lean = scratch.path().join("lakefile.lean");
+        fs::write(&lakefile_lean, LAKEFILE_LEAN_CONTROL).unwrap();
+        let err = check_metadata_dir(scratch.path()).unwrap_err().to_string();
+        assert!(err.contains("unexpected lakefile.lean"), "unexpected: {err}");
+
+        fs::remove_file(&lakefile_lean).unwrap();
+        assert_eq!(
+            check_metadata_dir(scratch.path()).unwrap(),
+            committed_summary
+        );
+
+        std::os::unix::fs::symlink("missing-lakefile.lean", &lakefile_lean).unwrap();
+        let err = check_metadata_dir(scratch.path()).unwrap_err().to_string();
+        assert!(err.contains("unexpected lakefile.lean"), "unexpected: {err}");
+
+        fs::remove_file(&lakefile_lean).unwrap();
+        assert_eq!(
+            check_metadata_dir(scratch.path()).unwrap(),
+            committed_summary
+        );
+    }
+
+    #[test]
+    fn rename_public_declaration_mutation_is_exact() {
+        let original = include_str!("../formal/lean/PcmBounds.lean");
+        let mutated = rename_public_declaration(original).unwrap();
+        assert!(mutated.contains("theorem renamed_exchange "));
+        assert!(mutated.contains("#print axioms renamed_exchange\n"));
+        assert!(!mutated.contains("bounds_exchange"));
+        assert_eq!(
+            mutated.replace("renamed_exchange", "bounds_exchange"),
+            original
+        );
+        assert!(rename_public_declaration(&original.repeat(2)).is_err());
+    }
+
+    #[test]
+    fn bwrap_args_enforce_network_unsharing_and_mount_order() {
+        let workdir = Path::new("/tmp/check-lake-test/consumer");
+        let repo = Path::new("/tmp/check-lake-test/mutated-package");
+        let args: Vec<String> = LakeRunner::bwrap_args(workdir, &[repo], &["update"])
+            .into_iter()
+            .map(|a| a.into_string().unwrap())
+            .collect();
+
+        assert!(args.contains(&"--unshare-user".to_owned()));
+        assert!(args.contains(&"--unshare-net".to_owned()));
+        assert!(args.contains(&"--die-with-parent".to_owned()));
+        let tmpfs_pos = args.iter().position(|a| a == "--tmpfs").unwrap();
+        let ro_repo_pos = args
+            .windows(3)
+            .position(|w| {
+                w == [
+                    "--ro-bind",
+                    "/tmp/check-lake-test/mutated-package",
+                    "/tmp/check-lake-test/mutated-package",
+                ]
+            })
+            .unwrap();
+        let rw_work_pos = args
+            .windows(3)
+            .position(|w| {
+                w == [
+                    "--bind",
+                    "/tmp/check-lake-test/consumer",
+                    "/tmp/check-lake-test/consumer",
+                ]
+            })
+            .unwrap();
+        assert!(ro_repo_pos > tmpfs_pos);
+        assert!(rw_work_pos > ro_repo_pos);
+        assert_eq!(&args[args.len() - 3..], ["--", "lake", "update"]);
+    }
+
+    #[test]
+    fn consumer_config_manifest_and_broken_import_rejection() {
+        let rev = "0123456789abcdef0123456789abcdef01234567";
+        let toml_text = consumer_lakefile("/tmp/repo", rev).unwrap();
+        let parsed: Value = toml::from_str(&toml_text).unwrap();
+        assert_eq!(parsed["require"][0]["name"], PACKAGE);
+        assert_eq!(parsed["require"][0]["git"], "/tmp/repo");
+        assert_eq!(parsed["require"][0]["rev"], rev);
+
+        let good_manifest = format!(
+            r#"{{"version":"1.3.0","packages":[{{"type":"git","name":"{PACKAGE}","rev":"{rev}"}}]}}"#
+        );
+        check_consumer_manifest(&good_manifest, rev).unwrap();
+        assert!(check_consumer_manifest(&good_manifest, &"f".repeat(40)).is_err());
+        assert!(check_consumer_manifest(r#"{"version":"1.3.0","packages":[]}"#, rev).is_err());
+
+        let rejected = Output {
+            status: ExitStatus::from_raw(1 << 8),
+            stdout: Vec::new(),
+            stderr: b"error: Unknown identifier `FirstSlice.PcmBounds.missing_public_declaration`\n"
+                .to_vec(),
+        };
+        let witness =
+            require_broken_import_rejection(&rejected, "missing_public_declaration").unwrap();
+        assert_eq!(
+            witness,
+            "error: Unknown identifier `FirstSlice.PcmBounds.missing_public_declaration`"
+        );
+
+        let passed_unexpectedly = Output {
+            status: ExitStatus::from_raw(0),
+            stdout: b"missing_public_declaration".to_vec(),
+            stderr: Vec::new(),
+        };
+        assert!(
+            require_broken_import_rejection(&passed_unexpectedly, "missing_public_declaration")
+                .is_err()
+        );
+
+        let info_only_failure = Output {
+            status: ExitStatus::from_raw(1 << 8),
+            stdout: b"info: PcmBounds.lean:259:0: 'FirstSlice.PcmBounds.missing_public_declaration' does not depend on any axioms\nerror: unrelated failure\n"
+                .to_vec(),
+            stderr: Vec::new(),
+        };
+        assert!(
+            require_broken_import_rejection(&info_only_failure, "missing_public_declaration")
+                .is_err()
+        );
+
+        let unrelated_failure = Output {
+            status: ExitStatus::from_raw(1 << 8),
+            stdout: Vec::new(),
+            stderr: b"error: unrelated failure\n".to_vec(),
+        };
+        assert!(
+            require_broken_import_rejection(&unrelated_failure, "missing_public_declaration")
+                .is_err()
+        );
+    }
+}

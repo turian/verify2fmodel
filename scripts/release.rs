@@ -35,6 +35,7 @@ const SUITE: Workflow = Workflow {
         "Check the source context and repository export",
         "Check detection and clipping margins in six pinned traces",
         "Check the offline ODAQ comparison controls",
+        "Check Lake package metadata and independent consumer import",
         "Check the source digests, Rust fixtures, Lean statements and threshold mutation",
         "Replay the model and reject a weaker theorem in a clean sandbox",
     ],
@@ -957,6 +958,7 @@ mod tests {
         for required in [
             "Check the source context and repository export",
             "Check detection and clipping margins in six pinned traces",
+            "Check Lake package metadata and independent consumer import",
         ] {
             let i = SUITE
                 .steps
