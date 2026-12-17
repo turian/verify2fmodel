@@ -21,6 +21,13 @@
       "url": "https://raw.githubusercontent.com/turian/verifyzimtohrli/12faae1e7a488eb3cf70db57c981eb1deab1786b/adapters/odaq/stage.py",
       "sha256": "dcbf68560cd6ca26b7708d0fd9627fc8000f79d5976092b5cfa94a7b3851d689",
       "size_bytes": 9941
+    },
+    {
+      "name": "uv-x86_64-unknown-linux-gnu.tar.gz",
+      "kind": "file",
+      "url": "https://github.com/astral-sh/uv/releases/download/0.13.10/uv-x86_64-unknown-linux-gnu.tar.gz",
+      "sha256": "bf65ac1a0af10f92c522d91ac096c7c0a39657647b155577e7836c2cbbb4526c",
+      "size_bytes": 17113138
     }
   ]
 }
