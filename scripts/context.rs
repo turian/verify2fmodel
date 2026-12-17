@@ -68,19 +68,18 @@ fn sha256(data: &[u8]) -> Result<String> {
         .to_owned())
 }
 
-fn fetch(url: &str, digest: &str) -> Result<Vec<u8>> {
-    if !url.starts_with("https://")
-        || digest.len() != 64
-        || !digest.bytes().all(|b| b.is_ascii_hexdigit())
-    {
+fn is_valid_source_pin(url: &str, digest: &str) -> bool {
+    url.starts_with("https://")
+        && digest.len() == 64
+        && digest
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn fetch_in(cache: &Path, url: &str, digest: &str) -> Result<Vec<u8>> {
+    if !is_valid_source_pin(url, digest) {
         return Err("Invalid source pin".into());
     }
-    let cache = env::var_os("XDG_CACHE_HOME")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| env::home_dir().map(|p| p.join(".cache")))
-        .ok_or("Missing cache directory")?
-        .join(REPO);
     let path = cache.join(digest);
     let cached = path.try_exists()?;
     let data = if cached {
@@ -102,6 +101,19 @@ fn fetch(url: &str, digest: &str) -> Result<Vec<u8>> {
         fs::File::create_new(path)?.write_all(&data)?;
     }
     Ok(data)
+}
+
+fn fetch(url: &str, digest: &str) -> Result<Vec<u8>> {
+    if !is_valid_source_pin(url, digest) {
+        return Err("Invalid source pin".into());
+    }
+    let cache = env::var_os("XDG_CACHE_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| env::home_dir().map(|p| p.join(".cache")))
+        .ok_or("Missing cache directory")?
+        .join(REPO);
+    fetch_in(&cache, url, digest)
 }
 
 fn pdf(data: &[u8]) -> Result<String> {
@@ -422,4 +434,43 @@ fn repo_follows_the_tree_without_a_file_list() {
     assert!(files.contains("===== future/new extension.unknown =====\nfirst"));
     assert!(files.contains("===== future/wave =====\n[binary omitted, 2 bytes]"));
     assert!(files.contains("===== future/data.bin =====\n[binary omitted, 1 bytes]"));
+}
+
+#[test]
+fn fetch_rejects_uppercase_and_malformed_sha256_pins() {
+    let url = "https://127.0.0.1:1/unreachable";
+    let witness = "A196681577a501e38f36abd377261940a2abb882103283c705cfff1c62870d59";
+    let lower = "a196681577a501e38f36abd377261940a2abb882103283c705cfff1c62870d59";
+    // Negative control: `is_ascii_hexdigit` accepted uppercase [A-F] before the fix.
+    assert!(witness.bytes().all(|b| b.is_ascii_hexdigit()));
+    assert!(is_valid_source_pin(url, lower));
+
+    let short = "a".repeat(63);
+    let long = "a".repeat(65);
+    let trailing_upper = format!("{}F", "a".repeat(63));
+    let non_hex = "g".repeat(64);
+    for (bad_url, bad_digest) in [
+        (url, witness),
+        (url, trailing_upper.as_str()),
+        (url, short.as_str()),
+        (url, long.as_str()),
+        (url, non_hex.as_str()),
+        ("http://127.0.0.1:1/unreachable", lower),
+    ] {
+        assert!(!is_valid_source_pin(bad_url, bad_digest));
+        assert_eq!(
+            fetch(bad_url, bad_digest).unwrap_err().to_string(),
+            "Invalid source pin",
+            "url={bad_url} digest={bad_digest}"
+        );
+    }
+
+    // Even when a cached file exists under the uppercase digest name, `fetch_in`
+    // rejects the invalid pin before reading the cache path.
+    let temp = env::temp_dir().join(format!("context-pin-test-{}", std::process::id()));
+    fs::create_dir_all(&temp).unwrap();
+    fs::write(temp.join(witness), b"x").unwrap();
+    let err = fetch_in(&temp, url, witness).unwrap_err().to_string();
+    fs::remove_dir_all(&temp).unwrap();
+    assert_eq!(err, "Invalid source pin");
 }
