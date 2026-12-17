@@ -249,6 +249,10 @@ fn parse_identity(bytes: &[u8]) -> Result<Value> {
         obj.keys().all(|key| IDENTITY_FIELDS.contains(&key.as_str())),
         "candidate identity fields",
     )?;
+    if let Some(source) = obj.get("odaq_source") {
+        let source = source.as_str().ok_or("candidate identity fields")?;
+        acquire::select_source(source).map_err(|_| "candidate identity fields")?;
+    }
     Ok(value)
 }
 
