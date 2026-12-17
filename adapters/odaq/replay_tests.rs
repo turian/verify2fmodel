@@ -276,7 +276,15 @@ fn hosted_comparison_requires_both_full_passes_and_never_reads_or_saves_files() 
         let command = format!("product --stage data {flag}");
         assert!(parse(&command, true, false).is_ok());
         assert!(parse(&command, true, true).is_err());
+        let parallel = format!("product --stage data --workers 32 {flag}");
+        assert_eq!(parse(&parallel, true, false).unwrap().workers, 32);
     }
+    assert_eq!(
+        parse("product --stage data --workers 32 --timing-only", false, false)
+            .unwrap()
+            .workers,
+        32
+    );
 }
 
 #[test]

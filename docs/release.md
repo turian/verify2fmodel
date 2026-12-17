@@ -105,9 +105,35 @@ calls our [synthetic replay](../adapters/release/README.md). We install the exac
 and check the sdist digest. Public qualification also requires the
 [full candidate ODAQ receipt](../adapters/odaq/README.md#qualifying-a-release-candidate).
 The [original 0.9.0 replay](https://github.com/turian/verify2fmodel/tree/ad8246a21c2c8f405012b760e1a99446313bfd60)
-predates the release tag. For a [new archive handoff](https://github.com/turian/torch2fmodel/issues/276)
-we rehearse without corpus data before updating both Torch workflow references
-to the reviewed verifier SHA. We take the Python observer revision from the `observers`
+predates the release tag.
+
+Before running a new release qualification (for example `0.9.2`), we land the
+cross-repo prerequisites in three strict steps:
+
+1. **Observer compatibility in torch2fmodel.** We confirm that the pinned
+   `observers` checkout in [torch2fmodel](https://github.com/turian/torch2fmodel)
+   (`experiments/verification/installation.py`, updated at
+   [`9d1aa538`](https://github.com/turian/torch2fmodel/commit/9d1aa538863a90aaac8ad196da80fe7e1642a872)
+   to accept any strict `X.Y.Z` release pin from `TORCH2FMODEL_EXPECTED_VERSION`)
+   works with the next candidate; if any observer change is required, we merge
+   that reviewed commit to torch2fmodel `main` first.
+2. **Candidate pin in verify2fmodel.** We update `CANDIDATE` in
+   [bundle.rs](../adapters/release/bundle.rs), bump
+   `TORCH2FMODEL_EXPECTED_VERSION` for `turian/torch2fmodel` callers in both
+   [verify-candidate.yml](../.github/workflows/verify-candidate.yml) and
+   [odaq.yml](../.github/workflows/odaq.yml) (keeping `0.9.0` for verify2fmodel’s
+   own CI controls), and pin the `observers` checkout in both workflows to the
+   reviewed torch2fmodel commit from step 1 when updated. We merge that reviewed
+   PR to verify2fmodel `main` before bumping `Cargo.toml`, `lakefile.toml`, or
+   `CITATION.cff`.
+3. **Product pin and qualification in torch2fmodel.** We pin both reusable
+   workflow references in
+   `torch2fmodel/.github/workflows/release-qualification.yml` to the reviewed
+   verify2fmodel `main` SHA from step 2, rehearse without corpus data for a
+   [new archive handoff](https://github.com/turian/torch2fmodel/issues/276), and
+   then run qualification on the bumped product candidate.
+
+We take the Python observer revision from the `observers`
 checkout in the [synthetic](../.github/workflows/verify-candidate.yml) or
 [ODAQ](../.github/workflows/odaq.yml) workflow at the tested verifier commit.
 Save the producer run and attempt, source and verifier SHAs, artifact ID, expiry and
@@ -161,7 +187,21 @@ uses the CPU inventory for the reference count. New studies must also report it 
 the McGill aggregates. Report installation, four-pair pilots and interrupted runs separately.
 
 For a new authorized noncommercial [ODAQ study](../adapters/odaq/README.md), dispatch
-once at the intended `study_ref`. Save the run ID and attempt. Export aggregates only.
+once at the intended `study_ref`. By default, `odaq.yml` fetches the two 2024
+cohorts from the verified public Hugging Face mirror `turian/ODAQ-Collection` at
+commit `64f2f2e7f8bc43a788d534a6c95a1372eacccf3b` (tag `zenodo-23425817`), with
+direct Zenodo downloads disabled by default and available only via explicit
+opt-in (`odaq_source=zenodo`).
+
+For public release ODAQ qualification, we run off GitHub Actions on a fast
+24–32 vCPU approved worker (Modal or devbox) rather than burning ~4.5 hours of
+GitHub Actions minutes on a 4-vCPU hosted runner. We invoke `replay_odaq` with
+`--workers 24` or `--workers 32` using `--save-answers` on the first run and
+`--reuse-answers <SHA256>` on subsequent releases (recomputing 4 fresh Octave
+controls, reusing the 190 pinned McGill answers, and running all 210
+torch2fmodel scalar and batch CPU trials). We keep `odaq.yml` available for
+optional hosted runs. Save the run ID and attempt when using Actions. Export
+aggregates only.
 
 ```sh
 (
