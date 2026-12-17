@@ -2,10 +2,11 @@ import Std
 
 /-!
 We model the historical upper sample on aligned, decoded PCM16 stereo.
-We read only the common prefix [0, n) of two original-time channels, with
-n ≥ 5. Coordinates count samples from zero. Short files and length errors
-are outside this model. We prove a statement about a window scan here.
-The equivalence to block traversal, extracted Rust and Torch remains open.
+We read only the common prefix `[0, n)` of two original-time channels.
+Coordinates count samples from zero. Short files with `n ≤ 4` have no
+complete five-sample window and return `none`. We prove correctness for all
+lengths and channel-exchange symmetry here. Equivalence to McGill block
+traversal, extracted Rust and Torch remains separate.
 -/
 namespace FirstSlice.Historical
 
@@ -101,6 +102,69 @@ theorem reverse_correct (l r : Channel) (n : Nat) (h : 5 ≤ n) :
   rw [show n - 4 + 4 = n by omega] at ok
   exact ok
 
+/-- The reverse scan is correct for every prefix length `n`, including `n ≤ 4`
+where no complete five-sample window exists and `upper` returns `none`. -/
+theorem reverse_correct_any_length (l r : Channel) (n : Nat) :
+    Correct l r n (upper l r n) := by
+  by_cases h : 5 ≤ n
+  · have ok := scan_correct l r n 0 (n - 4) (by omega)
+    rw [show n - 4 + 4 = n by omega] at ok
+    exact ok
+  · unfold upper
+    cases hsub : n - 4 with
+    | zero =>
+      rw [scan]
+      intro e he
+      obtain ⟨lo, hi, _⟩ := he
+      omega
+    | succ k => omega
+
+/-- Swapping stereo channels preserves single-window qualification. -/
+theorem hit_comm (l r : Channel) (i : Nat) : hit l r i = hit r l i := by
+  unfold hit
+  by_cases hl : 200 < mass l i <;> by_cases hr : 200 < mass r i <;> simp [hl, hr]
+
+/-- Swapping stereo channels preserves every step of the reverse scan. -/
+theorem scan_exchange (l r : Channel) (n d k : Nat) :
+    scan l r n d k = scan r l n d k := by
+  induction k generalizing d with
+  | zero => rfl
+  | succ k ih =>
+    rw [scan, scan, hit_comm, ih]
+
+/-- Swapping stereo channels preserves the historical upper endpoint. -/
+theorem upper_exchange (l r : Channel) (n : Nat) :
+    upper l r n = upper r l n :=
+  scan_exchange l r n 0 (n - 4)
+
+/-- Swapping stereo channels preserves window eligibility. -/
+theorem eligible_exchange (l r : Channel) (n e : Nat) :
+    Eligible l r n e ↔ Eligible r l n e := by
+  unfold Eligible
+  constructor
+  · rintro ⟨lo, hi, h | h⟩
+    · exact ⟨lo, hi, Or.inr h⟩
+    · exact ⟨lo, hi, Or.inl h⟩
+  · rintro ⟨lo, hi, h | h⟩
+    · exact ⟨lo, hi, Or.inr h⟩
+    · exact ⟨lo, hi, Or.inl h⟩
+
+/-- Swapping stereo channels preserves the `Correct` endpoint specification. -/
+theorem correct_exchange (l r : Channel) (n : Nat) (result : Option Nat) :
+    Correct l r n result ↔ Correct r l n result := by
+  have elig := eligible_exchange l r n
+  cases result with
+  | none =>
+    constructor
+    · exact fun h e he => h e ((elig e).2 he)
+    · exact fun h e he => h e ((elig e).1 he)
+  | some u =>
+    constructor
+    · rintro ⟨hu, greatest⟩
+      exact ⟨(elig u).1 hu, fun e he => greatest e ((elig e).2 he)⟩
+    · rintro ⟨hu, greatest⟩
+      exact ⟨(elig u).2 hu, fun e he => greatest e ((elig e).1 he)⟩
+
 /-- The right impulse at 8 wins despite the left impulse at 0. -/
 theorem nineSample :
     upper (fun i => if i = 0 then 400 else 0)
@@ -113,6 +177,12 @@ theorem thresholdEquality :
     upper (fun _ => 40) (fun _ => -40) 5 = none := by decide
 
 #print axioms reverse_correct
+#print axioms reverse_correct_any_length
+#print axioms hit_comm
+#print axioms scan_exchange
+#print axioms upper_exchange
+#print axioms eligible_exchange
+#print axioms correct_exchange
 #print axioms nineSample
 #print axioms lastCursor
 #print axioms thresholdEquality

@@ -157,6 +157,26 @@ fn decisions(expected: &Value, actual: &Value) -> std::result::Result<(), Diverg
     Ok(())
 }
 
+fn check_clipped(row: &Value) -> std::result::Result<(), Divergence> {
+    let (raw_value, clipped_value) = (&row["raw"], &row["clipped"]);
+    let (Some(raw), Some(clipped)) = (raw_value.as_f64(), clipped_value.as_f64()) else {
+        return Err(Divergence::new("clipped", raw_value, clipped_value));
+    };
+    if !raw.is_finite() || !clipped.is_finite() {
+        return Err(Divergence::new("clipped", raw_value, clipped_value));
+    }
+    let clamped = raw.clamp(0.0, 100.0);
+    let clamped = if clamped == 0.0 { 0.0 } else { clamped };
+    if clipped != clamped || clipped.is_sign_negative() {
+        return Err(Divergence::new(
+            "clipped",
+            &Value::from(clamped),
+            clipped_value,
+        ));
+    }
+    Ok(())
+}
+
 fn value_errors(expected: &Value, actual: &Value) -> std::result::Result<Errors, Divergence> {
     let mut errors = [0.0; LIMITS.len()];
     for (i, (field, tolerance)) in LIMITS.into_iter().enumerate() {
@@ -173,6 +193,7 @@ fn value_errors(expected: &Value, actual: &Value) -> std::result::Result<Errors,
         }
         errors[i] = delta;
     }
+    check_clipped(actual)?;
     Ok(errors)
 }
 
@@ -261,6 +282,10 @@ pub fn cpu_summary(rows: &[Value], actual: &Actual, full: bool) -> Result<Value>
     for (i, pair) in rows.iter().enumerate() {
         let (key, row) = observation(pair, actual)?;
         let errors = value_errors(&row["scalar"], &row["batch"])
+            .and_then(|errors| {
+                check_clipped(&row["scalar"])?;
+                Ok(errors)
+            })
             .map_err(|e| e.at("CPU", i + 1, "scalar/batch"))?;
         totals.add(key, &[errors])?;
     }

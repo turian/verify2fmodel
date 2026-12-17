@@ -327,6 +327,10 @@ mod tests {
                 "\n"
             )
         );
+        assert_eq!(
+            receipt_line(json!({"del": "\x7f", "hi": "\u{0080}"})),
+            "{\"del\":\"\\u007f\",\"hi\":\"\\u0080\"}\n"
+        );
     }
 
     #[test]

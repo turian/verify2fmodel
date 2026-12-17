@@ -114,6 +114,15 @@ Save the producer run and attempt, source and verifier SHAs, artifact ID, expiry
 SHA-256 digests of the ZIP, wheel, sdist and receipts in the
 [product record](https://github.com/turian/torch2fmodel/issues/141).
 
+Before installing a wheel, verify2fmodel checks its raw ZIP headers alongside
+`zip` header-consistency validation in [bundle.rs](../adapters/release/bundle.rs).
+We reject wheels whose entries set the ZIP data-descriptor flag (`0x0008`),
+because current torch2fmodel wheel producers do not emit data descriptors and
+requiring populated local-header CRC and size fields keeps local and central
+headers directly comparable. If a future wheel build backend starts streaming
+entries with data descriptors, qualification fails closed with
+`artifact members: unsupported or mismatched ZIP flags`.
+
 ```sh
 (
   set -eu

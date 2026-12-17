@@ -45,11 +45,17 @@ pub fn header() {
     );
 }
 
-pub fn probability(word: &str) -> f64 {
-    assert_eq!(word.len(), 16);
-    let p = f64::from_bits(u64::from_str_radix(word, 16).unwrap());
-    assert!((0.0..=1.0).contains(&p));
-    p
+pub fn probability(word: &str) -> Result<f64, String> {
+    if word.len() != 16 || !word.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(format!("invalid probability hex word {word:?}"));
+    }
+    let bits = u64::from_str_radix(word, 16)
+        .map_err(|_| format!("invalid probability hex word {word:?}"))?;
+    let p = f64::from_bits(bits);
+    if !p.is_finite() || !(0.0..=1.0).contains(&p) {
+        return Err(format!("invalid probability {word:?}"));
+    }
+    Ok(p)
 }
 
 pub fn row(pair: usize, first: usize, excluded: usize, raw: f64, pc: &[f64]) -> String {
@@ -85,7 +91,8 @@ pub fn row(pair: usize, first: usize, excluded: usize, raw: f64, pc: &[f64]) -> 
 }
 
 pub fn smoke() {
-    let pc = ["3fdfffffffffffff", "3fe0000000000000", "3fe0000000000001"].map(probability);
+    let pc = ["3fdfffffffffffff", "3fe0000000000000", "3fe0000000000001"]
+        .map(|w| probability(w).unwrap());
     assert_eq!(
         row(0, 7, 1, 101.0, &pc),
         "0 3 1 1 1 8 -54@7 -53@9 2 high 6 0 false"
@@ -102,7 +109,7 @@ fn main() {
         let first: usize = data.next().unwrap().parse().unwrap();
         let excluded: usize = data.next().unwrap().parse().unwrap();
         let raw: f64 = data.next().unwrap().parse().unwrap();
-        let pc: Vec<_> = data.map(probability).collect();
+        let pc: Vec<_> = data.map(|w| probability(w).unwrap()).collect();
         println!("{}", row(pair, first, excluded, raw, &pc));
     }
 }
@@ -181,5 +188,19 @@ mod tests {
         assert_eq!(bucket(0.0_f64.next_up()), "-1074");
         assert_eq!(bucket(0.5_f64.next_down()), "-2");
         assert_eq!(bucket(0.5), "-1");
+    }
+
+    #[test]
+    fn probability_rejects_signed_hex_and_out_of_range() {
+        assert_eq!(probability("3fe0000000000000").unwrap(), 0.5);
+        for bad in [
+            "+000000000000000",
+            "-000000000000000",
+            "bff0000000000000",
+            "3ff0000000000001",
+            "7ff8000000000000",
+        ] {
+            assert!(probability(bad).is_err(), "{bad}");
+        }
     }
 }
