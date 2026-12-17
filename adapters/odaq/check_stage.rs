@@ -1,7 +1,7 @@
 //! Check a private ODAQ directory offline before reserving a scoring worker.
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::env;
 use std::ffi::OsString;
 use std::fs;
@@ -66,6 +66,10 @@ fn digest(path: &Path) -> Result<String> {
     }
 }
 
+fn is_sha256(sha: &str) -> bool {
+    sha.len() == 64 && sha.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
 fn verify_stage(stage: &Path, pin: &str, notices: &[(&str, &str); 2]) -> Result<usize> {
     // Strip trailing separators before checking the directory itself for a link.
     let stage: PathBuf = stage.components().collect();
@@ -88,10 +92,16 @@ fn verify_stage(stage: &Path, pin: &str, notices: &[(&str, &str); 2]) -> Result<
 
     // The pinned bytes authenticate both filenames and stereo sample counts.
     let inventory: Manifest = serde_json::from_slice(&data).map_err(|_| MANIFEST)?;
-    let mut seen = HashSet::new();
+    let mut seen = HashMap::new();
     for pair in inventory.pairs {
         for sha in [pair.reference_sha256, pair.estimate_sha256] {
-            if seen.contains(&sha) {
+            if !is_sha256(&sha) {
+                return Err(MANIFEST);
+            }
+            if let Some(&samples) = seen.get(&sha) {
+                if samples != pair.samples_per_channel {
+                    return Err(AUDIO);
+                }
                 continue;
             }
             let path = stage.join(format!("{sha}.f32le"));
@@ -101,7 +111,7 @@ fn verify_stage(stage: &Path, pin: &str, notices: &[(&str, &str); 2]) -> Result<
             if digest(&path)? != sha {
                 return Err(PAYLOAD);
             }
-            seen.insert(sha);
+            seen.insert(sha, pair.samples_per_channel);
         }
     }
     Ok(seen.len())
@@ -370,5 +380,46 @@ mod tests {
             fs::write(right, b).unwrap();
             stage.accepted(4);
         }
+    }
+
+    #[test]
+    fn rejects_reused_hash_with_mismatched_sample_count() {
+        let longer = &[b'l'; 24];
+        let pairs = json!([
+            {"reference_sha256": sha(REFERENCE), "estimate_sha256": sha(ESTIMATE), "samples_per_channel": 2},
+            {"reference_sha256": sha(REFERENCE), "estimate_sha256": sha(longer), "samples_per_channel": 3},
+        ]);
+        let stage = Stage::new(pairs);
+        for data in [REFERENCE, ESTIMATE, longer] {
+            fs::write(stage.pcm(data), data).unwrap();
+        }
+        stage.rejected(AUDIO);
+    }
+
+    #[test]
+    fn rejects_path_traversal_and_non_lowercase_hex_before_touching_disk() {
+        // Place a real file in the parent directory with matching byte size; the digest
+        // format check must reject ../ before stage.join probes outside the stage.
+        let probe_name = format!("outside-probe-{}", std::process::id());
+        let stage = Stage::new(json!([
+            {"reference_sha256": format!("../{probe_name}"), "estimate_sha256": sha(ESTIMATE), "samples_per_channel": 2}
+        ]));
+        let outside = stage
+            .root
+            .parent()
+            .unwrap()
+            .join(format!("{probe_name}.f32le"));
+        fs::write(&outside, REFERENCE).unwrap();
+        fs::write(stage.pcm(ESTIMATE), ESTIMATE).unwrap();
+        let result = stage.run(&stage.root, false);
+        let _ = fs::remove_file(&outside);
+        assert_eq!(result, (1, String::new(), format!("{MANIFEST}\n")));
+
+        let upper = Stage::new(json!([
+            {"reference_sha256": sha(REFERENCE).to_ascii_uppercase(), "estimate_sha256": sha(ESTIMATE), "samples_per_channel": 2}
+        ]));
+        fs::write(upper.pcm(REFERENCE), REFERENCE).unwrap();
+        fs::write(upper.pcm(ESTIMATE), ESTIMATE).unwrap();
+        upper.rejected(MANIFEST);
     }
 }
