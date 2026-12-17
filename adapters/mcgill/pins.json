@@ -1,0 +1,18 @@
+{
+  "schema": "mcgill-reference-pins-v1",
+  "mcgill_archive": {
+    "name": "PQevalAudio-v1r0.tar.gz",
+    "url": "https://www.mmsp.ece.mcgill.ca/Documents/Downloads/PQevalAudio/PQevalAudio-v1r0.tar.gz",
+    "sha256": "3ea1d0d6edc72ca5a13566369e011c35a485c81d72b0d4812e6025252a175b7a",
+    "m_file_count": 31,
+    "function_count": 66
+  },
+  "runtime": {
+    "os": "ubuntu:24.04",
+    "octave_package": "octave 8.4.0-1build5",
+    "octave_banner": "GNU Octave, version 8.4.0",
+    "ffmpeg_package": "7:6.1.1-3ubuntu5",
+    "ffmpeg_banner": "ffmpeg version 6.1.1-3ubuntu5 Copyright (c) 2000-2023 the FFmpeg developers",
+    "octave_interval_package": "octave-interval 3.2.1-6"
+  }
+}

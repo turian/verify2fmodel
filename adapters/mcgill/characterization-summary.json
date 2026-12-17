@@ -1,0 +1,62 @@
+{
+  "schema": "mcgill-characterization-summary-v1",
+  "pins_sha256": "93b85898707213fc263bd739faa3bb61511847e7f5a314a9b786677d2c4db8e5",
+  "mcgill_archive_sha256": "3ea1d0d6edc72ca5a13566369e011c35a485c81d72b0d4812e6025252a175b7a",
+  "octave_banner": "GNU Octave, version 8.4.0",
+  "ffmpeg_banner": "ffmpeg version 6.1.1-3ubuntu5 Copyright (c) 2000-2023 the FFmpeg developers",
+  "source_issue": "https://github.com/turian/verify2fmodel/issues/246",
+  "persistent_lane_issue": "https://github.com/turian/torch2fmodel/issues/409",
+  "lanes": {
+    "persistent_octave_worker": {
+      "status": "passed",
+      "short_clip_speedup": 1.98,
+      "longer_clip_speedup": 1.15,
+      "forward_bit_exact_cases": 10,
+      "reverse_bit_exact_cases": 10,
+      "total_order_cases": 10,
+      "error_recovery_bit_exact": true
+    },
+    "adversarial_and_hypothesis_sweep": {
+      "status": "passed",
+      "equal_length_adversarial_exact": 43,
+      "equal_length_adversarial_total": 43,
+      "hypothesis_cases_exact": 80,
+      "hypothesis_cases_total": 80,
+      "max_abs_diff": 0.0,
+      "planted_controls_caught": 2,
+      "planted_controls_total": 2
+    },
+    "unequal_length_and_data_bounds": {
+      "status": "passed",
+      "witness_8192_4096_adbb": 3.35801,
+      "witness_4096_8192_adbb": 3.332,
+      "expected_prefix_adbb": 0.0,
+      "data_bounds_default": 1,
+      "data_bounds_zero_undefined_symbol": "Starts(1)",
+      "source_locations": ["PQevalAudio.m:141", "PQevalAudio.m:149"]
+    },
+    "probability_range_and_interval": {
+      "status": "passed",
+      "rne_sweep_band_count": 7194,
+      "rne_negative_probability_count": 0,
+      "rne_nan_count": 0,
+      "injected_band_probability_bits": "bcb0000000000000",
+      "injected_band_count": 109,
+      "mcgill_amplified_pc": -2.4202861936828413e-14,
+      "mcgill_unguarded_adbb": 0.0,
+      "torch2fmodel_rejects_negative_probability": true,
+      "interval_expm1_tightening_factor_at_1e_16": 3.0e15,
+      "sensitivity_pole_lower_bound_at_1e_6": 2.72e12
+    },
+    "bidirectional_torch_mirror": {
+      "status": "passed",
+      "torch2fmodel_commit": "ef6edea87b3ed6e8956377584dab9821bd0407ba",
+      "devices": ["cpu", "cuda"],
+      "unequal_length_rejected": true,
+      "negative_ehs_rejected": true,
+      "non_finite_rejected": true,
+      "checked_cases": 56,
+      "rejected_cases": 56
+    }
+  }
+}
