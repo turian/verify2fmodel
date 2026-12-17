@@ -123,6 +123,15 @@ headers directly comparable. If a future wheel build backend starts streaming
 entries with data descriptors, qualification fails closed with
 `artifact members: unsupported or mismatched ZIP flags`.
 
+We also validate distribution dependency metadata in [bundle.rs](../adapters/release/bundle.rs)
+for both wheel `METADATA` and sdist `PKG-INFO`, `pyproject.toml`, and `pyproject.toml.orig`.
+We accept the published Torch-only `0.9.x` shape (`Requires-Dist: torch...` with no
+`Provides-Extra`) as well as the optional `metrics` extra (`Provides-Extra: metrics` paired
+with `Requires-Dist: torchmetrics... ; extra == 'metrics'` or `"metrics"`), and require
+the wheel and sdist to agree. We fail closed on unconditional `torchmetrics` requirements,
+unknown extras, missing or orphan `Provides-Extra` declarations, unexpected dependencies,
+or mismatched environment markers.
+
 ```sh
 (
   set -eu
