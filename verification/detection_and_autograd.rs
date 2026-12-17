@@ -10,9 +10,19 @@
 //! `PD.p(m+1) = 1 - 0.5^((edB / s)^b);`): McGill has no clamp and carries a
 //! non-RNE `-2^-52` roundoff into `Pc` (amplifying across 109 bands). The guarded
 //! PyTorch formulation maps only `raw_prob in [-4*eps, 0)` (for finite
-//! `exponent_arg >= 0`) to `+0.0`, preserving exact RNE forward, 1st-order VJP,
-//! and 2nd-order HVP parity while still failing `[0, 1]` validation on grossly
-//! negative probabilities.
+//! `exponent_arg >= 0`) to `+0.0`, preserving exact `+0.0` forward parity at
+//! `delta_db = 1e-4` and float64 1st-order VJP / 2nd-order HVP agreement within
+//! `1e-9` relative (`1e-11` at `delta_db = 2.0`), while still failing `[0, 1]`
+//! validation on grossly negative probabilities.
+//!
+//! Oracle precision and consistency checks:
+//! - Closed-form oracles are evaluated in IEEE-754 float64 with `frexp`/`ldexp`
+//!   exponent splitting (they are float64 oracles, not arbitrary-precision rational
+//!   evaluators).
+//! - For `mcgill_modulation`, the `[1e-280, 1e-190]` sweep compares PyTorch's
+//!   HVP/VHP/JVP-of-grad against central differences of PyTorch's own gradient
+//!   (a self-consistency check, not an independent oracle), and `all_finite` /
+//!   `max_abs` fields are observer summary consistency checks.
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -256,7 +266,7 @@ struct AutogradEdgesObservation {
 }
 
 // ---------------------------------------------------------------------------
-// Independent high-precision IEEE-754 binary64 arithmetic helpers & oracles
+// Independent float64 closed-form arithmetic helpers & oracles
 // ---------------------------------------------------------------------------
 
 /// Exact IEEE-754 binary64 decomposition `x = mantissa * 2^exp` with
@@ -386,8 +396,9 @@ fn detection_prob_and_derivs(ref_val: f64, delta_db: f64) -> (f64, f64, f64) {
     (prob, dp, d2p)
 }
 
-/// Independent high-precision oracle for `d/d(es) [grad_out * es^0.3] = 0.3 * grad_out * es^(-0.7)`
-/// without intermediate overflow/underflow.
+/// Independent float64 oracle (using `frexp`/`ldexp` exponent splitting) for
+/// `d/d(es) [grad_out * es^0.3] = 0.3 * grad_out * es^(-0.7)` without
+/// intermediate overflow/underflow.
 fn safe_pow03_d1_oracle(grad_out: f64, es: f64) -> f64 {
     if grad_out == 0.0 {
         return 0.0;
@@ -403,8 +414,9 @@ fn safe_pow03_d1_oracle(grad_out: f64, es: f64) -> f64 {
     if out == 0.0 { 0.0 } else { out }
 }
 
-/// Independent high-precision oracle for `d2/d(es)^2 [grad_out * es^0.3] * tangent`
-/// `= -0.21 * grad_out * tangent * es^(-1.7)` without intermediate overflow/underflow.
+/// Independent float64 oracle (using `frexp`/`ldexp` exponent splitting) for
+/// `d2/d(es)^2 [grad_out * es^0.3] * tangent = -0.21 * grad_out * tangent * es^(-1.7)`
+/// without intermediate overflow/underflow.
 fn safe_pow03_d2_oracle(grad_out: f64, tangent: f64, es: f64) -> f64 {
     if grad_out == 0.0 || tangent == 0.0 {
         return 0.0;
@@ -421,7 +433,8 @@ fn safe_pow03_d2_oracle(grad_out: f64, tangent: f64, es: f64) -> f64 {
     if out == 0.0 { 0.0 } else { out }
 }
 
-/// Independent high-precision oracle for `grad_out / (total * ln(10))`.
+/// Independent float64 oracle (using `frexp`/`ldexp` exponent splitting) for
+/// `grad_out / (total * ln(10))`.
 fn log10_d1_oracle(grad_out: f64, total: f64) -> f64 {
     if grad_out == 0.0 {
         return 0.0;
@@ -433,7 +446,8 @@ fn log10_d1_oracle(grad_out: f64, total: f64) -> f64 {
     if out == 0.0 { 0.0 } else { out }
 }
 
-/// Independent high-precision oracle for `-(grad_out * dt) / (total^2 * ln(10))`.
+/// Independent float64 oracle (using `frexp`/`ldexp` exponent splitting) for
+/// `-(grad_out * dt) / (total^2 * ln(10))`.
 fn log10_d2_oracle(grad_out: f64, dt: f64, total: f64) -> f64 {
     if grad_out == 0.0 || dt == 0.0 {
         return 0.0;
@@ -521,18 +535,42 @@ fn weighted_mean_hvp_oracle(
 // Canonical verifier recipe (inputs only, zero expected answers)
 // ---------------------------------------------------------------------------
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HessianCheckMode {
+    None,
+    /// Full Hessian must be finite everywhere and symmetric.
+    FullFinite,
+    /// Mixed `(m, w)` and `(w, m)` blocks must be finite and symmetric
+    /// (the `(w, w)` diagonal may genuinely overflow to signed `±inf`, as in `#407` witness A).
+    MixedBlocksFinite,
+}
+
 struct WeightedCaseSpec {
     id: &'static str,
     m: Vec<Vec<f64>>,
     w: Vec<Vec<f64>>,
     vm: Vec<Vec<f64>>,
     vw: Vec<Vec<f64>>,
-    check_hessian: bool,
+    hessian_check: HessianCheckMode,
     expect_exact_zero: bool,
 }
 
 fn weighted_case_specs() -> Vec<WeightedCaseSpec> {
     vec![
+        // #407 witness A: max(w) < 2^-1023 (shift_w >= 1024) with unit vw = e_0.
+        // True mixed partial d(gw[0,0])/dm is +/-2.5e307 (0x7fc1ccf385ebc8a0 /
+        // 0xffc1ccf385ebc8a0), w-block is [+inf, +0.0], and full Hessian mixed
+        // blocks are finite and symmetric (while pre-#408 returns [NaN, -inf]
+        // on the m-block and [[NaN, -inf], [-inf, NaN]] on one mixed block).
+        WeightedCaseSpec {
+            id: "weighted-mean-witness-a-1e-308",
+            m: vec![vec![1.0, 2.0]],
+            w: vec![vec![1.0e-308, 1.0e-308]],
+            vm: vec![vec![0.0, 0.0]],
+            vw: vec![vec![1.0, 0.0]],
+            hessian_check: HessianCheckMode::MixedBlocksFinite,
+            expect_exact_zero: false,
+        },
         WeightedCaseSpec {
             id: "weighted-mean-tiny-1e-308",
             m: vec![
@@ -551,7 +589,7 @@ fn weighted_case_specs() -> Vec<WeightedCaseSpec> {
                 vec![0.5e-309, -1.0e-309, 1.5e-309, -0.25e-309],
                 vec![-0.75e-309, 1.25e-309, -0.5e-309, 0.75e-309],
             ],
-            check_hessian: false,
+            hessian_check: HessianCheckMode::None,
             expect_exact_zero: false,
         },
         WeightedCaseSpec {
@@ -572,7 +610,7 @@ fn weighted_case_specs() -> Vec<WeightedCaseSpec> {
                 vec![0.5e-318, -1.0e-318, 1.5e-318, -0.25e-318],
                 vec![-0.75e-318, 1.25e-318, -0.5e-318, 0.75e-318],
             ],
-            check_hessian: false,
+            hessian_check: HessianCheckMode::None,
             expect_exact_zero: false,
         },
         WeightedCaseSpec {
@@ -581,7 +619,7 @@ fn weighted_case_specs() -> Vec<WeightedCaseSpec> {
             w: vec![vec![1.0e-140, 2.0e-140, 3.0e-140]],
             vm: vec![vec![0.25, -0.5, 0.75]],
             vw: vec![vec![-1.0e-142, 2.0e-142, 0.5e-142]],
-            check_hessian: true,
+            hessian_check: HessianCheckMode::FullFinite,
             expect_exact_zero: false,
         },
         WeightedCaseSpec {
@@ -590,7 +628,7 @@ fn weighted_case_specs() -> Vec<WeightedCaseSpec> {
             w: vec![vec![1.0e-315, 1.0e-315]],
             vm: vec![vec![1.0, 1.0]],
             vw: vec![vec![1.0, 1.0]],
-            check_hessian: false,
+            hessian_check: HessianCheckMode::None,
             expect_exact_zero: true,
         },
     ]
@@ -754,7 +792,7 @@ fn canonical_recipe_value() -> Value {
             "ref_value": 100.0,
             "delta_db": 0.0,
             "pow_mode": "plus_one_ulp_at_zero",
-            "compute_grads": false
+            "compute_grads": true
         }),
         json!({
             "id": "det-grossly-negative-pow",
@@ -866,7 +904,7 @@ fn canonical_recipe_value() -> Value {
             "v_modulation": spec.vm,
             "v_weights": spec.vw,
             "warmup_frames": 24,
-            "check_hessian": spec.check_hessian
+            "check_hessian": !matches!(spec.hessian_check, HessianCheckMode::None)
         }));
     }
 
@@ -1032,9 +1070,34 @@ fn verify_detection_case(obs: &DetectionObs) -> Result<(), String> {
                 .pc
                 .as_ref()
                 .ok_or("det-plus-one-ulp-at-zero: missing pc")?;
+            let g1 = obs
+                .g1_band0
+                .as_ref()
+                .ok_or("det-plus-one-ulp-at-zero: missing g1_band0")?;
+            let g1_max = obs
+                .g1_max_abs
+                .as_ref()
+                .ok_or("det-plus-one-ulp-at-zero: missing g1_max_abs")?;
+            let g2 = obs
+                .g2_band0
+                .as_ref()
+                .ok_or("det-plus-one-ulp-at-zero: missing g2_band0")?;
+            let g2_max = obs
+                .g2_max_abs
+                .as_ref()
+                .ok_or("det-plus-one-ulp-at-zero: missing g2_max_abs")?;
+            let hvp = obs
+                .hvp_band0
+                .as_ref()
+                .ok_or("det-plus-one-ulp-at-zero: missing hvp_band0")?;
             check_exact_pos_zero("det-plus-one-ulp-at-zero.min_probability", min_p)?;
             check_exact_pos_zero("det-plus-one-ulp-at-zero.max_probability", max_p)?;
             check_exact_pos_zero("det-plus-one-ulp-at-zero.pc", pc)?;
+            check_exact_pos_zero("det-plus-one-ulp-at-zero.g1_band0", g1)?;
+            check_exact_pos_zero("det-plus-one-ulp-at-zero.g1_max_abs", g1_max)?;
+            check_exact_pos_zero("det-plus-one-ulp-at-zero.g2_band0", g2)?;
+            check_exact_pos_zero("det-plus-one-ulp-at-zero.g2_max_abs", g2_max)?;
+            check_exact_pos_zero("det-plus-one-ulp-at-zero.hvp_band0", hvp)?;
             Ok(())
         }
         "det-grossly-negative-pow" | "det-direct-pool-neg-one-ulp" => {
@@ -1115,9 +1178,19 @@ fn verify_safe_pow03_case(obs: &SafePow03Obs, es: f64, tangent: f64, grad_out: f
     Ok(())
 }
 
+/// Verifies `mcgill_modulation` small-excitation cases.
+///
+/// Note on authority:
+/// - `all_finite` and `*_max_abs` are observer summary consistency checks (not
+///   independent per-element oracles); `modulation` and `functional_hvp_band0`
+///   check exact `+0.0` on identical streams.
+/// - `logspace_sweep` is a self-consistency check comparing PyTorch's HVP, VHP,
+///   and JVP-of-grad against central differences of PyTorch's own gradient, plus
+///   cross-mode AD agreement.
 fn verify_modulation_case(obs: &ModulationHvpObs) -> Result<(), String> {
+    // Consistency check on observer-reported finiteness across all modes.
     if !obs.all_finite {
-        return Err(format!("{}: non-finite modulation HVP detected", obs.id));
+        return Err(format!("{}: non-finite modulation HVP detected (consistency check)", obs.id));
     }
     match obs.mode.as_str() {
         "identical_small" => {
@@ -1171,8 +1244,12 @@ fn verify_modulation_case(obs: &ModulationHvpObs) -> Result<(), String> {
                 }
                 let cd = (gp - gm) / (2.0 * MOD_SWEEP_FD_STEP);
                 if !cd.is_finite() || cd == 0.0 {
-                    return Err(format!("mod-sweep[{idx}]: degenerate central-difference oracle {cd:e}"));
+                    return Err(format!(
+                        "mod-sweep[{idx}]: degenerate central-difference consistency check {cd:e}"
+                    ));
                 }
+                // Self-consistency check: compare torch AD modes against central
+                // differences of torch's own gradient (rtol = 1e-6).
                 check_oracle_f64(&format!("mod-sweep.hvp[{idx}]"), &hvp_s[k], cd, 1e-6)?;
                 check_oracle_f64(&format!("mod-sweep.vhp[{idx}]"), &vhp_s[k], cd, 1e-6)?;
                 check_oracle_f64(&format!("mod-sweep.jvp_grad[{idx}]"), &jvp_s[k], cd, 1e-6)?;
@@ -1214,30 +1291,66 @@ fn verify_weighted_mean_case(obs: &WeightedMeanObs, spec: &WeightedCaseSpec) -> 
         )?;
     }
 
-    if spec.check_hessian {
-        let Some(hess) = &obs.hessian else {
-            return Err(format!("{}: missing expected hessian matrix", obs.id));
-        };
-        let n = hess.len();
-        if n == 0 || hess.iter().any(|row| row.len() != n) {
-            return Err(format!("{}: non-square hessian", obs.id));
-        }
-        for i in 0..n {
-            for j in 0..n {
-                let hij = hess[i][j].decode(&format!("{}.hess[{i}][{j}]", obs.id))?;
-                let hji = hess[j][i].decode(&format!("{}.hess[{j}][{i}]", obs.id))?;
-                if !hij.is_finite() || !hji.is_finite() {
-                    return Err(format!(
-                        "{}.hess[{i}][{j}]: expected finite Schwarz witness, got {hij:e} / {hji:e}",
-                        obs.id
-                    ));
+    match spec.hessian_check {
+        HessianCheckMode::None => {}
+        HessianCheckMode::FullFinite => {
+            let Some(hess) = &obs.hessian else {
+                return Err(format!("{}: missing expected hessian matrix", obs.id));
+            };
+            let n = hess.len();
+            if n == 0 || hess.iter().any(|row| row.len() != n) {
+                return Err(format!("{}: non-square hessian", obs.id));
+            }
+            for i in 0..n {
+                for j in 0..n {
+                    let hij = hess[i][j].decode(&format!("{}.hess[{i}][{j}]", obs.id))?;
+                    let hji = hess[j][i].decode(&format!("{}.hess[{j}][{i}]", obs.id))?;
+                    if !hij.is_finite() || !hji.is_finite() {
+                        return Err(format!(
+                            "{}.hess[{i}][{j}]: expected finite Schwarz witness, got {hij:e} / {hji:e}",
+                            obs.id
+                        ));
+                    }
+                    let scale = hij.abs().max(hji.abs()).max(1e-300);
+                    if (hij - hji).abs() > 1e-12 * scale {
+                        return Err(format!(
+                            "{}.hess Schwarz symmetry violated at ({i},{j}): {hij:e} vs {hji:e}",
+                            obs.id
+                        ));
+                    }
                 }
-                let scale = hij.abs().max(hji.abs()).max(1e-300);
-                if (hij - hji).abs() > 1e-12 * scale {
-                    return Err(format!(
-                        "{}.hess Schwarz symmetry violated at ({i},{j}): {hij:e} vs {hji:e}",
-                        obs.id
-                    ));
+            }
+        }
+        HessianCheckMode::MixedBlocksFinite => {
+            let Some(hess) = &obs.hessian else {
+                return Err(format!("{}: missing expected hessian matrix", obs.id));
+            };
+            let block_n: usize = spec.m.iter().map(Vec::len).sum();
+            let total_n = 2 * block_n;
+            if hess.len() != total_n || hess.iter().any(|row| row.len() != total_n) {
+                return Err(format!(
+                    "{}: expected {total_n}x{total_n} hessian, got {} rows",
+                    obs.id,
+                    hess.len()
+                ));
+            }
+            for i in 0..block_n {
+                for j in block_n..total_n {
+                    let hij = hess[i][j].decode(&format!("{}.hess[{i}][{j}]", obs.id))?;
+                    let hji = hess[j][i].decode(&format!("{}.hess[{j}][{i}]", obs.id))?;
+                    if !hij.is_finite() || !hji.is_finite() {
+                        return Err(format!(
+                            "{}.hess[{i}][{j}]: expected finite mixed-block Schwarz witness, got {hij:e} / {hji:e}",
+                            obs.id
+                        ));
+                    }
+                    let scale = hij.abs().max(hji.abs()).max(1e-300);
+                    if (hij - hji).abs() > 1e-12 * scale {
+                        return Err(format!(
+                            "{}.hess mixed-block Schwarz symmetry violated at ({i},{j}): {hij:e} vs {hji:e}",
+                            obs.id
+                        ));
+                    }
                 }
             }
         }
@@ -1488,11 +1601,11 @@ fn synthetic_passing_observation() -> AutogradEdgesObservation {
             band0_probability: Some(F64Obs::from_f64(0.0)),
             pc: Some(F64Obs::from_f64(0.0)),
             qc: Some(F64Obs::from_f64(0.0)),
-            g1_band0: None,
-            g1_max_abs: None,
-            g2_band0: None,
-            g2_max_abs: None,
-            hvp_band0: None,
+            g1_band0: Some(F64Obs::from_f64(0.0)),
+            g1_max_abs: Some(F64Obs::from_f64(0.0)),
+            g2_band0: Some(F64Obs::from_f64(0.0)),
+            g2_max_abs: Some(F64Obs::from_f64(0.0)),
+            hvp_band0: Some(F64Obs::from_f64(0.0)),
         }),
         CaseObs::Detection(DetectionObs {
             id: "det-grossly-negative-pow".into(),
@@ -1626,11 +1739,22 @@ fn synthetic_passing_observation() -> AutogradEdgesObservation {
 
     for spec in weighted_case_specs() {
         let (fwd, hm, hw) = weighted_mean_hvp_oracle(&spec.m, &spec.w, &spec.vm, &spec.vw);
-        let hess = if spec.check_hessian {
-            let n = spec.m[0].len() * 2;
-            Some(encode_mat(&vec![vec![0.0; n]; n]))
-        } else {
-            None
+        let hess = match spec.hessian_check {
+            HessianCheckMode::None => None,
+            HessianCheckMode::FullFinite => {
+                let n = spec.m[0].len() * 2;
+                Some(encode_mat(&vec![vec![0.0; n]; n]))
+            }
+            HessianCheckMode::MixedBlocksFinite => {
+                let h0 = hm[0][0];
+                let h1 = hm[0][1];
+                Some(encode_mat(&[
+                    vec![0.0, 0.0, h0, h1],
+                    vec![0.0, 0.0, h1, h0],
+                    vec![h0, h1, f64::INFINITY, 0.0],
+                    vec![h1, h0, 0.0, f64::NEG_INFINITY],
+                ]))
+            }
         };
         results.push(CaseObs::WeightedMean(WeightedMeanObs {
             id: spec.id.into(),
@@ -1803,6 +1927,16 @@ fn run_planted_controls() -> Result<usize, String> {
             "det-tiny-delta.g1_band0",
         ),
         (
+            "plus-one-ulp-guard-corrupts-grads-at-zero",
+            Box::new(|o| {
+                let CaseObs::Detection(d) = find_case_mut(o, "det-plus-one-ulp-at-zero") else {
+                    unreachable!();
+                };
+                d.g1_band0 = Some(F64Obs::from_f64(f64::NAN));
+            }),
+            "det-plus-one-ulp-at-zero.g1_band0",
+        ),
+        (
             "expm1-breaks-forward-zero-bit-parity",
             Box::new(|o| {
                 let CaseObs::Detection(d) =
@@ -1837,6 +1971,16 @@ fn run_planted_controls() -> Result<usize, String> {
             "pow03-es-1e-200-finite.functional_hvp",
         ),
         (
+            "clamped-1100-corrupts-pow03-hvp-at-1e-250",
+            Box::new(|o| {
+                let CaseObs::SafePow03(p) = find_case_mut(o, "pow03-es-1e-250-finite") else {
+                    unreachable!();
+                };
+                p.functional_hvp = F64Obs::from_f64(-1.0e200);
+            }),
+            "pow03-es-1e-250-finite.functional_hvp",
+        ),
+        (
             "clamped-1100-makes-pow03-overflow-finite-at-1e-300",
             Box::new(|o| {
                 let CaseObs::SafePow03(p) = find_case_mut(o, "pow03-es-1e-300-overflow") else {
@@ -1845,6 +1989,36 @@ fn run_planted_controls() -> Result<usize, String> {
                 p.functional_hvp = F64Obs::from_f64(-1.0e300);
             }),
             "expected -inf",
+        ),
+        (
+            "clamped-1100-corrupts-pow03-hvp-at-1e-308",
+            Box::new(|o| {
+                let CaseObs::SafePow03(p) = find_case_mut(o, "pow03-es-1e-308-finite") else {
+                    unreachable!();
+                };
+                p.functional_hvp = F64Obs::from_f64(-1.0e200);
+            }),
+            "pow03-es-1e-308-finite.functional_hvp",
+        ),
+        (
+            "clamped-1100-makes-pow03-overflow-finite-at-1e-308",
+            Box::new(|o| {
+                let CaseObs::SafePow03(p) = find_case_mut(o, "pow03-es-1e-308-overflow") else {
+                    unreachable!();
+                };
+                p.functional_hvp = F64Obs::from_f64(-1.0e300);
+            }),
+            "expected -inf",
+        ),
+        (
+            "pow03-hessian-corrupted",
+            Box::new(|o| {
+                let CaseObs::SafePow03(p) = find_case_mut(o, "pow03-es-1e-200-finite") else {
+                    unreachable!();
+                };
+                p.hessian = F64Obs::from_f64(-1.0e300);
+            }),
+            "pow03-es-1e-200-finite.hessian",
         ),
         (
             "modulation-sweep-clamped-hvp-mismatch",
@@ -1856,30 +2030,66 @@ fn run_planted_controls() -> Result<usize, String> {
             }),
             "mod-sweep.hvp[0]",
         ),
-        // #407 planted controls
+        // #407 planted controls (pointing at witness A, where pre-#408 actually fails)
         (
-            "outer-shift-w-nan-at-1e-308",
+            "outer-shift-w-nan-at-witness-a-hvp",
             Box::new(|o| {
-                let CaseObs::WeightedMean(w) = find_case_mut(o, "weighted-mean-tiny-1e-308") else {
-                    unreachable!();
-                };
-                w.hvp_w[0][0] = F64Obs::from_f64(f64::NAN);
-            }),
-            "expected finite",
-        ),
-        (
-            "outer-shift-w-nan-at-subnormal-1e-315",
-            Box::new(|o| {
-                let CaseObs::WeightedMean(w) = find_case_mut(o, "weighted-mean-subnormal-1e-315")
+                let CaseObs::WeightedMean(w) =
+                    find_case_mut(o, "weighted-mean-witness-a-1e-308")
                 else {
                     unreachable!();
                 };
-                w.hvp_w[1][2] = F64Obs::from_f64(f64::NAN);
+                // Pre-#408 returns [NaN, -inf] on the m-block in all four AD modes.
+                w.hvp_m[0][0] = F64Obs::from_f64(f64::NAN);
+                w.hvp_m[0][1] = F64Obs::from_f64(f64::NEG_INFINITY);
             }),
-            "expected finite",
+            "weighted-mean-witness-a-1e-308.hvp_m[0][0]",
         ),
         (
-            "broken-schwarz-symmetry-in-weighted-mean",
+            "outer-shift-w-nan-at-witness-a-rev",
+            Box::new(|o| {
+                let CaseObs::WeightedMean(w) =
+                    find_case_mut(o, "weighted-mean-witness-a-1e-308")
+                else {
+                    unreachable!();
+                };
+                w.rev_m[0][0] = F64Obs::from_f64(f64::NAN);
+                w.rev_m[0][1] = F64Obs::from_f64(f64::NEG_INFINITY);
+            }),
+            "weighted-mean-witness-a-1e-308.rev_m[0][0]",
+        ),
+        (
+            "broken-schwarz-mixed-block-nan-at-witness-a",
+            Box::new(|o| {
+                let CaseObs::WeightedMean(w) =
+                    find_case_mut(o, "weighted-mean-witness-a-1e-308")
+                else {
+                    unreachable!();
+                };
+                // Pre-#408 returns [[NaN, -inf], [-inf, NaN]] for the upper-right mixed block
+                // while its transpose remains finite.
+                let h = w.hessian.as_mut().unwrap();
+                h[0][2] = F64Obs::from_f64(f64::NAN);
+                h[0][3] = F64Obs::from_f64(f64::NEG_INFINITY);
+                h[1][2] = F64Obs::from_f64(f64::NEG_INFINITY);
+                h[1][3] = F64Obs::from_f64(f64::NAN);
+            }),
+            "expected finite mixed-block Schwarz witness",
+        ),
+        (
+            "broken-schwarz-symmetry-at-witness-a",
+            Box::new(|o| {
+                let CaseObs::WeightedMean(w) =
+                    find_case_mut(o, "weighted-mean-witness-a-1e-308")
+                else {
+                    unreachable!();
+                };
+                w.hessian.as_mut().unwrap()[0][2] = F64Obs::from_f64(2.0e307);
+            }),
+            "mixed-block Schwarz symmetry violated",
+        ),
+        (
+            "broken-schwarz-symmetry-full-hessian",
             Box::new(|o| {
                 let CaseObs::WeightedMean(w) =
                     find_case_mut(o, "weighted-mean-schwarz-small-weights")
@@ -1975,6 +2185,61 @@ fn run_planted_controls() -> Result<usize, String> {
                 a.batch.as_mut().unwrap().functional_hvp[1] = F64Obs::from_f64(f64::NAN);
             }),
             "adb-small-normal-scaled.batch.functional_hvp[1]",
+        ),
+        (
+            "adb-rev-over-rev-nan",
+            Box::new(|o| {
+                let CaseObs::AdbB(a) = find_case_mut(o, "adb-small-normal-orth") else {
+                    unreachable!();
+                };
+                a.rev_over_rev[1] = F64Obs::from_f64(f64::NAN);
+            }),
+            "adb-small-normal-orth.rev_over_rev[1]",
+        ),
+        (
+            "adb-jvp1-corrupted",
+            Box::new(|o| {
+                let CaseObs::AdbB(a) = find_case_mut(o, "adb-small-normal-scaled") else {
+                    unreachable!();
+                };
+                a.jvp1 = F64Obs::from_f64(0.0);
+            }),
+            "adb-small-normal-scaled.jvp1",
+        ),
+        (
+            "adb-hessian-corrupted",
+            Box::new(|o| {
+                let CaseObs::AdbB(a) = find_case_mut(o, "adb-small-normal-orth") else {
+                    unreachable!();
+                };
+                a.hessian.as_mut().unwrap()[1][1] = F64Obs::from_f64(f64::NAN);
+            }),
+            "adb-small-normal-orth.hessian[1][1]",
+        ),
+        (
+            "adb-vmap-hessian-corrupted",
+            Box::new(|o| {
+                let CaseObs::AdbB(a) = find_case_mut(o, "adb-small-normal-orth") else {
+                    unreachable!();
+                };
+                a.vmap_hessian.as_mut().unwrap()[1][1][1] = F64Obs::from_f64(f64::NAN);
+            }),
+            "adb-small-normal-orth.vmap_hessian[1][1][1]",
+        ),
+        // Envelope / recipe integrity planted controls
+        (
+            "autograd-recipe-digest-mismatch",
+            Box::new(|o| {
+                o.recipe_sha256 = "0".repeat(64);
+            }),
+            "recipe_sha256 mismatch",
+        ),
+        (
+            "autograd-missing-case",
+            Box::new(|o| {
+                o.results.pop();
+            }),
+            "case observations",
         ),
     ];
 
@@ -2075,7 +2340,7 @@ mod tests {
     }
 
     #[test]
-    fn high_precision_oracles_match_closed_form_identities() {
+    fn float64_oracles_match_closed_form_identities() {
         // -0.21 * 1e-100 * (1e-200)^(-1.7) = -2.1e239
         let p200 = safe_pow03_d2_oracle(1.0, 1e-100, 1e-200);
         assert!((p200 - (-2.1e239)).abs() / 2.1e239 < 1e-14);
@@ -2097,6 +2362,21 @@ mod tests {
         let sub_inf = log10_d1_oracle(1.0, 1e-315);
         assert!(sub_inf.is_infinite() && sub_inf.is_sign_positive());
 
+        // #407 witness A: m=[[1,2]], w=[[1e-308,1e-308]], vm=0, vw=[1,0]
+        // True mixed partial is +/-2.5e307 (0x7fc1ccf385ebc8a0 / 0xffc1ccf385ebc8a0),
+        // w-block is [+inf, +0.0].
+        let (fwd_a, hm_a, hw_a) = weighted_mean_hvp_oracle(
+            &[vec![1.0, 2.0]],
+            &[vec![1e-308, 1e-308]],
+            &[vec![0.0, 0.0]],
+            &[vec![1.0, 0.0]],
+        );
+        assert_eq!(fwd_a, 1.5);
+        assert_eq!(hm_a[0][0].to_bits(), 0x7fc1_ccf3_85eb_c8a0);
+        assert_eq!(hm_a[0][1].to_bits(), 0xffc1_ccf3_85eb_c8a0);
+        assert!(hw_a[0][0].is_infinite() && hw_a[0][0].is_sign_positive());
+        assert_eq!(hw_a[0][1].to_bits(), 0);
+
         // Weighted mean oracle is scale-invariant in weights for constant modulation
         let (_, hm, hw) = weighted_mean_hvp_oracle(
             &[vec![2.5, 2.5]],
@@ -2111,6 +2391,6 @@ mod tests {
     #[test]
     fn planted_controls_all_fail_verifier() {
         let count = run_planted_controls().expect("all planted controls should fail verifier");
-        assert!(count >= 20);
+        assert!(count >= 31);
     }
 }

@@ -830,6 +830,13 @@ fn run_planted_controls() -> Result<usize, String> {
             "silently accepted",
         ),
         (
+            "wrong-exception-type-on-rejected-load",
+            Box::new(|o| {
+                o.results[3].load_error.as_mut().unwrap().error_type = "RuntimeError".into();
+            }),
+            "expected ValueError, observed RuntimeError",
+        ),
+        (
             "non-atomic-mutation-on-rejected-load",
             Box::new(|o| {
                 o.results[3].post_load.sum_score = Some(F64Obs::from_f64(0.0));
@@ -955,7 +962,7 @@ mod tests {
     #[test]
     fn planted_controls_all_fail_verifier() {
         let count = run_planted_controls().expect("controls should pass");
-        assert!(count >= 11);
+        assert!(count >= 12);
     }
 
     #[test]
