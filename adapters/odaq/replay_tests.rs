@@ -832,3 +832,366 @@ fn preflight_requires_lowercase_sha256() {
     fs::remove_file(file).unwrap();
     fs::remove_dir(dir).unwrap();
 }
+
+#[test]
+fn standalone_receipt_cli_options_and_negative_controls() {
+    let parse =
+        |s: &str, extend, hosted| options(s.split_whitespace().map(String::from), extend, hosted);
+    let rev = source::DEFAULT_HUB_REVISION;
+    let fake_sha = "a".repeat(40);
+
+    let cmd = format!(
+        "product --candidate-dir cand --stage stage --workers 32 \
+         --receipt-out out/odaq.json --receipt-sha256-out out/odaq.sha256 \
+         --odaq-source {rev} --setup-seconds 1.5 --acquire-seconds 2.25"
+    );
+    let opts = parse(&cmd, true, false).unwrap();
+    assert_eq!(opts.workers, 32);
+    assert_eq!(opts.receipt_out, Some(PathBuf::from("out/odaq.json")));
+    assert_eq!(
+        opts.receipt_sha256_out,
+        Some(PathBuf::from("out/odaq.sha256"))
+    );
+    assert_eq!(opts.odaq_source.as_deref(), Some(rev));
+    assert_eq!(opts.setup_seconds, 1.5);
+    assert_eq!(opts.acquire_seconds, 2.25);
+
+    // Works with --save-answers and --reuse-answers off GitHub Actions.
+    let pin = "b".repeat(64);
+    assert!(parse(&format!("{cmd} --save-answers"), true, false).is_ok());
+    assert!(parse(&format!("{cmd} --reuse-answers {pin}"), true, false).is_ok());
+
+    // Asserted --verifier-sha / --observer-sha overrides must be rejected.
+    assert!(parse(&format!("{cmd} --verifier-sha {fake_sha}"), true, false).is_err());
+    assert!(parse(&format!("{cmd} --observer-sha {fake_sha}"), true, false).is_err());
+
+    // Fails closed on invalid flag combinations or malformed values.
+    for (bad, extend, hosted) in [
+        ("product --stage stage --receipt-out out/odaq.json", true, false),
+        (
+            "product --candidate-dir cand --stage stage --receipt-out out/odaq.json",
+            false,
+            false,
+        ),
+        (
+            "product --candidate-dir cand --check-wheel-only --receipt-out out/odaq.json",
+            true,
+            false,
+        ),
+        (
+            "product --candidate-dir cand --stage stage --workers 32 --timing-only --receipt-out out/odaq.json",
+            false,
+            false,
+        ),
+        (
+            "product --candidate-dir cand --stage stage --compare-reuse --receipt-out out/odaq.json",
+            true,
+            false,
+        ),
+        (
+            "product --candidate-dir cand --stage stage --receipt-sha256-out out/odaq.sha256",
+            true,
+            false,
+        ),
+        (
+            "product --candidate-dir cand --stage stage --receipt-out out/odaq.json --odaq-source main",
+            true,
+            false,
+        ),
+        (
+            "product --candidate-dir cand --stage stage --receipt-out out/odaq.json --setup-seconds -0.1",
+            true,
+            false,
+        ),
+        (
+            "product --candidate-dir cand --stage stage --receipt-out out/odaq.json --acquire-seconds NaN",
+            true,
+            false,
+        ),
+    ] {
+        assert!(parse(bad, extend, hosted).is_err(), "expected err for: {bad}");
+    }
+}
+
+#[test]
+fn mcgill_provenance_maps_every_answers_mode_faithfully() {
+    let pin = "c".repeat(64);
+    assert_eq!(
+        mcgill_provenance_for_receipt(None, None).unwrap(),
+        receipt::McgillProvenance::Fresh {
+            answers_sha256: None
+        }
+    );
+    assert_eq!(
+        mcgill_provenance_for_receipt(Some(&answers::Mode::Save), Some(pin.clone())).unwrap(),
+        receipt::McgillProvenance::Fresh {
+            answers_sha256: Some(pin.clone())
+        }
+    );
+    assert!(mcgill_provenance_for_receipt(Some(&answers::Mode::Save), None).is_err());
+    assert_eq!(
+        mcgill_provenance_for_receipt(Some(&answers::Mode::Reuse(pin.clone())), None).unwrap(),
+        receipt::McgillProvenance::Reused {
+            answers_sha256: pin
+        }
+    );
+}
+
+#[test]
+fn observer_lock_enforces_wheel_digest_and_limits() {
+    let digest = "a".repeat(64);
+    let valid = json!({"wheel": digest, "limits": checks::limits()});
+    verify_observer_lock(&valid, &digest).unwrap();
+
+    let wrong_wheel = json!({"wheel": "b".repeat(64), "limits": checks::limits()});
+    assert_eq!(
+        verify_observer_lock(&wrong_wheel, &digest)
+            .unwrap_err()
+            .to_string(),
+        "candidate lock"
+    );
+
+    let wrong_limits = json!({"wheel": digest, "limits": {}});
+    assert_eq!(
+        verify_observer_lock(&wrong_limits, &digest)
+            .unwrap_err()
+            .to_string(),
+        "candidate lock"
+    );
+}
+
+#[test]
+fn receipt_provenance_observes_clean_pinned_checkouts_only() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+
+    let init_repo = |root: &Path, name: &str| -> (PathBuf, String, String) {
+        let dir = root.join(name);
+        fs::create_dir(&dir).unwrap();
+        assert!(
+            Command::new("git")
+                .current_dir(&dir)
+                .args(["init", "-q"])
+                .status()
+                .unwrap()
+                .success()
+        );
+        let commit = |body: &str, msg: &str| -> String {
+            fs::write(dir.join("file.txt"), body).unwrap();
+            assert!(
+                Command::new("git")
+                    .current_dir(&dir)
+                    .args(["add", "file.txt"])
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+            assert!(
+                Command::new("git")
+                    .current_dir(&dir)
+                    .args([
+                        "-c",
+                        "user.name=Test",
+                        "-c",
+                        "user.email=test@example.invalid",
+                        "commit",
+                        "-m",
+                        msg,
+                    ])
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+            let out = Command::new("git")
+                .current_dir(&dir)
+                .args(["rev-parse", "HEAD"])
+                .output()
+                .unwrap();
+            assert!(out.status.success());
+            String::from_utf8(out.stdout).unwrap().trim().to_owned()
+        };
+        let c1 = commit("v1\n", "first");
+        let c2 = commit("v2\n", "second");
+        (dir, c1, c2)
+    };
+
+    let root = std::env::temp_dir().join(format!(
+        "odaq-prov-check-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    fs::create_dir(&root).unwrap();
+    let (verifier, _, v_head) = init_repo(&root, "verifier");
+    let (observers, o_old, o_head) = init_repo(&root, "observers");
+    let (product, p_old, p_head) = init_repo(&root, "product");
+
+    assert_eq!(
+        observe_receipt_provenance(&verifier, &observers, &product, &o_head, &p_head).unwrap(),
+        (v_head.clone(), o_head.clone())
+    );
+
+    // Wrong observer HEAD rejected.
+    let err = observe_receipt_provenance(&verifier, &observers, &product, &o_old, &p_head)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("observers checkout mismatch"), "{err}");
+
+    // Wrong product HEAD rejected.
+    let err = observe_receipt_provenance(&verifier, &observers, &product, &o_head, &p_old)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("product checkout mismatch"), "{err}");
+
+    // Dirty verifier checkout rejected.
+    fs::write(verifier.join("untracked"), "dirty\n").unwrap();
+    let err = observe_receipt_provenance(&verifier, &observers, &product, &o_head, &p_head)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("uncommitted changes"), "{err}");
+    fs::remove_file(verifier.join("untracked")).unwrap();
+
+    // Dirty observers checkout rejected.
+    fs::write(observers.join("untracked"), "dirty\n").unwrap();
+    let err = observe_receipt_provenance(&verifier, &observers, &product, &o_head, &p_head)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("uncommitted changes"), "{err}");
+
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn verify_receipt_subcommand_accepts_valid_and_rejects_tampered() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+
+    let dir = std::env::temp_dir().join(format!(
+        "odaq-verify-subcmd-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    fs::create_dir(&dir).unwrap();
+
+    let cand = candidate::VerifiedCandidate {
+        layout: candidate::Layout::QualifiedDist,
+        identity: json!({}),
+        repository: candidate::REPOSITORY.to_owned(),
+        distribution: candidate::DISTRIBUTION.to_owned(),
+        version: candidate::CANDIDATE_VERSION.to_owned(),
+        mode: "public".to_owned(),
+        source_sha: "1".repeat(40),
+        verifier_sha: Some("2".repeat(40)),
+        wheel_path: dir.join(candidate::wheel_filename(candidate::CANDIDATE_VERSION)),
+        wheel_filename: candidate::wheel_filename(candidate::CANDIDATE_VERSION),
+        wheel_sha256: "a".repeat(64),
+        sdist_filename: candidate::sdist_filename(candidate::CANDIDATE_VERSION),
+        sdist_sha256: "b".repeat(64),
+        run_id: Some("49720767660".to_owned()),
+        run_attempt: Some("1".to_owned()),
+        artifact_id: None,
+        artifact_digest: None,
+        odaq_source: None,
+    };
+    let zero = json!({"avg_mod_diff_1b": 0.0, "adb_b": 0.0, "raw": 0.0, "clipped": 0.0});
+    let by_cond = json!({"DE": zero, "LP": zero, "PE": zero, "SH": zero, "TM": zero, "UN": zero});
+    let aggregate = json!({
+        "trials": 210,
+        "unique": 194,
+        "references": 22,
+        "frames": 121191,
+        "by_condition": {"DE": 70, "LP": 28, "PE": 28, "SH": 28, "TM": 28, "UN": 28},
+        "max_abs": zero,
+        "max_abs_by_condition": by_cond,
+        "cpu_max_abs_by_condition": by_cond,
+    });
+    let runtime = json!({
+        "workers": 32,
+        "thread_limits": {
+            "OMP_NUM_THREADS": "1",
+            "MKL_NUM_THREADS": "1",
+            "OPENBLAS_NUM_THREADS": "1",
+        },
+        "python": "3.12.12",
+        "torch": "2.13.0+cpu",
+        "octave": "GNU Octave, version 9.4.0",
+        "ffmpeg": "ffmpeg version 7.1.1",
+        "mcgill_archive_sha256": PINNED_MCGILL,
+        "observer_revision": candidate::PINNED_HISTORICAL_PRODUCT_SHA,
+    });
+    let host = receipt::HostInfo {
+        os: "linux".to_owned(),
+        arch: "x86_64".to_owned(),
+        cpu_cores: 32,
+        cpu_model: "AMD EPYC-Milan Processor".to_owned(),
+    };
+    let doc = receipt::release_receipt(&receipt::ReleaseReceiptInput {
+        candidate: &cand,
+        observed_wheel: &cand.wheel_sha256,
+        verifier_sha: &"3".repeat(40),
+        observer_sha: candidate::PINNED_OBSERVER_SHA,
+        odaq_source: acquire::DEFAULT_HUB_REVISION,
+        manifest_sha256: receipt::PINNED_MANIFEST_SHA256,
+        runtime: &runtime,
+        host: &host,
+        aggregate: &aggregate,
+        cpu_errors: &zero,
+        mcgill: &receipt::McgillProvenance::Fresh {
+            answers_sha256: None,
+        },
+        timings: receipt::Timings {
+            setup_s: 1.0,
+            acquire_s: 2.0,
+            replay_s: 3.0,
+            cpu_s: 1.0,
+            mcgill_s: 2.0,
+            total_s: 6.0,
+        },
+    })
+    .unwrap();
+    let receipt_path = dir.join("odaq.json");
+    let sha_path = dir.join("odaq.sha256");
+    receipt::write_release_receipt(&doc, &receipt_path, &sha_path).unwrap();
+
+    // Valid receipt passes with and without explicit --receipt-sha256.
+    assert_eq!(
+        maybe_verify_receipt(&[
+            OsString::from("--verify-receipt"),
+            receipt_path.as_os_str().to_owned(),
+            OsString::from("--receipt-sha256"),
+            sha_path.as_os_str().to_owned(),
+        ]),
+        Some(ExitCode::SUCCESS)
+    );
+    assert_eq!(
+        maybe_verify_receipt(&[
+            OsString::from("--verify-receipt"),
+            receipt_path.as_os_str().to_owned(),
+        ]),
+        Some(ExitCode::SUCCESS)
+    );
+
+    // Tampered receipt fails closed.
+    let raw = fs::read_to_string(&receipt_path).unwrap();
+    fs::write(
+        &receipt_path,
+        raw.replacen("\"trials\":210", "\"trials\":209", 1),
+    )
+    .unwrap();
+    assert_eq!(
+        maybe_verify_receipt(&[
+            OsString::from("--verify-receipt"),
+            receipt_path.as_os_str().to_owned(),
+            OsString::from("--receipt-sha256"),
+            sha_path.as_os_str().to_owned(),
+        ]),
+        Some(ExitCode::FAILURE)
+    );
+
+    // Missing positional argument returns exit code 2.
+    assert_eq!(
+        maybe_verify_receipt(&[OsString::from("--verify-receipt")]),
+        Some(ExitCode::from(2))
+    );
+
+    fs::remove_dir_all(&dir).unwrap();
+}

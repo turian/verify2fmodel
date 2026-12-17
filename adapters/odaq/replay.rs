@@ -1,6 +1,7 @@
 //! Replay the installed wheel against McGill. Only aggregates leave the worker.
 mod acquire;
 mod answers;
+mod candidate;
 mod checks;
 #[allow(dead_code)]
 #[path = "../../verification/fixtures.rs"]
@@ -9,12 +10,17 @@ mod progress;
 mod receipt;
 #[cfg(test)]
 mod replay_tests;
+mod source;
 
+use candidate::VerifiedCandidate;
+#[cfg(test)]
+use candidate::parse_identity;
 use checks::{cpu_summary, identity, original_summary};
 use progress::Progress;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::env;
+use std::ffi::OsString;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
@@ -30,7 +36,9 @@ const PINNED_MCGILL: &str = "3ea1d0d6edc72ca5a13566369e011c35a485c81d72b0d4812e6
 const MAX_OBSERVER_LINE: u64 = 64 << 20;
 const PROBABILITY_TOLERANCE: f64 = 1e-9;
 const THREADS: [&str; 3] = ["OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"];
-const USAGE: &str = "replay_odaq PRODUCT [--candidate-dir DIR] [--check-wheel-only | --stage DIR] [--workers 4|16|24|32] [--timing-only | --compare-reuse | --save-answers | --reuse-answers SHA256]";
+const USAGE: &str = "replay_odaq PRODUCT [--candidate-dir DIR] [--check-wheel-only | --stage DIR] [--workers 4|16|24|32] [--timing-only | --compare-reuse | --save-answers | --reuse-answers SHA256] [--receipt-out PATH [--receipt-sha256-out PATH] [--odaq-source REVISION|zenodo] [--setup-seconds SECS] [--acquire-seconds SECS]]";
+const VERIFY_RECEIPT_USAGE: &str =
+    "replay_odaq --verify-receipt PATH [--receipt-sha256 PATH]";
 const PILOT: [(&str, usize); 4] = [
     ("DE_ElephantsDream_LD0/", 0),
     ("LP_11_guitar/", 2),
@@ -110,20 +118,6 @@ const ORIGINAL_ROW_FIELDS: [&str; 10] = [
     "adb_b",
     "raw",
     "clipped",
-];
-const IDENTITY_FIELDS: [&str; 12] = [
-    "source_sha",
-    "verifier_sha",
-    "run_id",
-    "run_attempt",
-    "artifact_id",
-    "artifact_digest",
-    "wheel_sha256",
-    "sdist_sha256",
-    "mode",
-    "version",
-    "odaq_source",
-    "noncommercial_research",
 ];
 
 fn require(ok: bool, reason: &'static str) -> Result<()> {
@@ -241,21 +235,6 @@ fn parse_originals(line: &str) -> Result<Value> {
     Ok(value)
 }
 
-fn parse_identity(bytes: &[u8]) -> Result<Value> {
-    let text = std::str::from_utf8(bytes).map_err(|_| "candidate identity JSON")?;
-    let value = fixtures::parse(text).map_err(|_| "candidate identity JSON")?;
-    let obj = value.as_object().ok_or("candidate identity JSON")?;
-    require(
-        obj.keys().all(|key| IDENTITY_FIELDS.contains(&key.as_str())),
-        "candidate identity fields",
-    )?;
-    if let Some(source) = obj.get("odaq_source") {
-        let source = source.as_str().ok_or("candidate identity fields")?;
-        acquire::select_source(source).map_err(|_| "candidate identity fields")?;
-    }
-    Ok(value)
-}
-
 struct Options {
     product: PathBuf,
     candidate: Option<PathBuf>,
@@ -266,6 +245,17 @@ struct Options {
     extend: bool,
     compare: bool,
     answers: Option<answers::Mode>,
+    receipt_out: Option<PathBuf>,
+    receipt_sha256_out: Option<PathBuf>,
+    odaq_source: Option<String>,
+    setup_seconds: f64,
+    acquire_seconds: f64,
+}
+
+fn parse_non_negative_seconds(raw: &str) -> Result<f64> {
+    let val: f64 = raw.parse().map_err(|_| USAGE)?;
+    require(val.is_finite() && val >= 0.0, USAGE)?;
+    Ok(val)
 }
 
 fn options(mut args: impl Iterator<Item = String>, extend: bool, hosted: bool) -> Result<Options> {
@@ -273,6 +263,11 @@ fn options(mut args: impl Iterator<Item = String>, extend: bool, hosted: bool) -
     let (mut wheel_only, mut timing, mut workers) = (false, false, 4);
     let mut compare = false;
     let mut answers = None;
+    let mut receipt_out = None;
+    let mut receipt_sha256_out = None;
+    let mut odaq_source = None;
+    let mut setup_seconds: Option<f64> = None;
+    let mut acquire_seconds: Option<f64> = None;
     while let Some(arg) = args.next() {
         let (flag, inline) = arg
             .split_once('=')
@@ -296,6 +291,21 @@ fn options(mut args: impl Iterator<Item = String>, extend: bool, hosted: bool) -
             "--reuse-answers" if answers.is_none() => {
                 answers = Some(answers::Mode::Reuse(value()?))
             }
+            "--receipt-out" if receipt_out.is_none() => receipt_out = Some(PathBuf::from(value()?)),
+            "--receipt-sha256-out" if receipt_sha256_out.is_none() => {
+                receipt_sha256_out = Some(PathBuf::from(value()?))
+            }
+            "--odaq-source" if odaq_source.is_none() => {
+                let selected = value()?;
+                source::select_source(&selected).map_err(|()| USAGE)?;
+                odaq_source = Some(selected);
+            }
+            "--setup-seconds" if setup_seconds.is_none() => {
+                setup_seconds = Some(parse_non_negative_seconds(&value()?)?);
+            }
+            "--acquire-seconds" if acquire_seconds.is_none() => {
+                acquire_seconds = Some(parse_non_negative_seconds(&value()?)?);
+            }
             _ if !arg.starts_with('-') && product.is_none() => product = Some(PathBuf::from(arg)),
             _ => return Err(USAGE.into()),
         }
@@ -311,6 +321,21 @@ fn options(mut args: impl Iterator<Item = String>, extend: bool, hosted: bool) -
             USAGE,
         )?;
     }
+    if receipt_sha256_out.is_some() {
+        require(receipt_out.is_some(), USAGE)?;
+    }
+    if receipt_out.is_some() {
+        require(
+            candidate.is_some() && extend && !timing && !wheel_only && !compare,
+            USAGE,
+        )?;
+    }
+    let env_seconds = |key: &str| -> Result<f64> {
+        match env::var(key) {
+            Ok(raw) if !raw.is_empty() => parse_non_negative_seconds(&raw),
+            _ => Ok(0.0),
+        }
+    };
     Ok(Options {
         product: product.ok_or(USAGE)?,
         candidate,
@@ -321,6 +346,17 @@ fn options(mut args: impl Iterator<Item = String>, extend: bool, hosted: bool) -
         extend,
         compare,
         answers,
+        receipt_out,
+        receipt_sha256_out,
+        odaq_source,
+        setup_seconds: match setup_seconds {
+            Some(v) => v,
+            None => env_seconds("ODAQ_SETUP_SECONDS")?,
+        },
+        acquire_seconds: match acquire_seconds {
+            Some(v) => v,
+            None => env_seconds("ODAQ_ACQUIRE_SECONDS")?,
+        },
     })
 }
 
@@ -332,11 +368,11 @@ struct Observer {
 }
 
 fn observer_root() -> PathBuf {
-    env::var_os("GITHUB_WORKSPACE")
-        .map(|p| PathBuf::from(p).join("observers"))
-        .unwrap_or_else(|| {
-            env::var_os("OBSERVERS").map_or_else(|| "observers".into(), PathBuf::from)
-        })
+    env::var_os("OBSERVERS")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| env::var_os("GITHUB_WORKSPACE").map(|p| PathBuf::from(p).join("observers")))
+        .unwrap_or_else(|| "observers".into())
 }
 
 fn read_bounded_line(reader: &mut impl BufRead, limit: u64) -> Result<String> {
@@ -352,11 +388,11 @@ fn read_bounded_line(reader: &mut impl BufRead, limit: u64) -> Result<String> {
 
 impl Observer {
     fn start(product: &Path, wheel: &Path) -> Result<Self> {
-        let python = env::var_os("RUNNER_TEMP")
-            .map(|p| PathBuf::from(p).join("env/bin/python"))
-            .unwrap_or_else(|| {
-                env::var_os("PYTHON").map_or_else(|| "env/bin/python".into(), PathBuf::from)
-            });
+        let python = env::var_os("PYTHON")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| env::var_os("RUNNER_TEMP").map(|p| PathBuf::from(p).join("env/bin/python")))
+            .unwrap_or_else(|| "env/bin/python".into());
         let mut child = Command::new(python)
             .arg("-I")
             .arg(observer_root().join("experiments/verification/odaq.py"))
@@ -848,13 +884,66 @@ fn runtime_provenance(workers: usize, info: &Value) -> Result<Value> {
     Ok(runtime)
 }
 
+fn observe_receipt_provenance(
+    verifier_root: &Path,
+    observers_root: &Path,
+    product_root: &Path,
+    expected_observer_sha: &str,
+    expected_product_sha: &str,
+) -> Result<(String, String)> {
+    let verifier_sha = candidate::observe_verifier_sha(verifier_root)?;
+    let observer_sha =
+        candidate::observe_pinned_checkout(observers_root, expected_observer_sha, "observers")?;
+    candidate::observe_pinned_checkout(product_root, expected_product_sha, "product")?;
+    Ok((verifier_sha, observer_sha))
+}
+
+fn mcgill_provenance_for_receipt(
+    mode: Option<&answers::Mode>,
+    saved_digest: Option<String>,
+) -> Result<receipt::McgillProvenance> {
+    match mode {
+        Some(answers::Mode::Save) => {
+            let digest = saved_digest.ok_or("missing saved McGill answer digest")?;
+            Ok(receipt::McgillProvenance::Fresh {
+                answers_sha256: Some(digest),
+            })
+        }
+        Some(answers::Mode::Reuse(digest)) => Ok(receipt::McgillProvenance::Reused {
+            answers_sha256: digest.clone(),
+        }),
+        None => Ok(receipt::McgillProvenance::Fresh {
+            answers_sha256: None,
+        }),
+    }
+}
+
+fn verify_observer_lock(lock: &Value, expected_wheel: &str) -> Result<()> {
+    require(
+        lock["wheel"] == expected_wheel && lock["limits"] == checks::limits(),
+        "candidate lock",
+    )
+}
+
 fn study(
     args: &Options,
     cold: Option<&answers::Trial>,
     mut observer: Observer,
     wheel: &str,
-    candidate: Option<&Value>,
+    candidate: Option<&VerifiedCandidate>,
 ) -> Result<Option<answers::Trial>> {
+    let replay_start = Instant::now();
+    let initial_provenance = if args.receipt_out.is_some() {
+        Some(observe_receipt_provenance(
+            Path::new(env!("CARGO_MANIFEST_DIR")),
+            &observer_root(),
+            &args.product,
+            candidate::PINNED_OBSERVER_SHA,
+            candidate::PINNED_HISTORICAL_PRODUCT_SHA,
+        )?)
+    } else {
+        None
+    };
     let check_stage = env::current_exe()
         .map_err(|_| "check_stage path")?
         .with_file_name("check_stage");
@@ -894,6 +983,7 @@ fn study(
         _ => return Err("missing reference provenance".into()),
     };
     let groups = batches(&pairs)?;
+    let cpu_start = Instant::now();
     observer.send(json!({"pilot":pilot,"pairs":pairs}))?;
     let mut actual = Actual::new();
     let mut progress = Progress::new("CPU trials", pairs.len(), false, 0);
@@ -904,6 +994,7 @@ fn study(
     }
     require(actual.len() == pairs.len(), "candidate coverage")?;
     let cpu = cpu_summary(&pairs, &actual, !args.timing)?;
+    let cpu_s = cpu_start.elapsed().as_secs_f64();
     let maxima = &cpu["max_abs"];
     println!(
         "CPU scalar/batch {} pairs, {references} references, {} distinct pairs, {maxima}",
@@ -913,6 +1004,7 @@ fn study(
     if !args.timing {
         println!("CPU by condition {cpu}");
     }
+    let mcgill_start = Instant::now();
     let expected = originals(&pilot, parse_originals(&observer.read_line()?)?)?;
     checks::controls(
         &expected[&identity(&pilot[0])],
@@ -937,11 +1029,12 @@ fn study(
         },
     )?;
     let elapsed = start.elapsed().as_secs_f64();
+    let mcgill_s = mcgill_start.elapsed().as_secs_f64();
     require(
         expected.len() == identities.len() && identities.iter().all(|k| expected.contains_key(k)),
         "original coverage",
     )?;
-    let name = if args.compare || args.answers.is_some() {
+    let name = if args.compare || (args.answers.is_some() && args.receipt_out.is_none()) {
         "Private comparison"
     } else if args.timing {
         "McGill timing sample"
@@ -956,7 +1049,68 @@ fn study(
         (!args.timing).then_some(&cpu),
     )?;
     observer.finish()?;
-    if args.compare {
+    let replay_s = replay_start.elapsed().as_secs_f64();
+    if let Some(ref receipt_path) = args.receipt_out {
+        let verified = candidate.ok_or("candidate identity")?;
+        let final_provenance = observe_receipt_provenance(
+            Path::new(env!("CARGO_MANIFEST_DIR")),
+            &observer_root(),
+            &args.product,
+            candidate::PINNED_OBSERVER_SHA,
+            candidate::PINNED_HISTORICAL_PRODUCT_SHA,
+        )?;
+        require(
+            initial_provenance.as_ref() == Some(&final_provenance),
+            "checkout changed during replay",
+        )?;
+        let (verifier_sha, observer_sha) = final_provenance;
+        let saved_digest = match &args.answers {
+            Some(answers::Mode::Save) => {
+                let source = provenance.as_ref().ok_or("McGill answer provenance")?;
+                let digest = answers::save(&args.stage, source, &expected)?;
+                println!(
+                    "Saved private McGill answers. McGill originals: 194 fresh. Answer SHA-256 {digest}"
+                );
+                Some(digest)
+            }
+            _ => None,
+        };
+        let mcgill_provenance =
+            mcgill_provenance_for_receipt(args.answers.as_ref(), saved_digest)?;
+        let odaq_source = args
+            .odaq_source
+            .as_deref()
+            .or(verified.odaq_source.as_deref())
+            .unwrap_or(source::DEFAULT_HUB_REVISION);
+        let host = receipt::HostInfo::detect();
+        let timings = receipt::Timings {
+            setup_s: args.setup_seconds,
+            acquire_s: args.acquire_seconds,
+            replay_s,
+            cpu_s,
+            mcgill_s,
+            total_s: args.setup_seconds + args.acquire_seconds + replay_s,
+        };
+        let receipt = receipt::release_receipt(&receipt::ReleaseReceiptInput {
+            candidate: verified,
+            observed_wheel: wheel,
+            verifier_sha: &verifier_sha,
+            observer_sha: &observer_sha,
+            odaq_source,
+            manifest_sha256: pin,
+            runtime: &runtime,
+            host: &host,
+            aggregate: &aggregate,
+            cpu_errors: maxima,
+            mcgill: &mcgill_provenance,
+            timings,
+        })?;
+        let sha256_path = args
+            .receipt_sha256_out
+            .clone()
+            .unwrap_or_else(|| receipt::default_sha256_path(receipt_path));
+        receipt::write_release_receipt(&receipt, receipt_path, &sha256_path)?;
+    } else if args.compare {
         if let Some(trial) = cold {
             trial.check(wheel, &actual, &aggregate)?;
         } else {
@@ -976,9 +1130,15 @@ fn study(
     } else if args.timing {
         let timing = receipt::timing_receipt(wheel, pin, &runtime, &remaining, elapsed)?;
         println!("ODAQ TIMING ONLY {timing}");
-    } else if let Some(candidate) = candidate {
-        let receipt =
-            receipt::candidate_receipt(candidate, wheel, pin, &runtime, &aggregate, maxima)?;
+    } else if let Some(verified) = candidate {
+        let receipt = receipt::candidate_receipt(
+            &verified.identity,
+            wheel,
+            pin,
+            &runtime,
+            &aggregate,
+            maxima,
+        )?;
         let summary = env::var_os("GITHUB_STEP_SUMMARY").ok_or("missing summary path")?;
         let outputs = env::var_os("GITHUB_OUTPUT").ok_or("missing outputs path")?;
         receipt::write_receipt(&receipt, Path::new(&summary), Path::new(&outputs))?;
@@ -990,43 +1150,37 @@ fn pass(args: &Options, cold: Option<&answers::Trial>) -> Result<Option<answers:
     if let Some(mode) = &args.answers {
         answers::preflight(&args.stage, mode)?;
     }
-    let directory = args
-        .candidate
-        .clone()
-        .unwrap_or_else(|| args.product.join("dist"));
-    let candidate: Option<Value> = if args.candidate.is_some() {
-        let bytes =
-            fs::read(directory.join("identity.json")).map_err(|_| "candidate identity file")?;
-        Some(parse_identity(&bytes)?)
+    let (candidate, wheel, digest) = if let Some(ref directory) = args.candidate {
+        let expected_version = candidate::expected_version_from_env(
+            env::var("TORCH2FMODEL_EXPECTED_VERSION").ok().as_deref(),
+        )?;
+        let verified = candidate::load_candidate_dir(directory, expected_version)?;
+        let wheel = verified.wheel_path.clone();
+        let digest = verified.wheel_sha256.clone();
+        (Some(verified), wheel, digest)
     } else {
-        None
-    };
-    let digest = match &candidate {
-        Some(record) => record["wheel_sha256"].as_str().ok_or("candidate digest")?,
-        None => DEVELOPMENT_WHEEL,
-    };
-    let mut wheels = Vec::new();
-    for entry in fs::read_dir(directory).map_err(|_| "wheel directory")? {
-        let path = entry.map_err(|_| "wheel entry")?.path();
-        if path.extension().is_some_and(|ext| ext == "whl") {
-            wheels.push(path);
+        let directory = args.product.join("dist");
+        let mut wheels = Vec::new();
+        for entry in fs::read_dir(directory).map_err(|_| "wheel directory")? {
+            let path = entry.map_err(|_| "wheel entry")?.path();
+            if path.extension().is_some_and(|ext| ext == "whl") {
+                wheels.push(path);
+            }
         }
-    }
-    let [wheel] = wheels.as_slice() else {
-        return Err("expected one wheel".into());
+        let [wheel] = wheels.as_slice() else {
+            return Err("expected one wheel".into());
+        };
+        (None, wheel.clone(), DEVELOPMENT_WHEEL.to_owned())
     };
-    let mut observer = Observer::start(&args.product, wheel)?;
+    let mut observer = Observer::start(&args.product, &wheel)?;
     let lock = parse_lock(&observer.read_line()?)?;
-    require(
-        lock["wheel"] == digest && lock["limits"] == checks::limits(),
-        "candidate lock",
-    )?;
+    verify_observer_lock(&lock, &digest)?;
     println!("Installed wheel verified {digest}");
     if args.wheel_only {
         synthetic(observer)?;
         Ok(None)
     } else {
-        study(args, cold, observer, digest, candidate.as_ref())
+        study(args, cold, observer, &digest, candidate.as_ref())
     }
 }
 
@@ -1047,9 +1201,54 @@ fn run(args: Options) -> Result<()> {
     Ok(())
 }
 
+fn maybe_verify_receipt(args: &[OsString]) -> Option<ExitCode> {
+    if args.first().and_then(|a| a.to_str()) != Some("--verify-receipt") {
+        return None;
+    }
+    if args.len() == 2 && (args[1] == "--help" || args[1] == "-h") {
+        println!("{VERIFY_RECEIPT_USAGE}");
+        return Some(ExitCode::SUCCESS);
+    }
+    let mut receipt_path: Option<PathBuf> = None;
+    let mut sha256_path: Option<PathBuf> = None;
+    let mut iter = args[1..].iter();
+    while let Some(arg) = iter.next() {
+        if arg == "--receipt-sha256" {
+            if sha256_path.is_some() {
+                eprintln!("{VERIFY_RECEIPT_USAGE}");
+                return Some(ExitCode::from(2));
+            }
+            let Some(val) = iter.next() else {
+                eprintln!("{VERIFY_RECEIPT_USAGE}");
+                return Some(ExitCode::from(2));
+            };
+            sha256_path = Some(PathBuf::from(val));
+        } else if arg.to_str().is_some_and(|s| s.starts_with('-')) || receipt_path.is_some() {
+            eprintln!("{VERIFY_RECEIPT_USAGE}");
+            return Some(ExitCode::from(2));
+        } else {
+            receipt_path = Some(PathBuf::from(arg));
+        }
+    }
+    let Some(receipt_path) = receipt_path else {
+        eprintln!("{VERIFY_RECEIPT_USAGE}");
+        return Some(ExitCode::from(2));
+    };
+    match receipt::verify_release_receipt_files(&receipt_path, sha256_path.as_deref()) {
+        Ok((digest, _)) => {
+            println!("PASS {digest}");
+            Some(ExitCode::SUCCESS)
+        }
+        Err(error) => {
+            eprintln!("ODAQ receipt verification failed: {error}");
+            Some(ExitCode::FAILURE)
+        }
+    }
+}
+
 fn help_text() -> String {
     format!(
-        "{USAGE}\n{}\n{}",
+        "{USAGE}\n{VERIFY_RECEIPT_USAGE}\n{}\n{}",
         acquire::ACQUIRE_HUB_USAGE,
         acquire::ACQUIRE_ZENODO_USAGE
     )
@@ -1058,6 +1257,9 @@ fn help_text() -> String {
 fn main() -> ExitCode {
     let raw_args: Vec<_> = env::args_os().skip(1).collect();
     if let Some(code) = acquire::maybe_run(&raw_args) {
+        return code;
+    }
+    if let Some(code) = maybe_verify_receipt(&raw_args) {
         return code;
     }
     if raw_args.iter().any(|a| a == "--help" || a == "-h") {

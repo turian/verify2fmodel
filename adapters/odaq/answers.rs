@@ -1,4 +1,4 @@
-//! A private, independently pinned set of McGill observations. Never a release receipt.
+//! A private, independently pinned set of McGill observations. Emits a release receipt only with explicit --receipt-out.
 use super::{Actual, Expected, Result, identity, require};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
