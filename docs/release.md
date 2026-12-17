@@ -193,15 +193,17 @@ commit `64f2f2e7f8bc43a788d534a6c95a1372eacccf3b` (tag `zenodo-23425817`), with
 direct Zenodo downloads disabled by default and available only via explicit
 opt-in (`odaq_source=zenodo`).
 
-For public release ODAQ qualification, we run off GitHub Actions on a fast
-24–32 vCPU approved worker (Modal or devbox) rather than burning ~4.5 hours of
-GitHub Actions minutes on a 4-vCPU hosted runner. We invoke `replay_odaq` with
-`--workers 24` or `--workers 32` using `--save-answers` on the first run and
-`--reuse-answers <SHA256>` on subsequent releases (recomputing 4 fresh Octave
-controls, reusing the 190 pinned McGill answers, and running all 210
-torch2fmodel scalar and batch CPU trials). We keep `odaq.yml` available for
-optional hosted runs. Save the run ID and attempt when using Actions. Export
-aggregates only.
+On an approved 24- or 32-vCPU host outside GitHub Actions, `replay_odaq` accepts
+`--workers 24` and `--workers 32` for timing runs (`--timing-only`) and private
+answer runs (`--save-answers` and `--reuse-answers <SHA256>`). Those private
+noncommercial research modes emit no public release receipt, and saved McGill
+answers remain reusable only while the runtime versions, `runtime.workers`, and
+pinned driver, checker, and observer digests stay byte-identical. Until
+[the devbox release-verification target](https://github.com/turian/verify2fmodel/issues/233)
+lands `make odaq-release` with a verified off-Actions candidate ODAQ receipt
+writer, the hosted `odaq.yml` candidate job remains the producer of the public
+`odaq.json` release receipt. Save the run ID and attempt when using Actions.
+Export aggregates only.
 
 ```sh
 (
