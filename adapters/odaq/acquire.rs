@@ -10,8 +10,8 @@ use std::os::unix::fs::OpenOptionsExt;
 
 const MAX_STDOUT_LINE: usize = 4096;
 const MAX_STDERR_SLICE: u64 = 128 * 1024;
-const ACQUIRE_HUB_USAGE: &str = "replay_odaq --acquire-hub COLLECTION IMPORTER STAGE STDERR_LOG --revision REVISION [--decoder-sha256 SHA256]";
-const ACQUIRE_ZENODO_USAGE: &str = "replay_odaq --acquire-zenodo IMPORTER ODAQ_ZIP BSU_ZIP STAGE STDERR_LOG [--decoder-sha256 SHA256]";
+pub const ACQUIRE_HUB_USAGE: &str = "replay_odaq --acquire-hub COLLECTION IMPORTER STAGE STDERR_LOG --revision REVISION [--decoder-sha256 SHA256]";
+pub const ACQUIRE_ZENODO_USAGE: &str = "replay_odaq --acquire-zenodo IMPORTER ODAQ_ZIP BSU_ZIP STAGE STDERR_LOG [--decoder-sha256 SHA256]";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SourceKind {
@@ -429,15 +429,7 @@ fn run_command(
     Err(classify_failure(source, phase, &stderr))
 }
 
-pub fn acquire_hub(request: &HubRequest<'_>, out: &mut impl Write) -> Result<(), FailureClass> {
-    if !is_valid_revision(request.revision) {
-        return Err(FailureClass::BadRevision);
-    }
-    if let Some(pin) = request.decoder_sha256
-        && !is_lower_hex(pin, 64)
-    {
-        return Err(FailureClass::Decode);
-    }
+fn hub_command(request: &HubRequest<'_>) -> Command {
     let mut cmd = Command::new(request.python);
     cmd.arg("-I")
         .arg(request.collection)
@@ -448,18 +440,10 @@ pub fn acquire_hub(request: &HubRequest<'_>, out: &mut impl Write) -> Result<(),
     if let Some(pin) = request.decoder_sha256 {
         cmd.arg("--decoder-sha256").arg(pin);
     }
-    run_command(cmd, SourceKind::Hub, request.stderr_log, out)
+    cmd
 }
 
-pub fn acquire_zenodo(
-    request: &ZenodoRequest<'_>,
-    out: &mut impl Write,
-) -> Result<(), FailureClass> {
-    if let Some(pin) = request.decoder_sha256
-        && !is_lower_hex(pin, 64)
-    {
-        return Err(FailureClass::Decode);
-    }
+fn zenodo_command(request: &ZenodoRequest<'_>) -> Command {
     let mut cmd = Command::new(request.python);
     cmd.arg("-I")
         .arg(request.importer)
@@ -469,7 +453,52 @@ pub fn acquire_zenodo(
     if let Some(pin) = request.decoder_sha256 {
         cmd.arg("--decoder-sha256").arg(pin);
     }
-    run_command(cmd, SourceKind::Zenodo, request.stderr_log, out)
+    cmd
+}
+
+fn acquire_hub_with(
+    request: &HubRequest<'_>,
+    out: &mut impl Write,
+    build_cmd: impl FnOnce(&HubRequest<'_>) -> Command,
+) -> Result<(), FailureClass> {
+    if !is_valid_revision(request.revision) {
+        return Err(FailureClass::BadRevision);
+    }
+    if let Some(pin) = request.decoder_sha256
+        && !is_lower_hex(pin, 64)
+    {
+        return Err(FailureClass::Decode);
+    }
+    run_command(build_cmd(request), SourceKind::Hub, request.stderr_log, out)
+}
+
+pub fn acquire_hub(request: &HubRequest<'_>, out: &mut impl Write) -> Result<(), FailureClass> {
+    acquire_hub_with(request, out, hub_command)
+}
+
+fn acquire_zenodo_with(
+    request: &ZenodoRequest<'_>,
+    out: &mut impl Write,
+    build_cmd: impl FnOnce(&ZenodoRequest<'_>) -> Command,
+) -> Result<(), FailureClass> {
+    if let Some(pin) = request.decoder_sha256
+        && !is_lower_hex(pin, 64)
+    {
+        return Err(FailureClass::Decode);
+    }
+    run_command(
+        build_cmd(request),
+        SourceKind::Zenodo,
+        request.stderr_log,
+        out,
+    )
+}
+
+pub fn acquire_zenodo(
+    request: &ZenodoRequest<'_>,
+    out: &mut impl Write,
+) -> Result<(), FailureClass> {
+    acquire_zenodo_with(request, out, zenodo_command)
 }
 
 enum ParsedCli {
@@ -576,7 +605,22 @@ fn parse_zenodo_cli(args: &[OsString]) -> Result<ParsedCli, CliError> {
     })
 }
 
+fn acquire_help(args: &[OsString]) -> Option<&'static str> {
+    if args.len() != 2 || (args[1] != "--help" && args[1] != "-h") {
+        return None;
+    }
+    match args[0].to_str() {
+        Some("--acquire-hub") => Some(ACQUIRE_HUB_USAGE),
+        Some("--acquire-zenodo") => Some(ACQUIRE_ZENODO_USAGE),
+        _ => None,
+    }
+}
+
 pub fn maybe_run(args: &[OsString]) -> Option<ExitCode> {
+    if let Some(usage) = acquire_help(args) {
+        println!("{usage}");
+        return Some(ExitCode::SUCCESS);
+    }
     let parsed = match args.first().and_then(|a| a.to_str()) {
         Some("--acquire-hub") => parse_hub_cli(&args[1..]),
         Some("--acquire-zenodo") => parse_zenodo_cli(&args[1..]),
@@ -660,12 +704,333 @@ mod tests {
 
     const VALID_REV: &str = "0123456789abcdef0123456789abcdef01234567";
     const VALID_SHA256: &str = "42ad571d4e6d04da2bc067e900d860efbe989fd999d06a306703d695ffc5ab6d";
+    const HELPER_TEST: &str = "acquire::tests::rust_double_helper";
+    const ENV_SCENARIO: &str = "ODAQ_TEST_DOUBLE_SCENARIO";
+    const ENV_ROOT: &str = "ODAQ_TEST_DOUBLE_ROOT";
+    const ENV_REV: &str = "ODAQ_TEST_DOUBLE_REV";
+    const ENV_MARKER: &str = "ODAQ_TEST_DOUBLE_MARKER";
+    const ENV_PORT: &str = "ODAQ_TEST_DOUBLE_PORT";
     const PRIVATE_MEMBERS: [&str; 4] = [
         "DE_ElephantsDream_LD0",
         "LP_11_guitar",
         "reference.wav",
         "_detailed_license.csv",
     ];
+
+    fn double_command(
+        scenario: &str,
+        root: &Path,
+        rev: &str,
+        marker: Option<&Path>,
+        port: Option<u16>,
+    ) -> Command {
+        let exe = std::env::current_exe().unwrap();
+        let mut cmd = Command::new(exe);
+        cmd.args(["--exact", HELPER_TEST, "--nocapture", "--test-threads=1"])
+            .env(ENV_SCENARIO, scenario)
+            .env(ENV_ROOT, root)
+            .env(ENV_REV, rev)
+            .env_remove(ENV_MARKER)
+            .env_remove(ENV_PORT);
+        if let Some(marker) = marker {
+            cmd.env(ENV_MARKER, marker);
+        }
+        if let Some(port) = port {
+            cmd.env(ENV_PORT, port.to_string());
+        }
+        cmd
+    }
+
+    #[test]
+    fn rust_double_helper() {
+        let Ok(scenario) = std::env::var(ENV_SCENARIO) else {
+            return;
+        };
+        if let Ok(marker) = std::env::var(ENV_MARKER) {
+            fs::write(marker, "ran").unwrap();
+        }
+        let root = std::env::var(ENV_ROOT).unwrap_or_default();
+        let rev = std::env::var(ENV_REV).unwrap_or_else(|_| VALID_REV.to_owned());
+        let mut stdout = io::stdout().lock();
+        let mut stderr = io::stderr().lock();
+        let code = match scenario.as_str() {
+            "hub-unavailable" => {
+                let port: u16 = std::env::var(ENV_PORT).unwrap().parse().unwrap();
+                let _ = writeln!(
+                    stdout,
+                    "Fetching turian/ODAQ-Collection@{rev} (0/284, ETA pending)"
+                );
+                let _ = writeln!(
+                    stdout,
+                    "LEAKED STDOUT {root}/ODAQ_listening_test/DE_ElephantsDream_LD0/reference.wav"
+                );
+                let connect_err = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap_err();
+                let errno = connect_err.raw_os_error().unwrap_or(111);
+                let _ = write!(
+                    stderr,
+                    concat!(
+                        "Traceback (most recent call last):\n",
+                        "  File \"{root}/collection.py\", line 124, in <module>\n",
+                        "    main()\n",
+                        "  File \"{root}/collection.py\", line 116, in main\n",
+                        "    groups = download(args.revision, root)\n",
+                        "  File \"{root}/collection.py\", line 73, in download\n",
+                        "    size += result.result()\n",
+                        "  File \"{root}/collection.py\", line 64, in fetch\n",
+                        "    with urlopen(url, timeout=90) as r, path.open(\"xb\") as out:\n",
+                        "urllib.error.URLError: <urlopen error [Errno {errno}] Connection refused: 'http://127.0.0.1:{port}/resolve/{rev}/2024-icassp/ODAQ_listening_test/DE_ElephantsDream_LD0/reference.wav'>\n",
+                    ),
+                    root = root,
+                    errno = errno,
+                    port = port,
+                    rev = rev,
+                );
+                1
+            }
+            "inventory-unexpected-paths" => {
+                let _ = write!(
+                    stderr,
+                    concat!(
+                        "debug {root}/ODAQ_listening_test/DE_ElephantsDream_LD0/reference.wav\n",
+                        "Traceback (most recent call last):\n",
+                        "  File \"{root}/collection.py\", line 124, in <module>\n",
+                        "    main()\n",
+                        "  File \"{root}/collection.py\", line 116, in main\n",
+                        "    groups = download(args.revision, root)\n",
+                        "  File \"{root}/collection.py\", line 57, in download\n",
+                        "    groups = select([name[len(TREE):] for name in files if name.startswith(TREE)])\n",
+                        "  File \"{root}/collection.py\", line 44, in select\n",
+                        "    raise ValueError(\"unexpected ODAQ paths\")\n",
+                        "ValueError: unexpected ODAQ paths\n",
+                    ),
+                    root = root,
+                );
+                1
+            }
+            "inventory-changed-bytes" => {
+                let _ = writeln!(stdout, "Verified 2024-icassp SHA-256 {VALID_SHA256}");
+                let _ = write!(
+                    stderr,
+                    concat!(
+                        "bad file {root}/LP_11_guitar/reference.wav\n",
+                        "Traceback (most recent call last):\n",
+                        "  File \"{root}/collection.py\", line 117, in main\n",
+                        "    audio, bsu = (Cohort(root, key, groups[key], importer) for key in (\"2024-icassp\", \"2024-aes\"))\n",
+                        "  File \"{root}/collection.py\", line 93, in __init__\n",
+                        "    raise ValueError(\"ODAQ source bytes changed\")\n",
+                        "ValueError: ODAQ source bytes changed\n",
+                    ),
+                    root = root,
+                );
+                1
+            }
+            "inventory-changed-totals" => {
+                let _ = write!(
+                    stderr,
+                    concat!(
+                        "bad xml {root}/DE_ElephantsDream_LD0/_detailed_license.csv\n",
+                        "Traceback (most recent call last):\n",
+                        "  File \"{root}/collection.py\", line 118, in main\n",
+                        "    totals = importer.inventory(audio, bsu)\n",
+                        "  File \"{root}/prepare.py\", line 131, in inventory\n",
+                        "    raise ValueError(\"ODAQ trial names, vote counts or rating sums changed\")\n",
+                        "ValueError: ODAQ trial names, vote counts or rating sums changed\n",
+                    ),
+                    root = root,
+                );
+                1
+            }
+            "inventory-bad-xml" => {
+                let _ = write!(
+                    stderr,
+                    concat!(
+                        "parsing {root}/LP_11_guitar/reference.wav\n",
+                        "Traceback (most recent call last):\n",
+                        "  File \"{root}/prepare.py\", line 113, in ratings\n",
+                        "    for trial in ET.fromstring(document).findall(\"trials/trial\"):\n",
+                        "  File \"/usr/lib/python3.12/xml/etree/ElementTree.py\", line 1342, in XML\n",
+                        "    parser.feed(text)\n",
+                        "xml.etree.ElementTree.ParseError: syntax error: line 1, column 0\n",
+                    ),
+                    root = root,
+                );
+                1
+            }
+            "decode-missing-ffmpeg" => {
+                let _ = writeln!(stdout, "Decoding ODAQ with the original importer, ETA pending");
+                let _ = write!(
+                    stderr,
+                    concat!(
+                        "decoding {root}/ODAQ_listening_test/DE_ElephantsDream_LD0/reference.wav\n",
+                        "Traceback (most recent call last):\n",
+                        "  File \"{root}/prepare.py\", line 161, in stage\n",
+                        "    binary, build = decoder()\n",
+                        "  File \"{root}/prepare.py\", line 68, in decoder\n",
+                        "    raise ValueError(\"FFmpeg is required for ODAQ staging\")\n",
+                        "ValueError: FFmpeg is required for ODAQ staging\n",
+                    ),
+                    root = root,
+                );
+                1
+            }
+            "decode-pin-mismatch" => {
+                let _ = writeln!(stdout, "Decoding ODAQ with the original importer, ETA pending");
+                let _ = write!(
+                    stderr,
+                    concat!(
+                        "stage path {root}/LP_11_guitar/reference.wav\n",
+                        "Traceback (most recent call last):\n",
+                        "  File \"{root}/prepare.py\", line 164, in stage\n",
+                        "    check_decoder(build, decoder_pin)\n",
+                        "  File \"{root}/prepare.py\", line 78, in check_decoder\n",
+                        "    raise ValueError(\"ODAQ decoder SHA-256 mismatch\")\n",
+                        "ValueError: ODAQ decoder SHA-256 mismatch\n",
+                    ),
+                    root = root,
+                );
+                1
+            }
+            "decode-ffmpeg-nonzero" => {
+                let _ = writeln!(stdout, "Decoding ODAQ with the original importer, ETA pending");
+                let _ = write!(
+                    stderr,
+                    concat!(
+                        "ffmpeg error on {root}/DE_ElephantsDream_LD0/reference.wav\n",
+                        "Traceback (most recent call last):\n",
+                        "  File \"{root}/prepare.py\", line 153, in decode\n",
+                        "    subprocess.run(cmd + [\"-y\", \"-i\", source, \"-vn\", \"-acodec\", \"flac\", \"-f\", \"flac\", flac],\n",
+                        "subprocess.CalledProcessError: Command '['/usr/bin/ffmpeg', '{root}/DE_ElephantsDream_LD0/reference.wav']' returned non-zero exit status 1.\n",
+                    ),
+                    root = root,
+                );
+                1
+            }
+            "decode-corrupt-importer" => {
+                let _ = write!(
+                    stderr,
+                    concat!(
+                        "Traceback (most recent call last):\n",
+                        "  File \"{root}/collection.py\", line 114, in main\n",
+                        "    importer = SimpleNamespace(**runpy.run_path(str(args.importer)))\n",
+                        "  File \"<frozen runpy>\", line 291, in run_path\n",
+                        "  File \"<frozen runpy>\", line 264, in _get_code_from_file\n",
+                        "  File \"{root}/prepare.py\", line 1\n",
+                        "    def broken(:  # DE_ElephantsDream_LD0/reference.wav\n",
+                        "               ^\n",
+                        "SyntaxError: invalid syntax\n",
+                    ),
+                    root = root,
+                );
+                1
+            }
+            "zenodo-decode" => {
+                let _ = writeln!(stdout, "UNSAFE STDOUT {root}/DE_ElephantsDream_LD0/reference.wav");
+                let _ = write!(
+                    stderr,
+                    concat!(
+                        "ffmpeg stderr on {root}/ODAQ_listening_test/DE_ElephantsDream_LD0/reference.wav\n",
+                        "Traceback (most recent call last):\n",
+                        "  File \"{root}/prepare.py\", line 53, in build_record\n",
+                        "    raise ValueError(\"incomplete FFmpeg build or dependency report\")\n",
+                        "ValueError: incomplete FFmpeg build or dependency report\n",
+                    ),
+                    root = root,
+                );
+                1
+            }
+            "hub-success" => {
+                let _ = writeln!(stdout, "Fetching turian/ODAQ-Collection@{rev} (0/284, ETA pending)");
+                let _ = writeln!(stdout, "25/284 files, 1024 bytes, 1.5s, ETA ~15s");
+                let _ = writeln!(stdout, "SUPPRESSED {root}/DE_ElephantsDream_LD0/reference.wav");
+                let _ = writeln!(stdout, "Verified 2024-icassp SHA-256 {VALID_SHA256}");
+                let _ = writeln!(stdout, "Verified 2024-aes SHA-256 {VALID_SHA256}");
+                let _ = writeln!(stdout, "Decoding ODAQ with the original importer, ETA pending");
+                let _ = writeln!(
+                    stderr,
+                    "210 trial pairs, private {root}/DE_ElephantsDream_LD0/reference.wav"
+                );
+                0
+            }
+            "zenodo-success" => {
+                let _ = writeln!(stdout, "SUPPRESSED {root}/LP_11_guitar/reference.wav");
+                let _ = writeln!(stdout, "{VALID_SHA256}");
+                let _ = writeln!(stderr, "210 trial pairs, 24 distinct PCM references");
+                0
+            }
+            "zenodo-wrong-inventory-oversized" => {
+                let _ = writeln!(
+                    stdout,
+                    "{}DE_ElephantsDream_LD0/reference.wav",
+                    "A".repeat(5000)
+                );
+                for _ in 0..12000 {
+                    let _ = writeln!(stderr, "{root}/DE_ElephantsDream_LD0/reference.wav");
+                }
+                let _ = write!(
+                    stderr,
+                    concat!(
+                        "Traceback (most recent call last):\n",
+                        "  File \"{root}/prepare.py\", line 211, in main\n",
+                        "    with checked_zip(archive, ODAQ) as audio, checked_zip(additional, BSU) as bsu:\n",
+                        "  File \"{root}/prepare.py\", line 102, in checked_zip\n",
+                        "    raise ValueError(f\"wrong SHA-256 for {{file.name}}\")\n",
+                        "ValueError: wrong SHA-256 for ODAQ.zip\n",
+                    ),
+                    root = root,
+                );
+                1
+            }
+            "noop" => 0,
+            other => panic!("unknown test double scenario: {other}"),
+        };
+        let _ = stdout.flush();
+        let _ = stderr.flush();
+        std::process::exit(code);
+    }
+
+    #[test]
+    fn hub_and_zenodo_commands_pass_isolated_python_and_exact_arguments() {
+        let hub = hub_command(&HubRequest {
+            python: Path::new("python3"),
+            collection: Path::new("collection.py"),
+            importer: Path::new("prepare.py"),
+            revision: VALID_REV,
+            stage: Path::new("stage"),
+            stderr_log: Path::new("stage.stderr"),
+            decoder_sha256: Some(VALID_SHA256),
+        });
+        assert_eq!(hub.get_program(), "python3");
+        let hub_args: Vec<_> = hub.get_args().map(|a| a.to_str().unwrap()).collect();
+        assert_eq!(
+            hub_args,
+            [
+                "-I",
+                "collection.py",
+                "--",
+                VALID_REV,
+                "prepare.py",
+                "stage",
+                "--decoder-sha256",
+                VALID_SHA256,
+            ]
+        );
+
+        let zenodo = zenodo_command(&ZenodoRequest {
+            python: Path::new("python3"),
+            importer: Path::new("prepare.py"),
+            odaq_zip: Path::new("ODAQ.zip"),
+            bsu_zip: Path::new("BSU.zip"),
+            stage: Path::new("stage"),
+            stderr_log: Path::new("stage.stderr"),
+            decoder_sha256: None,
+        });
+        assert_eq!(zenodo.get_program(), "python3");
+        let zenodo_args: Vec<_> = zenodo.get_args().map(|a| a.to_str().unwrap()).collect();
+        assert_eq!(
+            zenodo_args,
+            ["-I", "prepare.py", "ODAQ.zip", "BSU.zip", "stage"]
+        );
+    }
 
     struct TempWork {
         root: PathBuf,
@@ -729,19 +1094,13 @@ mod tests {
         let marker = work.root.join("should-not-exist");
         let collection = work.root.join("collection.py");
         let importer = work.root.join("prepare.py");
-        fs::write(
-            &collection,
-            format!(
-                "from pathlib import Path\nPath({:?}).write_text('ran')\n",
-                marker.to_string_lossy()
-            ),
-        )
-        .unwrap();
-        fs::write(&importer, "").unwrap();
         let stage = work.root.join("stage");
         let stderr_log = work.root.join("stage.stderr");
 
-        let private_rev = format!("/private/{}/DE_ElephantsDream_LD0/reference.wav", work.root.display());
+        let private_rev = format!(
+            "/private/{}/DE_ElephantsDream_LD0/reference.wav",
+            work.root.display()
+        );
         for bad in [
             "",
             "main",
@@ -756,21 +1115,22 @@ mod tests {
             &format!(" {VALID_REV}"),
             private_rev.as_str(),
         ] {
+            let request = HubRequest {
+                python: Path::new("/nonexistent-python"),
+                collection: &collection,
+                importer: &importer,
+                revision: bad,
+                stage: &stage,
+                stderr_log: &stderr_log,
+                decoder_sha256: None,
+            };
             let mut out = Vec::new();
-            let err = acquire_hub(
-                &HubRequest {
-                    python: Path::new("python3"),
-                    collection: &collection,
-                    importer: &importer,
-                    revision: bad,
-                    stage: &stage,
-                    stderr_log: &stderr_log,
-                    decoder_sha256: None,
-                },
-                &mut out,
-            )
+            let err = acquire_hub_with(&request, &mut out, |_| {
+                double_command("noop", &work.root, bad, Some(&marker), None)
+            })
             .unwrap_err();
             assert_eq!(err, FailureClass::BadRevision, "revision {bad:?}");
+            assert_eq!(acquire_hub(&request, &mut out).unwrap_err(), FailureClass::BadRevision);
             let msg = err.public_message();
             assert_eq!(msg, "ODAQ acquisition failed: bad_revision");
             assert!(out.is_empty());
@@ -802,7 +1162,7 @@ mod tests {
     #[test]
     fn unavailable_hub_reports_download_without_leaking_member_paths() {
         let work = TempWork::new("hub-down");
-        // Bind and immediately close an ephemeral loopback port so urlopen fails offline.
+        // Bind and immediately close an ephemeral loopback port so connect fails offline.
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         drop(listener);
@@ -811,28 +1171,9 @@ mod tests {
         let importer = work.root.join("prepare.py");
         let stage = work.root.join("stage");
         let stderr_log = work.root.join("stage.stderr");
-        fs::write(&importer, "").unwrap();
-        fs::write(
-            &collection,
-            format!(
-                concat!(
-                    "import sys\n",
-                    "from urllib.request import urlopen\n",
-                    "rev = sys.argv[2]\n",
-                    "print(f'Fetching turian/ODAQ-Collection@{{rev}} (0/284, ETA pending)', flush=True)\n",
-                    "print('LEAKED STDOUT {root}/ODAQ_listening_test/DE_ElephantsDream_LD0/reference.wav', flush=True)\n",
-                    "def fetch(name):\n",
-                    "    urlopen(f'http://127.0.0.1:{port}/resolve/{{rev}}/{{name}}', timeout=2)\n",
-                    "fetch('2024-icassp/ODAQ_listening_test/DE_ElephantsDream_LD0/reference.wav')\n",
-                ),
-                root = work.root.display(),
-                port = port,
-            ),
-        )
-        .unwrap();
 
         let mut out = Vec::new();
-        let err = acquire_hub(
+        let err = acquire_hub_with(
             &HubRequest {
                 python: Path::new("python3"),
                 collection: &collection,
@@ -843,6 +1184,7 @@ mod tests {
                 decoder_sha256: None,
             },
             &mut out,
+            |_| double_command("hub-unavailable", &work.root, VALID_REV, None, Some(port)),
         )
         .unwrap_err();
         assert_eq!(err, FailureClass::Download);
@@ -865,58 +1207,39 @@ mod tests {
         let cases = [
             (
                 "unexpected-paths",
-                concat!(
-                    "import sys\n",
-                    "def select():\n",
-                    "    print('debug ODAQ_listening_test/DE_ElephantsDream_LD0/reference.wav', file=sys.stderr)\n",
-                    "    raise ValueError('unexpected ODAQ paths')\n",
-                    "def download():\n",
-                    "    select()\n",
-                    "download()\n",
-                ),
+                "inventory-unexpected-paths",
                 "unexpected ODAQ paths",
+                "DE_ElephantsDream_LD0",
             ),
             (
                 "changed-bytes",
-                concat!(
-                    "import sys\n",
-                    "print('Verified 2024-icassp SHA-256 42ad571d4e6d04da2bc067e900d860efbe989fd999d06a306703d695ffc5ab6d', flush=True)\n",
-                    "print('bad file LP_11_guitar/reference.wav', file=sys.stderr)\n",
-                    "raise ValueError('ODAQ source bytes changed')\n",
-                ),
+                "inventory-changed-bytes",
                 "ODAQ source bytes changed",
+                "LP_11_guitar",
             ),
             (
                 "changed-totals",
-                concat!(
-                    "import sys\n",
-                    "print('bad xml DE_ElephantsDream_LD0/_detailed_license.csv', file=sys.stderr)\n",
-                    "raise ValueError('ODAQ trial names, vote counts or rating sums changed')\n",
-                ),
+                "inventory-changed-totals",
                 "ODAQ trial names, vote counts or rating sums changed",
+                "_detailed_license.csv",
             ),
             (
                 "bad-xml",
-                concat!(
-                    "import sys, xml.etree.ElementTree as ET\n",
-                    "print('parsing LP_11_guitar/reference.wav', file=sys.stderr)\n",
-                    "ET.fromstring('<broken>')\n",
-                ),
+                "inventory-bad-xml",
                 "ParseError",
+                "LP_11_guitar",
             ),
         ];
 
-        for (label, script, sentinel) in cases {
+        for (label, scenario, sentinel, member) in cases {
             let work = TempWork::new(label);
             let collection = work.root.join("collection.py");
             let importer = work.root.join("prepare.py");
             let stage = work.root.join("stage");
             let stderr_log = work.root.join("stage.stderr");
-            fs::write(&collection, script).unwrap();
-            fs::write(&importer, "").unwrap();
 
             let mut out = Vec::new();
-            let err = acquire_hub(
+            let err = acquire_hub_with(
                 &HubRequest {
                     python: Path::new("python3"),
                     collection: &collection,
@@ -927,13 +1250,14 @@ mod tests {
                     decoder_sha256: None,
                 },
                 &mut out,
+                |_| double_command(scenario, &work.root, VALID_REV, None, None),
             )
             .unwrap_err();
             assert_eq!(err, FailureClass::Inventory, "{label}");
             let msg = err.public_message();
             assert_eq!(msg, "ODAQ acquisition failed: inventory", "{label}");
             assert_no_private_leak(&out, &msg, &work.root);
-            assert_private_stderr_retained(&stderr_log, &[sentinel]);
+            assert_private_stderr_retained(&stderr_log, &[sentinel, member]);
         }
     }
 
@@ -942,64 +1266,39 @@ mod tests {
         let cases = [
             (
                 "missing-ffmpeg",
-                concat!(
-                    "import sys\n",
-                    "print('Decoding ODAQ with the original importer, ETA pending', flush=True)\n",
-                    "print('decoding ODAQ_listening_test/DE_ElephantsDream_LD0/reference.wav', file=sys.stderr)\n",
-                    "raise ValueError('FFmpeg is required for ODAQ staging')\n",
-                ),
+                "decode-missing-ffmpeg",
                 "FFmpeg is required for ODAQ staging",
                 "DE_ElephantsDream_LD0",
             ),
             (
                 "decoder-pin-mismatch",
-                concat!(
-                    "import sys\n",
-                    "print('Decoding ODAQ with the original importer, ETA pending', flush=True)\n",
-                    "print('stage path LP_11_guitar/reference.wav', file=sys.stderr)\n",
-                    "raise ValueError('ODAQ decoder SHA-256 mismatch')\n",
-                ),
+                "decode-pin-mismatch",
                 "ODAQ decoder SHA-256 mismatch",
                 "LP_11_guitar",
             ),
             (
                 "ffmpeg-nonzero",
-                concat!(
-                    "import subprocess, sys\n",
-                    "print('Decoding ODAQ with the original importer, ETA pending', flush=True)\n",
-                    "print('ffmpeg error on DE_ElephantsDream_LD0/reference.wav', file=sys.stderr)\n",
-                    "raise subprocess.CalledProcessError(1, ['ffmpeg', 'DE_ElephantsDream_LD0/reference.wav'])\n",
-                ),
+                "decode-ffmpeg-nonzero",
                 "CalledProcessError",
                 "DE_ElephantsDream_LD0",
             ),
             (
                 "corrupt-importer-syntax",
-                concat!(
-                    "import runpy, sys\n",
-                    "runpy.run_path(sys.argv[3])\n",
-                ),
+                "decode-corrupt-importer",
                 "SyntaxError",
                 "DE_ElephantsDream_LD0",
             ),
         ];
 
-        for (label, script, sentinel, member) in cases {
+        for (label, scenario, sentinel, member) in cases {
             let work = TempWork::new(label);
             let collection = work.root.join("collection.py");
             let importer = work.root.join("prepare.py");
             let stage = work.root.join("stage");
             let stderr_log = work.root.join("stage.stderr");
-            fs::write(&collection, script).unwrap();
-            if label == "corrupt-importer-syntax" {
-                fs::write(&importer, "def broken(:  # DE_ElephantsDream_LD0/reference.wav\n")
-                    .unwrap();
-            } else {
-                fs::write(&importer, "").unwrap();
-            }
 
             let mut out = Vec::new();
-            let err = acquire_hub(
+            let err = acquire_hub_with(
                 &HubRequest {
                     python: Path::new("python3"),
                     collection: &collection,
@@ -1010,6 +1309,7 @@ mod tests {
                     decoder_sha256: None,
                 },
                 &mut out,
+                |_| double_command(scenario, &work.root, VALID_REV, None, None),
             )
             .unwrap_err();
             assert_eq!(err, FailureClass::Decode, "{label}");
@@ -1026,20 +1326,8 @@ mod tests {
         let bsu_zip = work.root.join("BSU.zip");
         let stage = work.root.join("stage");
         let stderr_log = work.root.join("stage.stderr");
-        fs::write(&odaq_zip, b"").unwrap();
-        fs::write(&bsu_zip, b"").unwrap();
-        fs::write(
-            &importer,
-            concat!(
-                "import sys\n",
-                "print('UNSAFE STDOUT DE_ElephantsDream_LD0/reference.wav', flush=True)\n",
-                "print('ffmpeg stderr on ODAQ_listening_test/DE_ElephantsDream_LD0/reference.wav', file=sys.stderr)\n",
-                "raise ValueError('incomplete FFmpeg build or dependency report')\n",
-            ),
-        )
-        .unwrap();
         let mut out = Vec::new();
-        let err = acquire_zenodo(
+        let err = acquire_zenodo_with(
             &ZenodoRequest {
                 python: Path::new("python3"),
                 importer: &importer,
@@ -1050,6 +1338,7 @@ mod tests {
                 decoder_sha256: None,
             },
             &mut out,
+            |_| double_command("zenodo-decode", &work.root, VALID_REV, None, None),
         )
         .unwrap_err();
         assert_eq!(err, FailureClass::Decode);
@@ -1076,42 +1365,9 @@ mod tests {
         let stage = work.root.join("stage");
         let hub_stderr = work.root.join("hub.stderr");
         let zenodo_stderr = work.root.join("zenodo.stderr");
-        fs::write(&odaq_zip, b"").unwrap();
-        fs::write(&bsu_zip, b"").unwrap();
-        fs::write(
-            &collection,
-            format!(
-                concat!(
-                    "import sys\n",
-                    "print('Fetching turian/ODAQ-Collection@{rev} (0/284, ETA pending)', flush=True)\n",
-                    "print('25/284 files, 1024 bytes, 1.5s, ETA ~15s', flush=True)\n",
-                    "print('SUPPRESSED DE_ElephantsDream_LD0/reference.wav', flush=True)\n",
-                    "print('Verified 2024-icassp SHA-256 {sha}', flush=True)\n",
-                    "print('Verified 2024-aes SHA-256 {sha}', flush=True)\n",
-                    "print('Decoding ODAQ with the original importer, ETA pending', flush=True)\n",
-                    "print('210 trial pairs, private DE_ElephantsDream_LD0/reference.wav', file=sys.stderr)\n",
-                ),
-                rev = VALID_REV,
-                sha = VALID_SHA256,
-            ),
-        )
-        .unwrap();
-        fs::write(
-            &importer,
-            format!(
-                concat!(
-                    "import sys\n",
-                    "print('SUPPRESSED LP_11_guitar/reference.wav', flush=True)\n",
-                    "print('{sha}', flush=True)\n",
-                    "print('210 trial pairs, 24 distinct PCM references', file=sys.stderr)\n",
-                ),
-                sha = VALID_SHA256,
-            ),
-        )
-        .unwrap();
 
         let mut hub_out = Vec::new();
-        acquire_hub(
+        acquire_hub_with(
             &HubRequest {
                 python: Path::new("python3"),
                 collection: &collection,
@@ -1122,6 +1378,7 @@ mod tests {
                 decoder_sha256: None,
             },
             &mut hub_out,
+            |_| double_command("hub-success", &work.root, VALID_REV, None, None),
         )
         .unwrap();
         let hub_text = String::from_utf8(hub_out.clone()).unwrap();
@@ -1143,7 +1400,7 @@ mod tests {
         assert_private_stderr_retained(&hub_stderr, &["210 trial pairs"]);
 
         let mut zenodo_out = Vec::new();
-        acquire_zenodo(
+        acquire_zenodo_with(
             &ZenodoRequest {
                 python: Path::new("python3"),
                 importer: &importer,
@@ -1154,6 +1411,7 @@ mod tests {
                 decoder_sha256: None,
             },
             &mut zenodo_out,
+            |_| double_command("zenodo-success", &work.root, VALID_REV, None, None),
         )
         .unwrap();
         assert_eq!(String::from_utf8(zenodo_out.clone()).unwrap(), format!("{VALID_SHA256}\n"));
@@ -1170,13 +1428,11 @@ mod tests {
         let stage = work.root.join("stage");
         let target = work.root.join("target.txt");
         let link = work.root.join("stage.stderr");
-        fs::write(&collection, "").unwrap();
-        fs::write(&importer, "").unwrap();
         fs::write(&target, "untouched").unwrap();
         std::os::unix::fs::symlink(&target, &link).unwrap();
 
         let mut out = Vec::new();
-        let err = acquire_hub(
+        let err = acquire_hub_with(
             &HubRequest {
                 python: Path::new("python3"),
                 collection: &collection,
@@ -1187,6 +1443,7 @@ mod tests {
                 decoder_sha256: None,
             },
             &mut out,
+            |_| double_command("noop", &work.root, VALID_REV, None, None),
         )
         .unwrap_err();
         assert_eq!(err, FailureClass::Unknown);
@@ -1194,8 +1451,25 @@ mod tests {
     }
 
     #[test]
-    fn hub_cli_does_not_treat_help_revision_as_help_flag() {
-        let args: Vec<OsString> = [
+    fn hub_cli_and_help_list_acquire_modes_without_shadowing_help_revision() {
+        let help = crate::help_text();
+        assert!(help.contains(crate::USAGE));
+        assert!(help.contains(ACQUIRE_HUB_USAGE));
+        assert!(help.contains(ACQUIRE_ZENODO_USAGE));
+
+        let hub_help: Vec<OsString> = ["--acquire-hub", "--help"]
+            .into_iter()
+            .map(OsString::from)
+            .collect();
+        assert_eq!(acquire_help(&hub_help), Some(ACQUIRE_HUB_USAGE));
+        let zenodo_help: Vec<OsString> = ["--acquire-zenodo", "-h"]
+            .into_iter()
+            .map(OsString::from)
+            .collect();
+        assert_eq!(acquire_help(&zenodo_help), Some(ACQUIRE_ZENODO_USAGE));
+
+        let full_args: Vec<OsString> = [
+            "--acquire-hub",
             "collection.py",
             "prepare.py",
             "stage",
@@ -1206,7 +1480,8 @@ mod tests {
         .into_iter()
         .map(OsString::from)
         .collect();
-        let Ok(ParsedCli::Hub { revision, .. }) = parse_hub_cli(&args) else {
+        assert_eq!(acquire_help(&full_args), None);
+        let Ok(ParsedCli::Hub { revision, .. }) = parse_hub_cli(&full_args[1..]) else {
             panic!("expected parsed hub cli");
         };
         assert_eq!(revision.as_deref(), Some("--help"));
@@ -1221,21 +1496,9 @@ mod tests {
         let bsu_zip = work.root.join("BSU.zip");
         let stage = work.root.join("stage");
         let stderr_log = work.root.join("stage.stderr");
-        fs::write(&odaq_zip, b"").unwrap();
-        fs::write(&bsu_zip, b"").unwrap();
-        fs::write(
-            &importer,
-            concat!(
-                "import sys\n",
-                "print('A' * 5000 + 'DE_ElephantsDream_LD0/reference.wav', flush=True)\n",
-                "sys.stderr.write(('DE_ElephantsDream_LD0/reference.wav\\n') * 12000)\n",
-                "raise ValueError('wrong SHA-256 for ODAQ.zip')\n",
-            ),
-        )
-        .unwrap();
 
         let mut out = Vec::new();
-        let err = acquire_zenodo(
+        let err = acquire_zenodo_with(
             &ZenodoRequest {
                 python: Path::new("python3"),
                 importer: &importer,
@@ -1246,6 +1509,7 @@ mod tests {
                 decoder_sha256: None,
             },
             &mut out,
+            |_| double_command("zenodo-wrong-inventory-oversized", &work.root, VALID_REV, None, None),
         )
         .unwrap_err();
         assert_eq!(err, FailureClass::Inventory);
@@ -1280,5 +1544,20 @@ mod tests {
         assert!(workflow.contains(
             "name: Fetch the original programs and stage the same full-length recordings as Zimtohrli"
         ));
+
+        let readme = include_str!("README.md");
+        for expected in [
+            "--acquire-hub",
+            "--acquire-zenodo",
+            "stage.stderr",
+            "ODAQ acquisition failed: bad_revision",
+            "bad_revision",
+            "download",
+            "inventory",
+            "decode",
+            "unknown",
+        ] {
+            assert!(readme.contains(expected), "README missing {expected}");
+        }
     }
 }

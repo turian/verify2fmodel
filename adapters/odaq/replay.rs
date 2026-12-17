@@ -1043,13 +1043,21 @@ fn run(args: Options) -> Result<()> {
     Ok(())
 }
 
+fn help_text() -> String {
+    format!(
+        "{USAGE}\n{}\n{}",
+        acquire::ACQUIRE_HUB_USAGE,
+        acquire::ACQUIRE_ZENODO_USAGE
+    )
+}
+
 fn main() -> ExitCode {
     let raw_args: Vec<_> = env::args_os().skip(1).collect();
     if let Some(code) = acquire::maybe_run(&raw_args) {
         return code;
     }
     if raw_args.iter().any(|a| a == "--help" || a == "-h") {
-        println!("{USAGE}");
+        println!("{}", help_text());
         return ExitCode::SUCCESS;
     }
     let args = raw_args

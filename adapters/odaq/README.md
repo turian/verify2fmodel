@@ -36,6 +36,19 @@ We require the historical decoded manifest. Its ZIP hashes identify the
 original releases. On the Hub path we log the dataset commit and both
 source digests separately because we never download the ZIPs.
 
+Before checking out repositories or contacting the Hub, the workflow rejects
+any non-`zenodo` `odaq_source` that is not 40 lowercase hexadecimal characters
+with `ODAQ acquisition failed: bad_revision`. Both acquisition paths run
+through `replay_odaq` (`--acquire-hub` for Hub staging and `--acquire-zenodo`
+for the original Zenodo archives). We write all reader and decoder stderr,
+including FFmpeg diagnostics and Zenodo decoder output, to a fresh owner-only
+`stage.stderr` file (`0600`) on the ephemeral worker instead of printing it
+to the public job log, and we forward only fixed aggregate progress and
+SHA-256 lines on stdout. On failure we classify the private stderr in memory
+and print only `ODAQ acquisition failed: <class>`, where `<class>` is
+`bad_revision`, `download`, `inventory`, `decode` or `unknown`, without
+printing member names or worker paths.
+
 We pin the manifest SHA-256 independently from [the previous rollup](https://github.com/turian/verifyzimtohrli/actions/runs/49482834679/job/152330316932).
 The pinned decoder performs the WAV to FLAC conversion and 48 kHz PCM16
 decoding. We require every normalized sample to recover an exact int16
