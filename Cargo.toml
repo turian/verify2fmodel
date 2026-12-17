@@ -84,6 +84,14 @@ name = "wav-guard"
 path = "verification/wav_guard.rs"
 
 [[bin]]
+name = "detection-autograd-claims"
+path = "verification/detection_and_autograd.rs"
+
+[[bin]]
+name = "metric-state-claims"
+path = "verification/metric_state.rs"
+
+[[bin]]
 name = "replay"
 path = "adapters/release/replay.rs"
 
