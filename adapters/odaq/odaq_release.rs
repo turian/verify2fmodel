@@ -1531,7 +1531,12 @@ mod tests {
             #[cfg(unix)]
             fs::set_permissions(&placeholder, fs::Permissions::from_mode(0o755)).unwrap();
 
-            let res = Command::new("make")
+            let make_bin = ["/usr/bin/make", "/bin/make"]
+                .into_iter()
+                .map(Path::new)
+                .find(|p| p.is_file())
+                .expect("make binary");
+            let res = Command::new(make_bin)
                 .current_dir(root)
                 .arg("odaq-release")
                 .env("PATH", &path_bin)
