@@ -35,7 +35,7 @@ pub fn preflight(stage: &Path, mode: &Mode) -> Result<()> {
     }
 }
 
-fn revision(root: &Path) -> Result<String> {
+pub(super) fn revision(root: &Path) -> Result<String> {
     let git = |args: &[&str]| -> Result<Vec<u8>> {
         let result = Command::new("git")
             .current_dir(root)
@@ -57,6 +57,8 @@ fn revision(root: &Path) -> Result<String> {
 pub fn source(
     product: &Path,
     observers: &Path,
+    data_dir: Option<&Path>,
+    reader: &Path,
     manifest: &str,
     runtime: &Value,
     inventory: &[Value],
@@ -66,9 +68,9 @@ pub fn source(
             .map(|bytes| digest(&bytes))
             .map_err(|_| "reference input")
     };
-    let data = std::env::var_os("DEVBOX_DATA_DIR").ok_or("missing McGill data root")?;
+    let data = data_dir.ok_or("missing McGill data root")?;
     require(
-        runtime["mcgill_archive_sha256"] == hash(&Path::new(&data).join("extras/mcgill.tar.gz"))?,
+        runtime["mcgill_archive_sha256"] == hash(&data.join("extras/mcgill.tar.gz"))?,
         "McGill archive digest",
     )?;
     let historical = revision(product)?;
@@ -80,7 +82,7 @@ pub fn source(
     Ok(json!({
         "schema": 1, "manifest":manifest, "runtime": runtime,
         "inventory": digest(&serde_json::to_vec(inventory)?),
-        "reader": hash(Path::new("reader.py"))?,
+        "reader": hash(reader)?,
         "observer": revision(observers)?,
         "observer_script": hash(&observers.join("experiments/verification/odaq.py"))?,
         "driver": digest(include_bytes!("replay.rs")),
