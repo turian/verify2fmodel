@@ -1,7 +1,31 @@
 //! Run full 210-trial ODAQ release qualification on an approved Linux worker and
 //! emit a standalone verified odaq.json + odaq.sha256 receipt without GitHub Actions.
 #[allow(dead_code)]
-mod acquire;
+mod acquire {
+    pub const DEFAULT_HUB_DATASET: &str = "turian/ODAQ-Collection";
+    pub const DEFAULT_HUB_REVISION: &str = "64f2f2e7f8bc43a788d534a6c95a1372eacccf3b";
+    pub const EXPLICIT_ZENODO_SOURCE: &str = "zenodo";
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum SourceKind {
+        Hub,
+        Zenodo,
+    }
+
+    pub fn select_source(odaq_source: &str) -> std::result::Result<SourceKind, ()> {
+        if odaq_source == EXPLICIT_ZENODO_SOURCE {
+            Ok(SourceKind::Zenodo)
+        } else if odaq_source.len() == 40
+            && odaq_source
+                .bytes()
+                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        {
+            Ok(SourceKind::Hub)
+        } else {
+            Err(())
+        }
+    }
+}
 #[allow(dead_code)]
 mod candidate;
 #[allow(dead_code)]
