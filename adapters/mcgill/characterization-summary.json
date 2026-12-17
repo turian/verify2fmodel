@@ -1,0 +1,127 @@
+{
+  "schema": "mcgill-characterization-summary-v1",
+  "pins_sha256": "93b85898707213fc263bd739faa3bb61511847e7f5a314a9b786677d2c4db8e5",
+  "mcgill_archive_sha256": "3ea1d0d6edc72ca5a13566369e011c35a485c81d72b0d4812e6025252a175b7a",
+  "octave_banner": "GNU Octave, version 8.4.0",
+  "ffmpeg_banner": "ffmpeg version 6.1.1-3ubuntu5 Copyright (c) 2000-2023 the FFmpeg developers",
+  "source_issue": "https://github.com/turian/verify2fmodel/issues/246",
+  "persistent_lane_issue": "https://github.com/turian/torch2fmodel/issues/409",
+  "lanes": {
+    "persistent_octave_worker": {
+      "status": "passed",
+      "short_clip_speedup": 1.98,
+      "longer_clip_speedup": 1.15,
+      "forward_bit_exact_cases": 10,
+      "reverse_bit_exact_cases": 10,
+      "total_order_cases": 10,
+      "error_recovery_bit_exact": true
+    },
+    "adversarial_and_hypothesis_sweep": {
+      "status": "passed",
+      "equal_length_adversarial_exact": 43,
+      "equal_length_adversarial_total": 43,
+      "hypothesis_cases_exact": 80,
+      "hypothesis_cases_total": 80,
+      "max_abs_diff": 0.0,
+      "planted_controls_caught": 2,
+      "planted_controls_total": 2
+    },
+    "unequal_length_and_data_bounds": {
+      "status": "passed",
+      "modal_app_id": "ap-zMriJs1iGCpbLznztnI1ui",
+      "measurement_record_url": "https://github.com/turian/verify2fmodel/issues/259#issuecomment-7817981458",
+      "generator": {
+        "sample_rate_hz": 48000,
+        "channels": 1,
+        "frequency_hz": 1000.0,
+        "amplitude_full_scale": 0.5,
+        "pcm16_scale": 32768.0,
+        "pcm16_rounding": "round_half_away_from_zero_tie_free",
+        "wav_header_bytes": 44
+      },
+      "wav_8192": {
+        "samples": 8192,
+        "bytes": 16428,
+        "sha256": "eb3ab317d2f2676c32d591f6cc595e41630e2bc0b569d26d5ba74e5367c0cdc2"
+      },
+      "wav_4096": {
+        "samples": 4096,
+        "bytes": 8236,
+        "sha256": "bc9a4977e54c80620d129fd41076e5fbcc4edac14742e127c9b7e9704736853f"
+      },
+      "witness_8192_4096": {
+        "adbb": 3.3609510895500123,
+        "adbb_bits": "400ae33a5328953d",
+        "avg_mod_diff_1b": 0.0,
+        "avg_mod_diff_1b_bits": "0000000000000000",
+        "odg": -1.1729434965884389,
+        "odg_bits": "bff2c460665e73a4"
+      },
+      "witness_4096_8192": {
+        "adbb": 3.335251796975415,
+        "adbb_bits": "400aae987e7f7a24",
+        "avg_mod_diff_1b": 0.0,
+        "avg_mod_diff_1b_bits": "0000000000000000",
+        "odg": -0.73566682851724075,
+        "odg_bits": "bfe78a9529277990"
+      },
+      "control_8192_8192": {
+        "adbb": 0.0,
+        "adbb_bits": "0000000000000000",
+        "avg_mod_diff_1b": 0.0,
+        "avg_mod_diff_1b_bits": "0000000000000000",
+        "odg": 0.21488171379381393,
+        "odg_bits": "3fcb813e76a05dd0"
+      },
+      "control_4096_4096": {
+        "adbb": 0.0,
+        "adbb_bits": "0000000000000000",
+        "avg_mod_diff_1b": 0.0,
+        "avg_mod_diff_1b_bits": "0000000000000000",
+        "odg": 0.21489938375634177,
+        "odg_bits": "3fcb81d2b094ff50"
+      },
+      "data_bounds_default": 1,
+      "data_bounds_zero_undefined_symbol": "Starts(1)",
+      "data_bounds_zero_octave_error": "'Starts' undefined near line 148, column 12",
+      "source_locations": [
+        "PQevalAudio.m:27",
+        "PQevalAudio.m:140",
+        "PQevalAudio.m:148"
+      ]
+    },
+    "probability_range_and_interval": {
+      "status": "passed",
+      "observed_qualification_corpus_band_probabilities": "missing_pending_torch2fmodel_409",
+      "rne_sweep_band_count": 7194,
+      "rne_negative_probability_count": 0,
+      "rne_nan_count": 0,
+      "injected_band_probability_bits": "bcb0000000000000",
+      "injected_band_count": 109,
+      "mcgill_amplified_pc": -2.4202861936828413e-14,
+      "mcgill_unguarded_adbb": 0.0,
+      "torch2fmodel_rejects_negative_probability": true,
+      "interval_expm1_tightening_factor_at_1e_16": 3.0e15,
+      "sensitivity_at_1e_6": 2723422434147.2407,
+      "sensitivity_at_1e_6_bits": "4283d0c5039b19ed"
+    },
+    "bidirectional_torch_mirror": {
+      "status": "passed",
+      "torch2fmodel_commit": "ef6edea87b3ed6e8956377584dab9821bd0407ba",
+      "modal_app_id": "ap-3Dp4wbBITrXRtwBY2DhRfx",
+      "measurement_record_url": "https://github.com/turian/verify2fmodel/issues/259#issuecomment-7817981458",
+      "gpu_spend_receipt_url": "https://github.com/turian/torchzimtohrli/issues/229#issuecomment-7817831234",
+      "devices": ["cpu", "cuda"],
+      "unequal_length_rejected": true,
+      "negative_ehs_rejected": true,
+      "non_finite_rejected": true,
+      "cpu_checked_cases": 40,
+      "cpu_semantic_value_error_cases": 40,
+      "cuda_checked_cases": 40,
+      "cuda_semantic_value_error_cases": 27,
+      "cuda_cpu_only_guard_cases": 13,
+      "total_checked_cases": 80,
+      "total_rejected_cases": 80
+    }
+  }
+}
