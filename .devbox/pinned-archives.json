@@ -1,0 +1,33 @@
+{
+  "schema_version": 1,
+  "entries": [
+    {
+      "name": "reader.py",
+      "kind": "file",
+      "url": "https://raw.githubusercontent.com/turian/torchzimtohrli/ece944926a161d2cd4dab900d4e70b8ee0d942d8/benchmarks/odaq.py",
+      "sha256": "0a48b80c61e71ab6cda813679a7c699a1bc679565fdb717f8be33a63c7ee37c3",
+      "size_bytes": 5242
+    },
+    {
+      "name": "collection.py",
+      "kind": "file",
+      "url": "https://raw.githubusercontent.com/turian/torchzimtohrli/5fbaf1bf30a3ecb42384e8ad6705c1fd4fd935ae/benchmarks/odaq_collection.py",
+      "sha256": "6fe39832b43b94cf38b684eff626a6ca160ee06c7a556dcda8b301aed2a690a6",
+      "size_bytes": 5570
+    },
+    {
+      "name": "prepare.py",
+      "kind": "file",
+      "url": "https://raw.githubusercontent.com/turian/verifyzimtohrli/12faae1e7a488eb3cf70db57c981eb1deab1786b/adapters/odaq/stage.py",
+      "sha256": "dcbf68560cd6ca26b7708d0fd9627fc8000f79d5976092b5cfa94a7b3851d689",
+      "size_bytes": 9941
+    },
+    {
+      "name": "uv-x86_64-unknown-linux-gnu.tar.gz",
+      "kind": "file",
+      "url": "https://github.com/astral-sh/uv/releases/download/0.13.10/uv-x86_64-unknown-linux-gnu.tar.gz",
+      "sha256": "bf65ac1a0af10f92c522d91ac096c7c0a39657647b155577e7836c2cbbb4526c",
+      "size_bytes": 17113138
+    }
+  ]
+}
