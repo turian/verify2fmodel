@@ -1,12 +1,13 @@
 //! Keep partial timing evidence separate from a complete qualified ODAQ replay.
 use super::Result;
-use super::acquire;
 use super::candidate::{
-    DISTRIBUTION, REPOSITORY, VerifiedCandidate, is_lower_hex, is_release_version, sdist_filename,
-    sha256_hex, wheel_filename,
+    DISTRIBUTION, PINNED_HISTORICAL_PRODUCT_SHA, PINNED_OBSERVER_SHA, REPOSITORY,
+    VerifiedCandidate, is_lower_hex, is_release_version, sdist_filename, sha256_hex,
+    wheel_filename,
 };
 use super::checks::{TIMED_PAIRS, identity as pcm_identity, limits};
 use super::fixtures;
+use super::source;
 use serde::Serialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -449,20 +450,20 @@ pub fn release_receipt(input: &ReleaseReceiptInput<'_>) -> Result<Value> {
     if !is_lower_hex(input.verifier_sha, 40) {
         return Err("invalid verifier_sha".into());
     }
-    if !is_lower_hex(input.observer_sha, 40) {
+    if input.observer_sha != PINNED_OBSERVER_SHA {
         return Err("invalid observer_sha".into());
     }
     if input.manifest_sha256 != PINNED_MANIFEST_SHA256 {
         return Err("unexpected ODAQ manifest".into());
     }
-    let source_kind = acquire::select_source(input.odaq_source).map_err(|_| "invalid odaq_source")?;
+    let source_kind = source::select_source(input.odaq_source).map_err(|()| "invalid odaq_source")?;
     let (dataset, revision) = match source_kind {
-        acquire::SourceKind::Hub => (acquire::DEFAULT_HUB_DATASET, input.odaq_source),
-        acquire::SourceKind::Zenodo => (acquire::EXPLICIT_ZENODO_SOURCE, acquire::EXPLICIT_ZENODO_SOURCE),
+        source::SourceKind::Hub => (source::DEFAULT_HUB_DATASET, input.odaq_source),
+        source::SourceKind::Zenodo => (source::EXPLICIT_ZENODO_SOURCE, source::EXPLICIT_ZENODO_SOURCE),
     };
     let historical_product_sha = input.runtime["observer_revision"]
         .as_str()
-        .filter(|s| is_lower_hex(s, 40))
+        .filter(|&s| s == PINNED_HISTORICAL_PRODUCT_SHA)
         .ok_or("invalid historical_product_sha")?;
     if input.runtime["mcgill_archive_sha256"].as_str() != Some(PINNED_MCGILL_SHA256) {
         return Err("McGill archive digest".into());
@@ -612,17 +613,16 @@ pub fn validate_release_receipt_value(receipt: &Value) -> Result<()> {
         .as_str()
         .filter(|s| is_lower_hex(s, 40))
         .ok_or("receipt verifier_sha")?;
-    let _observer_sha = obj["observer_sha"]
-        .as_str()
-        .filter(|s| is_lower_hex(s, 40))
-        .ok_or("receipt observer_sha")?;
+    if obj["observer_sha"].as_str() != Some(PINNED_OBSERVER_SHA) {
+        return Err("receipt observer_sha".into());
+    }
     let source_sha = obj["source_sha"]
         .as_str()
         .filter(|s| is_lower_hex(s, 40))
         .ok_or("receipt source_sha")?;
     let historical_product_sha = obj["historical_product_sha"]
         .as_str()
-        .filter(|s| is_lower_hex(s, 40))
+        .filter(|&s| s == PINNED_HISTORICAL_PRODUCT_SHA)
         .ok_or("receipt historical_product_sha")?;
 
     // Validate candidate block.
@@ -698,8 +698,8 @@ pub fn validate_release_receipt_value(receipt: &Value) -> Result<()> {
         odaq_source["dataset"].as_str(),
         odaq_source["revision"].as_str(),
     ) {
-        (Some(acquire::DEFAULT_HUB_DATASET), Some(rev)) if is_lower_hex(rev, 40) => {}
-        (Some(acquire::EXPLICIT_ZENODO_SOURCE), Some(acquire::EXPLICIT_ZENODO_SOURCE)) => {}
+        (Some(source::DEFAULT_HUB_DATASET), Some(rev)) if is_lower_hex(rev, 40) => {}
+        (Some(source::EXPLICIT_ZENODO_SOURCE), Some(source::EXPLICIT_ZENODO_SOURCE)) => {}
         _ => return Err("receipt odaq_source".into()),
     }
 
@@ -1285,7 +1285,7 @@ mod tests {
                 observed_wheel: &candidate.wheel_sha256,
                 verifier_sha: &verifier_sha,
                 observer_sha,
-                odaq_source: acquire::DEFAULT_HUB_REVISION,
+                odaq_source: source::DEFAULT_HUB_REVISION,
                 manifest_sha256: PINNED_MANIFEST_SHA256,
                 runtime: &runtime,
                 host: &host,
@@ -1302,11 +1302,11 @@ mod tests {
             assert_eq!(receipt["source_sha"], candidate.source_sha);
             assert_eq!(
                 receipt["odaq_source"]["dataset"],
-                acquire::DEFAULT_HUB_DATASET
+                source::DEFAULT_HUB_DATASET
             );
             assert_eq!(
                 receipt["odaq_source"]["revision"],
-                acquire::DEFAULT_HUB_REVISION
+                source::DEFAULT_HUB_REVISION
             );
             assert_eq!(receipt["mcgill"]["provenance"], expected_prov);
             assert_eq!(receipt["mcgill"]["fresh_pairs"], expected_fresh);
@@ -1375,12 +1375,79 @@ mod tests {
         let verifier_sha = "3".repeat(40);
         let observer_sha = super::super::candidate::PINNED_OBSERVER_SHA;
 
+        // Input-wheel, observer-pin, and historical-product-pin mismatches must fail closed.
+        assert_eq!(
+            release_receipt(&ReleaseReceiptInput {
+                candidate: &candidate,
+                observed_wheel: &"0".repeat(64),
+                verifier_sha: &verifier_sha,
+                observer_sha,
+                odaq_source: source::DEFAULT_HUB_REVISION,
+                manifest_sha256: PINNED_MANIFEST_SHA256,
+                runtime: &runtime,
+                host: &host,
+                aggregate: &aggregate,
+                cpu_errors: &cpu_errors,
+                mcgill: &McgillProvenance::Fresh {
+                    answers_sha256: None,
+                },
+                timings,
+            })
+            .unwrap_err()
+            .to_string(),
+            "installed wheel digest"
+        );
+        assert_eq!(
+            release_receipt(&ReleaseReceiptInput {
+                candidate: &candidate,
+                observed_wheel: &candidate.wheel_sha256,
+                verifier_sha: &verifier_sha,
+                observer_sha: &"8".repeat(40),
+                odaq_source: source::DEFAULT_HUB_REVISION,
+                manifest_sha256: PINNED_MANIFEST_SHA256,
+                runtime: &runtime,
+                host: &host,
+                aggregate: &aggregate,
+                cpu_errors: &cpu_errors,
+                mcgill: &McgillProvenance::Fresh {
+                    answers_sha256: None,
+                },
+                timings,
+            })
+            .unwrap_err()
+            .to_string(),
+            "invalid observer_sha"
+        );
+        let mut wrong_hist_runtime = runtime.clone();
+        wrong_hist_runtime["observer_revision"] = json!("7".repeat(40));
+        assert_eq!(
+            release_receipt(&ReleaseReceiptInput {
+                candidate: &candidate,
+                observed_wheel: &candidate.wheel_sha256,
+                verifier_sha: &verifier_sha,
+                observer_sha,
+                odaq_source: source::DEFAULT_HUB_REVISION,
+                manifest_sha256: PINNED_MANIFEST_SHA256,
+                runtime: &wrong_hist_runtime,
+                host: &host,
+                aggregate: &aggregate,
+                cpu_errors: &cpu_errors,
+                mcgill: &McgillProvenance::Fresh {
+                    answers_sha256: None,
+                },
+                timings,
+            })
+            .unwrap_err()
+            .to_string(),
+            "invalid historical_product_sha"
+        );
+
         let valid = release_receipt(&ReleaseReceiptInput {
             candidate: &candidate,
             observed_wheel: &candidate.wheel_sha256,
             verifier_sha: &verifier_sha,
             observer_sha,
-            odaq_source: acquire::DEFAULT_HUB_REVISION,
+            odaq_source: source::DEFAULT_HUB_REVISION,
             manifest_sha256: PINNED_MANIFEST_SHA256,
             runtime: &runtime,
             host: &host,
@@ -1403,6 +1470,12 @@ mod tests {
 
         for (pointer, replacement, expected_err) in [
             ("/verdict", json!("FAIL"), "receipt verdict"),
+            ("/observer_sha", json!("8".repeat(40)), "receipt observer_sha"),
+            (
+                "/historical_product_sha",
+                json!("7".repeat(40)),
+                "receipt historical_product_sha",
+            ),
             ("/trials", json!(209), "full original coverage"),
             ("/distinct_pcm_pairs", json!(193), "full original coverage"),
             ("/references", json!(21), "full original coverage"),
@@ -1418,6 +1491,15 @@ mod tests {
                 "inconsistent condition maxima",
             ),
             ("/mcgill/provenance", json!("reused"), "receipt mcgill provenance"),
+            ("/mcgill/fresh_pairs", json!(193), "receipt mcgill provenance"),
+            ("/mcgill/fresh_pairs", json!(4), "receipt mcgill provenance"),
+            ("/mcgill/reused_pairs", json!(1), "receipt mcgill provenance"),
+            ("/mcgill/reused_pairs", json!(190), "receipt mcgill provenance"),
+            (
+                "/mcgill/answers_sha256",
+                json!("not-a-sha256"),
+                "receipt mcgill answers_sha256",
+            ),
             (
                 "/mcgill/archive_sha256",
                 json!("0".repeat(64)),
@@ -1500,7 +1582,7 @@ mod tests {
                 observed_wheel: &candidate.wheel_sha256,
                 verifier_sha: &"3".repeat(40),
                 observer_sha: super::super::candidate::PINNED_OBSERVER_SHA,
-                odaq_source: acquire::DEFAULT_HUB_REVISION,
+                odaq_source: source::DEFAULT_HUB_REVISION,
                 manifest_sha256: PINNED_MANIFEST_SHA256,
                 runtime: &runtime,
                 host: &host,

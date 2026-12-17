@@ -10,17 +10,12 @@ use std::os::unix::fs::OpenOptionsExt;
 
 const MAX_STDOUT_LINE: usize = 4096;
 const MAX_STDERR_SLICE: u64 = 128 * 1024;
-pub const DEFAULT_HUB_DATASET: &str = "turian/ODAQ-Collection";
-pub const DEFAULT_HUB_REVISION: &str = "64f2f2e7f8bc43a788d534a6c95a1372eacccf3b";
-pub const EXPLICIT_ZENODO_SOURCE: &str = "zenodo";
+pub use super::source::{
+    DEFAULT_HUB_DATASET, DEFAULT_HUB_REVISION, EXPLICIT_ZENODO_SOURCE, SourceKind,
+    is_valid_revision,
+};
 pub const ACQUIRE_HUB_USAGE: &str = "replay_odaq --acquire-hub COLLECTION IMPORTER STAGE STDERR_LOG [--revision REVISION] [--decoder-sha256 SHA256]";
 pub const ACQUIRE_ZENODO_USAGE: &str = "replay_odaq --acquire-zenodo IMPORTER ODAQ_ZIP BSU_ZIP STAGE STDERR_LOG [--decoder-sha256 SHA256]";
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SourceKind {
-    Hub,
-    Zenodo,
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
@@ -90,18 +85,8 @@ fn is_lower_hex(s: &str, len: usize) -> bool {
     s.len() == len && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-pub fn is_valid_revision(revision: &str) -> bool {
-    is_lower_hex(revision, 40)
-}
-
 pub fn select_source(odaq_source: &str) -> Result<SourceKind, FailureClass> {
-    if odaq_source == EXPLICIT_ZENODO_SOURCE {
-        Ok(SourceKind::Zenodo)
-    } else if is_valid_revision(odaq_source) {
-        Ok(SourceKind::Hub)
-    } else {
-        Err(FailureClass::BadRevision)
-    }
+    super::source::select_source(odaq_source).map_err(|()| FailureClass::BadRevision)
 }
 
 fn is_fetching_line(line: &str) -> bool {

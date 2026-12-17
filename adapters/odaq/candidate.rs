@@ -1,17 +1,16 @@
 //! Verify a local release candidate directory offline without GitHub API access.
 use super::Result;
-use super::acquire;
 use super::fixtures;
+use super::source;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 // The reviewed verifier pins the candidate release version and observer revisions.
 pub const CANDIDATE_VERSION: &str = "0.9.2";
-#[allow(dead_code)]
 pub const PINNED_OBSERVER_SHA: &str = "9d1aa538863a90aaac8ad196da80fe7e1642a872";
-#[allow(dead_code)]
 pub const PINNED_HISTORICAL_PRODUCT_SHA: &str = "491f4d35d0210c5cdd0daead2003980547bd8a46";
 pub const REPOSITORY: &str = "turian/torch2fmodel";
 pub const DISTRIBUTION: &str = "torch2fmodel";
@@ -134,11 +133,72 @@ pub fn parse_identity(bytes: &[u8]) -> Result<Value> {
     {
         return Err("candidate identity fields".into());
     }
-    if let Some(source) = obj.get("odaq_source") {
-        let source = source.as_str().ok_or("candidate identity fields")?;
-        acquire::select_source(source).map_err(|_| "candidate identity fields")?;
+    if let Some(odaq_source) = obj.get("odaq_source") {
+        let odaq_source = odaq_source.as_str().ok_or("candidate identity fields")?;
+        source::select_source(odaq_source).map_err(|()| "candidate identity fields")?;
     }
     Ok(value)
+}
+
+pub fn clean_git_head(dir: &Path, label: &str) -> Result<String> {
+    let clean: PathBuf = dir.components().collect();
+    if !fs::symlink_metadata(&clean).is_ok_and(|m| m.is_dir()) {
+        return Err(format!("missing {label} checkout").into());
+    }
+    let canonical = fs::canonicalize(&clean).map_err(|_| format!("cannot inspect {label} checkout"))?;
+    let top = Command::new("git")
+        .current_dir(&canonical)
+        .args(["rev-parse", "--show-toplevel"])
+        .output()
+        .map_err(|_| format!("cannot inspect {label} git checkout"))?;
+    if !top.status.success() {
+        return Err(format!("cannot inspect {label} git checkout").into());
+    }
+    let top_text = String::from_utf8(top.stdout).map_err(|_| format!("invalid {label} git root"))?;
+    let top_canonical =
+        fs::canonicalize(top_text.trim()).map_err(|_| format!("invalid {label} git root"))?;
+    if top_canonical != canonical {
+        return Err(format!("{label} path must be a git checkout root").into());
+    }
+    let status = Command::new("git")
+        .current_dir(&canonical)
+        .args(["status", "--porcelain", "--untracked-files=all"])
+        .output()
+        .map_err(|_| format!("cannot inspect {label} git status"))?;
+    if !status.status.success() {
+        return Err(format!("cannot inspect {label} git status").into());
+    }
+    if !status.stdout.is_empty() {
+        return Err(format!("{label} checkout has uncommitted changes").into());
+    }
+    let head = Command::new("git")
+        .current_dir(&canonical)
+        .args(["rev-parse", "--verify", "HEAD"])
+        .output()
+        .map_err(|_| format!("cannot read {label} git HEAD"))?;
+    if !head.status.success() {
+        return Err(format!("cannot read {label} git HEAD").into());
+    }
+    let sha = String::from_utf8(head.stdout)
+        .map_err(|_| format!("invalid {label} git HEAD"))?
+        .trim()
+        .to_owned();
+    if !is_lower_hex(&sha, 40) {
+        return Err(format!("invalid {label} git HEAD").into());
+    }
+    Ok(sha)
+}
+
+pub fn observe_verifier_sha(verifier_root: &Path) -> Result<String> {
+    clean_git_head(verifier_root, "verify2fmodel")
+}
+
+pub fn observe_pinned_checkout(dir: &Path, expected_sha: &str, label: &str) -> Result<String> {
+    let observed = clean_git_head(dir, label)?;
+    if observed != expected_sha {
+        return Err(format!("{label} checkout mismatch: expected {expected_sha}").into());
+    }
+    Ok(observed)
 }
 
 fn load_legacy_identity(dir: &Path, expected_version: &str) -> Result<VerifiedCandidate> {
@@ -721,5 +781,108 @@ mod tests {
             bundle_src.contains(&expected),
             "CANDIDATE_VERSION ({CANDIDATE_VERSION}) out of sync with adapters/release/bundle.rs"
         );
+    }
+
+    #[test]
+    fn expected_version_from_env_rejects_mismatches() {
+        assert_eq!(expected_version_from_env(None).unwrap(), CANDIDATE_VERSION);
+        assert_eq!(
+            expected_version_from_env(Some(CANDIDATE_VERSION)).unwrap(),
+            CANDIDATE_VERSION
+        );
+        for wrong in ["0.9.0", "0.9.1", "0.9.3", "", "0.9.2 "] {
+            assert_eq!(
+                expected_version_from_env(Some(wrong))
+                    .unwrap_err()
+                    .to_string(),
+                "candidate version mismatch",
+                "wrong={wrong:?}"
+            );
+        }
+    }
+
+    fn git_commit_file(repo: &Path, file: &str, content: &str, msg: &str) -> String {
+        fs::write(repo.join(file), content).unwrap();
+        assert!(
+            Command::new("git")
+                .current_dir(repo)
+                .args(["add", file])
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(
+            Command::new("git")
+                .current_dir(repo)
+                .args([
+                    "-c",
+                    "user.name=Test",
+                    "-c",
+                    "user.email=test@example.invalid",
+                    "commit",
+                    "-m",
+                    msg,
+                ])
+                .status()
+                .unwrap()
+                .success()
+        );
+        let out = Command::new("git")
+            .current_dir(repo)
+            .args(["rev-parse", "HEAD"])
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    }
+
+    #[test]
+    fn git_observation_rejects_dirty_checkouts_wrong_head_and_subdirs() {
+        let dir = TempDir::new("git-obs");
+        assert!(
+            Command::new("git")
+                .current_dir(&dir.0)
+                .args(["init", "-q"])
+                .status()
+                .unwrap()
+                .success()
+        );
+        let first = git_commit_file(&dir.0, "a.txt", "v1\n", "first");
+        let second = git_commit_file(&dir.0, "a.txt", "v2\n", "second");
+        assert_ne!(first, second);
+
+        assert_eq!(observe_verifier_sha(&dir.0).unwrap(), second);
+        assert_eq!(
+            observe_pinned_checkout(&dir.0, &second, "observers").unwrap(),
+            second
+        );
+
+        // Wrong HEAD must fail closed.
+        let err = observe_pinned_checkout(&dir.0, &first, "observers")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("observers checkout mismatch"), "{err}");
+
+        // Subdirectory inside repo must fail closed.
+        let sub = dir.0.join("nested");
+        fs::create_dir(&sub).unwrap();
+        let err = observe_verifier_sha(&sub).unwrap_err().to_string();
+        assert!(err.contains("git checkout root"), "{err}");
+        fs::remove_dir(&sub).unwrap();
+
+        // Untracked file makes checkout dirty and fails closed.
+        fs::write(dir.0.join("untracked.txt"), "dirty\n").unwrap();
+        let err = observe_verifier_sha(&dir.0).unwrap_err().to_string();
+        assert!(err.contains("uncommitted changes"), "{err}");
+        let err = observe_pinned_checkout(&dir.0, &second, "observers")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("uncommitted changes"), "{err}");
+        fs::remove_file(dir.0.join("untracked.txt")).unwrap();
+
+        // Modified tracked file makes checkout dirty and fails closed.
+        fs::write(dir.0.join("a.txt"), "modified\n").unwrap();
+        let err = observe_verifier_sha(&dir.0).unwrap_err().to_string();
+        assert!(err.contains("uncommitted changes"), "{err}");
     }
 }

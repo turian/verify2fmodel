@@ -1,32 +1,6 @@
 //! Run full 210-trial ODAQ release qualification on an approved Linux worker and
 //! emit a standalone verified odaq.json + odaq.sha256 receipt without GitHub Actions.
 #[allow(dead_code)]
-mod acquire {
-    pub const DEFAULT_HUB_DATASET: &str = "turian/ODAQ-Collection";
-    pub const DEFAULT_HUB_REVISION: &str = "64f2f2e7f8bc43a788d534a6c95a1372eacccf3b";
-    pub const EXPLICIT_ZENODO_SOURCE: &str = "zenodo";
-
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    pub enum SourceKind {
-        Hub,
-        Zenodo,
-    }
-
-    pub fn select_source(odaq_source: &str) -> std::result::Result<SourceKind, ()> {
-        if odaq_source == EXPLICIT_ZENODO_SOURCE {
-            Ok(SourceKind::Zenodo)
-        } else if odaq_source.len() == 40
-            && odaq_source
-                .bytes()
-                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-        {
-            Ok(SourceKind::Hub)
-        } else {
-            Err(())
-        }
-    }
-}
-#[allow(dead_code)]
 mod candidate;
 #[allow(dead_code)]
 mod checks;
@@ -35,16 +9,19 @@ mod checks;
 mod fixtures;
 #[allow(dead_code)]
 mod receipt;
+#[allow(dead_code)]
+mod source;
 
 use std::env;
 use std::ffi::OsString;
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::Instant;
 
 #[cfg(unix)]
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 type StepResult<T> = std::result::Result<T, (u8, String)>;
@@ -60,14 +37,35 @@ const PINNED_COLLECTION_SHA256: &str =
     "6fe39832b43b94cf38b684eff626a6ca160ee06c7a556dcda8b301aed2a690a6";
 const PINNED_MCGILL_SHA256: &str = receipt::PINNED_MCGILL_SHA256;
 const THREADS: [&str; 3] = ["OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"];
-const GITHUB_ENV_STRIP: [&str; 6] = [
+const STRIPPED_ENV: [&str; 8] = [
     "GITHUB_ACTIONS",
     "GITHUB_STEP_SUMMARY",
     "GITHUB_OUTPUT",
     "GITHUB_WORKSPACE",
     "GITHUB_REPOSITORY",
     "RUNNER_TEMP",
+    "VERIFIER_SHA",
+    "OBSERVER_SHA",
 ];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Pins<'a> {
+    observer_sha: &'a str,
+    product_sha: &'a str,
+    reader_sha256: &'a str,
+    mcgill_sha256: &'a str,
+    collection_sha256: &'a str,
+    prepare_sha256: &'a str,
+}
+
+const DEFAULT_PINS: Pins<'static> = Pins {
+    observer_sha: candidate::PINNED_OBSERVER_SHA,
+    product_sha: candidate::PINNED_HISTORICAL_PRODUCT_SHA,
+    reader_sha256: PINNED_READER_SHA256,
+    mcgill_sha256: PINNED_MCGILL_SHA256,
+    collection_sha256: PINNED_COLLECTION_SHA256,
+    prepare_sha256: PINNED_PREPARE_SHA256,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Config {
@@ -82,17 +80,13 @@ struct Config {
     python: Option<PathBuf>,
     save_answers: bool,
     reuse_answers: Option<String>,
-    verifier_sha: Option<String>,
-    observer_sha: Option<String>,
 }
 
 fn check_os(os: &str) -> StepResult<()> {
     if os != "linux" {
         return Err((
             BLOCKED,
-            format!(
-                "make odaq-release requires an approved Linux worker (refused on {os})"
-            ),
+            format!("make odaq-release requires an approved Linux worker (refused on {os})"),
         ));
     }
     Ok(())
@@ -142,6 +136,14 @@ fn resolve_candidate_dir(
 }
 
 fn resolve_config(get: impl Fn(&str) -> Option<String>, cwd: &Path) -> StepResult<Config> {
+    if nonempty(&get, "VERIFIER_SHA").is_some() || nonempty(&get, "OBSERVER_SHA").is_some() {
+        return Err((
+            BLOCKED,
+            "VERIFIER_SHA and OBSERVER_SHA overrides are refused; commits are observed directly from clean git checkouts"
+                .to_owned(),
+        ));
+    }
+
     let workers = match nonempty(&get, "WORKERS") {
         Some(raw) => raw
             .parse::<usize>()
@@ -156,8 +158,8 @@ fn resolve_config(get: impl Fn(&str) -> Option<String>, cwd: &Path) -> StepResul
     }
 
     let odaq_source = nonempty(&get, "ODAQ_SOURCE")
-        .unwrap_or_else(|| acquire::DEFAULT_HUB_REVISION.to_owned());
-    if acquire::select_source(&odaq_source).is_err() {
+        .unwrap_or_else(|| source::DEFAULT_HUB_REVISION.to_owned());
+    if source::select_source(&odaq_source).is_err() {
         return Err((
             BLOCKED,
             "invalid ODAQ_SOURCE (expected 40-char lowercase Hub commit or 'zenodo')".to_owned(),
@@ -238,25 +240,6 @@ fn resolve_config(get: impl Fn(&str) -> Option<String>, cwd: &Path) -> StepResul
         ));
     }
 
-    let verifier_sha = match nonempty(&get, "VERIFIER_SHA") {
-        Some(sha) => {
-            if !candidate::is_lower_hex(&sha, 40) {
-                return Err((BLOCKED, "invalid VERIFIER_SHA".to_owned()));
-            }
-            Some(sha)
-        }
-        None => None,
-    };
-    let observer_sha = match nonempty(&get, "OBSERVER_SHA") {
-        Some(sha) => {
-            if !candidate::is_lower_hex(&sha, 40) {
-                return Err((BLOCKED, "invalid OBSERVER_SHA".to_owned()));
-            }
-            Some(sha)
-        }
-        None => None,
-    };
-
     Ok(Config {
         workers,
         odaq_source,
@@ -269,39 +252,7 @@ fn resolve_config(get: impl Fn(&str) -> Option<String>, cwd: &Path) -> StepResul
         python,
         save_answers,
         reuse_answers,
-        verifier_sha,
-        observer_sha,
     })
-}
-
-fn clean_git_head(dir: &Path, label: &str) -> StepResult<String> {
-    let status = Command::new("git")
-        .current_dir(dir)
-        .args(["status", "--porcelain", "--untracked-files=normal"])
-        .output()
-        .map_err(|_| (BLOCKED, format!("cannot inspect {label} git status")))?;
-    if !status.status.success() {
-        return Err((BLOCKED, format!("cannot inspect {label} git checkout")));
-    }
-    if !status.stdout.is_empty() {
-        return Err((BLOCKED, format!("{label} checkout has uncommitted changes")));
-    }
-    let head = Command::new("git")
-        .current_dir(dir)
-        .args(["rev-parse", "HEAD"])
-        .output()
-        .map_err(|_| (BLOCKED, format!("cannot read {label} git HEAD")))?;
-    if !head.status.success() {
-        return Err((BLOCKED, format!("cannot read {label} git HEAD")));
-    }
-    let sha = String::from_utf8(head.stdout)
-        .map_err(|_| (BLOCKED, format!("invalid {label} git HEAD")))?
-        .trim()
-        .to_owned();
-    if !candidate::is_lower_hex(&sha, 40) {
-        return Err((BLOCKED, format!("invalid {label} git HEAD")));
-    }
-    Ok(sha)
 }
 
 fn find_and_verify_file(
@@ -314,8 +265,8 @@ fn find_and_verify_file(
             if !meta.is_file() {
                 return Err((FAIL, format!("{label} must be a regular file")));
             }
-            let bytes = fs::read(path)
-                .map_err(|_| (BLOCKED, format!("cannot read {label}")))?;
+            let bytes =
+                fs::read(path).map_err(|_| (BLOCKED, format!("cannot read {label}")))?;
             if candidate::sha256_hex(&bytes) != expected_sha256 {
                 return Err((FAIL, format!("{label} SHA-256 mismatch")));
             }
@@ -342,8 +293,9 @@ impl PrivateWorkDir {
                 Ok(()) => {
                     #[cfg(unix)]
                     {
-                        fs::set_permissions(&path, fs::Permissions::from_mode(0o700))
-                            .map_err(|_| (BLOCKED, "cannot set private workdir permissions".to_owned()))?;
+                        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).map_err(
+                            |_| (BLOCKED, "cannot set private workdir permissions".to_owned()),
+                        )?;
                     }
                     return Ok(Self(path));
                 }
@@ -366,8 +318,6 @@ impl Drop for PrivateWorkDir {
 fn build_replay_args(
     config: &Config,
     stage: &Path,
-    verifier_sha: &str,
-    observer_sha: &str,
     setup_s: f64,
     acquire_s: f64,
     receipt_path: &Path,
@@ -383,10 +333,6 @@ fn build_replay_args(
         OsString::from(config.workers.to_string()),
         OsString::from("--odaq-source"),
         OsString::from(&config.odaq_source),
-        OsString::from("--verifier-sha"),
-        OsString::from(verifier_sha),
-        OsString::from("--observer-sha"),
-        OsString::from(observer_sha),
         OsString::from("--setup-seconds"),
         OsString::from(format!("{setup_s:.6}")),
         OsString::from("--acquire-seconds"),
@@ -405,80 +351,311 @@ fn build_replay_args(
     args
 }
 
-fn strip_github_env(cmd: &mut Command) {
-    for key in GITHUB_ENV_STRIP {
+fn strip_env(cmd: &mut Command) {
+    for key in STRIPPED_ENV {
         cmd.env_remove(key);
     }
 }
 
-fn prepare_python(
-    config: &Config,
-    verified: &candidate::VerifiedCandidate,
-    work: &Path,
-) -> StepResult<PathBuf> {
-    if let Some(ref python) = config.python {
-        if !python.is_file() {
-            return Err((BLOCKED, "configured PYTHON interpreter does not exist".to_owned()));
-        }
-        return Ok(python.clone());
-    }
-    let runtime_dir = config
-        .data_dir
-        .as_ref()
-        .map(|d| d.join("candidate-runtime"))
-        .filter(|p| is_dir_no_symlink(p))
-        .ok_or_else(|| {
-            (
-                BLOCKED,
-                "missing locked Python environment (provide PYTHON, DEVBOX_DATA_DIR/env/bin/python or DEVBOX_DATA_DIR/candidate-runtime)"
-                    .to_owned(),
-            )
-        })?;
-    let venv = work.join("env");
-    let sync = Command::new("uv")
-        .current_dir(&runtime_dir)
-        .env("UV_PROJECT_ENVIRONMENT", &venv)
-        .args([
-            "sync",
-            "--locked",
-            "--no-default-groups",
-            "--no-install-project",
-        ])
-        .status()
-        .map_err(|_| (BLOCKED, "cannot invoke uv sync for locked Python runtime".to_owned()))?;
-    if !sync.success() {
-        return Err((FAIL, "locked Python runtime sync failed".to_owned()));
-    }
-    let python = venv.join("bin/python");
-    let install = Command::new("uv")
-        .args(["pip", "install", "--python"])
-        .arg(&python)
-        .args(["--no-deps", "--no-index"])
-        .arg(&verified.wheel_path)
-        .status()
-        .map_err(|_| (BLOCKED, "cannot invoke uv pip install for candidate wheel".to_owned()))?;
-    if !install.success() {
-        return Err((FAIL, "candidate wheel installation failed".to_owned()));
-    }
-    let check = Command::new("uv")
-        .args(["pip", "check", "--python"])
-        .arg(&python)
-        .status()
-        .map_err(|_| (BLOCKED, "cannot invoke uv pip check".to_owned()))?;
-    if !check.success() {
-        return Err((FAIL, "candidate environment dependency check failed".to_owned()));
-    }
-    Ok(python)
-}
-
-fn run_release(config: &Config, cwd: &Path) -> StepResult<String> {
-    check_os(env::consts::OS)?;
-    if !is_dir_no_symlink(&config.out_dir) {
+fn check_out_dir_clean(out_dir: &Path, save_answers: bool) -> StepResult<()> {
+    if !is_dir_no_symlink(out_dir) {
         return Err((
             BLOCKED,
             "output directory does not exist or is a symlink".to_owned(),
         ));
     }
+    let mut protected = vec!["odaq.json", "odaq.sha256"];
+    if save_answers {
+        protected.push("mcgill-answers.json");
+    }
+    for name in protected {
+        if fs::symlink_metadata(out_dir.join(name)).is_ok() {
+            return Err((
+                BLOCKED,
+                format!("output directory already contains {name}; refuse to overwrite"),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn persist_saved_answers(stage: &Path, out_dir: &Path, expected_sha256: &str) -> StepResult<()> {
+    let src = stage.join("mcgill-answers.json");
+    let meta = fs::symlink_metadata(&src)
+        .map_err(|_| (FAIL, "missing saved mcgill-answers.json in stage".to_owned()))?;
+    if !meta.is_file() {
+        return Err((FAIL, "saved mcgill-answers.json must be a regular file".to_owned()));
+    }
+    let bytes = fs::read(&src)
+        .map_err(|_| (FAIL, "cannot read saved mcgill-answers.json".to_owned()))?;
+    if candidate::sha256_hex(&bytes) != expected_sha256 {
+        return Err((
+            FAIL,
+            "saved mcgill-answers.json digest disagrees with receipt answers_sha256".to_owned(),
+        ));
+    }
+    let dst = out_dir.join("mcgill-answers.json");
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        options.mode(0o600);
+    }
+    let mut file = options
+        .open(&dst)
+        .map_err(|_| (FAIL, "cannot write mcgill-answers.json into output directory".to_owned()))?;
+    file.write_all(&bytes)
+        .and_then(|_| file.sync_all())
+        .map_err(|_| (FAIL, "cannot persist mcgill-answers.json".to_owned()))?;
+    Ok(())
+}
+
+trait Runner {
+    fn prepare_python(
+        &self,
+        config: &Config,
+        verified: &candidate::VerifiedCandidate,
+        work: &Path,
+    ) -> StepResult<PathBuf>;
+
+    fn run_preflight(
+        &self,
+        work: &Path,
+        config: &Config,
+        verified: &candidate::VerifiedCandidate,
+        python: &Path,
+    ) -> StepResult<()>;
+
+    fn check_stage(&self, stage: &Path) -> StepResult<()>;
+
+    fn acquire_hub(
+        &self,
+        work: &Path,
+        collection: &Path,
+        prepare: &Path,
+        stage: &Path,
+        stderr_log: &Path,
+        revision: &str,
+    ) -> StepResult<()>;
+
+    fn run_replay(
+        &self,
+        work: &Path,
+        config: &Config,
+        verified: &candidate::VerifiedCandidate,
+        python: &Path,
+        args: &[OsString],
+    ) -> StepResult<()>;
+}
+
+struct RealRunner {
+    replay_bin: PathBuf,
+    check_stage_bin: PathBuf,
+}
+
+impl RealRunner {
+    fn from_current_exe() -> StepResult<Self> {
+        let exe =
+            env::current_exe().map_err(|_| (BLOCKED, "cannot locate odaq_release".to_owned()))?;
+        let replay_bin = exe.with_file_name("replay_odaq");
+        let check_stage_bin = exe.with_file_name("check_stage");
+        if !replay_bin.is_file() || !check_stage_bin.is_file() {
+            return Err((
+                BLOCKED,
+                "missing sibling replay_odaq or check_stage executable".to_owned(),
+            ));
+        }
+        Ok(Self {
+            replay_bin,
+            check_stage_bin,
+        })
+    }
+}
+
+impl Runner for RealRunner {
+    fn prepare_python(
+        &self,
+        config: &Config,
+        verified: &candidate::VerifiedCandidate,
+        work: &Path,
+    ) -> StepResult<PathBuf> {
+        if let Some(ref python) = config.python {
+            if !python.is_file() {
+                return Err((
+                    BLOCKED,
+                    "configured PYTHON interpreter does not exist".to_owned(),
+                ));
+            }
+            return Ok(python.clone());
+        }
+        let runtime_dir = config
+            .data_dir
+            .as_ref()
+            .map(|d| d.join("candidate-runtime"))
+            .filter(|p| is_dir_no_symlink(p))
+            .ok_or_else(|| {
+                (
+                    BLOCKED,
+                    "missing locked Python environment (provide PYTHON, DEVBOX_DATA_DIR/env/bin/python or DEVBOX_DATA_DIR/candidate-runtime)"
+                        .to_owned(),
+                )
+            })?;
+        let venv = work.join("env");
+        let sync = Command::new("uv")
+            .current_dir(&runtime_dir)
+            .env("UV_PROJECT_ENVIRONMENT", &venv)
+            .args([
+                "sync",
+                "--locked",
+                "--no-default-groups",
+                "--no-install-project",
+            ])
+            .status()
+            .map_err(|_| {
+                (
+                    BLOCKED,
+                    "cannot invoke uv sync for locked Python runtime".to_owned(),
+                )
+            })?;
+        if !sync.success() {
+            return Err((FAIL, "locked Python runtime sync failed".to_owned()));
+        }
+        let python = venv.join("bin/python");
+        let install = Command::new("uv")
+            .args(["pip", "install", "--python"])
+            .arg(&python)
+            .args(["--no-deps", "--no-index"])
+            .arg(&verified.wheel_path)
+            .status()
+            .map_err(|_| {
+                (
+                    BLOCKED,
+                    "cannot invoke uv pip install for candidate wheel".to_owned(),
+                )
+            })?;
+        if !install.success() {
+            return Err((FAIL, "candidate wheel installation failed".to_owned()));
+        }
+        let check = Command::new("uv")
+            .args(["pip", "check", "--python"])
+            .arg(&python)
+            .status()
+            .map_err(|_| (BLOCKED, "cannot invoke uv pip check".to_owned()))?;
+        if !check.success() {
+            return Err((
+                FAIL,
+                "candidate environment dependency check failed".to_owned(),
+            ));
+        }
+        Ok(python)
+    }
+
+    fn run_preflight(
+        &self,
+        work: &Path,
+        config: &Config,
+        verified: &candidate::VerifiedCandidate,
+        python: &Path,
+    ) -> StepResult<()> {
+        let mut preflight = Command::new(&self.replay_bin);
+        strip_env(&mut preflight);
+        preflight
+            .current_dir(work)
+            .arg(&config.product_dir)
+            .arg("--candidate-dir")
+            .arg(&config.candidate_dir)
+            .arg("--check-wheel-only")
+            .env("TORCH2FMODEL_EXPECTED_VERSION", &verified.version)
+            .env("OBSERVERS", &config.observers_dir)
+            .env("PYTHON", python)
+            .envs(THREADS.map(|k| (k, "1")));
+        let status = preflight
+            .status()
+            .map_err(|_| (BLOCKED, "cannot run replay_odaq wheel preflight".to_owned()))?;
+        if !status.success() {
+            return Err((FAIL, "candidate wheel preflight failed".to_owned()));
+        }
+        Ok(())
+    }
+
+    fn check_stage(&self, stage: &Path) -> StepResult<()> {
+        let status = Command::new(&self.check_stage_bin)
+            .arg(stage)
+            .status()
+            .map_err(|_| (BLOCKED, "cannot run check_stage".to_owned()))?;
+        if !status.success() {
+            return Err((FAIL, "staged ODAQ verification failed".to_owned()));
+        }
+        Ok(())
+    }
+
+    fn acquire_hub(
+        &self,
+        work: &Path,
+        collection: &Path,
+        prepare: &Path,
+        stage: &Path,
+        stderr_log: &Path,
+        revision: &str,
+    ) -> StepResult<()> {
+        let mut acq = Command::new(&self.replay_bin);
+        strip_env(&mut acq);
+        let status = acq
+            .current_dir(work)
+            .arg("--acquire-hub")
+            .arg(collection)
+            .arg(prepare)
+            .arg(stage)
+            .arg(stderr_log)
+            .arg("--revision")
+            .arg(revision)
+            .status()
+            .map_err(|_| (BLOCKED, "cannot run replay_odaq --acquire-hub".to_owned()))?;
+        if !status.success() {
+            return Err((FAIL, "ODAQ Hub acquisition failed".to_owned()));
+        }
+        Ok(())
+    }
+
+    fn run_replay(
+        &self,
+        work: &Path,
+        config: &Config,
+        verified: &candidate::VerifiedCandidate,
+        python: &Path,
+        args: &[OsString],
+    ) -> StepResult<()> {
+        let mut replay = Command::new(&self.replay_bin);
+        strip_env(&mut replay);
+        let status = replay
+            .current_dir(work)
+            .args(args)
+            .env("EXTEND", "true")
+            .env("TORCH2FMODEL_EXPECTED_VERSION", &verified.version)
+            .env("DEVBOX_DATA_DIR", work)
+            .env("OBSERVERS", &config.observers_dir)
+            .env("PYTHON", python)
+            .envs(THREADS.map(|k| (k, "1")))
+            .stdin(Stdio::null())
+            .status()
+            .map_err(|_| (BLOCKED, "cannot run replay_odaq".to_owned()))?;
+        if !status.success() {
+            return Err((FAIL, "ODAQ full release replay failed".to_owned()));
+        }
+        Ok(())
+    }
+}
+
+fn run_release_with(
+    config: &Config,
+    verifier_root: &Path,
+    cwd: &Path,
+    os: &str,
+    pins: &Pins<'_>,
+    runner: &impl Runner,
+) -> StepResult<String> {
+    check_os(os)?;
+    check_out_dir_clean(&config.out_dir, config.save_answers)?;
 
     let expected_version = candidate::expected_version_from_env(
         env::var("TORCH2FMODEL_EXPECTED_VERSION").ok().as_deref(),
@@ -487,10 +664,9 @@ fn run_release(config: &Config, cwd: &Path) -> StepResult<String> {
     let verified = candidate::load_candidate_dir(&config.candidate_dir, expected_version)
         .map_err(|e| (FAIL, format!("candidate verification failed: {e}")))?;
 
-    let verifier_sha = match &config.verifier_sha {
-        Some(sha) => sha.clone(),
-        None => clean_git_head(cwd, "verify2fmodel")?,
-    };
+    // Strictly observe all three checkouts directly from clean git repositories.
+    let verifier_sha =
+        candidate::observe_verifier_sha(verifier_root).map_err(|e| (BLOCKED, e.to_string()))?;
     if !is_dir_no_symlink(&config.product_dir) {
         return Err((
             BLOCKED,
@@ -505,39 +681,11 @@ fn run_release(config: &Config, cwd: &Path) -> StepResult<String> {
                 .to_owned(),
         ));
     }
-    let product_sha = clean_git_head(&config.product_dir, "product")?;
-    if product_sha != candidate::PINNED_HISTORICAL_PRODUCT_SHA {
-        return Err((
-            FAIL,
-            format!(
-                "historical product checkout mismatch: expected {}",
-                candidate::PINNED_HISTORICAL_PRODUCT_SHA
-            ),
-        ));
-    }
-    let observer_sha = match &config.observer_sha {
-        Some(sha) => sha.clone(),
-        None => clean_git_head(&config.observers_dir, "observers")?,
-    };
-    if observer_sha != candidate::PINNED_OBSERVER_SHA {
-        return Err((
-            FAIL,
-            format!(
-                "observer checkout mismatch: expected {}",
-                candidate::PINNED_OBSERVER_SHA
-            ),
-        ));
-    }
-
-    let exe = env::current_exe().map_err(|_| (BLOCKED, "cannot locate odaq_release".to_owned()))?;
-    let replay_bin = exe.with_file_name("replay_odaq");
-    let check_stage_bin = exe.with_file_name("check_stage");
-    if !replay_bin.is_file() || !check_stage_bin.is_file() {
-        return Err((
-            BLOCKED,
-            "missing sibling replay_odaq or check_stage executable".to_owned(),
-        ));
-    }
+    candidate::observe_pinned_checkout(&config.product_dir, pins.product_sha, "product")
+        .map_err(|e| (FAIL, e.to_string()))?;
+    let observer_sha =
+        candidate::observe_pinned_checkout(&config.observers_dir, pins.observer_sha, "observers")
+            .map_err(|e| (FAIL, e.to_string()))?;
 
     let work = PrivateWorkDir::create()?;
     let setup_start = Instant::now();
@@ -551,10 +699,10 @@ fn run_release(config: &Config, cwd: &Path) -> StepResult<String> {
     reader_candidates.push(cwd.join("reader.py"));
     mcgill_candidates.push(cwd.join("extras/mcgill.tar.gz"));
 
-    let reader_bytes = find_and_verify_file(&reader_candidates, PINNED_READER_SHA256, "reader.py")?;
+    let reader_bytes = find_and_verify_file(&reader_candidates, pins.reader_sha256, "reader.py")?;
     let mcgill_bytes = find_and_verify_file(
         &mcgill_candidates,
-        PINNED_MCGILL_SHA256,
+        pins.mcgill_sha256,
         "extras/mcgill.tar.gz",
     )?;
     fs::write(work.0.join("reader.py"), reader_bytes)
@@ -564,43 +712,18 @@ fn run_release(config: &Config, cwd: &Path) -> StepResult<String> {
     fs::write(work.0.join("extras/mcgill.tar.gz"), mcgill_bytes)
         .map_err(|_| (BLOCKED, "cannot stage mcgill.tar.gz in private workdir".to_owned()))?;
 
-    let python = prepare_python(config, &verified, &work.0)?;
-
-    // Preflight wheel ownership and synthetic controls before touching audio.
-    let mut preflight = Command::new(&replay_bin);
-    strip_github_env(&mut preflight);
-    preflight
-        .current_dir(&work.0)
-        .arg(&config.product_dir)
-        .arg("--candidate-dir")
-        .arg(&config.candidate_dir)
-        .arg("--check-wheel-only")
-        .env("TORCH2FMODEL_EXPECTED_VERSION", &verified.version)
-        .env("OBSERVERS", &config.observers_dir)
-        .env("PYTHON", &python)
-        .envs(THREADS.map(|k| (k, "1")));
-    let preflight_status = preflight
-        .status()
-        .map_err(|_| (BLOCKED, "cannot run replay_odaq wheel preflight".to_owned()))?;
-    if !preflight_status.success() {
-        return Err((FAIL, "candidate wheel preflight failed".to_owned()));
-    }
+    let python = runner.prepare_python(config, &verified, &work.0)?;
+    runner.run_preflight(&work.0, config, &verified, &python)?;
     let setup_s = setup_start.elapsed().as_secs_f64();
 
     // Acquire or verify the private ODAQ stage.
     let acquire_start = Instant::now();
-    let stage = if let Some(ref existing) = config.stage_dir
+    let (stage, stage_is_temporary) = if let Some(ref existing) = config.stage_dir
         && existing.join("manifest.json").is_file()
     {
-        let status = Command::new(&check_stage_bin)
-            .arg(existing)
-            .status()
-            .map_err(|_| (BLOCKED, "cannot run check_stage".to_owned()))?;
-        if !status.success() {
-            return Err((FAIL, "staged ODAQ verification failed".to_owned()));
-        }
-        existing.clone()
-    } else if acquire::select_source(&config.odaq_source) == Ok(acquire::SourceKind::Hub) {
+        runner.check_stage(existing)?;
+        (existing.clone(), false)
+    } else if source::select_source(&config.odaq_source) == Ok(source::SourceKind::Hub) {
         let mut collection_candidates = Vec::new();
         let mut prepare_candidates = Vec::new();
         if let Some(ref data_dir) = config.data_dir {
@@ -611,11 +734,11 @@ fn run_release(config: &Config, cwd: &Path) -> StepResult<String> {
         prepare_candidates.push(cwd.join("prepare.py"));
         let collection_bytes = find_and_verify_file(
             &collection_candidates,
-            PINNED_COLLECTION_SHA256,
+            pins.collection_sha256,
             "collection.py",
         )?;
         let prepare_bytes =
-            find_and_verify_file(&prepare_candidates, PINNED_PREPARE_SHA256, "prepare.py")?;
+            find_and_verify_file(&prepare_candidates, pins.prepare_sha256, "prepare.py")?;
         let collection_path = work.0.join("collection.py");
         let prepare_path = work.0.join("prepare.py");
         fs::write(&collection_path, collection_bytes)
@@ -624,23 +747,15 @@ fn run_release(config: &Config, cwd: &Path) -> StepResult<String> {
             .map_err(|_| (BLOCKED, "cannot stage prepare.py".to_owned()))?;
         let stage_path = work.0.join("stage");
         let stderr_log = work.0.join("stage.stderr");
-        let mut acq = Command::new(&replay_bin);
-        strip_github_env(&mut acq);
-        let status = acq
-            .current_dir(&work.0)
-            .arg("--acquire-hub")
-            .arg(&collection_path)
-            .arg(&prepare_path)
-            .arg(&stage_path)
-            .arg(&stderr_log)
-            .arg("--revision")
-            .arg(&config.odaq_source)
-            .status()
-            .map_err(|_| (BLOCKED, "cannot run replay_odaq --acquire-hub".to_owned()))?;
-        if !status.success() {
-            return Err((FAIL, "ODAQ Hub acquisition failed".to_owned()));
-        }
-        stage_path
+        runner.acquire_hub(
+            &work.0,
+            &collection_path,
+            &prepare_path,
+            &stage_path,
+            &stderr_log,
+            &config.odaq_source,
+        )?;
+        (stage_path, true)
     } else {
         return Err((
             BLOCKED,
@@ -656,34 +771,49 @@ fn run_release(config: &Config, cwd: &Path) -> StepResult<String> {
     let args = build_replay_args(
         config,
         &stage,
-        &verifier_sha,
-        &observer_sha,
         setup_s,
         acquire_s,
         &receipt_path,
         &sha256_path,
     );
-    let mut replay = Command::new(&replay_bin);
-    strip_github_env(&mut replay);
-    let status = replay
-        .current_dir(&work.0)
-        .args(&args)
-        .env("EXTEND", "true")
-        .env("TORCH2FMODEL_EXPECTED_VERSION", &verified.version)
-        .env("DEVBOX_DATA_DIR", &work.0)
-        .env("OBSERVERS", &config.observers_dir)
-        .env("PYTHON", &python)
-        .envs(THREADS.map(|k| (k, "1")))
-        .stdin(Stdio::null())
-        .status()
-        .map_err(|_| (BLOCKED, "cannot run replay_odaq".to_owned()))?;
-    if !status.success() {
-        return Err((FAIL, "ODAQ full release replay failed".to_owned()));
-    }
+    runner.run_replay(&work.0, config, &verified, &python, &args)?;
 
-    let (digest, _) = receipt::verify_release_receipt_files(&receipt_path, Some(&sha256_path))
-        .map_err(|e| (FAIL, format!("post-flight receipt verification failed: {e}")))?;
+    let (digest, verified_receipt) =
+        receipt::verify_release_receipt_files(&receipt_path, Some(&sha256_path))
+            .map_err(|e| (FAIL, format!("post-flight receipt verification failed: {e}")))?;
+    if verified_receipt["verifier_sha"].as_str() != Some(verifier_sha.as_str())
+        || verified_receipt["observer_sha"].as_str() != Some(observer_sha.as_str())
+        || verified_receipt["source_sha"].as_str() != Some(verified.source_sha.as_str())
+        || verified_receipt["candidate"]["wheel_sha256"].as_str()
+            != Some(verified.wheel_sha256.as_str())
+        || verified_receipt["candidate"]["sdist_sha256"].as_str()
+            != Some(verified.sdist_sha256.as_str())
+    {
+        return Err((
+            FAIL,
+            "post-flight receipt identity disagrees with observed run".to_owned(),
+        ));
+    }
+    if config.save_answers && stage_is_temporary {
+        let answers_sha = verified_receipt["mcgill"]["answers_sha256"]
+            .as_str()
+            .ok_or_else(|| (FAIL, "saved-answers receipt missing answers_sha256".to_owned()))?;
+        persist_saved_answers(&stage, &config.out_dir, answers_sha)?;
+    }
     Ok(digest)
+}
+
+fn run_release(config: &Config, cwd: &Path) -> StepResult<String> {
+    let verifier_root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let runner = RealRunner::from_current_exe()?;
+    run_release_with(
+        config,
+        verifier_root,
+        cwd,
+        env::consts::OS,
+        &DEFAULT_PINS,
+        &runner,
+    )
 }
 
 fn main() -> ExitCode {
@@ -691,7 +821,7 @@ fn main() -> ExitCode {
         println!(
             "odaq_release: run full 210-trial ODAQ release qualification on an approved Linux worker.\n\
              Configure via WORKERS (default 32), ODAQ_SOURCE (default {}), CANDIDATE_DIR/DEVBOX_DATA_DIR, and OUT_DIR/DEVBOX_OUT_DIR.",
-            acquire::DEFAULT_HUB_REVISION
+            source::DEFAULT_HUB_REVISION
         );
         return ExitCode::SUCCESS;
     }
@@ -730,6 +860,7 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
     use std::collections::HashMap;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -754,6 +885,250 @@ mod tests {
         }
     }
 
+    fn init_git_repo(dir: &Path) -> (String, String) {
+        fs::create_dir_all(dir).unwrap();
+        assert!(
+            Command::new("git")
+                .current_dir(dir)
+                .args(["init", "-q"])
+                .status()
+                .unwrap()
+                .success()
+        );
+        let commit = |body: &str, msg: &str| -> String {
+            fs::write(dir.join("file.txt"), body).unwrap();
+            assert!(
+                Command::new("git")
+                    .current_dir(dir)
+                    .args(["add", "file.txt"])
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+            assert!(
+                Command::new("git")
+                    .current_dir(dir)
+                    .args([
+                        "-c",
+                        "user.name=Test",
+                        "-c",
+                        "user.email=test@example.invalid",
+                        "commit",
+                        "-m",
+                        msg,
+                    ])
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+            let out = Command::new("git")
+                .current_dir(dir)
+                .args(["rev-parse", "HEAD"])
+                .output()
+                .unwrap();
+            assert!(out.status.success());
+            String::from_utf8(out.stdout).unwrap().trim().to_owned()
+        };
+        let first = commit("v1\n", "first");
+        let second = commit("v2\n", "second");
+        (first, second)
+    }
+
+    fn write_test_candidate(dir: &Path, version: &str) -> candidate::VerifiedCandidate {
+        fs::create_dir_all(dir).unwrap();
+        let wheel_name = candidate::wheel_filename(version);
+        let sdist_name = candidate::sdist_filename(version);
+        let wheel_bytes = format!("wheel-{version}").into_bytes();
+        let sdist_bytes = format!("sdist-{version}").into_bytes();
+        let wheel_sha = candidate::sha256_hex(&wheel_bytes);
+        let sdist_sha = candidate::sha256_hex(&sdist_bytes);
+        fs::write(dir.join(&wheel_name), &wheel_bytes).unwrap();
+        fs::write(dir.join(&sdist_name), &sdist_bytes).unwrap();
+        let checksums = format!("{sdist_sha}  {sdist_name}\n{wheel_sha}  {wheel_name}\n");
+        fs::write(dir.join("checksums.sha256"), checksums).unwrap();
+        let qual = json!({
+            "schema_version": 1,
+            "repository": candidate::REPOSITORY,
+            "distribution": candidate::DISTRIBUTION,
+            "version": version,
+            "mode": "public",
+            "source_sha": "1".repeat(40),
+            "run_id": 49720767660_u64,
+            "run_attempt": 1_u64,
+            "artifacts": {
+                (wheel_name.as_str()): {"sha256": wheel_sha, "size": wheel_bytes.len()},
+                (sdist_name.as_str()): {"sha256": sdist_sha, "size": sdist_bytes.len()},
+            },
+        });
+        fs::write(
+            dir.join("qualification.json"),
+            serde_json::to_vec(&qual).unwrap(),
+        )
+        .unwrap();
+        candidate::load_candidate_dir(dir, version).unwrap()
+    }
+
+    #[derive(Clone, Copy)]
+    enum ReplayAction {
+        WriteValid,
+        WriteTampered,
+        WriteNothing,
+    }
+
+    struct StubRunner {
+        verifier_sha: String,
+        action: ReplayAction,
+    }
+
+    impl Runner for StubRunner {
+        fn prepare_python(
+            &self,
+            _config: &Config,
+            _verified: &candidate::VerifiedCandidate,
+            work: &Path,
+        ) -> StepResult<PathBuf> {
+            let py = work.join("python");
+            fs::write(&py, b"").unwrap();
+            Ok(py)
+        }
+
+        fn run_preflight(
+            &self,
+            _work: &Path,
+            _config: &Config,
+            _verified: &candidate::VerifiedCandidate,
+            _python: &Path,
+        ) -> StepResult<()> {
+            Ok(())
+        }
+
+        fn check_stage(&self, _stage: &Path) -> StepResult<()> {
+            Ok(())
+        }
+
+        fn acquire_hub(
+            &self,
+            _work: &Path,
+            _collection: &Path,
+            _prepare: &Path,
+            stage: &Path,
+            _stderr_log: &Path,
+            _revision: &str,
+        ) -> StepResult<()> {
+            fs::create_dir_all(stage).unwrap();
+            fs::write(stage.join("manifest.json"), b"{}").unwrap();
+            Ok(())
+        }
+
+        fn run_replay(
+            &self,
+            _work: &Path,
+            config: &Config,
+            verified: &candidate::VerifiedCandidate,
+            _python: &Path,
+            _args: &[OsString],
+        ) -> StepResult<()> {
+            let receipt_path = config.out_dir.join("odaq.json");
+            let sha_path = config.out_dir.join("odaq.sha256");
+            match self.action {
+                ReplayAction::WriteNothing => Ok(()),
+                ReplayAction::WriteTampered => {
+                    fs::write(&receipt_path, b"{\"verdict\":\"FAIL\"}\n").unwrap();
+                    fs::write(
+                        &sha_path,
+                        format!(
+                            "{}  odaq.json\n",
+                            candidate::sha256_hex(b"{\"verdict\":\"FAIL\"}\n")
+                        ),
+                    )
+                    .unwrap();
+                    Ok(())
+                }
+                ReplayAction::WriteValid => {
+                    let zero = json!({
+                        "avg_mod_diff_1b": 0.0,
+                        "adb_b": 0.0,
+                        "raw": 0.0,
+                        "clipped": 0.0,
+                    });
+                    let by_cond = json!({
+                        "DE": zero,
+                        "LP": zero,
+                        "PE": zero,
+                        "SH": zero,
+                        "TM": zero,
+                        "UN": zero,
+                    });
+                    let aggregate = json!({
+                        "trials": 210,
+                        "unique": 194,
+                        "references": 22,
+                        "frames": 121191,
+                        "by_condition": {"DE": 70, "LP": 28, "PE": 28, "SH": 28, "TM": 28, "UN": 28},
+                        "max_abs": zero,
+                        "max_abs_by_condition": by_cond,
+                        "cpu_max_abs_by_condition": by_cond,
+                    });
+                    let runtime = json!({
+                        "workers": config.workers,
+                        "thread_limits": {
+                            "OMP_NUM_THREADS": "1",
+                            "MKL_NUM_THREADS": "1",
+                            "OPENBLAS_NUM_THREADS": "1",
+                        },
+                        "python": "3.12.12",
+                        "torch": "2.13.0+cpu",
+                        "octave": "GNU Octave, version 9.4.0",
+                        "ffmpeg": "ffmpeg version 7.1.1",
+                        "mcgill_archive_sha256": receipt::PINNED_MCGILL_SHA256,
+                        "observer_revision": candidate::PINNED_HISTORICAL_PRODUCT_SHA,
+                    });
+                    let host = receipt::HostInfo {
+                        os: "linux".to_owned(),
+                        arch: "x86_64".to_owned(),
+                        cpu_cores: 32,
+                        cpu_model: "AMD EPYC-Milan Processor".to_owned(),
+                    };
+                    let doc = receipt::release_receipt(&receipt::ReleaseReceiptInput {
+                        candidate: verified,
+                        observed_wheel: &verified.wheel_sha256,
+                        verifier_sha: &self.verifier_sha,
+                        observer_sha: candidate::PINNED_OBSERVER_SHA,
+                        odaq_source: &config.odaq_source,
+                        manifest_sha256: receipt::PINNED_MANIFEST_SHA256,
+                        runtime: &runtime,
+                        host: &host,
+                        aggregate: &aggregate,
+                        cpu_errors: &zero,
+                        mcgill: &receipt::McgillProvenance::Fresh {
+                            answers_sha256: None,
+                        },
+                        timings: receipt::Timings {
+                            setup_s: 0.5,
+                            acquire_s: 1.0,
+                            replay_s: 2.0,
+                            cpu_s: 0.5,
+                            mcgill_s: 1.5,
+                            total_s: 3.5,
+                        },
+                    })
+                    .unwrap();
+                    receipt::write_release_receipt(&doc, &receipt_path, &sha_path).unwrap();
+                    Ok(())
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn default_pins_match_candidate_constants() {
+        assert_eq!(DEFAULT_PINS.observer_sha, candidate::PINNED_OBSERVER_SHA);
+        assert_eq!(
+            DEFAULT_PINS.product_sha,
+            candidate::PINNED_HISTORICAL_PRODUCT_SHA
+        );
+    }
+
     #[test]
     fn os_guard_blocks_macos_and_allows_linux() {
         assert!(check_os("linux").is_ok());
@@ -774,7 +1149,6 @@ mod tests {
         fs::create_dir_all(&out).unwrap();
         fs::create_dir_all(data.join("stage")).unwrap();
 
-        // Standard devbox run -data-in / -data-out env vars with defaults.
         let env_map: HashMap<&str, String> = [
             ("DEVBOX_DATA_DIR", data.display().to_string()),
             ("DEVBOX_OUT_DIR", out.display().to_string()),
@@ -783,14 +1157,13 @@ mod tests {
         .collect();
         let cfg = resolve_config(|k| env_map.get(k).cloned(), &root.0).unwrap();
         assert_eq!(cfg.workers, 32);
-        assert_eq!(cfg.odaq_source, acquire::DEFAULT_HUB_REVISION);
+        assert_eq!(cfg.odaq_source, source::DEFAULT_HUB_REVISION);
         assert_eq!(cfg.candidate_dir, cand);
         assert_eq!(cfg.out_dir, out);
         assert_eq!(cfg.stage_dir, Some(data.join("stage")));
         assert!(!cfg.save_answers);
         assert!(cfg.reuse_answers.is_none());
 
-        // Fallback DEVBOX_DATA_IN / DEVBOX_DATA_OUT and explicit overrides.
         let explicit_cand = root.0.join("explicit-cand");
         let explicit_out = root.0.join("explicit-out");
         fs::create_dir_all(&explicit_cand).unwrap();
@@ -814,7 +1187,7 @@ mod tests {
     }
 
     #[test]
-    fn config_rejects_bad_workers_bad_source_and_missing_dirs() {
+    fn config_rejects_asserted_sha_overrides_bad_workers_and_missing_dirs() {
         let root = TempDir::new("bad-cfg");
         let out = root.0.join("out");
         let cand = root.0.join("cand");
@@ -828,6 +1201,7 @@ mod tests {
         .into_iter()
         .collect();
 
+        let fake_sha = "1".repeat(40);
         for (key, val) in [
             ("WORKERS", "8"),
             ("WORKERS", "abc"),
@@ -835,8 +1209,8 @@ mod tests {
             ("ODAQ_SOURCE", "zenodo-23425817"),
             ("ODAQ_SAVE_ANSWERS", "maybe"),
             ("ODAQ_REUSE_ANSWERS", "not-a-sha256"),
-            ("VERIFIER_SHA", "short"),
-            ("OBSERVER_SHA", "SHORT"),
+            ("VERIFIER_SHA", fake_sha.as_str()),
+            ("OBSERVER_SHA", candidate::PINNED_OBSERVER_SHA),
         ] {
             let mut map = base.clone();
             map.insert(key, val.to_owned());
@@ -844,7 +1218,6 @@ mod tests {
             assert_eq!(code, BLOCKED, "expected BLOCKED for {key}={val}");
         }
 
-        // Missing CANDIDATE_DIR / DEVBOX_DATA_DIR.
         let no_cand: HashMap<&str, String> = [("OUT_DIR", out.display().to_string())]
             .into_iter()
             .collect();
@@ -855,7 +1228,6 @@ mod tests {
             BLOCKED
         );
 
-        // Missing OUT_DIR / DEVBOX_OUT_DIR.
         let no_out: HashMap<&str, String> = [("CANDIDATE_DIR", cand.display().to_string())]
             .into_iter()
             .collect();
@@ -866,7 +1238,6 @@ mod tests {
             BLOCKED
         );
 
-        // Mutually exclusive save & reuse answers.
         let mut both = base;
         both.insert("ODAQ_SAVE_ANSWERS", "true".to_owned());
         both.insert("ODAQ_REUSE_ANSWERS", "a".repeat(64));
@@ -879,10 +1250,187 @@ mod tests {
     }
 
     #[test]
+    fn run_release_enforces_clean_checkouts_pins_clean_out_dir_and_postflight_verification() {
+        let root = TempDir::new("run-release");
+        let verifier = root.0.join("verifier");
+        let observers = root.0.join("observers");
+        let product = root.0.join("product");
+        let data = root.0.join("data");
+        let cand = data.join("qualified-dist");
+        let out = root.0.join("out");
+        let stage = data.join("stage");
+
+        let (_, v_head) = init_git_repo(&verifier);
+        let (o_old, o_head) = init_git_repo(&observers);
+        let (p_old, p_head) = init_git_repo(&product);
+        write_test_candidate(&cand, candidate::CANDIDATE_VERSION);
+        fs::create_dir_all(&out).unwrap();
+        fs::create_dir_all(&stage).unwrap();
+        fs::write(stage.join("manifest.json"), b"{}").unwrap();
+
+        let reader_bytes = b"reader-fixture";
+        let mcgill_bytes = b"mcgill-fixture";
+        let collection_bytes = b"collection-fixture";
+        let prepare_bytes = b"prepare-fixture";
+        fs::write(data.join("reader.py"), reader_bytes).unwrap();
+        fs::create_dir_all(data.join("extras")).unwrap();
+        fs::write(data.join("extras/mcgill.tar.gz"), mcgill_bytes).unwrap();
+        fs::write(data.join("collection.py"), collection_bytes).unwrap();
+        fs::write(data.join("prepare.py"), prepare_bytes).unwrap();
+
+        let reader_sha = candidate::sha256_hex(reader_bytes);
+        let mcgill_sha = candidate::sha256_hex(mcgill_bytes);
+        let collection_sha = candidate::sha256_hex(collection_bytes);
+        let prepare_sha = candidate::sha256_hex(prepare_bytes);
+
+        let pins = Pins {
+            observer_sha: &o_head,
+            product_sha: &p_head,
+            reader_sha256: &reader_sha,
+            mcgill_sha256: &mcgill_sha,
+            collection_sha256: &collection_sha,
+            prepare_sha256: &prepare_sha,
+        };
+        let cfg = Config {
+            workers: 32,
+            odaq_source: source::DEFAULT_HUB_REVISION.to_owned(),
+            data_dir: Some(data.clone()),
+            candidate_dir: cand.clone(),
+            out_dir: out.clone(),
+            product_dir: product.clone(),
+            observers_dir: observers.clone(),
+            stage_dir: Some(stage.clone()),
+            python: None,
+            save_answers: false,
+            reuse_answers: None,
+        };
+        let valid_runner = StubRunner {
+            verifier_sha: v_head.clone(),
+            action: ReplayAction::WriteValid,
+        };
+
+        // 0. Candidate wheel mismatch rejected before touching git checkouts.
+        let wheel_path = cand.join(candidate::wheel_filename(candidate::CANDIDATE_VERSION));
+        let orig_wheel = fs::read(&wheel_path).unwrap();
+        fs::write(&wheel_path, b"corrupted").unwrap();
+        let (code, msg) =
+            run_release_with(&cfg, &verifier, &root.0, "linux", &pins, &valid_runner).unwrap_err();
+        assert_eq!(code, FAIL);
+        assert!(msg.contains("candidate verification failed"), "{msg}");
+        fs::write(&wheel_path, orig_wheel).unwrap();
+
+        // 1. Wrong observers HEAD rejected.
+        let wrong_obs_pins = Pins {
+            observer_sha: &o_old,
+            ..pins
+        };
+        let (code, msg) =
+            run_release_with(&cfg, &verifier, &root.0, "linux", &wrong_obs_pins, &valid_runner)
+                .unwrap_err();
+        assert_eq!(code, FAIL);
+        assert!(msg.contains("observers checkout mismatch"), "{msg}");
+
+        // 2. Wrong product HEAD rejected.
+        let wrong_prod_pins = Pins {
+            product_sha: &p_old,
+            ..pins
+        };
+        let (code, msg) =
+            run_release_with(&cfg, &verifier, &root.0, "linux", &wrong_prod_pins, &valid_runner)
+                .unwrap_err();
+        assert_eq!(code, FAIL);
+        assert!(msg.contains("product checkout mismatch"), "{msg}");
+
+        // 3. Dirty verifier checkout rejected.
+        fs::write(verifier.join("dirty.txt"), "untracked\n").unwrap();
+        let (code, msg) =
+            run_release_with(&cfg, &verifier, &root.0, "linux", &pins, &valid_runner).unwrap_err();
+        assert_eq!(code, BLOCKED);
+        assert!(msg.contains("uncommitted changes"), "{msg}");
+        fs::remove_file(verifier.join("dirty.txt")).unwrap();
+
+        // 4. Dirty observers checkout rejected.
+        fs::write(observers.join("dirty.txt"), "untracked\n").unwrap();
+        let (code, msg) =
+            run_release_with(&cfg, &verifier, &root.0, "linux", &pins, &valid_runner).unwrap_err();
+        assert_eq!(code, FAIL);
+        assert!(msg.contains("uncommitted changes"), "{msg}");
+        fs::remove_file(observers.join("dirty.txt")).unwrap();
+
+        // 5. Post-flight verification rejects tampered receipt.
+        let tampered_runner = StubRunner {
+            verifier_sha: v_head.clone(),
+            action: ReplayAction::WriteTampered,
+        };
+        let (code, msg) =
+            run_release_with(&cfg, &verifier, &root.0, "linux", &pins, &tampered_runner)
+                .unwrap_err();
+        assert_eq!(code, FAIL);
+        assert!(msg.contains("post-flight receipt verification failed"), "{msg}");
+        fs::remove_file(out.join("odaq.json")).unwrap();
+        fs::remove_file(out.join("odaq.sha256")).unwrap();
+
+        // 6. Post-flight verification rejects missing receipt.
+        let noop_runner = StubRunner {
+            verifier_sha: v_head.clone(),
+            action: ReplayAction::WriteNothing,
+        };
+        let (code, msg) =
+            run_release_with(&cfg, &verifier, &root.0, "linux", &pins, &noop_runner).unwrap_err();
+        assert_eq!(code, FAIL);
+        assert!(msg.contains("post-flight receipt verification failed"), "{msg}");
+
+        // 7. Pre-existing odaq.json or odaq.sha256 in OUT_DIR blocks start.
+        for stale in ["odaq.json", "odaq.sha256"] {
+            let p = out.join(stale);
+            fs::write(&p, b"stale").unwrap();
+            let (code, msg) =
+                run_release_with(&cfg, &verifier, &root.0, "linux", &pins, &valid_runner)
+                    .unwrap_err();
+            assert_eq!(code, BLOCKED);
+            assert!(msg.contains(stale), "{msg}");
+            fs::remove_file(&p).unwrap();
+        }
+
+        // 8. Post-flight identity check rejects mismatched observer_sha when receipt pins differ
+        // from observed checkout.
+        let (code, msg) =
+            run_release_with(&cfg, &verifier, &root.0, "linux", &pins, &valid_runner).unwrap_err();
+        assert_eq!(code, FAIL);
+        assert!(
+            msg.contains("post-flight receipt identity disagrees"),
+            "{msg}"
+        );
+        fs::remove_file(out.join("odaq.json")).unwrap();
+        fs::remove_file(out.join("odaq.sha256")).unwrap();
+
+        // 9. Persisting saved answers from a Hub-acquired temporary stage copies
+        // mcgill-answers.json into OUT_DIR with 0600 permissions and rejects digest mismatch.
+        let tmp_stage = TempDir::new("saved-answers-stage");
+        let answer_bytes = br#"{"rows":[]}"#;
+        let answer_sha = candidate::sha256_hex(answer_bytes);
+        fs::write(tmp_stage.0.join("mcgill-answers.json"), answer_bytes).unwrap();
+        assert_eq!(
+            persist_saved_answers(&tmp_stage.0, &out, &"0".repeat(64))
+                .unwrap_err()
+                .0,
+            FAIL
+        );
+        persist_saved_answers(&tmp_stage.0, &out, &answer_sha).unwrap();
+        let saved_out = out.join("mcgill-answers.json");
+        assert_eq!(fs::read(&saved_out).unwrap(), answer_bytes);
+        #[cfg(unix)]
+        assert_eq!(
+            saved_out.metadata().unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+
+    #[test]
     fn replay_args_bind_provenance_timings_and_answers_mode() {
         let cfg = Config {
             workers: 32,
-            odaq_source: acquire::DEFAULT_HUB_REVISION.to_owned(),
+            odaq_source: source::DEFAULT_HUB_REVISION.to_owned(),
             data_dir: None,
             candidate_dir: PathBuf::from("/data/cand"),
             out_dir: PathBuf::from("/out"),
@@ -892,14 +1440,10 @@ mod tests {
             python: Some(PathBuf::from("/data/env/bin/python")),
             save_answers: false,
             reuse_answers: Some("e".repeat(64)),
-            verifier_sha: None,
-            observer_sha: None,
         };
         let args = build_replay_args(
             &cfg,
             Path::new("/data/stage"),
-            &"1".repeat(40),
-            candidate::PINNED_OBSERVER_SHA,
             1.25,
             3.5,
             Path::new("/out/odaq.json"),
@@ -912,7 +1456,7 @@ mod tests {
         assert!(text.windows(2).any(|w| w == ["--workers", "32"]));
         assert!(
             text.windows(2)
-                .any(|w| w == ["--odaq-source", acquire::DEFAULT_HUB_REVISION])
+                .any(|w| w == ["--odaq-source", source::DEFAULT_HUB_REVISION])
         );
         assert!(text.windows(2).any(|w| w == ["--receipt-out", "/out/odaq.json"]));
         assert!(
@@ -926,6 +1470,7 @@ mod tests {
             text.windows(2)
                 .any(|w| w == ["--reuse-answers", pin.as_str()])
         );
+        assert!(!text.iter().any(|a| a == "--verifier-sha" || a == "--observer-sha"));
     }
 
     #[test]
@@ -933,12 +1478,16 @@ mod tests {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
         let makefile = fs::read_to_string(root.join("Makefile")).unwrap();
         assert!(makefile.contains("WORKERS ?= 32"));
-        assert!(makefile.contains(&format!("ODAQ_SOURCE ?= {}", acquire::DEFAULT_HUB_REVISION)));
+        assert!(makefile.contains(&format!("ODAQ_SOURCE ?= {}", source::DEFAULT_HUB_REVISION)));
         assert!(makefile.contains("odaq-release:"));
         assert!(makefile.contains("uname -s"));
+        assert!(makefile.contains("command -v cargo"));
         assert!(makefile.contains("BLOCKED"));
         assert!(makefile.contains("exit 2"));
         assert!(makefile.contains("odaq_release"));
+        // No unbound prebuilt-binary fallback may exist.
+        assert!(!makefile.contains("DEVBOX_DATA_DIR/bin"));
+        assert!(!makefile.contains("ODAQ_BIN_DIR"));
 
         let dry = Command::new("make")
             .current_dir(root)
@@ -952,12 +1501,50 @@ mod tests {
         );
         let stdout = String::from_utf8(dry.stdout).unwrap();
         assert!(stdout.contains("uname -s"), "{stdout}");
+        assert!(stdout.contains("command -v cargo"), "{stdout}");
         assert!(stdout.contains("BLOCKED"), "{stdout}");
         assert!(stdout.contains("WORKERS=\"32\""), "{stdout}");
         assert!(
-            stdout.contains(&format!("ODAQ_SOURCE=\"{}\"", acquire::DEFAULT_HUB_REVISION)),
+            stdout.contains(&format!("ODAQ_SOURCE=\"{}\"", source::DEFAULT_HUB_REVISION)),
             "{stdout}"
         );
         assert!(stdout.contains("odaq_release"), "{stdout}");
+
+        // On Linux, missing cargo must fail closed with BLOCKED exit 2 even when
+        // a placeholder binary is staged in DEVBOX_DATA_DIR/bin.
+        if cfg!(target_os = "linux") {
+            let fake = TempDir::new("no-cargo");
+            let path_bin = fake.0.join("path-bin");
+            let staged_bin = fake.0.join("data/bin");
+            fs::create_dir_all(&path_bin).unwrap();
+            fs::create_dir_all(&staged_bin).unwrap();
+            let uname_src = ["/usr/bin/uname", "/bin/uname"]
+                .into_iter()
+                .map(Path::new)
+                .find(|p| p.is_file())
+                .expect("uname binary");
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(uname_src, path_bin.join("uname")).unwrap();
+            let marker = fake.0.join("ran-unbound-binary");
+            let placeholder = staged_bin.join("odaq_release");
+            fs::write(&placeholder, format!("#!/bin/sh\ntouch {}\n", marker.display())).unwrap();
+            #[cfg(unix)]
+            fs::set_permissions(&placeholder, fs::Permissions::from_mode(0o755)).unwrap();
+
+            let res = Command::new("make")
+                .current_dir(root)
+                .arg("odaq-release")
+                .env("PATH", &path_bin)
+                .env("DEVBOX_DATA_DIR", fake.0.join("data"))
+                .output()
+                .unwrap();
+            assert!(!res.status.success());
+            let stderr = String::from_utf8_lossy(&res.stderr);
+            assert!(
+                stderr.contains("BLOCKED make odaq-release requires cargo"),
+                "{stderr}"
+            );
+            assert!(!marker.exists(), "unbound staged binary must never run");
+        }
     }
 }

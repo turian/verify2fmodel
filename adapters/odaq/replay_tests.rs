@@ -837,15 +837,13 @@ fn preflight_requires_lowercase_sha256() {
 fn standalone_receipt_cli_options_and_negative_controls() {
     let parse =
         |s: &str, extend, hosted| options(s.split_whitespace().map(String::from), extend, hosted);
-    let rev = acquire::DEFAULT_HUB_REVISION;
-    let verifier = "a".repeat(40);
-    let observer = candidate::PINNED_OBSERVER_SHA;
+    let rev = source::DEFAULT_HUB_REVISION;
+    let fake_sha = "a".repeat(40);
 
     let cmd = format!(
         "product --candidate-dir cand --stage stage --workers 32 \
          --receipt-out out/odaq.json --receipt-sha256-out out/odaq.sha256 \
-         --odaq-source {rev} --verifier-sha {verifier} --observer-sha {observer} \
-         --setup-seconds 1.5 --acquire-seconds 2.25"
+         --odaq-source {rev} --setup-seconds 1.5 --acquire-seconds 2.25"
     );
     let opts = parse(&cmd, true, false).unwrap();
     assert_eq!(opts.workers, 32);
@@ -855,8 +853,6 @@ fn standalone_receipt_cli_options_and_negative_controls() {
         Some(PathBuf::from("out/odaq.sha256"))
     );
     assert_eq!(opts.odaq_source.as_deref(), Some(rev));
-    assert_eq!(opts.verifier_sha.as_deref(), Some(verifier.as_str()));
-    assert_eq!(opts.observer_sha.as_deref(), Some(observer));
     assert_eq!(opts.setup_seconds, 1.5);
     assert_eq!(opts.acquire_seconds, 2.25);
 
@@ -864,6 +860,10 @@ fn standalone_receipt_cli_options_and_negative_controls() {
     let pin = "b".repeat(64);
     assert!(parse(&format!("{cmd} --save-answers"), true, false).is_ok());
     assert!(parse(&format!("{cmd} --reuse-answers {pin}"), true, false).is_ok());
+
+    // Asserted --verifier-sha / --observer-sha overrides must be rejected.
+    assert!(parse(&format!("{cmd} --verifier-sha {fake_sha}"), true, false).is_err());
+    assert!(parse(&format!("{cmd} --observer-sha {fake_sha}"), true, false).is_err());
 
     // Fails closed on invalid flag combinations or malformed values.
     for (bad, extend, hosted) in [
@@ -899,16 +899,6 @@ fn standalone_receipt_cli_options_and_negative_controls() {
             false,
         ),
         (
-            "product --candidate-dir cand --stage stage --receipt-out out/odaq.json --verifier-sha short",
-            true,
-            false,
-        ),
-        (
-            "product --candidate-dir cand --stage stage --receipt-out out/odaq.json --observer-sha SHORT",
-            true,
-            false,
-        ),
-        (
             "product --candidate-dir cand --stage stage --receipt-out out/odaq.json --setup-seconds -0.1",
             true,
             false,
@@ -921,6 +911,153 @@ fn standalone_receipt_cli_options_and_negative_controls() {
     ] {
         assert!(parse(bad, extend, hosted).is_err(), "expected err for: {bad}");
     }
+}
+
+#[test]
+fn mcgill_provenance_maps_every_answers_mode_faithfully() {
+    let pin = "c".repeat(64);
+    assert_eq!(
+        mcgill_provenance_for_receipt(None, None).unwrap(),
+        receipt::McgillProvenance::Fresh {
+            answers_sha256: None
+        }
+    );
+    assert_eq!(
+        mcgill_provenance_for_receipt(Some(&answers::Mode::Save), Some(pin.clone())).unwrap(),
+        receipt::McgillProvenance::Fresh {
+            answers_sha256: Some(pin.clone())
+        }
+    );
+    assert!(mcgill_provenance_for_receipt(Some(&answers::Mode::Save), None).is_err());
+    assert_eq!(
+        mcgill_provenance_for_receipt(Some(&answers::Mode::Reuse(pin.clone())), None).unwrap(),
+        receipt::McgillProvenance::Reused {
+            answers_sha256: pin
+        }
+    );
+}
+
+#[test]
+fn observer_lock_enforces_wheel_digest_and_limits() {
+    let digest = "a".repeat(64);
+    let valid = json!({"wheel": digest, "limits": checks::limits()});
+    verify_observer_lock(&valid, &digest).unwrap();
+
+    let wrong_wheel = json!({"wheel": "b".repeat(64), "limits": checks::limits()});
+    assert_eq!(
+        verify_observer_lock(&wrong_wheel, &digest)
+            .unwrap_err()
+            .to_string(),
+        "candidate lock"
+    );
+
+    let wrong_limits = json!({"wheel": digest, "limits": {}});
+    assert_eq!(
+        verify_observer_lock(&wrong_limits, &digest)
+            .unwrap_err()
+            .to_string(),
+        "candidate lock"
+    );
+}
+
+#[test]
+fn receipt_provenance_observes_clean_pinned_checkouts_only() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+
+    let init_repo = |root: &Path, name: &str| -> (PathBuf, String, String) {
+        let dir = root.join(name);
+        fs::create_dir(&dir).unwrap();
+        assert!(
+            Command::new("git")
+                .current_dir(&dir)
+                .args(["init", "-q"])
+                .status()
+                .unwrap()
+                .success()
+        );
+        let commit = |body: &str, msg: &str| -> String {
+            fs::write(dir.join("file.txt"), body).unwrap();
+            assert!(
+                Command::new("git")
+                    .current_dir(&dir)
+                    .args(["add", "file.txt"])
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+            assert!(
+                Command::new("git")
+                    .current_dir(&dir)
+                    .args([
+                        "-c",
+                        "user.name=Test",
+                        "-c",
+                        "user.email=test@example.invalid",
+                        "commit",
+                        "-m",
+                        msg,
+                    ])
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+            let out = Command::new("git")
+                .current_dir(&dir)
+                .args(["rev-parse", "HEAD"])
+                .output()
+                .unwrap();
+            assert!(out.status.success());
+            String::from_utf8(out.stdout).unwrap().trim().to_owned()
+        };
+        let c1 = commit("v1\n", "first");
+        let c2 = commit("v2\n", "second");
+        (dir, c1, c2)
+    };
+
+    let root = std::env::temp_dir().join(format!(
+        "odaq-prov-check-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    fs::create_dir(&root).unwrap();
+    let (verifier, _, v_head) = init_repo(&root, "verifier");
+    let (observers, o_old, o_head) = init_repo(&root, "observers");
+    let (product, p_old, p_head) = init_repo(&root, "product");
+
+    assert_eq!(
+        observe_receipt_provenance(&verifier, &observers, &product, &o_head, &p_head).unwrap(),
+        (v_head.clone(), o_head.clone())
+    );
+
+    // Wrong observer HEAD rejected.
+    let err = observe_receipt_provenance(&verifier, &observers, &product, &o_old, &p_head)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("observers checkout mismatch"), "{err}");
+
+    // Wrong product HEAD rejected.
+    let err = observe_receipt_provenance(&verifier, &observers, &product, &o_head, &p_old)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("product checkout mismatch"), "{err}");
+
+    // Dirty verifier checkout rejected.
+    fs::write(verifier.join("untracked"), "dirty\n").unwrap();
+    let err = observe_receipt_provenance(&verifier, &observers, &product, &o_head, &p_head)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("uncommitted changes"), "{err}");
+    fs::remove_file(verifier.join("untracked")).unwrap();
+
+    // Dirty observers checkout rejected.
+    fs::write(observers.join("untracked"), "dirty\n").unwrap();
+    let err = observe_receipt_provenance(&verifier, &observers, &product, &o_head, &p_head)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("uncommitted changes"), "{err}");
+
+    fs::remove_dir_all(&root).unwrap();
 }
 
 #[test]

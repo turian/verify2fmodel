@@ -10,6 +10,7 @@ mod progress;
 mod receipt;
 #[cfg(test)]
 mod replay_tests;
+mod source;
 
 use candidate::VerifiedCandidate;
 #[cfg(test)]
@@ -35,7 +36,7 @@ const PINNED_MCGILL: &str = "3ea1d0d6edc72ca5a13566369e011c35a485c81d72b0d4812e6
 const MAX_OBSERVER_LINE: u64 = 64 << 20;
 const PROBABILITY_TOLERANCE: f64 = 1e-9;
 const THREADS: [&str; 3] = ["OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"];
-const USAGE: &str = "replay_odaq PRODUCT [--candidate-dir DIR] [--check-wheel-only | --stage DIR] [--workers 4|16|24|32] [--timing-only | --compare-reuse | --save-answers | --reuse-answers SHA256] [--receipt-out PATH [--receipt-sha256-out PATH] [--odaq-source REVISION|zenodo] [--verifier-sha SHA] [--observer-sha SHA] [--setup-seconds SECS] [--acquire-seconds SECS]]";
+const USAGE: &str = "replay_odaq PRODUCT [--candidate-dir DIR] [--check-wheel-only | --stage DIR] [--workers 4|16|24|32] [--timing-only | --compare-reuse | --save-answers | --reuse-answers SHA256] [--receipt-out PATH [--receipt-sha256-out PATH] [--odaq-source REVISION|zenodo] [--setup-seconds SECS] [--acquire-seconds SECS]]";
 const VERIFY_RECEIPT_USAGE: &str =
     "replay_odaq --verify-receipt PATH [--receipt-sha256 PATH]";
 const PILOT: [(&str, usize); 4] = [
@@ -247,8 +248,6 @@ struct Options {
     receipt_out: Option<PathBuf>,
     receipt_sha256_out: Option<PathBuf>,
     odaq_source: Option<String>,
-    verifier_sha: Option<String>,
-    observer_sha: Option<String>,
     setup_seconds: f64,
     acquire_seconds: f64,
 }
@@ -267,8 +266,6 @@ fn options(mut args: impl Iterator<Item = String>, extend: bool, hosted: bool) -
     let mut receipt_out = None;
     let mut receipt_sha256_out = None;
     let mut odaq_source = None;
-    let mut verifier_sha = None;
-    let mut observer_sha = None;
     let mut setup_seconds: Option<f64> = None;
     let mut acquire_seconds: Option<f64> = None;
     while let Some(arg) = args.next() {
@@ -299,19 +296,9 @@ fn options(mut args: impl Iterator<Item = String>, extend: bool, hosted: bool) -
                 receipt_sha256_out = Some(PathBuf::from(value()?))
             }
             "--odaq-source" if odaq_source.is_none() => {
-                let source = value()?;
-                acquire::select_source(&source).map_err(|_| USAGE)?;
-                odaq_source = Some(source);
-            }
-            "--verifier-sha" if verifier_sha.is_none() => {
-                let sha = value()?;
-                require(candidate::is_lower_hex(&sha, 40), USAGE)?;
-                verifier_sha = Some(sha);
-            }
-            "--observer-sha" if observer_sha.is_none() => {
-                let sha = value()?;
-                require(candidate::is_lower_hex(&sha, 40), USAGE)?;
-                observer_sha = Some(sha);
+                let selected = value()?;
+                source::select_source(&selected).map_err(|()| USAGE)?;
+                odaq_source = Some(selected);
             }
             "--setup-seconds" if setup_seconds.is_none() => {
                 setup_seconds = Some(parse_non_negative_seconds(&value()?)?);
@@ -362,8 +349,6 @@ fn options(mut args: impl Iterator<Item = String>, extend: bool, hosted: bool) -
         receipt_out,
         receipt_sha256_out,
         odaq_source,
-        verifier_sha,
-        observer_sha,
         setup_seconds: match setup_seconds {
             Some(v) => v,
             None => env_seconds("ODAQ_SETUP_SECONDS")?,
@@ -899,52 +884,45 @@ fn runtime_provenance(workers: usize, info: &Value) -> Result<Value> {
     Ok(runtime)
 }
 
-fn git_head(dir: &Path) -> Option<String> {
-    let output = Command::new("git")
-        .current_dir(dir)
-        .args(["rev-parse", "HEAD"])
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let sha = String::from_utf8(output.stdout).ok()?.trim().to_owned();
-    candidate::is_lower_hex(&sha, 40).then_some(sha)
+fn observe_receipt_provenance(
+    verifier_root: &Path,
+    observers_root: &Path,
+    product_root: &Path,
+    expected_observer_sha: &str,
+    expected_product_sha: &str,
+) -> Result<(String, String)> {
+    let verifier_sha = candidate::observe_verifier_sha(verifier_root)?;
+    let observer_sha =
+        candidate::observe_pinned_checkout(observers_root, expected_observer_sha, "observers")?;
+    candidate::observe_pinned_checkout(product_root, expected_product_sha, "product")?;
+    Ok((verifier_sha, observer_sha))
 }
 
-fn resolve_verifier_sha(args: &Options, candidate: &VerifiedCandidate) -> Result<String> {
-    if let Some(ref sha) = args.verifier_sha {
-        return Ok(sha.clone());
+fn mcgill_provenance_for_receipt(
+    mode: Option<&answers::Mode>,
+    saved_digest: Option<String>,
+) -> Result<receipt::McgillProvenance> {
+    match mode {
+        Some(answers::Mode::Save) => {
+            let digest = saved_digest.ok_or("missing saved McGill answer digest")?;
+            Ok(receipt::McgillProvenance::Fresh {
+                answers_sha256: Some(digest),
+            })
+        }
+        Some(answers::Mode::Reuse(digest)) => Ok(receipt::McgillProvenance::Reused {
+            answers_sha256: digest.clone(),
+        }),
+        None => Ok(receipt::McgillProvenance::Fresh {
+            answers_sha256: None,
+        }),
     }
-    if let Ok(sha) = env::var("VERIFIER_SHA")
-        && !sha.is_empty()
-    {
-        require(candidate::is_lower_hex(&sha, 40), "invalid verifier_sha")?;
-        return Ok(sha);
-    }
-    if let Some(sha) = git_head(Path::new(env!("CARGO_MANIFEST_DIR")))
-        .or_else(|| git_head(Path::new(".")))
-    {
-        return Ok(sha);
-    }
-    candidate
-        .verifier_sha
-        .clone()
-        .ok_or_else(|| "missing verifier_sha".into())
 }
 
-fn resolve_observer_sha(args: &Options) -> Result<String> {
-    if let Some(ref sha) = args.observer_sha {
-        return Ok(sha.clone());
-    }
-    if let Ok(sha) = env::var("OBSERVER_SHA")
-        && !sha.is_empty()
-    {
-        require(candidate::is_lower_hex(&sha, 40), "invalid observer_sha")?;
-        return Ok(sha);
-    }
-    git_head(&observer_root()).ok_or_else(|| "missing observer_sha".into())
+fn verify_observer_lock(lock: &Value, expected_wheel: &str) -> Result<()> {
+    require(
+        lock["wheel"] == expected_wheel && lock["limits"] == checks::limits(),
+        "candidate lock",
+    )
 }
 
 fn study(
@@ -955,6 +933,17 @@ fn study(
     candidate: Option<&VerifiedCandidate>,
 ) -> Result<Option<answers::Trial>> {
     let replay_start = Instant::now();
+    let initial_provenance = if args.receipt_out.is_some() {
+        Some(observe_receipt_provenance(
+            Path::new(env!("CARGO_MANIFEST_DIR")),
+            &observer_root(),
+            &args.product,
+            candidate::PINNED_OBSERVER_SHA,
+            candidate::PINNED_HISTORICAL_PRODUCT_SHA,
+        )?)
+    } else {
+        None
+    };
     let check_stage = env::current_exe()
         .map_err(|_| "check_stage path")?
         .with_file_name("check_stage");
@@ -1063,31 +1052,36 @@ fn study(
     let replay_s = replay_start.elapsed().as_secs_f64();
     if let Some(ref receipt_path) = args.receipt_out {
         let verified = candidate.ok_or("candidate identity")?;
-        let mcgill_provenance = match &args.answers {
+        let final_provenance = observe_receipt_provenance(
+            Path::new(env!("CARGO_MANIFEST_DIR")),
+            &observer_root(),
+            &args.product,
+            candidate::PINNED_OBSERVER_SHA,
+            candidate::PINNED_HISTORICAL_PRODUCT_SHA,
+        )?;
+        require(
+            initial_provenance.as_ref() == Some(&final_provenance),
+            "checkout changed during replay",
+        )?;
+        let (verifier_sha, observer_sha) = final_provenance;
+        let saved_digest = match &args.answers {
             Some(answers::Mode::Save) => {
                 let source = provenance.as_ref().ok_or("McGill answer provenance")?;
                 let digest = answers::save(&args.stage, source, &expected)?;
                 println!(
                     "Saved private McGill answers. McGill originals: 194 fresh. Answer SHA-256 {digest}"
                 );
-                receipt::McgillProvenance::Fresh {
-                    answers_sha256: Some(digest),
-                }
+                Some(digest)
             }
-            Some(answers::Mode::Reuse(digest)) => receipt::McgillProvenance::Reused {
-                answers_sha256: digest.clone(),
-            },
-            None => receipt::McgillProvenance::Fresh {
-                answers_sha256: None,
-            },
+            _ => None,
         };
-        let verifier_sha = resolve_verifier_sha(args, verified)?;
-        let observer_sha = resolve_observer_sha(args)?;
+        let mcgill_provenance =
+            mcgill_provenance_for_receipt(args.answers.as_ref(), saved_digest)?;
         let odaq_source = args
             .odaq_source
             .as_deref()
             .or(verified.odaq_source.as_deref())
-            .unwrap_or(acquire::DEFAULT_HUB_REVISION);
+            .unwrap_or(source::DEFAULT_HUB_REVISION);
         let host = receipt::HostInfo::detect();
         let timings = receipt::Timings {
             setup_s: args.setup_seconds,
@@ -1180,10 +1174,7 @@ fn pass(args: &Options, cold: Option<&answers::Trial>) -> Result<Option<answers:
     };
     let mut observer = Observer::start(&args.product, &wheel)?;
     let lock = parse_lock(&observer.read_line()?)?;
-    require(
-        lock["wheel"] == digest && lock["limits"] == checks::limits(),
-        "candidate lock",
-    )?;
+    verify_observer_lock(&lock, &digest)?;
     println!("Installed wheel verified {digest}");
     if args.wheel_only {
         synthetic(observer)?;

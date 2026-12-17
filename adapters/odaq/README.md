@@ -277,17 +277,21 @@ with permission for the inputs and the new study. Report
 integrity failures before restarting. Never repin a failed file.
 
 Without `--receipt-out`, these private noncommercial research modes emit no
-release receipt. Passing `--receipt-out PATH` (alongside `--candidate-dir DIR`
-and `EXTEND=true`, or running `make odaq-release` on an approved Linux worker)
-emits a standalone verified `schema_version: 2` `odaq.json` receipt and
-`odaq.sha256` digest without requiring `GITHUB_STEP_SUMMARY` or `GITHUB_OUTPUT`.
-`--candidate-dir DIR` verifies either an unpacked `qualified-dist` directory
-(`qualification.json`, `checksums.sha256`, sdist, wheel, and optional
-`evidence.json`) or a legacy `identity.json` directory. The receipt records
-whether all 194 McGill pairs ran fresh (`mcgill.provenance = "fresh"`) or
-whether 4 fresh Octave pilot controls verified 190 reused pairs against a
-pinned `mcgill.answers_sha256` (`mcgill.provenance = "reused"`). We check any
-emitted receipt offline with
+release receipt. Relaxing our earlier saved-answers restriction, passing
+`--receipt-out PATH` alongside `--candidate-dir DIR` and `EXTEND=true` (or
+running `make odaq-release` on an approved Linux worker, including with
+`--save-answers` or `--reuse-answers <SHA256>`) now emits a standalone verified
+`schema_version: 2` `odaq.json` receipt and `odaq.sha256` digest without
+requiring `GITHUB_STEP_SUMMARY` or `GITHUB_OUTPUT`. Both `replay_odaq
+--receipt-out` and `make odaq-release` observe `verifier_sha`, `observer_sha`,
+and `historical_product_sha` strictly from clean git checkouts and refuse
+asserted overrides. `--candidate-dir DIR` verifies either an unpacked
+`qualified-dist` directory (`qualification.json`, `checksums.sha256`, sdist,
+wheel, and optional `evidence.json`) or a legacy `identity.json` directory. The
+receipt records whether all 194 McGill pairs ran fresh
+(`mcgill.provenance = "fresh"`) or whether 4 fresh Octave pilot controls
+verified 190 reused pairs against a pinned `mcgill.answers_sha256`
+(`mcgill.provenance = "reused"`). We check any emitted receipt offline with
 `replay_odaq --verify-receipt odaq.json --receipt-sha256 odaq.sha256`.
 
 ## When will the replay finish?
