@@ -179,7 +179,7 @@ mod tests {
             let wheel = format!("torch2fmodel-{version}-py3-none-any.whl");
             let record = format!("torch2fmodel-{version}.dist-info/RECORD");
             let metadata = format!("torch2fmodel-{version}.dist-info/METADATA");
-            let headers = format!("Name: torch2fmodel\nVersion: {version}\n");
+            let headers = format!("Name: torch2fmodel\nVersion: {version}\nRequires-Dist: torch>=2.13\n");
             for (fault, path, original, expected, hash) in [
                 (
                     "inclusive",
@@ -247,7 +247,10 @@ mod tests {
         let wheel = release.wheel();
         let record = "torch2fmodel-0.9.1.dist-info/RECORD";
         let metadata = "torch2fmodel-0.9.1.dist-info/METADATA";
-        let headers = (metadata, "Name: torch2fmodel\nVersion: 0.9.1\n");
+        let headers = (
+            metadata,
+            "Name: torch2fmodel\nVersion: 0.9.1\nRequires-Dist: torch>=2.13\n",
+        );
         let site = ".sum(dim=-1) > 200";
         let twice = site.repeat(2);
         let with_frames = |body: &str| {
@@ -296,7 +299,10 @@ mod tests {
                 (record, &rows.replace("0.9.1", "0.9.0")),
             ]),
             archive(&[
-                (metadata, "Name: torch2fmodel\nVersion: 0.9.0\n"),
+                (
+                    metadata,
+                    "Name: torch2fmodel\nVersion: 0.9.0\nRequires-Dist: torch>=2.13\n",
+                ),
                 manifest,
                 (FRAMES, site),
             ]),
@@ -372,7 +378,7 @@ mod tests {
         let wheel = release.wheel();
         let record = "torch2fmodel-0.9.1.dist-info/RECORD";
         let metadata = "torch2fmodel-0.9.1.dist-info/METADATA";
-        let headers = "Name: torch2fmodel\nVersion: 0.9.1\n";
+        let headers = "Name: torch2fmodel\nVersion: 0.9.1\nRequires-Dist: torch>=2.13\n";
         let oversized_body = format!("{}.sum(dim=-1) > 200", "#".repeat(256));
         let rows = format!(
             "{}{}{record},,\n",
@@ -388,5 +394,84 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(err.contains("Unexpected candidate member size"), "{err}");
+    }
+
+    #[test]
+    fn accepts_optional_metrics_extra_and_rejects_unconditional_torchmetrics() {
+        let release = bundle::CANDIDATE;
+        let wheel = release.wheel();
+        let record = "torch2fmodel-0.9.1.dist-info/RECORD";
+        let metadata = "torch2fmodel-0.9.1.dist-info/METADATA";
+        let site = ".sum(dim=-1) > 200";
+        let build = |headers: &str| {
+            let rows = format!(
+                "{}{}{record},,\n",
+                record_row(metadata, headers),
+                record_row(FRAMES, site),
+            );
+            archive(&[(metadata, headers), (record, &rows), (FRAMES, site)])
+        };
+
+        for valid_headers in [
+            concat!(
+                "Name: torch2fmodel\n",
+                "Version: 0.9.1\n",
+                "Provides-Extra: metrics\n",
+                "Requires-Dist: torch>=2.13\n",
+                "Requires-Dist: torchmetrics>=1.9 ; extra == 'metrics'\n",
+            ),
+            concat!(
+                "Name: torch2fmodel\n",
+                "Version: 0.9.1\n",
+                "Provides-Extra: metrics\n",
+                "Requires-Dist: torch>=2.13\n",
+                "Requires-Dist: torchmetrics>=1.9; extra == \"metrics\"\n",
+            ),
+        ] {
+            let bytes =
+                rewrite(release, Path::new(&wheel), &build(valid_headers), "inclusive").unwrap();
+            let mut zip = ZipArchive::new(Cursor::new(bytes)).unwrap();
+            let mut actual = String::new();
+            zip.by_name(metadata)
+                .unwrap()
+                .read_to_string(&mut actual)
+                .unwrap();
+            assert_eq!(actual, valid_headers);
+        }
+
+        for (bad_headers, diagnostic) in [
+            (
+                concat!(
+                    "Name: torch2fmodel\n",
+                    "Version: 0.9.1\n",
+                    "Requires-Dist: torch>=2.13\n",
+                    "Requires-Dist: torchmetrics>=1.9\n",
+                ),
+                "unconditional torchmetrics Requires-Dist",
+            ),
+            (
+                concat!(
+                    "Name: torch2fmodel\n",
+                    "Version: 0.9.1\n",
+                    "Requires-Dist: torch>=2.13\n",
+                    "Requires-Dist: torchmetrics>=1.9 ; extra == 'metrics'\n",
+                ),
+                "without Provides-Extra: metrics",
+            ),
+            (
+                concat!(
+                    "Name: torch2fmodel\n",
+                    "Version: 0.9.1\n",
+                    "Provides-Extra: dev\n",
+                    "Requires-Dist: torch>=2.13\n",
+                ),
+                "unexpected metadata Provides-Extra",
+            ),
+        ] {
+            let err = rewrite(release, Path::new(&wheel), &build(bad_headers), "inclusive")
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains(diagnostic), "expected {diagnostic}, got {err}");
+        }
     }
 }
