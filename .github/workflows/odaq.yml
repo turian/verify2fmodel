@@ -57,7 +57,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ (github.repository == 'turian/torch2fmodel' || inputs.extend) && 355 || 65 }}
     env:
-      TORCH2FMODEL_EXPECTED_VERSION: ${{ github.repository == 'turian/torch2fmodel' && '0.9.1' || '0.9.0' }}
+      TORCH2FMODEL_EXPECTED_VERSION: ${{ github.repository == 'turian/torch2fmodel' && '0.9.2' || '0.9.0' }}
       OMP_NUM_THREADS: '1'
       MKL_NUM_THREADS: '1'
       OPENBLAS_NUM_THREADS: '1'
@@ -94,7 +94,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: turian/torch2fmodel
-          ref: b521e8218ca5c45c7656f5a2fdabf150ac8d0c9b
+          ref: 9d1aa538863a90aaac8ad196da80fe7e1642a872
           path: observers
           sparse-checkout: experiments/verification
           persist-credentials: false

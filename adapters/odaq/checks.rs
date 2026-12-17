@@ -49,13 +49,13 @@ pub fn validate_mode(
     wheel_only: bool,
     candidate: bool,
 ) -> Result<()> {
-    if !matches!(workers, 4 | 16 | 24) {
+    if !matches!(workers, 4 | 16 | 24 | 32) {
         return Err("unsupported worker count".into());
     }
     if timing_only {
         if extend || wheel_only || workers == 4 {
             return Err(
-                "timing requires 16 or 24 workers without EXTEND or wheel-only mode".into(),
+                "timing requires 16, 24 or 32 workers without EXTEND or wheel-only mode".into(),
             );
         }
     } else if candidate && !wheel_only && !extend {

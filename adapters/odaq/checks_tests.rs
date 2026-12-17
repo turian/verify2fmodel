@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn worker_modes() {
-    for workers in [4, 16, 24] {
+    for workers in [4, 16, 24, 32] {
         validate_mode(workers, true, false, false, true).unwrap();
     }
     validate_mode(4, false, false, true, true).unwrap();
@@ -13,10 +13,12 @@ fn worker_modes() {
         (4, false, true, false),
         (16, true, true, false),
         (24, false, true, true),
+        (32, true, true, false),
+        (32, false, true, true),
     ] {
         assert!(validate_mode(workers, extend, timing, wheel, true).is_err());
     }
-    for workers in [16, 24] {
+    for workers in [16, 24, 32] {
         validate_mode(workers, false, true, false, true).unwrap();
     }
 }
@@ -44,7 +46,7 @@ fn worker_selection_and_repeats() {
     assert_eq!(rest[0], pairs[195]);
     let selected: HashSet<_> = pilot.iter().map(identity).collect();
     assert!(rest.iter().all(|p| !selected.contains(&identity(p))));
-    for (workers, last) in [(4, 2), (16, 14), (24, 22)] {
+    for (workers, last) in [(4, 2), (16, 14), (24, 22), (32, 30)] {
         let groups = rest.chunks(workers);
         assert!(groups.clone().flatten().eq(rest.iter()));
         let mut sizes = vec![workers; 190 / workers];
@@ -58,10 +60,14 @@ fn worker_selection_and_repeats() {
         sample.iter().map(identity).collect::<HashSet<_>>().len(),
         52
     );
-    for workers in [16, 24] {
+    for (workers, expected) in [
+        (16, vec![16, 16, 16]),
+        (24, vec![24, 24]),
+        (32, vec![32, 16]),
+    ] {
         assert_eq!(
             timed.chunks(workers).map(|g| g.len()).collect::<Vec<_>>(),
-            vec![workers; 48 / workers]
+            expected
         );
     }
     assert_eq!(

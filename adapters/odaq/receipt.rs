@@ -22,7 +22,7 @@ pub fn timing_receipt(
     if ordered.len() != TIMED_PAIRS || ordered.iter().collect::<HashSet<_>>().len() != TIMED_PAIRS {
         return Err("timing coverage".into());
     }
-    if !matches!(runtime["workers"].as_u64(), Some(16 | 24))
+    if !matches!(runtime["workers"].as_u64(), Some(16 | 24 | 32))
         || !seconds.is_finite()
         || seconds <= 0.0
     {
@@ -227,13 +227,15 @@ mod tests {
         };
         let first = record(16, &timed, 120.0).unwrap();
         let second = record(24, &timed, 120.0).unwrap();
-        for receipt in [&first, &second] {
+        let third = record(32, &timed, 120.0).unwrap();
+        for receipt in [&first, &second, &third] {
             assert_eq!(receipt["qualifies_release"], false);
             assert_eq!(receipt["pairs_per_minute"], 24.0);
             assert!(!receipt.to_string().contains("private-"));
             assert!(!receipt.to_string().contains("ref-"));
         }
         assert_eq!(first["selection_sha256"], second["selection_sha256"]);
+        assert_eq!(first["selection_sha256"], third["selection_sha256"]);
         timed.reverse();
         assert_ne!(
             first["selection_sha256"],
