@@ -10,7 +10,10 @@ use std::os::unix::fs::OpenOptionsExt;
 
 const MAX_STDOUT_LINE: usize = 4096;
 const MAX_STDERR_SLICE: u64 = 128 * 1024;
-pub const ACQUIRE_HUB_USAGE: &str = "replay_odaq --acquire-hub COLLECTION IMPORTER STAGE STDERR_LOG --revision REVISION [--decoder-sha256 SHA256]";
+pub const DEFAULT_HUB_DATASET: &str = "turian/ODAQ-Collection";
+pub const DEFAULT_HUB_REVISION: &str = "64f2f2e7f8bc43a788d534a6c95a1372eacccf3b";
+pub const EXPLICIT_ZENODO_SOURCE: &str = "zenodo";
+pub const ACQUIRE_HUB_USAGE: &str = "replay_odaq --acquire-hub COLLECTION IMPORTER STAGE STDERR_LOG [--revision REVISION] [--decoder-sha256 SHA256]";
 pub const ACQUIRE_ZENODO_USAGE: &str = "replay_odaq --acquire-zenodo IMPORTER ODAQ_ZIP BSU_ZIP STAGE STDERR_LOG [--decoder-sha256 SHA256]";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -91,8 +94,22 @@ pub fn is_valid_revision(revision: &str) -> bool {
     is_lower_hex(revision, 40)
 }
 
+pub fn select_source(odaq_source: &str) -> Result<SourceKind, FailureClass> {
+    if odaq_source == EXPLICIT_ZENODO_SOURCE {
+        Ok(SourceKind::Zenodo)
+    } else if is_valid_revision(odaq_source) {
+        Ok(SourceKind::Hub)
+    } else {
+        Err(FailureClass::BadRevision)
+    }
+}
+
 fn is_fetching_line(line: &str) -> bool {
-    let Some(rest) = line.strip_prefix("Fetching turian/ODAQ-Collection@") else {
+    let Some(rest) = line
+        .strip_prefix("Fetching ")
+        .and_then(|s| s.strip_prefix(DEFAULT_HUB_DATASET))
+        .and_then(|s| s.strip_prefix('@'))
+    else {
         return false;
     };
     let Some((rev, tail)) = rest.split_once(" (") else {
@@ -549,8 +566,9 @@ fn parse_hub_cli(args: &[OsString]) -> Result<ParsedCli, CliError> {
             positionals.push(PathBuf::from(arg));
         }
     }
-    let Some(revision_opt) = revision else {
-        return Err(CliError::Usage(ACQUIRE_HUB_USAGE));
+    let revision_opt = match revision {
+        None => Some(DEFAULT_HUB_REVISION.to_owned()),
+        Some(opt) => opt,
     };
     let [collection, importer, stage, stderr_log]: [PathBuf; 4] = positionals
         .try_into()
@@ -1107,6 +1125,7 @@ mod tests {
             "",
             "main",
             "zenodo",
+            "zenodo-23425817",
             "--help",
             "-h",
             &VALID_REV[..39],
@@ -1115,6 +1134,9 @@ mod tests {
             &format!("g{}", &VALID_REV[1..]),
             &format!("{VALID_REV}\n"),
             &format!(" {VALID_REV}"),
+            &DEFAULT_HUB_REVISION[..39],
+            &format!("{DEFAULT_HUB_REVISION}0"),
+            &DEFAULT_HUB_REVISION.to_uppercase(),
             private_rev.as_str(),
         ] {
             let request = HubRequest {
@@ -1535,13 +1557,230 @@ mod tests {
         assert_eq!(String::from_utf8(filtered).unwrap(), format!("{VALID_SHA256}\n"));
     }
 
+    fn verify_workflow_source_policy(workflow_yaml: &str) -> Result<(), String> {
+        let mut doc: serde_yaml_ng::Value =
+            serde_yaml_ng::from_str(workflow_yaml).map_err(|e| format!("invalid yaml: {e}"))?;
+        doc.apply_merge()
+            .map_err(|e| format!("invalid yaml merge: {e}"))?;
+        let root = serde_json::to_value(doc).map_err(|e| format!("invalid yaml value: {e}"))?;
+
+        for trigger in ["workflow_call", "workflow_dispatch"] {
+            let input = root
+                .pointer(&format!("/on/{trigger}/inputs/odaq_source"))
+                .ok_or_else(|| format!("missing on.{trigger}.inputs.odaq_source"))?;
+            let default = input
+                .get("default")
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(|| format!("missing string default on {trigger}"))?;
+            if default == EXPLICIT_ZENODO_SOURCE {
+                return Err(format!("{trigger} default must not be zenodo"));
+            }
+            if default != DEFAULT_HUB_REVISION {
+                return Err(format!("{trigger} default is not pinned Hub commit"));
+            }
+            if select_source(default) != Ok(SourceKind::Hub) {
+                return Err(format!("{trigger} default failed Hub source selection"));
+            }
+            let description = input
+                .get("description")
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(|| format!("missing description on {trigger}"))?;
+            if !description.contains(DEFAULT_HUB_DATASET)
+                || !description.contains(EXPLICIT_ZENODO_SOURCE)
+            {
+                return Err(format!(
+                    "{trigger} description must document {DEFAULT_HUB_DATASET} and {EXPLICIT_ZENODO_SOURCE}"
+                ));
+            }
+        }
+
+        let steps = root
+            .pointer("/jobs/compare/steps")
+            .and_then(serde_json::Value::as_array)
+            .ok_or_else(|| "missing jobs.compare.steps".to_owned())?;
+
+        let mut saw_early_reject = false;
+        let mut saw_hub_stage = false;
+        let mut saw_zenodo_download = false;
+        let mut saw_zenodo_decode = false;
+
+        for step in steps {
+            let cond = step
+                .get("if")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default();
+            let run = step
+                .get("run")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default();
+
+            if run.contains("^[0-9a-f]{40}$")
+                && run.contains("ODAQ acquisition failed: bad_revision")
+            {
+                if cond != "inputs.odaq_source != 'zenodo'" {
+                    return Err("early commit check has wrong condition".to_owned());
+                }
+                saw_early_reject = true;
+            }
+            if run.contains(
+                "--acquire-hub collection.py prepare.py stage stage.stderr --revision \"$REVISION\"",
+            ) {
+                if !cond.contains("inputs.odaq_source != 'zenodo'") {
+                    return Err("hub staging step must run when odaq_source != 'zenodo'".to_owned());
+                }
+                saw_hub_stage = true;
+            }
+            if run.contains("https://zenodo.org/") {
+                if !cond.contains("inputs.odaq_source == 'zenodo'") {
+                    return Err(
+                        "zenodo download must require explicit odaq_source == 'zenodo'".to_owned(),
+                    );
+                }
+                saw_zenodo_download = true;
+            }
+            if run.contains("--acquire-zenodo prepare.py ODAQ.zip BSU.zip stage stage.stderr") {
+                if !cond.contains("inputs.odaq_source == 'zenodo'") {
+                    return Err(
+                        "zenodo decode must require explicit odaq_source == 'zenodo'".to_owned(),
+                    );
+                }
+                saw_zenodo_decode = true;
+            }
+        }
+
+        if !saw_early_reject {
+            return Err("missing early bad_revision guard".to_owned());
+        }
+        if !saw_hub_stage {
+            return Err("missing hub staging step".to_owned());
+        }
+        if !saw_zenodo_download || !saw_zenodo_decode {
+            return Err("missing explicit zenodo fallback steps".to_owned());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn default_hub_source_is_pinned_commit_and_zenodo_is_explicit_opt_in() {
+        assert_eq!(DEFAULT_HUB_DATASET, "turian/ODAQ-Collection");
+        assert_eq!(
+            DEFAULT_HUB_REVISION,
+            "64f2f2e7f8bc43a788d534a6c95a1372eacccf3b"
+        );
+        assert_ne!(DEFAULT_HUB_REVISION, EXPLICIT_ZENODO_SOURCE);
+        assert!(is_valid_revision(DEFAULT_HUB_REVISION));
+        assert_eq!(select_source(DEFAULT_HUB_REVISION), Ok(SourceKind::Hub));
+        assert_eq!(
+            select_source(EXPLICIT_ZENODO_SOURCE),
+            Ok(SourceKind::Zenodo)
+        );
+
+        // Omitting --revision on --acquire-hub defaults to the pinned Hub commit.
+        let default_hub_args: Vec<OsString> =
+            ["collection.py", "prepare.py", "stage", "stage.stderr"]
+                .into_iter()
+                .map(OsString::from)
+                .collect();
+        let Ok(ParsedCli::Hub {
+            revision,
+            decoder_sha256,
+            ..
+        }) = parse_hub_cli(&default_hub_args)
+        else {
+            panic!("expected default hub cli");
+        };
+        assert_eq!(revision.as_deref(), Some(DEFAULT_HUB_REVISION));
+        assert_eq!(decoder_sha256, None);
+
+        let cmd = hub_command(&HubRequest {
+            python: Path::new("python3"),
+            collection: Path::new("collection.py"),
+            importer: Path::new("prepare.py"),
+            revision: revision.as_deref().unwrap(),
+            stage: Path::new("stage"),
+            stderr_log: Path::new("stage.stderr"),
+            decoder_sha256: None,
+        });
+        let args: Vec<_> = cmd.get_args().map(|a| a.to_str().unwrap()).collect();
+        assert_eq!(
+            args,
+            [
+                "-I",
+                "collection.py",
+                "--",
+                DEFAULT_HUB_REVISION,
+                "prepare.py",
+                "stage",
+            ]
+        );
+
+        // Explicit --acquire-zenodo CLI remains accepted when requested.
+        let zenodo_args: Vec<OsString> =
+            ["prepare.py", "ODAQ.zip", "BSU.zip", "stage", "stage.stderr"]
+                .into_iter()
+                .map(OsString::from)
+                .collect();
+        assert!(matches!(
+            parse_zenodo_cli(&zenodo_args),
+            Ok(ParsedCli::Zenodo { .. })
+        ));
+
+        // Invalid, short, uppercase, tag, whitespace or unexpected sources fail closed.
+        for bad in [
+            "",
+            "main",
+            "hub",
+            "hf",
+            "zenodo-23425817",
+            "ZENODO",
+            "zenodo ",
+            " zenodo",
+            "https://zenodo.org/records/10405774",
+            &DEFAULT_HUB_REVISION[..39],
+            &format!("{DEFAULT_HUB_REVISION}0"),
+            &DEFAULT_HUB_REVISION.to_uppercase(),
+            &format!("g{}", &DEFAULT_HUB_REVISION[1..]),
+            &format!("{DEFAULT_HUB_REVISION}\n"),
+            &format!(" {DEFAULT_HUB_REVISION}"),
+        ] {
+            assert_eq!(
+                select_source(bad),
+                Err(FailureClass::BadRevision),
+                "unexpectedly accepted odaq_source {bad:?}"
+            );
+        }
+    }
+
     #[test]
     fn workflow_validates_commit_early_and_routes_both_sources_through_private_wrapper() {
         let workflow = include_str!("../../.github/workflows/odaq.yml");
-        assert!(workflow.contains("^[0-9a-f]{40}$"));
-        assert!(workflow.contains("ODAQ acquisition failed: bad_revision"));
-        assert!(workflow.contains("--acquire-hub collection.py prepare.py stage stage.stderr --revision \"$REVISION\""));
-        assert!(workflow.contains("--acquire-zenodo prepare.py ODAQ.zip BSU.zip stage stage.stderr"));
+        verify_workflow_source_policy(workflow).unwrap();
+
+        // Negative controls: the workflow policy check must reject zenodo, short or tag defaults,
+        // or a Zenodo step enabled without explicit odaq_source == 'zenodo'.
+        let default_needle = format!("default: {DEFAULT_HUB_REVISION}");
+        assert_eq!(workflow.matches(&default_needle).count(), 2);
+        let zenodo_first = workflow.replacen(&default_needle, "default: zenodo", 1);
+        assert!(verify_workflow_source_policy(&zenodo_first).is_err());
+        let (head, tail) = workflow.rsplit_once(&default_needle).unwrap();
+        let zenodo_second = format!("{head}default: zenodo{tail}");
+        assert!(verify_workflow_source_policy(&zenodo_second).is_err());
+        let zenodo_both = workflow.replace(&default_needle, "default: zenodo");
+        assert!(verify_workflow_source_policy(&zenodo_both).is_err());
+        let short_default = workflow.replace(
+            &default_needle,
+            &format!("default: {}", &DEFAULT_HUB_REVISION[..39]),
+        );
+        assert!(verify_workflow_source_policy(&short_default).is_err());
+        let tag_default = workflow.replace(&default_needle, "default: zenodo-23425817");
+        assert!(verify_workflow_source_policy(&tag_default).is_err());
+        let zenodo_by_default = workflow.replacen(
+            "inputs.odaq_source == 'zenodo'",
+            "inputs.odaq_source != 'zenodo'",
+            1,
+        );
+        assert!(verify_workflow_source_policy(&zenodo_by_default).is_err());
+
         // Preserve the exact step label required by scripts/release.rs.
         assert!(workflow.contains(
             "name: Fetch the original programs and stage the same full-length recordings as Zimtohrli"
@@ -1549,6 +1788,10 @@ mod tests {
 
         let readme = include_str!("README.md");
         for expected in [
+            DEFAULT_HUB_DATASET,
+            DEFAULT_HUB_REVISION,
+            "zenodo-23425817",
+            "odaq_source=zenodo",
             "--acquire-hub",
             "--acquire-zenodo",
             "stage.stderr",

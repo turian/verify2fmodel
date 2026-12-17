@@ -23,11 +23,15 @@ source terms, including noncommercial restrictions. We keep the original
 credits and notices with the stage. The worker discards all recordings,
 individual results, grades and traces. We publish only aggregate measurements.
 
-For a Hub run we set `odaq_source` to the full 40-character dataset commit
-from [the mirror publication](https://github.com/turian/ODAQ/issues/5).
-We keep `odaq_source=zenodo` as the default until we verify a public revision.
-A failed Hub check stops the run. To retry from the original archives we
-select `zenodo` explicitly.
+By default, the workflow fetches the two 2024 cohorts from the verified public
+Hugging Face mirror `turian/ODAQ-Collection` at full 40-character commit
+`64f2f2e7f8bc43a788d534a6c95a1372eacccf3b` (tag `zenodo-23425817`, verified
+signed out in [the mirror publication](https://github.com/turian/ODAQ/issues/5)).
+Direct Zenodo downloads are disabled by default and never run automatically on
+failure: a failed Hub check stops the run. To opt in to downloading the
+original Zenodo archives instead, we pass `odaq_source=zenodo` explicitly (or
+run `replay_odaq --acquire-zenodo` on a prepared worker). We can also select
+another verified 40-character Hub commit through `odaq_source`.
 
 The [shared reader](https://github.com/turian/torchzimtohrli/blob/5fbaf1bf30a3ecb42384e8ad6705c1fd4fd935ae/benchmarks/odaq_collection.py)
 fetches 240 WAVs, 42 XML responses and two notices from the 2024 cohorts.
@@ -106,10 +110,13 @@ The waveform scorer never sees a rating.
 | `ODAQ_v1_BSU.zip` | `edae1cb0fa50f5931b71749cddd5096bf50484c21a89d00a3b1263337f30d4e9` |
 
 Use private storage outside the checkout for permitted research. With a
-prepared directory, skip decoding. Otherwise set `DATA` to the folder with
-both original archives, `ZIM` to a verifyzimtohrli checkout containing the
-pinned commit and `STAGE` to a new directory on the worker. The existing
-decoder checks both ZIP hashes before opening the data.
+prepared directory, skip decoding. Otherwise set `ZIM` to a verifyzimtohrli
+checkout containing the pinned commit, `READER` to the pinned shared reader
+above and `STAGE` to a new directory on the worker. By default we fetch the
+verified public Hub commit `64f2f2e7f8bc43a788d534a6c95a1372eacccf3b`
+(`turian/ODAQ-Collection`) through `replay_odaq --acquire-hub` (omitting
+`--revision` uses that pinned commit; pass `--revision "$REVISION"` to choose
+another verified 40-character commit):
 
 ```sh
 set -eu
@@ -118,24 +125,24 @@ decoder=$(mktemp)
 trap 'rm -f "$decoder"' EXIT
 git -C "$ZIM" show 12faae1e7a488eb3cf70db57c981eb1deab1786b:adapters/odaq/stage.py > "$decoder"
 echo "dcbf68560cd6ca26b7708d0fd9627fc8000f79d5976092b5cfa94a7b3851d689  $decoder" | sha256sum -c -
-python3 -I "$decoder" "$DATA/ODAQ.zip" "$DATA/ODAQ_v1_BSU.zip" "$STAGE"
+echo "6fe39832b43b94cf38b684eff626a6ca160ee06c7a556dcda8b301aed2a690a6  $READER" | sha256sum -c -
+cargo build --locked --bin check_stage --bin replay_odaq
+target/debug/replay_odaq --acquire-hub "$READER" "$decoder" "$STAGE" "$STAGE.stderr"
 ```
 
-To fetch on the worker itself, we set `REVISION` to the dataset commit
-and `READER` to the shared reader above. We replace the final Python
-command with these two lines and keep the same private directory and checks.
+To decode from a local copy of the original Zenodo archives instead (explicit
+opt-in fallback), set `DATA` to the folder with both original archives and
+replace the `--acquire-hub` call with `--acquire-zenodo`. The existing decoder
+checks both ZIP hashes before opening the data.
 
 ```sh
-echo "6fe39832b43b94cf38b684eff626a6ca160ee06c7a556dcda8b301aed2a690a6  $READER" | sha256sum -c -
-python3 -I "$READER" -- "$REVISION" "$decoder" "$STAGE" 2>"$STAGE.stderr"
+target/debug/replay_odaq --acquire-zenodo "$decoder" "$DATA/ODAQ.zip" "$DATA/ODAQ_v1_BSU.zip" "$STAGE" "$STAGE.stderr"
 ```
 
-We build both binaries together in the verifier checkout on the worker.
 We check the whole directory before a study. At replay time `replay_odaq`
 runs `check_stage` from the same directory as the executable.
 
 ```sh
-cargo build --locked --bin check_stage --bin replay_odaq
 target/debug/check_stage "$STAGE"
 ```
 
