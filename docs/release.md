@@ -274,16 +274,23 @@ replace the paired candidate receipt.
 
 ## Publish and verify the approved verifier snapshot
 
-We require separate approval of the exact source export and release notes.
-Confirm that the reviewed check still names this SHA, attempt and tag.
-We set `torch_ref` to the qualified product commit. Immediately before tagging
-we recheck the UTC release date, both proof attempts and the paired tag.
+We require separate approval of the exact source export, annotated tag message
+and GitHub Release notes. `docs/release-<version>.md` remains the in-repo
+consumer guide checked by `citation --check`, while `gh release create`
+publishes a separate thematic changelog file (`release_notes`) following
+`AGENTS.md` and `git tag -a` records notable release/verification speed
+highlights from `tag_message`. Confirm that the reviewed check still names this
+SHA, attempt and tag. We set `torch_ref` to the qualified product commit.
+Immediately before tagging we recheck the UTC release date, both proof attempts
+and the paired tag.
 
 ```sh
 (
   set -eu
-  notes="docs/release-${tag#v}.md"
-  test -s "$notes"
+  guide="docs/release-${tag#v}.md"
+  test -s "$guide"
+  test -s "${release_notes:?reviewed thematic GitHub Release notes file}"
+  test -s "${tag_message:?reviewed annotated tag message file}"
   test -z "$(git status --porcelain)"
   test "$(git rev-parse HEAD)" = "$ref"
   test "$ref" = "$(gh api "repos/$repo/commits/main" --jq .sha)"
@@ -298,11 +305,11 @@ we recheck the UTC release date, both proof attempts and the paired tag.
   test "$(gh api "repos/$repo/actions/runs/$check_run" \
     --jq '[.path,.display_title,.head_branch,.head_sha,.run_attempt,.conclusion] | join(" ")')" = \
     ".github/workflows/check-release.yml Check $tag at $ref main $ref $check_attempt success"
-  TZ=UTC git tag -a "$tag" "$ref" -m "$tag"
+  TZ=UTC git tag -a "$tag" "$ref" -F "$tag_message"
   git push origin "refs/tags/$tag"
   git fetch origin "refs/tags/$tag"
   test "$(git rev-parse 'FETCH_HEAD^{commit}')" = "$ref"
-  gh release create "$tag" -R "$repo" --verify-tag --title "$tag" --notes-file "$notes"
+  gh release create "$tag" -R "$repo" --verify-tag --title "$tag" --notes-file "$release_notes"
 )
 ```
 
@@ -320,8 +327,10 @@ We resume only the missing step and never replace an existing tag.
 
 ## Check the public tag
 
-We compare the rendered GitHub Release with the reviewed notes, including
-line breaks, code, citation, wheel links and evidence. We dispatch
+We compare the rendered GitHub Release with the reviewed thematic release notes,
+including line breaks, paired release link, verification summary, qualified
+product hashes and changelog link, and verify that the in-repo consumer guide
+(`docs/release-<version>.md`) stays aligned with the tag. We dispatch
 `gh workflow run check-release.yml -R "$repo" --ref "$tag" -f tag="$tag" -f published_sha="$ref"`
 from the release tag so that the example text and toolchain pins match.
 We record the run titled `Published $tag at $ref` and its attempt.
