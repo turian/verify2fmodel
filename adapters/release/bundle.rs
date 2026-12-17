@@ -97,20 +97,20 @@ impl Release {
             .into());
         }
         let mut zip = ZipArchive::new(Cursor::new(data))?;
-        check_headers(&mut zip, data)?;
+        check_wheel_headers(&mut zip, data)?;
         let info_dir = self.info();
         let info = format!("{info_dir}/");
         let mut members = BTreeSet::new();
         for i in 0..zip.len() {
             let file = zip.by_index_raw(i)?;
+            let name = file.name()?.into_owned();
             if file.unix_mode().is_some_and(|m| {
                 let kind = m & 0o170000;
                 kind != 0 && kind != 0o100000 && kind != 0o040000
             }) {
-                return Err(format!("unsafe wheel entry type {}", file.name()).into());
+                return Err(format!("unsafe wheel entry type {name}").into());
             }
             let is_dir = file.is_dir();
-            let name = file.name().to_owned();
             check_wheel_path(&name, &info_dir, &info, is_dir)?;
             if !is_dir && !members.insert(name) {
                 return Err("duplicate wheel member".into());
@@ -182,6 +182,11 @@ fn check_wheel_path(name: &str, info_dir: &str, info_prefix: &str, is_dir: bool)
             .any(|component| component.to_ascii_lowercase().ends_with(".dist-info"))
     {
         return Err(format!("unexpected wheel metadata path {name}").into());
+    }
+    let in_package = name.starts_with("torch2fmodel/") || (is_dir && trimmed == "torch2fmodel");
+    let in_info = name.starts_with(info_prefix) || (is_dir && trimmed == info_dir);
+    if !in_package && !in_info {
+        return Err(format!("unexpected wheel path {name}").into());
     }
     Ok(())
 }
@@ -430,25 +435,102 @@ impl Request {
 
 type Archive<'a> = ZipArchive<Cursor<&'a [u8]>>;
 
-// Match both on-disk names against the indexed name, including when a ZIP
-// Unicode extra field overrides the name seen by the archive reader.
-fn check_header(data: &[u8], central: usize, local: usize, name: &str) -> Result<usize> {
-    let invalid = "artifact members: inconsistent ZIP names";
-    let header = data.get(central..central + 46).ok_or(invalid)?;
-    let local_header = data.get(local..local + 30).ok_or(invalid)?;
-    let length = |bytes: &[u8], i: usize| usize::from(u16::from_le_bytes([bytes[i], bytes[i + 1]]));
-    if length(header, 28) != name.len()
-        || length(local_header, 26) != name.len()
-        || data.get(central + 46..central + 46 + name.len()) != Some(name.as_bytes())
-        || data.get(local + 30..local + 30 + name.len()) != Some(name.as_bytes())
+fn le_u16(bytes: &[u8], i: usize) -> u16 {
+    u16::from_le_bytes([bytes[i], bytes[i + 1]])
+}
+
+fn le_u32(bytes: &[u8], i: usize) -> u32 {
+    u32::from_le_bytes([bytes[i], bytes[i + 1], bytes[i + 2], bytes[i + 3]])
+}
+
+fn le_u64(bytes: &[u8], i: usize) -> u64 {
+    u64::from_le_bytes([
+        bytes[i],
+        bytes[i + 1],
+        bytes[i + 2],
+        bytes[i + 3],
+        bytes[i + 4],
+        bytes[i + 5],
+        bytes[i + 6],
+        bytes[i + 7],
+    ])
+}
+
+fn check_extra_fields(extra: &[u8], strict: bool) -> Result<()> {
+    let mut pos = 0;
+    while pos < extra.len() {
+        let header = extra
+            .get(pos..pos + 4)
+            .ok_or("artifact members: malformed ZIP extra field")?;
+        let id = le_u16(header, 0);
+        let len = usize::from(le_u16(header, 2));
+        pos += 4;
+        if extra.get(pos..pos + len).is_none() {
+            return Err("artifact members: malformed ZIP extra field".into());
+        }
+        // Reject Info-ZIP Unicode path and comment overrides everywhere; for
+        // wheels, allow only ZIP64 (0x0001), Extended Timestamp (0x5455), and
+        // Info-ZIP Unix UID/GID (0x7875).
+        if matches!(id, 0x7075 | 0x6375) || (strict && !matches!(id, 0x0001 | 0x5455 | 0x7875)) {
+            return Err(format!("artifact members: unexpected ZIP extra field 0x{id:04x}").into());
+        }
+        pos += len;
+    }
+    Ok(())
+}
+
+fn check_eocd_tail(data: &[u8], cd_start: usize, cd_end: usize, require_eof: bool) -> Result<()> {
+    let invalid = "artifact members: duplicate or inconsistent ZIP entry";
+    let tail = data.get(cd_end..).ok_or(invalid)?;
+    let eocd_pos = if tail.starts_with(b"PK\x05\x06") {
+        cd_end
+    } else if tail.starts_with(b"PK\x06\x06") {
+        if !require_eof {
+            return Ok(());
+        }
+        let header = data.get(cd_end..cd_end + 12).ok_or(invalid)?;
+        let eocd64_size = usize::try_from(le_u64(header, 4))?;
+        if eocd64_size < 44 {
+            return Err(invalid.into());
+        }
+        let loc_pos = cd_end
+            .checked_add(12)
+            .and_then(|n| n.checked_add(eocd64_size))
+            .ok_or(invalid)?;
+        let locator = data.get(loc_pos..loc_pos + 20).ok_or(invalid)?;
+        if !locator.starts_with(b"PK\x06\x07") {
+            return Err(invalid.into());
+        }
+        loc_pos + 20
+    } else {
+        return Err(invalid.into());
+    };
+    if !require_eof {
+        return Ok(());
+    }
+    let eocd = data.get(eocd_pos..eocd_pos + 22).ok_or(invalid)?;
+    if !eocd.starts_with(b"PK\x05\x06") {
+        return Err(invalid.into());
+    }
+    if le_u16(eocd, 20) != 0 {
+        return Err("artifact members: unexpected ZIP archive comment".into());
+    }
+    let cd_size = cd_end.checked_sub(cd_start).ok_or(invalid)?;
+    let eocd_cd_size = le_u32(eocd, 12);
+    let eocd_cd_offset = le_u32(eocd, 16);
+    if (eocd_cd_size != u32::MAX && usize::try_from(eocd_cd_size)? != cd_size)
+        || (eocd_cd_offset != u32::MAX && usize::try_from(eocd_cd_offset)? != cd_start)
     {
         return Err(invalid.into());
     }
-    // The extra field and comment follow the central directory name.
-    Ok(central + 46 + name.len() + length(header, 30) + length(header, 32))
+    if eocd_pos + 22 != data.len() {
+        return Err("artifact members: trailing data after ZIP end record".into());
+    }
+    Ok(())
 }
 
 fn check_members(zip: &mut Archive<'_>, data: &[u8], wheel: &str, source: &str) -> Result<()> {
+    check_headers(zip, data)?;
     let mut expected = [
         wheel,
         source,
@@ -457,40 +539,136 @@ fn check_members(zip: &mut Archive<'_>, data: &[u8], wheel: &str, source: &str) 
         "checksums.sha256",
     ];
     expected.sort_unstable();
-    let mut names: Vec<_> = zip.file_names().collect();
+    let mut names = zip
+        .file_names()
+        .map(|name| name.map(|n| n.into_owned()))
+        .collect::<std::result::Result<Vec<_>, _>>()?;
     names.sort_unstable();
-    if names != expected {
+    if names.iter().map(String::as_str).ne(expected) {
         return Err(format!("artifact members: expected {expected:?}, observed {names:?}").into());
     }
-
-    check_headers(zip, data)
+    Ok(())
 }
 
 fn check_headers(zip: &mut Archive<'_>, data: &[u8]) -> Result<()> {
-    // zip 6 indexes by name, replacing duplicate entries. Require the
-    // indexed headers to cover the central directory without gaps or extras.
+    check_archive_headers(zip, data, false)
+}
+
+fn check_wheel_headers(zip: &mut Archive<'_>, data: &[u8]) -> Result<()> {
+    check_archive_headers(zip, data, true)
+}
+
+fn check_archive_headers(zip: &mut Archive<'_>, data: &[u8], strict_wheel: bool) -> Result<()> {
     let invalid = "artifact members: duplicate or inconsistent ZIP entry";
-    let mut pos = usize::try_from(zip.central_directory_start())?;
+    if zip.has_duplicate_names() {
+        return Err(invalid.into());
+    }
+    zip.validate_header_consistency()
+        .map_err(|err| format!("artifact members: {err}"))?;
+    if strict_wheel {
+        if !zip.comment().is_empty() {
+            return Err("artifact members: unexpected ZIP archive comment".into());
+        }
+        if zip.offset() != 0 || !data.starts_with(b"PK\x03\x04") {
+            return Err("artifact members: unexpected ZIP prefix before first entry".into());
+        }
+    }
+    let cd_start = usize::try_from(zip.central_directory_start())?;
+    let mut cd_pos = cd_start;
+    let mut local_pos = 0usize;
     for i in 0..zip.len() {
         let member = zip.by_index_raw(i)?;
         if member.size() > MAX_MEMBER {
             return Err("Unexpected candidate member size".into());
         }
-        if member.central_header_start() != pos as u64 {
+        if std::str::from_utf8(member.name_raw()).is_err() {
+            return Err("artifact members: non-UTF-8 ZIP name".into());
+        }
+        let name = member.name()?;
+        if member.name_raw() != name.as_bytes() {
+            return Err("artifact members: inconsistent ZIP names".into());
+        }
+        if member.central_header_start() != cd_pos as u64 {
             return Err(invalid.into());
         }
-        pos = check_header(
-            data,
-            pos,
-            usize::try_from(member.header_start())?,
-            member.name(),
-        )?;
+        let local = usize::try_from(member.header_start())?;
+        if strict_wheel && local != local_pos {
+            return Err("artifact members: non-contiguous local ZIP entry".into());
+        }
+        let central_header = data.get(cd_pos..cd_pos + 46).ok_or(invalid)?;
+        let local_header = data.get(local..local + 30).ok_or(invalid)?;
+        if !central_header.starts_with(b"PK\x01\x02") || !local_header.starts_with(b"PK\x03\x04") {
+            return Err(invalid.into());
+        }
+        let central_name_len = usize::from(le_u16(central_header, 28));
+        let central_extra_len = usize::from(le_u16(central_header, 30));
+        let central_comment_len = usize::from(le_u16(central_header, 32));
+        let local_name_len = usize::from(le_u16(local_header, 26));
+        let local_extra_len = usize::from(le_u16(local_header, 28));
+        if central_name_len != name.len()
+            || local_name_len != name.len()
+            || data.get(cd_pos + 46..cd_pos + 46 + name.len()) != Some(name.as_bytes())
+            || data.get(local + 30..local + 30 + name.len()) != Some(name.as_bytes())
+        {
+            return Err("artifact members: inconsistent ZIP names".into());
+        }
+        let central_extra_start = cd_pos + 46 + central_name_len;
+        let central_extra = data
+            .get(central_extra_start..central_extra_start + central_extra_len)
+            .ok_or(invalid)?;
+        let local_extra_start = local + 30 + local_name_len;
+        let local_extra = data
+            .get(local_extra_start..local_extra_start + local_extra_len)
+            .ok_or(invalid)?;
+        check_extra_fields(central_extra, strict_wheel)?;
+        check_extra_fields(local_extra, strict_wheel)?;
+        if strict_wheel {
+            if central_comment_len != 0 || !member.comment().is_empty() {
+                return Err("artifact members: unexpected ZIP entry comment".into());
+            }
+            let local_flags = le_u16(local_header, 6);
+            let central_flags = le_u16(central_header, 8);
+            if local_flags != central_flags
+                || local_flags & (0x0001 | 0x0008 | 0x0040 | 0x2000) != 0
+            {
+                return Err("artifact members: unsupported or mismatched ZIP flags".into());
+            }
+            let local_method = le_u16(local_header, 8);
+            let central_method = le_u16(central_header, 10);
+            if local_method != central_method || !matches!(local_method, 0 | 8) {
+                return Err("artifact members: unsupported or mismatched ZIP compression".into());
+            }
+            let local_crc = le_u32(local_header, 14);
+            let central_crc = le_u32(central_header, 16);
+            let local_comp = le_u32(local_header, 18);
+            let central_comp = le_u32(central_header, 20);
+            let local_uncomp = le_u32(local_header, 22);
+            let central_uncomp = le_u32(central_header, 24);
+            let rel_offset = le_u32(central_header, 42);
+            if local_crc != central_crc
+                || local_comp != central_comp
+                || local_uncomp != central_uncomp
+                || (local_comp != u32::MAX && u64::from(local_comp) != member.compressed_size())
+                || (local_uncomp != u32::MAX && u64::from(local_uncomp) != member.size())
+                || (rel_offset != u32::MAX && u64::from(rel_offset) != member.header_start())
+            {
+                return Err("artifact members: mismatched local and central ZIP headers".into());
+            }
+            let comp_len = usize::try_from(member.compressed_size())?;
+            local_pos = local_extra_start
+                .checked_add(local_extra_len)
+                .and_then(|n| n.checked_add(comp_len))
+                .ok_or(invalid)?;
+        }
+        cd_pos = central_extra_start
+            .checked_add(central_extra_len)
+            .and_then(|n| n.checked_add(central_comment_len))
+            .ok_or(invalid)?;
     }
-    let end = data.get(pos..).ok_or(invalid)?;
-    if !end.starts_with(b"PK\x05\x06") && !end.starts_with(b"PK\x06\x06") {
-        return Err(invalid.into());
+    if strict_wheel && local_pos != cd_start {
+        return Err("artifact members: gap before ZIP central directory".into());
     }
-    Ok(())
+    check_eocd_tail(data, cd_start, cd_pos, strict_wheel)
 }
 
 pub(crate) fn read_bounded(file: impl Read, size: u64, limit: u64) -> Result<Vec<u8>> {
@@ -754,7 +932,10 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
+    use zip::{
+        CompressionMethod, ZipWriter,
+        write::{FullFileOptions, SimpleFileOptions},
+    };
 
     const BRANCH: &str = "refs/heads/rehearsal";
     const WHEEL: &str = "torch2fmodel-0.9.1-py3-none-any.whl";
@@ -1324,7 +1505,7 @@ mod tests {
         let wheel_path = Path::new(WHEEL);
         let valid = custom_wheel(
             &["torch2fmodel/", "torch2fmodel-0.9.1.dist-info/"],
-            &[("a,b", b"abc"), ("a\"b,c", b"xyz")],
+            &[("torch2fmodel/a,b", b"abc"), ("torch2fmodel/a\"b,c", b"xyz")],
             None,
         )?;
         CANDIDATE.check_wheel(wheel_path, &valid)?;
@@ -1441,5 +1622,345 @@ mod tests {
             CANDIDATE.metadata(b"Name: torch2fmodel\n spoofed\nVersion: 0.9.1\n"),
             "expected torch2fmodel 0.9.1",
         );
+    }
+
+    fn shift_zip_offsets(bytes: &[u8], prefix: &[u8]) -> Result<Vec<u8>> {
+        let cd_start = usize::try_from(
+            ZipArchive::new(Cursor::new(bytes))?.central_directory_start(),
+        )?;
+        let delta = u32::try_from(prefix.len())?;
+        let mut out = Vec::with_capacity(prefix.len() + bytes.len());
+        out.extend_from_slice(prefix);
+        out.extend_from_slice(bytes);
+        let mut pos = cd_start + prefix.len();
+        while out.get(pos..pos + 4) == Some(b"PK\x01\x02".as_slice()) {
+            let rel = le_u32(&out, pos + 42) + delta;
+            out[pos + 42..pos + 46].copy_from_slice(&rel.to_le_bytes());
+            let name_len = usize::from(le_u16(&out, pos + 28));
+            let extra_len = usize::from(le_u16(&out, pos + 30));
+            let comment_len = usize::from(le_u16(&out, pos + 32));
+            pos += 46 + name_len + extra_len + comment_len;
+        }
+        assert_eq!(&out[pos..pos + 4], b"PK\x05\x06");
+        let new_cd = le_u32(&out, pos + 16) + delta;
+        out[pos + 16..pos + 20].copy_from_slice(&new_cd.to_le_bytes());
+        Ok(out)
+    }
+
+    fn insert_gap_before_entry(bytes: &[u8], entry_index: usize, gap: &[u8]) -> Result<Vec<u8>> {
+        let mut zip = ZipArchive::new(Cursor::new(bytes))?;
+        let cd_start = usize::try_from(zip.central_directory_start())?;
+        let split = usize::try_from(zip.by_index_raw(entry_index)?.header_start())?;
+        let delta = u32::try_from(gap.len())?;
+        let mut out = Vec::with_capacity(bytes.len() + gap.len());
+        out.extend_from_slice(&bytes[..split]);
+        out.extend_from_slice(gap);
+        out.extend_from_slice(&bytes[split..]);
+        let mut pos = cd_start + gap.len();
+        while out.get(pos..pos + 4) == Some(b"PK\x01\x02".as_slice()) {
+            let rel = le_u32(&out, pos + 42);
+            if usize::try_from(rel)? >= split {
+                out[pos + 42..pos + 46].copy_from_slice(&(rel + delta).to_le_bytes());
+            }
+            let name_len = usize::from(le_u16(&out, pos + 28));
+            let extra_len = usize::from(le_u16(&out, pos + 30));
+            let comment_len = usize::from(le_u16(&out, pos + 32));
+            pos += 46 + name_len + extra_len + comment_len;
+        }
+        assert_eq!(&out[pos..pos + 4], b"PK\x05\x06");
+        let new_cd = le_u32(&out, pos + 16) + delta;
+        out[pos + 16..pos + 20].copy_from_slice(&new_cd.to_le_bytes());
+        Ok(out)
+    }
+
+    fn insert_gap_before_cd(bytes: &[u8], gap: &[u8]) -> Result<Vec<u8>> {
+        let cd_start = usize::try_from(
+            ZipArchive::new(Cursor::new(bytes))?.central_directory_start(),
+        )?;
+        let delta = u32::try_from(gap.len())?;
+        let mut out = Vec::with_capacity(bytes.len() + gap.len());
+        out.extend_from_slice(&bytes[..cd_start]);
+        out.extend_from_slice(gap);
+        out.extend_from_slice(&bytes[cd_start..]);
+        let eocd = out.len() - 22;
+        assert_eq!(&out[eocd..eocd + 4], b"PK\x05\x06");
+        let new_cd = le_u32(&out, eocd + 16) + delta;
+        out[eocd + 16..eocd + 20].copy_from_slice(&new_cd.to_le_bytes());
+        Ok(out)
+    }
+
+    fn wheel_with_options(
+        metadata_options: FullFileOptions<'_, '_>,
+        archive_comment: Option<&str>,
+    ) -> Result<Vec<u8>> {
+        let info = CANDIDATE.info();
+        let metadata_path = format!("{info}/METADATA");
+        let record_path = format!("{info}/RECORD");
+        let metadata = b"Name: torch2fmodel\nVersion: 0.9.1\n";
+        let record = format!(
+            "{metadata_path},sha256={},{}\n{record_path},,\n",
+            record_digest(metadata),
+            metadata.len()
+        );
+        let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+        if let Some(comment) = archive_comment {
+            zip.set_comment(comment)?;
+        }
+        zip.start_file(&metadata_path, metadata_options)?;
+        zip.write_all(metadata)?;
+        zip.start_file(&record_path, SimpleFileOptions::default())?;
+        zip.write_all(record.as_bytes())?;
+        Ok(zip.finish()?.into_inner())
+    }
+
+    #[test]
+    fn rejects_top_level_module_and_data_paths() -> Result<()> {
+        let wheel_path = Path::new(WHEEL);
+        for bad_file in [
+            "sitecustomize.py",
+            "usercustomize.py",
+            "extra.py",
+            "torch2fmodel_extra/mod.py",
+            "torch2fmodel-0.9.1.data/purelib/extra.py",
+            "torch2fmodel-0.9.1.data/scripts/tool",
+            "torch2fmodel-0.9.1.data/data/file.txt",
+            "torch2fmodel-0.9.1.data/headers/api.h",
+        ] {
+            let bytes = custom_wheel(&[], &[(bad_file, b"x = 1\n")], None)?;
+            rejected(
+                CANDIDATE.check_wheel(wheel_path, &bytes),
+                "unexpected wheel path",
+            );
+        }
+        let data_dir = custom_wheel(&["torch2fmodel-0.9.1.data/"], &[], None)?;
+        rejected(
+            CANDIDATE.check_wheel(wheel_path, &data_dir),
+            "unexpected wheel path",
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_header_field_mismatch() -> Result<()> {
+        let wheel_path = Path::new(WHEEL);
+        let base = custom_wheel(&[], &[("torch2fmodel/mod.py", b"x = 1\n")], None)?;
+        CANDIDATE.check_wheel(wheel_path, &base)?;
+        let cd = usize::try_from(ZipArchive::new(Cursor::new(&base))?.central_directory_start())?;
+
+        // Local-only mutations caught by header consistency validation.
+        for offset in [6usize, 8, 14, 18, 22] {
+            let mut mutated = base.clone();
+            mutated[offset] ^= 1;
+            rejected(
+                CANDIDATE.check_wheel(wheel_path, &mutated),
+                "header inconsistency detected",
+            );
+        }
+
+        // Local-only flag bits not compared by zip's header validator must still fail.
+        for bit in [0x0002_u16, 0x0800_u16] {
+            let mut mutated = base.clone();
+            let flags = le_u16(&mutated, 6) ^ bit;
+            mutated[6..8].copy_from_slice(&flags.to_le_bytes());
+            rejected(
+                CANDIDATE.check_wheel(wheel_path, &mutated),
+                "unsupported or mismatched ZIP flags",
+            );
+        }
+
+        // Unsupported compression method set identically in both local and central headers.
+        let mut bad_method = base.clone();
+        bad_method[8..10].copy_from_slice(&12_u16.to_le_bytes());
+        bad_method[cd + 10..cd + 12].copy_from_slice(&12_u16.to_le_bytes());
+        rejected(
+            CANDIDATE.check_wheel(wheel_path, &bad_method),
+            "unsupported or mismatched ZIP compression",
+        );
+
+        // Data-descriptor flag (0x0008) set in both local and central headers with zeroed local CRC/sizes.
+        let mut with_descriptor = base.clone();
+        let flags_dd = le_u16(&with_descriptor, 6) | 0x0008;
+        with_descriptor[6..8].copy_from_slice(&flags_dd.to_le_bytes());
+        with_descriptor[cd + 8..cd + 10].copy_from_slice(&flags_dd.to_le_bytes());
+        with_descriptor[14..26].fill(0);
+        rejected(
+            CANDIDATE.check_wheel(wheel_path, &with_descriptor),
+            "unsupported or mismatched ZIP flags",
+        );
+
+        // Encrypted flag (0x0001) set in both local and central headers.
+        let mut with_encrypted = base.clone();
+        let flags_enc = le_u16(&with_encrypted, 6) | 0x0001;
+        with_encrypted[6..8].copy_from_slice(&flags_enc.to_le_bytes());
+        with_encrypted[cd + 8..cd + 10].copy_from_slice(&flags_enc.to_le_bytes());
+        rejected(
+            CANDIDATE.check_wheel(wheel_path, &with_encrypted),
+            "unsupported or mismatched ZIP flags",
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_local_entry_gap_and_prefix() -> Result<()> {
+        let wheel_path = Path::new(WHEEL);
+        let base = custom_wheel(&[], &[("torch2fmodel/mod.py", b"x = 1\n")], None)?;
+
+        // Prepended bytes without shifting offsets.
+        let mut raw_prefix = b"PREFIX".to_vec();
+        raw_prefix.extend_from_slice(&base);
+        rejected(
+            CANDIDATE.check_wheel(wheel_path, &raw_prefix),
+            "unexpected ZIP prefix",
+        );
+
+        // Prepended bytes with shifted central-directory and EOCD offsets.
+        let shifted = shift_zip_offsets(&base, b"PREFIX")?;
+        rejected(
+            CANDIDATE.check_wheel(wheel_path, &shifted),
+            "unexpected ZIP prefix",
+        );
+
+        // Non-header gap bytes between two local entries with adjusted offsets.
+        let between = insert_gap_before_entry(&base, 1, b"PADDING")?;
+        rejected(
+            CANDIDATE.check_wheel(wheel_path, &between),
+            "non-contiguous local ZIP entry",
+        );
+
+        // Non-header gap bytes between last local entry and central directory.
+        let padded = insert_gap_before_cd(&base, b"PADDING")?;
+        rejected(
+            CANDIDATE.check_wheel(wheel_path, &padded),
+            "gap before ZIP central directory",
+        );
+
+        // Unlisted local file header before central directory.
+        let mut unlisted = b"PK\x03\x04".to_vec();
+        let mut fixed = [0u8; 26];
+        fixed[22..24].copy_from_slice(&1_u16.to_le_bytes());
+        unlisted.extend_from_slice(&fixed);
+        unlisted.push(b'x');
+        let with_unlisted = insert_gap_before_cd(&base, &unlisted)?;
+        rejected(
+            CANDIDATE.check_wheel(wheel_path, &with_unlisted),
+            "header inconsistency detected",
+        );
+
+        // Trailing bytes after EOCD.
+        let mut trailing = base;
+        trailing.extend_from_slice(b"TAIL");
+        rejected(
+            CANDIDATE.check_wheel(wheel_path, &trailing),
+            "trailing data after ZIP end record",
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_comments_duplicates_non_utf8_and_extra_fields() -> Result<()> {
+        let wheel_path = Path::new(WHEEL);
+
+        // Positive control: allowed Extended Timestamp (0x5455) extra field passes.
+        let allowed_opts =
+            FullFileOptions::default().with_extended_timestamp(Some(1_700_000_000), None, None)?;
+        let allowed = wheel_with_options(allowed_opts, None)?;
+        CANDIDATE.check_wheel(wheel_path, &allowed)?;
+
+        // Nonzero archive comment.
+        let archive_comment = wheel_with_options(FullFileOptions::default(), Some("note"))?;
+        rejected(
+            CANDIDATE.check_wheel(wheel_path, &archive_comment),
+            "unexpected ZIP archive comment",
+        );
+
+        // Nonzero entry comment.
+        let entry_comment =
+            wheel_with_options(FullFileOptions::default().with_file_comment("note"), None)?;
+        rejected(
+            CANDIDATE.check_wheel(wheel_path, &entry_comment),
+            "unexpected ZIP entry comment",
+        );
+
+        // Unknown extra field ID (0x1234).
+        let mut unknown_opts = FullFileOptions::default();
+        unknown_opts.add_extra_field(0x1234, b"abcd", false)?;
+        let unknown_extra = wheel_with_options(unknown_opts, None)?;
+        rejected(
+            CANDIDATE.check_wheel(wheel_path, &unknown_extra),
+            "unexpected ZIP extra field 0x1234",
+        );
+
+        // Info-ZIP Unicode Path (0x7075) extra field matching the raw name.
+        let info = CANDIDATE.info();
+        let metadata_path = format!("{info}/METADATA");
+        let mut upath = vec![1, 0, 0, 0, 0];
+        upath.extend_from_slice(metadata_path.as_bytes());
+        let mut upath_opts = FullFileOptions::default();
+        upath_opts.add_extra_field(0x7075, upath, false)?;
+        let with_upath = wheel_with_options(upath_opts, None)?;
+        rejected(
+            CANDIDATE.check_wheel(wheel_path, &with_upath),
+            "unexpected ZIP extra field 0x7075",
+        );
+
+        // Info-ZIP Unicode Comment (0x6375) extra field.
+        let mut ucomment_opts = FullFileOptions::default();
+        ucomment_opts.add_extra_field(0x6375, [1, 0, 0, 0, 0, b'x'], false)?;
+        let with_ucomment = wheel_with_options(ucomment_opts, None)?;
+        rejected(
+            CANDIDATE.check_wheel(wheel_path, &with_ucomment),
+            "unexpected ZIP extra field 0x6375",
+        );
+
+        // Malformed extra field blocks.
+        rejected(check_extra_fields(&[0x34, 0x12], true), "malformed ZIP extra field");
+        rejected(
+            check_extra_fields(&[0x34, 0x12, 0x05, 0x00, 0x01], true),
+            "malformed ZIP extra field",
+        );
+
+        // Duplicate entry in wheel.
+        let mut dup = custom_wheel(
+            &[],
+            &[
+                ("torch2fmodel/aaa.py", b"x = 1\n"),
+                ("torch2fmodel/bbb.py", b"x = 1\n"),
+            ],
+            None,
+        )?;
+        let (dup_local, dup_central) = {
+            let mut z = ZipArchive::new(Cursor::new(&dup))?;
+            let f = z.by_name("torch2fmodel/bbb.py")?;
+            (
+                usize::try_from(f.header_start())? + 30,
+                usize::try_from(f.central_header_start())? + 46,
+            )
+        };
+        dup[dup_local..dup_local + b"torch2fmodel/aaa.py".len()]
+            .copy_from_slice(b"torch2fmodel/aaa.py");
+        dup[dup_central..dup_central + b"torch2fmodel/aaa.py".len()]
+            .copy_from_slice(b"torch2fmodel/aaa.py");
+        rejected(
+            CANDIDATE.check_wheel(wheel_path, &dup),
+            "artifact members: duplicate",
+        );
+
+        // Non-UTF-8 raw entry name (valid CP437 byte in both local and central headers).
+        let mut non_utf8 = custom_wheel(&[], &[("torch2fmodel/a.py", b"x = 1\n")], None)?;
+        let (raw_local, raw_central) = {
+            let mut z = ZipArchive::new(Cursor::new(&non_utf8))?;
+            let f = z.by_name("torch2fmodel/a.py")?;
+            (
+                usize::try_from(f.header_start())? + 30,
+                usize::try_from(f.central_header_start())? + 46,
+            )
+        };
+        non_utf8[raw_local + b"torch2fmodel/".len()] = 0x87;
+        non_utf8[raw_central + b"torch2fmodel/".len()] = 0x87;
+        rejected(
+            CANDIDATE.check_wheel(wheel_path, &non_utf8),
+            "non-UTF-8 ZIP name",
+        );
+        Ok(())
     }
 }

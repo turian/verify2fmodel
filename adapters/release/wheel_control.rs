@@ -69,6 +69,10 @@ fn rewrite_with_limit(
     release.check_wheel(path, wheel)?;
     let (target, old, new) = mutation(fault)?;
     let mut input = ZipArchive::new(Cursor::new(wheel))?;
+    if input.has_duplicate_names() {
+        return Err("duplicate wheel member".into());
+    }
+    input.validate_header_consistency()?;
     let mut output = ZipWriter::new(Cursor::new(Vec::new()));
     let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
     let record = format!("{}/RECORD", release.info());
@@ -76,7 +80,8 @@ fn rewrite_with_limit(
     let mut changed = false;
     for index in 0..input.len() {
         let file = input.by_index(index)?;
-        let name = file.name().to_owned();
+        std::str::from_utf8(file.name_raw()).map_err(|_| "non-UTF-8 wheel entry name")?;
+        let name = file.name()?.into_owned();
         if file.is_dir() {
             output.add_directory(name, options)?;
             continue;
@@ -198,30 +203,31 @@ mod tests {
                     "NoTU6bRF7GBm3v2r0WrgIJ4GAdMGmztK3lZ62OO2XHI",
                 ),
             ] {
+                let quoted = "torch2fmodel/a,b";
                 let original_rows = format!(
                     "{}{}{}{record},,\n",
                     record_row(&metadata, &headers),
                     record_row(path, original),
-                    record_row("a,b", "abc"),
+                    record_row(quoted, "abc"),
                 );
                 let source = archive(&[
                     (&record, &original_rows),
                     (path, original),
-                    ("a,b", "abc"),
+                    (quoted, "abc"),
                     (&metadata, &headers),
                 ]);
                 let bytes = rewrite(release, Path::new(&wheel), &source, fault).unwrap();
                 let mut zip = ZipArchive::new(Cursor::new(bytes)).unwrap();
                 assert_eq!(zip.len(), 4);
                 let rows = format!(
-                    "{path},sha256={hash},{}\n\"a,b\",sha256=ungWv48Bz-pBQUDeXa4iI7ADYaOWF3qctBD_YfIAFa0,3\n{metadata},sha256={},{}\n{record},,\n",
+                    "{path},sha256={hash},{}\n\"{quoted}\",sha256=ungWv48Bz-pBQUDeXa4iI7ADYaOWF3qctBD_YfIAFa0,3\n{metadata},sha256={},{}\n{record},,\n",
                     expected.len(),
                     record_digest(headers.as_bytes()).unwrap(),
                     headers.len()
                 );
                 for (name, text) in [
                     (path, expected),
-                    ("a,b", "abc"),
+                    (quoted, "abc"),
                     (record.as_str(), rows.as_str()),
                     (metadata.as_str(), headers.as_str()),
                 ] {
@@ -298,6 +304,30 @@ mod tests {
             assert!(rewrite(release, Path::new(&wheel), &bytes, "inclusive").is_err());
         }
         assert!(mutation("unknown").is_err());
+
+        // Reject top-level modules, .data entries, and mismatched local headers before rewriting.
+        for stray in [
+            "sitecustomize.py",
+            "torch2fmodel-0.9.1.data/purelib/extra.py",
+        ] {
+            let stray_rows = format!(
+                "{}{}{}{record},,\n",
+                record_row(metadata, headers.1),
+                record_row(FRAMES, site),
+                record_row(stray, "x = 1\n"),
+            );
+            let stray_wheel = archive(&[headers, (record, &stray_rows), (FRAMES, site), (stray, "x = 1\n")]);
+            let err = rewrite(release, Path::new(&wheel), &stray_wheel, "inclusive")
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("unexpected wheel path"), "{err}");
+        }
+        let mut mismatched = valid;
+        mismatched[14] ^= 1;
+        let err = rewrite(release, Path::new(&wheel), &mismatched, "inclusive")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("header inconsistency detected"), "{err}");
     }
 
     #[test]
@@ -332,7 +362,10 @@ mod tests {
         let err = bundle::read_bounded(file, claimed, 128)
             .unwrap_err()
             .to_string();
-        assert!(err.contains("Unexpected candidate member size"), "{err}");
+        assert!(
+            err.contains("File is larger than its declared uncompressed size"),
+            "{err}"
+        );
 
         // End-to-end rewrite rejects a wheel member exceeding the read limit.
         let release = bundle::CANDIDATE;
