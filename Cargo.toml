@@ -80,6 +80,10 @@ name = "portable-controls"
 path = "verification/controls.rs"
 
 [[bin]]
+name = "wav-guard"
+path = "verification/wav_guard.rs"
+
+[[bin]]
 name = "replay"
 path = "adapters/release/replay.rs"
 

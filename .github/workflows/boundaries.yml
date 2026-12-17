@@ -40,6 +40,7 @@ jobs:
       - name: Check the read-only release evidence reader
         run: |
           cargo test --locked --bins
+          target/debug/wav-guard --controls
           target/debug/release --help
       - name: Check the software citation and update policy
         env:

@@ -1,5 +1,7 @@
 //! Drive the public checker and comparator with the separate Rust observer.
 mod fixtures;
+#[allow(dead_code)]
+mod wav;
 
 use fixtures::{Result, SCHEMA, fixture_bytes, pack, parse, sha256};
 use serde_json::{Value, json};
@@ -26,6 +28,10 @@ fn check_staggered(pcm: &[u8]) -> Result<()> {
     wav.extend(pcm);
     if sha256(&wav) != "4d0788eb20bffdc24eec9ec121f85c4ff632f629a05a2b56f6604771d6e83e13" {
         return Err("staggered WAV differs from the driver recording".into());
+    }
+    let meta = wav::validate_wav_bytes(&wav, &wav::WavPolicy::odaq_stereo_48k())?;
+    if meta.file_sha256 != "4d0788eb20bffdc24eec9ec121f85c4ff632f629a05a2b56f6604771d6e83e13" {
+        return Err("staggered WAV guard digest mismatch".into());
     }
     Ok(())
 }

@@ -9,6 +9,10 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+#[allow(dead_code)]
+#[path = "../../verification/wav.rs"]
+mod wav;
+
 const PIN: &str = "42ad571d4e6d04da2bc067e900d860efbe989fd999d06a306703d695ffc5ab6d";
 // The decoder copies these ODAQ v1 members byte for byte.
 // https://github.com/turian/verifyzimtohrli/issues/6#issuecomment-7725892925
@@ -105,12 +109,20 @@ fn verify_stage(stage: &Path, pin: &str, notices: &[(&str, &str); 2]) -> Result<
                 continue;
             }
             let path = stage.join(format!("{sha}.f32le"));
-            if Some(regular(&path, AUDIO)?) != pair.samples_per_channel.checked_mul(8) {
+            let expected_bytes = pair.samples_per_channel.checked_mul(8).ok_or(AUDIO)?;
+            if regular(&path, AUDIO)? != expected_bytes {
                 return Err(AUDIO);
             }
-            if digest(&path)? != sha {
+            let pcm = fs::read(&path).map_err(|_| UNREADABLE)?;
+            if format!("{:x}", Sha256::digest(&pcm)) != sha {
                 return Err(PAYLOAD);
             }
+            wav::validate_f32le_pcm_bytes(&pcm, 2, pair.samples_per_channel).map_err(|err| {
+                match err {
+                    wav::WavError::InvalidF32LePayload { .. } => AUDIO,
+                    _ => PAYLOAD,
+                }
+            })?;
             seen.insert(sha, pair.samples_per_channel);
         }
     }
@@ -159,8 +171,19 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     const TERMS: [&[u8]; 2] = [b"source,terms\n", b"terms apply\n"];
-    const REFERENCE: &[u8] = &[b'r'; 16];
-    const ESTIMATE: &[u8] = &[b't'; 16];
+    // 2 stereo frames (4 little-endian f32 samples) in [-1.0, 1.0].
+    const REFERENCE: &[u8] = &[
+        0x00, 0x00, 0x00, 0x00, //  0.0
+        0x00, 0x00, 0x00, 0x3f, //  0.5
+        0x00, 0x00, 0x00, 0xbf, // -0.5
+        0x00, 0x00, 0x80, 0x3e, //  0.25
+    ];
+    const ESTIMATE: &[u8] = &[
+        0x00, 0x00, 0x00, 0x00, //  0.0
+        0x00, 0x00, 0x80, 0xbe, // -0.25
+        0x00, 0x00, 0x80, 0x3e, //  0.25
+        0x00, 0x00, 0x00, 0x3f, //  0.5
+    ];
 
     fn sha(bytes: &[u8]) -> String {
         format!("{:x}", Sha256::digest(bytes))
@@ -384,7 +407,7 @@ mod tests {
 
     #[test]
     fn rejects_reused_hash_with_mismatched_sample_count() {
-        let longer = &[b'l'; 24];
+        let longer = &[0_u8; 24];
         let pairs = json!([
             {"reference_sha256": sha(REFERENCE), "estimate_sha256": sha(ESTIMATE), "samples_per_channel": 2},
             {"reference_sha256": sha(REFERENCE), "estimate_sha256": sha(longer), "samples_per_channel": 3},
@@ -503,5 +526,60 @@ mod tests {
         ] {
             assert_eq!(cli(&bad, &stage.pin, &notices), (2, String::new(), USAGE.into()));
         }
+    }
+
+    #[test]
+    fn rejects_non_finite_and_out_of_range_f32le_payloads() {
+        // Every non-finite (NaN, +Inf, -Inf) and out-of-range (|x| > 1.0) f32le payload
+        // must fail closed even when byte length and manifest SHA-256 both match.
+        for bad_sample in [
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            1.0001_f32,
+            -1.0001_f32,
+            2.5_f32,
+        ] {
+            let bad_pcm: Vec<u8> = [0.0_f32, bad_sample, 0.25, -0.25]
+                .into_iter()
+                .flat_map(f32::to_le_bytes)
+                .collect();
+            let stage = Stage::new(json!([
+                {
+                    "reference_sha256": sha(REFERENCE),
+                    "estimate_sha256": sha(&bad_pcm),
+                    "samples_per_channel": 2
+                }
+            ]));
+            fs::write(stage.pcm(REFERENCE), REFERENCE).unwrap();
+            fs::write(stage.pcm(&bad_pcm), &bad_pcm).unwrap();
+            stage.rejected(PAYLOAD);
+        }
+
+        // Positive boundary control: exact endpoints [-1.0, 1.0], signed zero, and every
+        // normalized int16/32768 value produced by the pinned ODAQ stage decoder pass.
+        let boundary_pcm: Vec<u8> = [-1.0_f32, -0.0, 32767.0 / 32768.0, 1.0]
+            .into_iter()
+            .flat_map(f32::to_le_bytes)
+            .collect();
+        let all_i16_pcm: Vec<u8> = (i16::MIN..=i16::MAX)
+            .flat_map(|s| ((s as f32) / 32_768.0).to_le_bytes())
+            .collect();
+        let stage = Stage::new(json!([
+            {
+                "reference_sha256": sha(&boundary_pcm),
+                "estimate_sha256": sha(ESTIMATE),
+                "samples_per_channel": 2
+            },
+            {
+                "reference_sha256": sha(&all_i16_pcm),
+                "estimate_sha256": sha(&all_i16_pcm),
+                "samples_per_channel": 32_768
+            }
+        ]));
+        fs::write(stage.pcm(&boundary_pcm), &boundary_pcm).unwrap();
+        fs::write(stage.pcm(ESTIMATE), ESTIMATE).unwrap();
+        fs::write(stage.pcm(&all_i16_pcm), &all_i16_pcm).unwrap();
+        stage.accepted(3);
     }
 }
