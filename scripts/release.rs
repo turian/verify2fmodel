@@ -1,5 +1,7 @@
 //! Read a verifier revision's hosted proof checks or full development-wheel ODAQ study.
-use serde_json::Value;
+use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
+use serde_json::{Map, Number, Value};
+use std::fmt;
 use std::io::Read;
 use std::process::{Command, ExitCode, Stdio};
 use std::thread;
@@ -30,6 +32,8 @@ const SUITE: Workflow = Workflow {
     steps: &[
         "Check the software citation and update policy",
         "Check the read-only release evidence reader",
+        "Check the source context and repository export",
+        "Check detection and clipping margins in six pinned traces",
         "Check the offline ODAQ comparison controls",
         "Check the source digests, Rust fixtures, Lean statements and threshold mutation",
         "Replay the model and reject a weaker theorem in a clean sandbox",
@@ -120,8 +124,113 @@ fn github(path: &str, raw: bool) -> Evidence<String> {
     }
 }
 
+struct UniqueValue(Value);
+
+impl<'de> Deserialize<'de> for UniqueValue {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct UniqueVisitor;
+
+        impl<'de> Visitor<'de> for UniqueVisitor {
+            type Value = UniqueValue;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a JSON value without duplicate object keys")
+            }
+
+            fn visit_bool<E>(self, v: bool) -> Result<Self::Value, E>
+            where
+                E: de::Error,
+            {
+                Ok(UniqueValue(Value::Bool(v)))
+            }
+
+            fn visit_i64<E>(self, v: i64) -> Result<Self::Value, E>
+            where
+                E: de::Error,
+            {
+                Ok(UniqueValue(Value::Number(Number::from(v))))
+            }
+
+            fn visit_u64<E>(self, v: u64) -> Result<Self::Value, E>
+            where
+                E: de::Error,
+            {
+                Ok(UniqueValue(Value::Number(Number::from(v))))
+            }
+
+            fn visit_f64<E>(self, v: f64) -> Result<Self::Value, E>
+            where
+                E: de::Error,
+            {
+                Number::from_f64(v)
+                    .map(|n| UniqueValue(Value::Number(n)))
+                    .ok_or_else(|| E::custom("non-finite JSON number"))
+            }
+
+            fn visit_str<E>(self, v: &str) -> Result<Self::Value, E>
+            where
+                E: de::Error,
+            {
+                Ok(UniqueValue(Value::String(v.to_owned())))
+            }
+
+            fn visit_string<E>(self, v: String) -> Result<Self::Value, E>
+            where
+                E: de::Error,
+            {
+                Ok(UniqueValue(Value::String(v)))
+            }
+
+            fn visit_none<E>(self) -> Result<Self::Value, E>
+            where
+                E: de::Error,
+            {
+                Ok(UniqueValue(Value::Null))
+            }
+
+            fn visit_unit<E>(self) -> Result<Self::Value, E>
+            where
+                E: de::Error,
+            {
+                Ok(UniqueValue(Value::Null))
+            }
+
+            fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
+            where
+                A: SeqAccess<'de>,
+            {
+                let mut values = Vec::new();
+                while let Some(elem) = seq.next_element::<UniqueValue>()? {
+                    values.push(elem.0);
+                }
+                Ok(UniqueValue(Value::Array(values)))
+            }
+
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: MapAccess<'de>,
+            {
+                let mut fields = Map::new();
+                while let Some((key, value)) = map.next_entry::<String, UniqueValue>()? {
+                    if fields.insert(key, value.0).is_some() {
+                        return Err(de::Error::custom("duplicate JSON key"));
+                    }
+                }
+                Ok(UniqueValue(Value::Object(fields)))
+            }
+        }
+
+        deserializer.deserialize_any(UniqueVisitor)
+    }
+}
+
 fn json(text: &str) -> Evidence<Value> {
-    serde_json::from_str(text).map_err(|_| "JSONDecodeError")
+    serde_json::from_str::<UniqueValue>(text)
+        .map(|value| value.0)
+        .map_err(|_| "JSONDecodeError")
 }
 
 // Missing keys must block the read. Value indexing would silently return null.
@@ -845,6 +954,25 @@ mod tests {
         options.revision = OTHER;
         assert_eq!(read(&options, &run, &page, None), FAIL);
         options.revision = SHA;
+        for required in [
+            "Check the source context and repository export",
+            "Check detection and clipping margins in six pinned traces",
+        ] {
+            let i = SUITE
+                .steps
+                .iter()
+                .position(|&name| name == required)
+                .expect("missing required boundary step");
+            let mut skipped = page.clone();
+            skipped["jobs"][0]["steps"][i]["conclusion"] = json!("skipped");
+            assert_eq!(read(&options, &run, &skipped, None), BLOCKED);
+            let mut deleted = page.clone();
+            deleted["jobs"][0]["steps"]
+                .as_array_mut()
+                .unwrap()
+                .remove(i);
+            assert_eq!(read(&options, &run, &deleted, None), BLOCKED);
+        }
         for i in 0..SUITE.steps.len() {
             let mut changed = page.clone();
             changed["jobs"][0]["steps"][i]["conclusion"] = json!("skipped");
@@ -1164,5 +1292,93 @@ mod tests {
         assert!(parse(["--ref", SHA, "--attempt", "1"]).is_err());
         assert!(parse(["--ref", SHA, "--run", "1", "--attempt=0"]).is_err());
         assert!(parse(["--ref", SHA, "--scope", "other"]).is_err());
+    }
+
+    #[test]
+    fn rejects_duplicate_json_keys_in_odaq_logs_and_api() {
+        assert!(json(r#"{"a":{"x":1},"b":{"x":2}}"#).is_ok());
+        for bad in [
+            r#"{"a":1,"a":2}"#,
+            r#"{"a":{"b":1,"b":2}}"#,
+            r#"[{"a":1,"a":2}]"#,
+            r#"{"adb_b":1.0,"\u0061db_b":0.0}"#,
+        ] {
+            assert_eq!(json(bad), Err("JSONDecodeError"), "{bad}");
+        }
+
+        let [manifest, wheel, mcgill] = ODAQ_INPUTS;
+        let runtime = json!({"mcgill_archive_sha256": mcgill});
+        let mut pilot = json(PILOT.strip_prefix("McGill pilot ").unwrap()).unwrap();
+        let mut full = json(FULL.strip_prefix("McGill full ").unwrap()).unwrap();
+        let cpu = json(&CPU[CPU.find('{').unwrap()..]).unwrap();
+        let grouped = |errors: &Value| -> Value {
+            ["DE", "LP", "PE", "SH", "TM", "UN"]
+                .into_iter()
+                .map(|key| (key.to_owned(), errors.clone()))
+                .collect()
+        };
+        pilot["references"] = json!(4);
+        full["references"] = json!(22);
+        full["max_abs_by_condition"] = grouped(&full["max_abs"]);
+        full["cpu_max_abs_by_condition"] = grouped(&cpu);
+        let groups = json!({
+            "by_condition": full["by_condition"],
+            "max_abs": cpu,
+            "max_abs_by_condition": grouped(&cpu),
+        });
+        let lines = vec![
+            format!("Inputs {manifest} {wheel} {runtime}"),
+            CPU.into(),
+            format!("CPU by condition {groups}"),
+            format!("McGill pilot {pilot}"),
+            format!("McGill full {full}"),
+        ];
+        let study = (SHA, 7, 2, 9);
+        let complete = log(&lines);
+        assert_eq!(full_odaq(&complete, study).unwrap().0, PASS);
+
+        let mut dup_runtime = lines.clone();
+        let bad_digest = "0".repeat(64);
+        dup_runtime[0] = format!(
+            r#"Inputs {manifest} {wheel} {{"mcgill_archive_sha256":"{bad_digest}","mcgill_archive_sha256":"{mcgill}"}}"#
+        );
+        assert_eq!(full_odaq(&log(&dup_runtime), study), Err("JSONDecodeError"));
+
+        for (index, from, to) in [
+            (
+                1,
+                r#""adb_b": 4.440892098500626e-16"#,
+                r#""adb_b": 1.0, "adb_b": 4.440892098500626e-16"#,
+            ),
+            (
+                1,
+                r#""adb_b": 4.440892098500626e-16"#,
+                r#""\u0061db_b": 1.0, "adb_b": 4.440892098500626e-16"#,
+            ),
+            (2, r#""DE":70"#, r#""DE":1,"DE":70"#),
+            (3, r#""trials":4"#, r#""trials":99,"trials":4"#),
+            (3, r#""adb_b":0.0"#, r#""adb_b":1.0,"adb_b":0.0"#),
+            (4, r#""trials":210"#, r#""trials":1,"trials":210"#),
+            (4, r#""DE":{"#, r#""DE":{},"DE":{"#),
+        ] {
+            let mut mutated = lines.clone();
+            assert!(
+                mutated[index].contains(from),
+                "expected {from:?} in line {index}: {}",
+                mutated[index]
+            );
+            mutated[index] = mutated[index].replacen(from, to, 1);
+            assert_eq!(
+                full_odaq(&log(&mutated), study).unwrap().0,
+                BLOCKED,
+                "line {index} replacement {from} -> {to}"
+            );
+        }
+
+        let (options, _, _) = fixture(&SUITE);
+        assert_eq!(
+            check(&options, |_, _| Ok(r#"{"id":7,"id":7}"#.into())),
+            Err("JSONDecodeError")
+        );
     }
 }
