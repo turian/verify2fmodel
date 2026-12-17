@@ -422,4 +422,86 @@ mod tests {
         fs::write(upper.pcm(ESTIMATE), ESTIMATE).unwrap();
         upper.rejected(MANIFEST);
     }
+
+    #[test]
+    fn rejects_zero_byte_manifest_notice_and_pcm_even_when_digest_and_size_match() {
+        let stage = Stage::repeated_pair();
+
+        // Direct regular() check rejects 0-byte files with the caller's reason.
+        let empty = stage.root.join("empty-file");
+        fs::write(&empty, b"").unwrap();
+        assert_eq!(regular(&empty, MISSING), Err(MISSING));
+        assert_eq!(regular(&empty, AUDIO), Err(AUDIO));
+        fs::remove_file(&empty).unwrap();
+
+        // 0-byte manifest.json must fail at regular() with MISSING, not MANIFEST.
+        let manifest_path = stage.root.join("manifest.json");
+        let empty_sha = sha(b"");
+        fs::write(&manifest_path, b"").unwrap();
+        let notice_hashes = TERMS.map(sha);
+        let notices = [
+            (NOTICES[0].0, notice_hashes[0].as_str()),
+            (NOTICES[1].0, notice_hashes[1].as_str()),
+        ];
+        assert_eq!(verify_stage(&stage.root, &empty_sha, &notices), Err(MISSING));
+
+        // 0-byte notice file must fail with LICENSE even if expected digest is sha(b"").
+        let stage_notice = Stage::repeated_pair();
+        fs::write(stage_notice.root.join(NOTICES[0].0), b"").unwrap();
+        let notices_empty = [
+            (NOTICES[0].0, empty_sha.as_str()),
+            (NOTICES[1].0, notice_hashes[1].as_str()),
+        ];
+        assert_eq!(
+            verify_stage(&stage_notice.root, &stage_notice.pin, &notices_empty),
+            Err(LICENSE)
+        );
+
+        // 0-byte PCM file with samples_per_channel == 0 and sha(b"") must still fail with AUDIO.
+        let zero_pcm_stage = Stage::new(json!([
+            {
+                "reference_sha256": empty_sha,
+                "estimate_sha256": empty_sha,
+                "samples_per_channel": 0
+            }
+        ]));
+        fs::write(zero_pcm_stage.pcm(b""), b"").unwrap();
+        zero_pcm_stage.rejected(AUDIO);
+    }
+
+    #[test]
+    fn cli_handles_help_double_dash_and_invalid_arguments() {
+        let stage = Stage::repeated_pair();
+        let hashes = TERMS.map(sha);
+        let notices = [
+            (NOTICES[0].0, hashes[0].as_str()),
+            (NOTICES[1].0, hashes[1].as_str()),
+        ];
+        for flag in ["-h", "--help"] {
+            let (code, stdout, stderr) = cli(&[OsString::from(flag)], &stage.pin, &notices);
+            assert_eq!(code, 0);
+            assert!(stdout.contains(USAGE));
+            assert!(stderr.is_empty());
+        }
+        let (code, stdout, stderr) = cli(
+            &[OsString::from("--"), stage.root.as_os_str().to_owned()],
+            &stage.pin,
+            &notices,
+        );
+        assert_eq!(code, 0);
+        assert!(stdout.contains("2 distinct PCM files verified."));
+        assert!(stderr.is_empty());
+
+        for bad in [
+            vec![],
+            vec![OsString::from("-x")],
+            vec![
+                OsString::from("--manifest-sha256"),
+                stage.root.as_os_str().to_owned(),
+                OsString::from("extra"),
+            ],
+        ] {
+            assert_eq!(cli(&bad, &stage.pin, &notices), (2, String::new(), USAGE.into()));
+        }
+    }
 }

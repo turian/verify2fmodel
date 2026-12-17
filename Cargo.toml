@@ -100,6 +100,14 @@ name = "wheel_control"
 path = "adapters/release/wheel_control.rs"
 
 [[bin]]
+name = "release_gate"
+path = "adapters/release/gate.rs"
+
+[[bin]]
+name = "release_check"
+path = "adapters/release/check.rs"
+
+[[bin]]
 name = "check_stage"
 path = "adapters/odaq/check_stage.rs"
 

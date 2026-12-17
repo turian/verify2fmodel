@@ -363,8 +363,21 @@ fn options(mut args: impl Iterator<Item = String>, extend: bool, hosted: bool) -
 // One interpreter owns all live Torch calls and the pool of original-driver workers.
 // Never forward Python stderr or JSON parse errors (both can contain private data).
 struct Observer {
-    child: Child,
-    output: Option<BufReader<ChildStdout>>,
+    io: ObserverIo,
+}
+
+enum ObserverIo {
+    Child {
+        child: Child,
+        output: Option<BufReader<ChildStdout>>,
+    },
+    #[cfg(test)]
+    Fake {
+        handler: Box<dyn FnMut(Value) -> Result<Vec<String>>>,
+        pending: std::collections::VecDeque<String>,
+        extra_output: bool,
+        fail_exit: bool,
+    },
 }
 
 fn observer_root() -> PathBuf {
@@ -406,50 +419,97 @@ impl Observer {
             .map_err(|_| "cannot launch isolated observer")?;
         let output = BufReader::new(child.stdout.take().ok_or("observer stdout")?);
         Ok(Self {
-            child,
-            output: Some(output),
+            io: ObserverIo::Child {
+                child,
+                output: Some(output),
+            },
         })
     }
 
+    #[cfg(test)]
+    fn fake(
+        initial: Vec<String>,
+        handler: impl FnMut(Value) -> Result<Vec<String>> + 'static,
+    ) -> Self {
+        Self {
+            io: ObserverIo::Fake {
+                handler: Box::new(handler),
+                pending: initial.into(),
+                extra_output: false,
+                fail_exit: false,
+            },
+        }
+    }
+
     fn send(&mut self, request: Value) -> Result<()> {
-        writeln!(
-            self.child.stdin.as_mut().ok_or("observer stdin")?,
-            "{request}"
-        )
-        .map_err(|_| "observer request failed")?;
-        Ok(())
+        match &mut self.io {
+            ObserverIo::Child { child, .. } => {
+                writeln!(
+                    child.stdin.as_mut().ok_or("observer stdin")?,
+                    "{request}"
+                )
+                .map_err(|_| "observer request failed")?;
+                Ok(())
+            }
+            #[cfg(test)]
+            ObserverIo::Fake {
+                handler, pending, ..
+            } => {
+                pending.extend(handler(request)?);
+                Ok(())
+            }
+        }
     }
 
     fn read_line(&mut self) -> Result<String> {
-        let output = self.output.as_mut().ok_or("observer stdout")?;
-        read_bounded_line(output, MAX_OBSERVER_LINE)
+        match &mut self.io {
+            ObserverIo::Child { output, .. } => {
+                let output = output.as_mut().ok_or("observer stdout")?;
+                read_bounded_line(output, MAX_OBSERVER_LINE)
+            }
+            #[cfg(test)]
+            ObserverIo::Fake { pending, .. } => Ok(pending.pop_front().unwrap_or_default()),
+        }
     }
 
     fn finish(mut self) -> Result<()> {
-        self.child.stdin.take();
-        require(
-            self.output
-                .as_mut()
-                .ok_or("observer stdout")?
-                .fill_buf()
-                .map_err(|_| "observer pipe failed")?
-                .is_empty(),
-            "extra observer output",
-        )?;
-        require(
-            self.child.wait().is_ok_and(|s| s.success()),
-            "observer failed",
-        )
+        match &mut self.io {
+            ObserverIo::Child { child, output } => {
+                child.stdin.take();
+                require(
+                    output
+                        .as_mut()
+                        .ok_or("observer stdout")?
+                        .fill_buf()
+                        .map_err(|_| "observer pipe failed")?
+                        .is_empty(),
+                    "extra observer output",
+                )?;
+                require(child.wait().is_ok_and(|s| s.success()), "observer failed")
+            }
+            #[cfg(test)]
+            ObserverIo::Fake {
+                pending,
+                extra_output,
+                fail_exit,
+                ..
+            } => {
+                require(pending.is_empty() && !*extra_output, "extra observer output")?;
+                require(!*fail_exit, "observer failed")
+            }
+        }
     }
 }
 
 impl Drop for Observer {
     fn drop(&mut self) {
-        // Close both pipes on rejection too. Let Python unwind the temporary
-        // WAV directories and join active Octave jobs before exiting.
-        self.child.stdin.take();
-        self.output.take();
-        let _ = self.child.wait();
+        if let ObserverIo::Child { child, output } = &mut self.io {
+            // Close both pipes on rejection too. Let Python unwind the temporary
+            // WAV directories and join active Octave jobs before exiting.
+            child.stdin.take();
+            output.take();
+            let _ = child.wait();
+        }
     }
 }
 
@@ -925,37 +985,156 @@ fn verify_observer_lock(lock: &Value, expected_wheel: &str) -> Result<()> {
     )
 }
 
+struct ReplayEnv {
+    verifier_root: PathBuf,
+    observers_root: PathBuf,
+    expected_observer_sha: String,
+    expected_product_sha: String,
+    data_dir: Option<PathBuf>,
+    reader_path: PathBuf,
+    #[cfg(test)]
+    stage_pin: Option<String>,
+    #[cfg(test)]
+    summary_path: Option<PathBuf>,
+    #[cfg(test)]
+    outputs_path: Option<PathBuf>,
+    #[cfg(test)]
+    expected_version: Option<String>,
+    #[cfg(test)]
+    start_observer: Option<Box<dyn FnMut(&Path, &Path) -> Result<Observer>>>,
+    #[cfg(test)]
+    provenance_hook: Option<Box<dyn Fn() -> Result<(String, String)>>>,
+    #[cfg(test)]
+    answers_source_override: Option<Value>,
+}
+
+impl ReplayEnv {
+    fn live() -> Self {
+        Self {
+            verifier_root: PathBuf::from(env!("CARGO_MANIFEST_DIR")),
+            observers_root: observer_root(),
+            expected_observer_sha: candidate::PINNED_OBSERVER_SHA.to_owned(),
+            expected_product_sha: candidate::PINNED_HISTORICAL_PRODUCT_SHA.to_owned(),
+            data_dir: env::var_os("DEVBOX_DATA_DIR").map(PathBuf::from),
+            reader_path: PathBuf::from("reader.py"),
+            #[cfg(test)]
+            stage_pin: None,
+            #[cfg(test)]
+            summary_path: None,
+            #[cfg(test)]
+            outputs_path: None,
+            #[cfg(test)]
+            expected_version: None,
+            #[cfg(test)]
+            start_observer: None,
+            #[cfg(test)]
+            provenance_hook: None,
+            #[cfg(test)]
+            answers_source_override: None,
+        }
+    }
+
+    fn answers_source(
+        &self,
+        product: &Path,
+        pin: &str,
+        runtime: &Value,
+        inventory: &[Value],
+    ) -> Result<Value> {
+        #[cfg(test)]
+        if let Some(ref src) = self.answers_source_override {
+            return Ok(src.clone());
+        }
+        answers::source(
+            product,
+            &self.observers_root,
+            self.data_dir.as_deref(),
+            &self.reader_path,
+            pin,
+            runtime,
+            inventory,
+        )
+    }
+
+    fn observe_provenance(&self, product: &Path) -> Result<(String, String)> {
+        #[cfg(test)]
+        if let Some(ref hook) = self.provenance_hook {
+            return hook();
+        }
+        observe_receipt_provenance(
+            &self.verifier_root,
+            &self.observers_root,
+            product,
+            &self.expected_observer_sha,
+            &self.expected_product_sha,
+        )
+    }
+
+    fn check_stage(&self, stage: &Path) -> Result<String> {
+        #[cfg(test)]
+        if let Some(ref pin) = self.stage_pin {
+            return Ok(pin.clone());
+        }
+        let check_stage = env::current_exe()
+            .map_err(|_| "check_stage path")?
+            .with_file_name("check_stage");
+        let checked = Command::new(check_stage)
+            .arg("--manifest-sha256")
+            .arg(stage)
+            .output()
+            .map_err(|_| "cannot run check_stage")?;
+        require(checked.status.success(), "ODAQ stage verification failed")?;
+        Ok(std::str::from_utf8(&checked.stdout)
+            .map_err(|_| "stage digest")?
+            .trim()
+            .to_owned())
+    }
+
+    fn start(&mut self, product: &Path, wheel: &Path) -> Result<Observer> {
+        #[cfg(test)]
+        if let Some(ref mut f) = self.start_observer {
+            return f(product, wheel);
+        }
+        Observer::start(product, wheel)
+    }
+
+    fn expected_version(&self) -> Result<&'static str> {
+        #[cfg(test)]
+        if let Some(ref v) = self.expected_version {
+            return candidate::expected_version_from_env(Some(v.as_str()));
+        }
+        candidate::expected_version_from_env(
+            env::var("TORCH2FMODEL_EXPECTED_VERSION").ok().as_deref(),
+        )
+    }
+
+    fn ci_receipt_paths(&self) -> Result<(PathBuf, PathBuf)> {
+        #[cfg(test)]
+        if let (Some(summary), Some(outputs)) = (&self.summary_path, &self.outputs_path) {
+            return Ok((summary.clone(), outputs.clone()));
+        }
+        let summary = env::var_os("GITHUB_STEP_SUMMARY").ok_or("missing summary path")?;
+        let outputs = env::var_os("GITHUB_OUTPUT").ok_or("missing outputs path")?;
+        Ok((PathBuf::from(summary), PathBuf::from(outputs)))
+    }
+}
+
 fn study(
     args: &Options,
     cold: Option<&answers::Trial>,
     mut observer: Observer,
     wheel: &str,
     candidate: Option<&VerifiedCandidate>,
+    env: &ReplayEnv,
 ) -> Result<Option<answers::Trial>> {
     let replay_start = Instant::now();
     let initial_provenance = if args.receipt_out.is_some() {
-        Some(observe_receipt_provenance(
-            Path::new(env!("CARGO_MANIFEST_DIR")),
-            &observer_root(),
-            &args.product,
-            candidate::PINNED_OBSERVER_SHA,
-            candidate::PINNED_HISTORICAL_PRODUCT_SHA,
-        )?)
+        Some(env.observe_provenance(&args.product)?)
     } else {
         None
     };
-    let check_stage = env::current_exe()
-        .map_err(|_| "check_stage path")?
-        .with_file_name("check_stage");
-    let checked = Command::new(check_stage)
-        .arg("--manifest-sha256")
-        .arg(&args.stage)
-        .output()
-        .map_err(|_| "cannot run check_stage")?;
-    require(checked.status.success(), "ODAQ stage verification failed")?;
-    let pin = std::str::from_utf8(&checked.stdout)
-        .map_err(|_| "stage digest")?
-        .trim();
+    let pin = env.check_stage(&args.stage)?;
+    let pin = pin.as_str();
     observer.send(json!({
         "manifest": pin, "stage": args.stage.to_str().ok_or("stage path")?, "workers": args.workers
     }))?;
@@ -972,7 +1151,7 @@ fn study(
     let runtime = runtime_provenance(args.workers, &info)?;
     println!("Inputs {pin} {wheel} {runtime}");
     let provenance = (args.compare || args.answers.is_some())
-        .then(|| answers::source(&args.product, &observer_root(), pin, &runtime, inventory))
+        .then(|| env.answers_source(&args.product, pin, &runtime, inventory))
         .transpose()?;
     let saved = match (cold, &args.answers, &provenance) {
         (Some(trial), _, Some(source)) => Some(trial.restore(source, &pairs)?),
@@ -1052,13 +1231,7 @@ fn study(
     let replay_s = replay_start.elapsed().as_secs_f64();
     if let Some(ref receipt_path) = args.receipt_out {
         let verified = candidate.ok_or("candidate identity")?;
-        let final_provenance = observe_receipt_provenance(
-            Path::new(env!("CARGO_MANIFEST_DIR")),
-            &observer_root(),
-            &args.product,
-            candidate::PINNED_OBSERVER_SHA,
-            candidate::PINNED_HISTORICAL_PRODUCT_SHA,
-        )?;
+        let final_provenance = env.observe_provenance(&args.product)?;
         require(
             initial_provenance.as_ref() == Some(&final_provenance),
             "checkout changed during replay",
@@ -1139,21 +1312,22 @@ fn study(
             &aggregate,
             maxima,
         )?;
-        let summary = env::var_os("GITHUB_STEP_SUMMARY").ok_or("missing summary path")?;
-        let outputs = env::var_os("GITHUB_OUTPUT").ok_or("missing outputs path")?;
-        receipt::write_receipt(&receipt, Path::new(&summary), Path::new(&outputs))?;
+        let (summary, outputs) = env.ci_receipt_paths()?;
+        receipt::write_receipt(&receipt, &summary, &outputs)?;
     }
     Ok(None)
 }
 
-fn pass(args: &Options, cold: Option<&answers::Trial>) -> Result<Option<answers::Trial>> {
+fn pass(
+    args: &Options,
+    cold: Option<&answers::Trial>,
+    env: &mut ReplayEnv,
+) -> Result<Option<answers::Trial>> {
     if let Some(mode) = &args.answers {
         answers::preflight(&args.stage, mode)?;
     }
     let (candidate, wheel, digest) = if let Some(ref directory) = args.candidate {
-        let expected_version = candidate::expected_version_from_env(
-            env::var("TORCH2FMODEL_EXPECTED_VERSION").ok().as_deref(),
-        )?;
+        let expected_version = env.expected_version()?;
         let verified = candidate::load_candidate_dir(directory, expected_version)?;
         let wheel = verified.wheel_path.clone();
         let digest = verified.wheel_sha256.clone();
@@ -1172,7 +1346,7 @@ fn pass(args: &Options, cold: Option<&answers::Trial>) -> Result<Option<answers:
         };
         (None, wheel.clone(), DEVELOPMENT_WHEEL.to_owned())
     };
-    let mut observer = Observer::start(&args.product, &wheel)?;
+    let mut observer = env.start(&args.product, &wheel)?;
     let lock = parse_lock(&observer.read_line()?)?;
     verify_observer_lock(&lock, &digest)?;
     println!("Installed wheel verified {digest}");
@@ -1180,19 +1354,19 @@ fn pass(args: &Options, cold: Option<&answers::Trial>) -> Result<Option<answers:
         synthetic(observer)?;
         Ok(None)
     } else {
-        study(args, cold, observer, &digest, candidate.as_ref())
+        study(args, cold, observer, &digest, candidate.as_ref(), env)
     }
 }
 
-fn run(args: Options) -> Result<()> {
+fn run(args: Options, env: &mut ReplayEnv) -> Result<()> {
     let start = Instant::now();
-    let first = pass(&args, None)?;
+    let first = pass(&args, None, env)?;
     if args.compare {
         let trial = first.ok_or("missing full cold comparison")?;
         let cold = start.elapsed().as_secs_f64();
         println!("Cold comparison (194 fresh) passed in {cold:.3}s. Starting warm replay.");
         let start = Instant::now();
-        pass(&args, Some(&trial))?;
+        pass(&args, Some(&trial), env)?;
         let warm = start.elapsed().as_secs_f64();
         println!(
             "ODAQ parity only. 210 trials, both CPU modes, 4 fresh and 190 reused. Cold {cold:.3}s, warm {warm:.3}s."
@@ -1280,7 +1454,8 @@ fn main() -> ExitCode {
         eprintln!("{USAGE}");
         return ExitCode::from(2);
     };
-    match run(args) {
+    let mut replay_env = ReplayEnv::live();
+    match run(args, &mut replay_env) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("ODAQ failed: {error}");

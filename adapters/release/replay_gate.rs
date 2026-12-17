@@ -65,24 +65,23 @@ fn observe(python: &Path, wheel: &Path, input: &[u8], portable: bool) -> Result<
     Ok(output.stdout)
 }
 
-fn install(python: &Path, wheel: &Path, approved: &str) -> Result<()> {
+fn install(uv: &Path, python: &Path, wheel: &Path, approved: &str) -> Result<()> {
     let digest = sha256(&fs::read(wheel)?);
     if digest != approved {
         return Err(format!("gate install: expected {approved}, observed {digest}").into());
     }
-    run(Command::new("uv")
+    run(Command::new(uv)
         .args(["pip", "install", "--python"])
         .arg(python)
         .args(["--no-deps", "--no-index", "--reinstall", "--no-cache"])
         .arg(wheel))
 }
 
-fn verdict(values: &[String], error: &str) -> Result<()> {
+fn verdict(gate: &[&str], values: &[String], error: &str) -> Result<()> {
     let input = values.join("\n") + "\n";
-    let output = feed(
-        Command::new("./gate").arg("check").stderr(Stdio::piped()),
-        input.as_bytes(),
-    )?;
+    let mut cmd = Command::new(gate[0]);
+    cmd.args(&gate[1..]).stderr(Stdio::piped());
+    let output = feed(&mut cmd, input.as_bytes())?;
     let actual = String::from_utf8(output.stderr)?;
     if actual != error {
         return Err(format!("gate differences: expected {error:?}, observed {actual:?}").into());
@@ -94,7 +93,13 @@ fn verdict(values: &[String], error: &str) -> Result<()> {
     Ok(())
 }
 
-fn check(result: &Value, wheel_sha: &str, hashes: &[String], error: &str) -> Result<Vec<String>> {
+fn check(
+    gate: &[&str],
+    result: &Value,
+    wheel_sha: &str,
+    hashes: &[String],
+    error: &str,
+) -> Result<Vec<String>> {
     if result["wheel_sha256"] != wheel_sha {
         return Err(format!(
             "gate wheel: expected {wheel_sha}, observed {}",
@@ -118,11 +123,16 @@ fn check(result: &Value, wheel_sha: &str, hashes: &[String], error: &str) -> Res
         .iter()
         .map(|r| json!([r["bounds"], r["frames"]]).to_string())
         .collect();
-    verdict(&values, error)?;
+    verdict(gate, &values, error)?;
     Ok(values)
 }
 
-fn reject_stale_rows(original: &Value, approved: &str, hashes: &[String]) -> Result<()> {
+fn reject_stale_rows(
+    gate: &[&str],
+    original: &Value,
+    approved: &str,
+    hashes: &[String],
+) -> Result<()> {
     let [a, b, c, d] = original["rows"]
         .as_array()
         .ok_or("missing rows")?
@@ -141,7 +151,7 @@ fn reject_stale_rows(original: &Value, approved: &str, hashes: &[String]) -> Res
     ] {
         let mut changed = original.clone();
         changed["rows"] = rows;
-        match check(&changed, approved, hashes, "") {
+        match check(gate, &changed, approved, hashes, "") {
             Err(e) if e.to_string().starts_with("ordered gate operands:") => {}
             Err(e) => return Err(e),
             Ok(_) => {
@@ -152,13 +162,14 @@ fn reject_stale_rows(original: &Value, approved: &str, hashes: &[String]) -> Res
     Ok(())
 }
 
-fn reject_wrong_row_counts(mut values: Vec<String>) -> Result<()> {
+fn reject_wrong_row_counts(gate: &[&str], mut values: Vec<String>) -> Result<()> {
     verdict(
+        gate,
         &values[..values.len() - 1],
         "sum=32768: expected [[0,4],[]], observed <missing>\n",
     )?;
     values.push(values[0].clone());
-    verdict(&values, "unexpected trailing observation [[0,0],[]]\n")
+    verdict(gate, &values, "unexpected trailing observation [[0,0],[]]\n")
 }
 
 fn receipt_line(mut receipt: Value) -> String {
@@ -177,7 +188,14 @@ fn receipt_line(mut receipt: Value) -> String {
     line
 }
 
-fn receipt(candidate: &Value, mut original: Value, portable: Value, controls: Value) -> Result<()> {
+fn receipt(
+    candidate: &Value,
+    mut original: Value,
+    portable: Value,
+    controls: Value,
+    out_path: &Path,
+    summary_path: &Path,
+) -> Result<()> {
     let fields = json!({
         "schema_version": 2,
         "portable_jsonl_sha256": portable,
@@ -197,12 +215,12 @@ fn receipt(candidate: &Value, mut original: Value, portable: Value, controls: Va
         }
     }
     let line = receipt_line(original);
-    fs::write("gate.json", &line)?;
+    fs::write(out_path, &line)?;
     print!("Five-sample gate {line}");
     let mut summary = OpenOptions::new()
         .append(true)
         .create(true)
-        .open(env::var("GITHUB_STEP_SUMMARY")?)?;
+        .open(summary_path)?;
     writeln!(
         summary,
         "Verified four mono CPU windows and restored the wheel.\n\n```json\n{line}```\n"
@@ -265,10 +283,12 @@ fn main() -> Result<()> {
     };
 
     // replay installed the authenticated archive before calling this binary.
+    let gate = ["./gate", "check"];
+    let uv = Path::new("uv");
     let original = read(wheel)?;
-    let values = check(&original, &approved, &hashes, "")?;
-    reject_stale_rows(&original, &approved, &hashes)?;
-    reject_wrong_row_counts(values)?;
+    let values = check(&gate, &original, &approved, &hashes, "")?;
+    reject_stale_rows(&gate, &original, &approved, &hashes)?;
+    reject_wrong_row_counts(&gate, values)?;
     let mut portable = json!({"original": portable::compare(python, wheel, "original")?});
     let mut controls = json!({});
     let control = env::current_exe()?.with_file_name("wheel_control");
@@ -278,9 +298,9 @@ fn main() -> Result<()> {
             run(Command::new(&control).arg(wheel).args([fault, fault]))?;
             let path = Path::new(fault).join(filename);
             let digest = sha256(&fs::read(&path)?);
-            install(python, &path, &digest)?;
+            install(uv, python, &path, &digest)?;
             let changed = read(&path)?;
-            check(&changed, &digest, &hashes, error)?;
+            check(&gate, &changed, &digest, &hashes, error)?;
             if fault == "inclusive" {
                 portable[fault] = json!(portable::compare(python, &path, fault)?);
             }
@@ -294,9 +314,9 @@ fn main() -> Result<()> {
     })();
 
     // Delay propagating any fault until the real install and both replays finish.
-    install(python, wheel, &approved)?;
+    install(uv, python, wheel, &approved)?;
     let restored = read(wheel)?;
-    check(&restored, &approved, &hashes, "")?;
+    check(&gate, &restored, &approved, &hashes, "")?;
     if restored != original {
         return Err(format!("restored gate: expected {original}, observed {restored}").into());
     }
@@ -305,7 +325,15 @@ fn main() -> Result<()> {
         return Err("restored portable results differ from original".into());
     }
     faults?;
-    receipt(&replay.identity, original, portable, controls)
+    let summary = env::var("GITHUB_STEP_SUMMARY")?;
+    receipt(
+        &replay.identity,
+        original,
+        portable,
+        controls,
+        Path::new("gate.json"),
+        Path::new(&summary),
+    )
 }
 
 #[cfg(test)]
@@ -335,6 +363,7 @@ mod tests {
 
     #[test]
     fn reject_stale_operands_before_gate_comparison() -> Result<()> {
+        let gate = ["true"];
         let hashes = ["a", "b", "c", "d"].map(str::to_owned);
         let rows: Vec<_> = hashes
             .iter()
@@ -345,9 +374,167 @@ mod tests {
             })
             .collect();
         let original = json!({"wheel_sha256": "approved", "rows": rows});
-        reject_stale_rows(&original, "approved", &hashes)?;
-        let error = check(&original, "different", &hashes, "").unwrap_err();
+        reject_stale_rows(&gate, &original, "approved", &hashes)?;
+        let error = check(&gate, &original, "different", &hashes, "").unwrap_err();
         assert!(error.to_string().starts_with("gate wheel:"));
+
+        // Happy-path check returns exact serialized values; length/hash/type mismatches fail.
+        let values = check(&gate, &original, "approved", &hashes, "")?;
+        assert_eq!(values, vec!["[[0,0],[]]"; 4]);
+        let mut short = original.clone();
+        short["rows"].as_array_mut().unwrap().pop();
+        assert!(
+            check(&gate, &short, "approved", &hashes, "")
+                .unwrap_err()
+                .to_string()
+                .starts_with("ordered gate operands:")
+        );
+        let mut bad_hash = original.clone();
+        bad_hash["rows"][2]["pcm_sha256"] = json!("wrong");
+        assert!(
+            check(&gate, &bad_hash, "approved", &hashes, "")
+                .unwrap_err()
+                .to_string()
+                .starts_with("ordered gate operands:")
+        );
+        let mut non_string_hash = original.clone();
+        non_string_hash["rows"][0]["pcm_sha256"] = json!(123);
+        assert!(
+            check(&gate, &non_string_hash, "approved", &hashes, "")
+                .unwrap_err()
+                .to_string()
+                .starts_with("ordered gate operands:")
+        );
+
+        // reject_stale_rows rejects non-4 rows and propagates non-operand errors.
+        assert_eq!(
+            reject_stale_rows(&gate, &short, "approved", &hashes)
+                .unwrap_err()
+                .to_string(),
+            "expected four gate rows"
+        );
+        assert!(
+            reject_stale_rows(&gate, &original, "different", &hashes)
+                .unwrap_err()
+                .to_string()
+                .starts_with("gate wheel:")
+        );
+        assert_eq!(
+            reject_stale_rows(&gate, &json!({"wheel_sha256": "approved"}), "approved", &hashes)
+                .unwrap_err()
+                .to_string(),
+            "missing rows"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn install_verdict_wrong_row_counts_and_receipt_enforce_controls() -> Result<()> {
+        let dir = env::temp_dir().join(format!(
+            "replay-gate-test-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        fs::create_dir(&dir)?;
+        let wheel = dir.join("fake.whl");
+        fs::write(&wheel, b"wheel-bytes")?;
+        let digest = sha256(b"wheel-bytes");
+
+        // install() rejects mismatched digest before invoking uv, then checks uv exit status.
+        assert!(
+            install(Path::new("true"), Path::new("py"), &wheel, &"0".repeat(64))
+                .unwrap_err()
+                .to_string()
+                .starts_with("gate install:")
+        );
+        install(Path::new("true"), Path::new("py"), &wheel, &digest)?;
+        assert!(install(Path::new("false"), Path::new("py"), &wheel, &digest).is_err());
+
+        // verdict() checks stdin payload, exact stderr, and exact exit code (0 vs 1).
+        let values = vec![
+            "[[0,0],[]]".to_owned(),
+            "[[0,0],[]]".to_owned(),
+            "[[0,4],[]]".to_owned(),
+            "[[0,4],[]]".to_owned(),
+        ];
+        verdict(&["sh", "-c", "test \"$(cat)\" = \"[[0,0],[]]\n[[0,0],[]]\n[[0,4],[]]\n[[0,4],[]]\""], &values, "")?;
+        assert!(
+            verdict(&["sh", "-c", "printf 'boom\\n' >&2"], &values, "")
+                .unwrap_err()
+                .to_string()
+                .starts_with("gate differences:")
+        );
+        assert!(
+            verdict(&["sh", "-c", "exit 1"], &values, "")
+                .unwrap_err()
+                .to_string()
+                .starts_with("gate status:")
+        );
+        verdict(&["sh", "-c", "printf 'boom\\n' >&2; exit 1"], &values, "boom\n")?;
+        assert!(
+            verdict(&["sh", "-c", "printf 'boom\\n' >&2; exit 0"], &values, "boom\n")
+                .unwrap_err()
+                .to_string()
+                .starts_with("gate status:")
+        );
+
+        // reject_wrong_row_counts() passes only when gate rejects 3-row and 5-row inputs.
+        let strict_gate = [
+            "sh",
+            "-c",
+            "n=$(wc -l); if [ \"$n\" -eq 3 ]; then printf 'sum=32768: expected [[0,4],[]], observed <missing>\\n' >&2; exit 1; elif [ \"$n\" -eq 5 ]; then printf 'unexpected trailing observation [[0,0],[]]\\n' >&2; exit 1; fi",
+        ];
+        reject_wrong_row_counts(&strict_gate, values.clone())?;
+        assert!(reject_wrong_row_counts(&["true"], values.clone()).is_err());
+        let accept_trailing_only = [
+            "sh",
+            "-c",
+            "n=$(wc -l); if [ \"$n\" -eq 3 ]; then printf 'sum=32768: expected [[0,4],[]], observed <missing>\\n' >&2; exit 1; fi",
+        ];
+        assert!(reject_wrong_row_counts(&accept_trailing_only, values).is_err());
+
+        // receipt() writes sorted JSON + LF, appends summary, and rejects reserved/missing fields.
+        let out_path = dir.join("gate.json");
+        let summary_path = dir.join("summary.md");
+        let candidate = json!({"source_sha": "1".repeat(40), "verifier_sha": "2".repeat(40)});
+        let original = json!({"wheel_sha256": digest, "rows": []});
+        receipt(
+            &candidate,
+            original.clone(),
+            json!({"original": "p"}),
+            json!({"inclusive": {}}),
+            &out_path,
+            &summary_path,
+        )?;
+        let written = fs::read_to_string(&out_path)?;
+        assert!(written.ends_with('\n'));
+        let parsed: Value = serde_json::from_str(&written)?;
+        assert_eq!(parsed["schema_version"], 2);
+        assert_eq!(parsed["restored"], true);
+        assert_eq!(parsed["source_sha"], "1".repeat(40));
+        assert_eq!(parsed["verifier_sha"], "2".repeat(40));
+        assert_eq!(
+            parsed["checker_sha256"],
+            sha256(&fs::read(suite().join("gate.rs"))?)
+        );
+        assert!(fs::read_to_string(&summary_path)?.contains(&written));
+
+        let mut reserved = original.clone();
+        reserved["restored"] = json!(false);
+        assert!(
+            receipt(&candidate, reserved, json!({}), json!({}), &out_path, &summary_path)
+                .unwrap_err()
+                .to_string()
+                .contains("observer supplied reserved field restored")
+        );
+        assert!(
+            receipt(&json!({"verifier_sha": "2".repeat(40)}), original, json!({}), json!({}), &out_path, &summary_path)
+                .unwrap_err()
+                .to_string()
+                .contains("missing source_sha")
+        );
+
+        fs::remove_dir_all(&dir)?;
         Ok(())
     }
 

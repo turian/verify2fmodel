@@ -276,4 +276,143 @@ mod tests {
             assert_eq!(observe(&line), Err(reason.into()), "{clipped}");
         }
     }
+
+    fn build_jsonl(pack: &Value, stages: &[&str]) -> Vec<String> {
+        let mut lines = vec![
+            serde_json::json!({
+                "schema": SCHEMA,
+                "stages": stages,
+                "implementation": "test-impl",
+                "revision": "0123456789abcdef",
+            })
+            .to_string(),
+        ];
+        for group in pack["stages"].as_array().unwrap() {
+            let stage = group["stage"].as_str().unwrap();
+            if !stages.contains(&stage) {
+                continue;
+            }
+            let profile = group["profile"].as_str().unwrap();
+            for case in group["cases"].as_array().unwrap() {
+                let id = case["id"].as_str().unwrap();
+                let digest = sha256(&fixture_bytes(&pack["inputs"][id]).unwrap());
+                let mut obj = serde_json::Map::new();
+                obj.insert("stage".into(), serde_json::json!(stage));
+                obj.insert("id".into(), serde_json::json!(id));
+                obj.insert("profile".into(), serde_json::json!(profile));
+                obj.insert("input_sha256".into(), serde_json::json!(digest));
+                for (k, v) in case["expected"].as_object().unwrap() {
+                    obj.insert(k.clone(), v.clone());
+                }
+                lines.push(Value::Object(obj).to_string());
+            }
+        }
+        lines
+    }
+
+    fn decode_lines(lines: &[String], pack: &Value) -> Result<Vec<(String, String, String)>> {
+        let joined = lines.join("\n") + "\n";
+        decode(io::Cursor::new(joined.as_bytes()), pack)
+    }
+
+    #[test]
+    fn values_handles_window_null_and_rejects_unknown_stage_or_non_array_retained() {
+        let null_row = serde_json::json!({"start": null});
+        assert_eq!(values("window", &null_row, "window/sum-200").unwrap(), "null");
+        assert!(values("unknown", &null_row, "unknown/case").is_err());
+        let bad_boundary = serde_json::json!({"start": 0, "end": 4, "retained": 0});
+        assert!(values("boundary", &bad_boundary, "boundary/test").is_err());
+    }
+
+    #[test]
+    fn decode_validates_all_stages_window_null_and_rejects_tampered_rows() {
+        let fixture_pack = pack().unwrap();
+        let all_stages = ["calibration", "window", "boundary"];
+        let valid = build_jsonl(&fixture_pack, &all_stages);
+        let operands = decode_lines(&valid, &fixture_pack).unwrap();
+        assert_eq!(operands.len(), 8 + 2 + 15);
+
+        // Calibration wants include raw_atol; window/sum-200 decodes start: null as "null".
+        let cal_first = operands
+            .iter()
+            .find(|(label, _, _)| label == "calibration/clip-high")
+            .unwrap();
+        assert!(
+            cal_first.1.ends_with(" 5.1e-10"),
+            "missing raw_atol suffix: {}",
+            cal_first.1
+        );
+        let win_null = operands
+            .iter()
+            .find(|(label, _, _)| label == "window/sum-200")
+            .unwrap();
+        assert_eq!((win_null.1.as_str(), win_null.2.as_str()), ("null", "null"));
+        let win_hit = operands
+            .iter()
+            .find(|(label, _, _)| label == "window/sum-201")
+            .unwrap();
+        assert_eq!((win_hit.1.as_str(), win_hit.2.as_str()), ("0", "0"));
+
+        for (label, want, got) in &operands {
+            assert_eq!(compare::compare(label, want, got), Ok(()), "{label}");
+        }
+
+        // Partial stage selection returns only requested stages.
+        let window_only = build_jsonl(&fixture_pack, &["window"]);
+        let win_ops = decode_lines(&window_only, &fixture_pack).unwrap();
+        assert_eq!(win_ops.len(), 2);
+        assert_eq!(win_ops[0].0, "window/sum-200");
+        assert_eq!(win_ops[0].2, "null");
+        assert_eq!(win_ops[1].0, "window/sum-201");
+        assert_eq!(win_ops[1].2, "0");
+
+        // Header negative controls: schema, empty/blank implementation & revision, bad stages.
+        for bad_header in [
+            serde_json::json!({"schema": "wrong", "stages": ["window"], "implementation": "x", "revision": "1"}),
+            serde_json::json!({"schema": SCHEMA, "stages": ["window"], "implementation": "   ", "revision": "1"}),
+            serde_json::json!({"schema": SCHEMA, "stages": ["window"], "implementation": "x", "revision": ""}),
+            serde_json::json!({"schema": SCHEMA, "stages": [], "implementation": "x", "revision": "1"}),
+            serde_json::json!({"schema": SCHEMA, "stages": ["unknown"], "implementation": "x", "revision": "1"}),
+            serde_json::json!({"schema": SCHEMA, "stages": ["window", "window"], "implementation": "x", "revision": "1"}),
+            serde_json::json!({"schema": SCHEMA, "stages": [1], "implementation": "x", "revision": "1"}),
+        ] {
+            let mut mutated = window_only.clone();
+            mutated[0] = bad_header.to_string();
+            assert!(decode_lines(&mutated, &fixture_pack).is_err(), "{bad_header}");
+        }
+
+        // Per-field mismatch controls on a case row.
+        for (field, replacement) in [
+            ("stage", serde_json::json!("boundary")),
+            ("id", serde_json::json!("sum-201")),
+            ("profile", serde_json::json!("wrong-profile")),
+            ("input_sha256", serde_json::json!("0".repeat(64))),
+        ] {
+            let mut mutated = window_only.clone();
+            let mut row_val: Value = serde_json::from_str(&mutated[1]).unwrap();
+            row_val[field] = replacement;
+            mutated[1] = row_val.to_string();
+            let err = decode_lines(&mutated, &fixture_pack)
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains(&format!("window/sum-200.{field}:")), "{err}");
+        }
+
+        // Missing case row and unexpected trailing row are rejected.
+        let mut truncated = window_only.clone();
+        truncated.pop();
+        let err = decode_lines(&truncated, &fixture_pack)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("NOT MEASURED window/sum-201"), "{err}");
+
+        let mut trailing = window_only;
+        trailing.push("{}".into());
+        assert_eq!(
+            decode_lines(&trailing, &fixture_pack)
+                .unwrap_err()
+                .to_string(),
+            "unexpected trailing row"
+        );
+    }
 }

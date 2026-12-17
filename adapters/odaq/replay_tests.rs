@@ -1192,6 +1192,1167 @@ fn verify_receipt_subcommand_accepts_valid_and_rejects_tampered() {
         maybe_verify_receipt(&[OsString::from("--verify-receipt")]),
         Some(ExitCode::from(2))
     );
+    // Help flags, unknown flags, duplicate positional path, duplicate --receipt-sha256,
+    // missing --receipt-sha256 value, and non-verify-receipt passthrough.
+    assert_eq!(maybe_verify_receipt(&[OsString::from("product")]), None);
+    for help in ["--help", "-h"] {
+        assert_eq!(
+            maybe_verify_receipt(&[OsString::from("--verify-receipt"), OsString::from(help)]),
+            Some(ExitCode::SUCCESS)
+        );
+    }
+    for bad in [
+        vec!["--verify-receipt", "--unknown"],
+        vec!["--verify-receipt", "a.json", "b.json"],
+        vec!["--verify-receipt", "a.json", "--receipt-sha256"],
+        vec![
+            "--verify-receipt",
+            "a.json",
+            "--receipt-sha256",
+            "a.sha256",
+            "--receipt-sha256",
+            "b.sha256",
+        ],
+    ] {
+        let args: Vec<_> = bad.into_iter().map(OsString::from).collect();
+        assert_eq!(maybe_verify_receipt(&args), Some(ExitCode::from(2)));
+    }
 
     fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn cli_options_reject_duplicate_flags_and_inline_values_on_booleans() {
+    let parse =
+        |s: &str, extend, hosted| options(s.split_whitespace().map(String::from), extend, hosted);
+    let rev = source::DEFAULT_HUB_REVISION;
+    let base = format!(
+        "product --candidate-dir cand --stage stage --workers 32 --receipt-out out/odaq.json \
+         --receipt-sha256-out out/odaq.sha256 --odaq-source {rev} --setup-seconds 1.0 --acquire-seconds 2.0"
+    );
+    for dup in [
+        format!("{base} --receipt-out other.json"),
+        format!("{base} --receipt-sha256-out other.sha256"),
+        format!("{base} --odaq-source zenodo"),
+        format!("{base} --setup-seconds 3.0"),
+        format!("{base} --acquire-seconds 4.0"),
+        "product extra_product".to_owned(),
+        "product --check-wheel-only=1".to_owned(),
+        "product --stage s --timing-only=1 --workers 16".to_owned(),
+        "product --compare-reuse=1".to_owned(),
+        "product --stage s --save-answers=1".to_owned(),
+    ] {
+        assert!(parse(&dup, true, false).is_err(), "expected err for: {dup}");
+    }
+    assert!(parse("product --check-wheel-only", false, false).unwrap().wheel_only);
+    assert!(parse("product --stage s --timing-only --workers 16", false, false).unwrap().timing);
+    assert_eq!(parse_non_negative_seconds("0.0").unwrap(), 0.0);
+    assert!(parse_non_negative_seconds("-0.001").is_err());
+    assert!(parse_non_negative_seconds("inf").is_err());
+}
+
+#[test]
+fn inferred_detection_and_decisions_reject_every_single_field_tamper() {
+    // inferred_detection strict > 0.5 threshold and bounds.
+    assert_eq!(inferred_detection(&json!(0.0)).unwrap(), false);
+    assert_eq!(inferred_detection(&json!(0.5_f64.next_down())).unwrap(), false);
+    assert_eq!(inferred_detection(&json!(0.5)).unwrap(), false);
+    assert_eq!(inferred_detection(&json!(0.5_f64.next_up())).unwrap(), true);
+    assert_eq!(inferred_detection(&json!(1.0)).unwrap(), true);
+    for bad in [json!(-0.1), json!(1.1), Value::Null, json!("0.5")] {
+        assert_eq!(
+            inferred_detection(&bad).unwrap_err().to_string(),
+            "invalid retained probability"
+        );
+    }
+
+    let (group, trace) = delayed_lane();
+    assert_eq!(
+        decisions(&[], &trace).unwrap_err().to_string(),
+        "empty observer group"
+    );
+
+    // Independent single-field mutations across decisions().
+    let cases: [(&str, Value, &str); 18] = [
+        ("/restored", json!(false), "observer restoration"),
+        ("/calls", json!(["scalar", "batch"]), "scalar call order"),
+        ("/calls", json!(["batch", "batch"]), "batch call count"),
+        ("/calls", json!(["batch", "scalar", "scalar"]), "scalar call order"),
+        ("/singles", json!([]), "precursor coverage"),
+        ("/plans", json!([]), "batch plan count"),
+        ("/dtypes", json!(["torch.bool", "torch.uint8"]), "batch mask layout"),
+        ("/shapes/0/1", json!(24), "batch mask layout"),
+        ("/retained", json!([trace["retained"][0], trace["retained"][0]]), "batch mask layout"),
+        ("/eligible", json!([trace["eligible"][0], trace["eligible"][0]]), "batch mask layout"),
+        ("/probability", json!([trace["probability"][0], trace["probability"][0]]), "batch mask layout"),
+        ("/singles/0/reference/lane", json!(false), "scalar lane order"),
+        ("/singles/0/reference/device", json!("cuda"), "staged reference"),
+        ("/singles/0/reference/dtype", json!("torch.float32"), "staged reference"),
+        ("/singles/0/reference/staged", json!(false), "staged reference"),
+        ("/singles/0/estimate/device", json!("cuda"), "staged estimate"),
+        ("/singles/0/estimate/dtype", json!("torch.float32"), "staged estimate"),
+        ("/singles/0/estimate/staged", json!(false), "staged estimate"),
+    ];
+    for (path, replacement, reason) in cases {
+        let mut changed = trace.clone();
+        *changed.pointer_mut(path).unwrap() = replacement;
+        assert_eq!(
+            decisions(&group, &changed).unwrap_err().to_string(),
+            reason,
+            "{path}"
+        );
+    }
+
+    // Row-width mismatch in retained, eligible, probability independently.
+    for field in ["retained", "eligible", "probability"] {
+        let mut changed = trace.clone();
+        changed[field][0].as_array_mut().unwrap().pop();
+        assert_eq!(
+            decisions(&group, &changed).unwrap_err().to_string(),
+            "batch mask layout",
+            "{field}"
+        );
+    }
+
+    // Plan mismatch, scalar probability length mismatch, and physical > 2048 overflow.
+    let mut bad_plan = trace.clone();
+    bad_plan["singles"][0]["plan"]["warmup"] = json!(0);
+    assert_eq!(
+        decisions(&group, &bad_plan).unwrap_err().to_string(),
+        "batch read plan"
+    );
+    let mut bad_len = trace.clone();
+    bad_len["singles"][0]["probability"] = json!([0.5]);
+    assert_eq!(
+        decisions(&group, &bad_len).unwrap_err().to_string(),
+        "batch detections"
+    );
+    let mut bad_phys = trace;
+    bad_phys["singles"][0]["physical"] = json!(2049);
+    assert_eq!(
+        decisions(&group, &bad_phys).unwrap_err().to_string(),
+        "padding"
+    );
+}
+
+fn init_test_git_repo(root: &Path, name: &str, files: &[(&str, &str)]) -> (PathBuf, String) {
+    let dir = root.join(name);
+    fs::create_dir_all(&dir).unwrap();
+    assert!(
+        Command::new("git")
+            .current_dir(&dir)
+            .args(["init", "-q"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    for (rel, body) in files {
+        let path = dir.join(rel);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        fs::write(&path, body).unwrap();
+    }
+    assert!(
+        Command::new("git")
+            .current_dir(&dir)
+            .args(["add", "."])
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert!(
+        Command::new("git")
+            .current_dir(&dir)
+            .args([
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.invalid",
+                "commit",
+                "-q",
+                "-m",
+                "init",
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let out = Command::new("git")
+        .current_dir(&dir)
+        .args(["rev-parse", "HEAD"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    (dir, String::from_utf8(out.stdout).unwrap().trim().to_owned())
+}
+
+#[test]
+fn answers_revision_and_source_bind_clean_checkouts_and_archive_digests() {
+    use sha2::{Digest, Sha256};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+
+    let root = std::env::temp_dir().join(format!(
+        "odaq-answers-src-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    fs::create_dir(&root).unwrap();
+    let (product, prod_head) = init_test_git_repo(&root, "product", &[("README.md", "prod\n")]);
+    let (observers, obs_head) = init_test_git_repo(
+        &root,
+        "observers",
+        &[("experiments/verification/odaq.py", "print('ok')\n")],
+    );
+    let data_dir = root.join("data");
+    fs::create_dir_all(data_dir.join("extras")).unwrap();
+    let mcgill_bytes = b"mcgill-tar-gz-bytes";
+    fs::write(data_dir.join("extras/mcgill.tar.gz"), mcgill_bytes).unwrap();
+    let mcgill_sha = format!("{:x}", Sha256::digest(mcgill_bytes));
+    let reader_path = root.join("reader.py");
+    fs::write(&reader_path, b"reader-bytes").unwrap();
+    let reader_sha = format!("{:x}", Sha256::digest(b"reader-bytes"));
+    let obs_script_sha = format!("{:x}", Sha256::digest(b"print('ok')\n"));
+
+    // revision() returns exact HEAD on clean repo, rejects dirty repo and non-git dir.
+    assert_eq!(answers::revision(&product).unwrap(), prod_head);
+    assert_eq!(answers::revision(&observers).unwrap(), obs_head);
+    assert_eq!(
+        answers::revision(&data_dir).unwrap_err().to_string(),
+        "reference checkout"
+    );
+    fs::write(product.join("untracked"), "dirty").unwrap();
+    assert_eq!(
+        answers::revision(&product).unwrap_err().to_string(),
+        "dirty reference checkout"
+    );
+    fs::remove_file(product.join("untracked")).unwrap();
+
+    let runtime = json!({
+        "mcgill_archive_sha256": mcgill_sha,
+        "observer_revision": prod_head,
+    });
+    let inventory = vec![json!({"id": "DE_0"})];
+    let src = answers::source(
+        &product,
+        &observers,
+        Some(&data_dir),
+        &reader_path,
+        "manifest-sha",
+        &runtime,
+        &inventory,
+    )
+    .unwrap();
+    assert_eq!(src["schema"], 1);
+    assert_eq!(src["manifest"], "manifest-sha");
+    assert_eq!(src["runtime"], runtime);
+    assert_eq!(src["reader"], reader_sha);
+    assert_eq!(src["observer"], obs_head);
+    assert_eq!(src["observer_script"], obs_script_sha);
+    assert_eq!(
+        src["inventory"],
+        format!("{:x}", Sha256::digest(serde_json::to_vec(&inventory).unwrap()))
+    );
+
+    // Missing data root, wrong archive digest, wrong observer_revision, missing reader.
+    assert_eq!(
+        answers::source(&product, &observers, None, &reader_path, "m", &runtime, &inventory)
+            .unwrap_err()
+            .to_string(),
+        "missing McGill data root"
+    );
+    let mut bad_archive = runtime.clone();
+    bad_archive["mcgill_archive_sha256"] = json!("0".repeat(64));
+    assert_eq!(
+        answers::source(
+            &product,
+            &observers,
+            Some(&data_dir),
+            &reader_path,
+            "m",
+            &bad_archive,
+            &inventory
+        )
+        .unwrap_err()
+        .to_string(),
+        "McGill archive digest"
+    );
+    let mut bad_rev = runtime.clone();
+    bad_rev["observer_revision"] = json!("0".repeat(40));
+    assert_eq!(
+        answers::source(
+            &product,
+            &observers,
+            Some(&data_dir),
+            &reader_path,
+            "m",
+            &bad_rev,
+            &inventory
+        )
+        .unwrap_err()
+        .to_string(),
+        "historical product revision"
+    );
+    assert_eq!(
+        answers::source(
+            &product,
+            &observers,
+            Some(&data_dir),
+            &root.join("missing.py"),
+            "m",
+            &runtime,
+            &inventory
+        )
+        .unwrap_err()
+        .to_string(),
+        "reference input"
+    );
+
+    fs::remove_dir_all(&root).unwrap();
+}
+
+fn synthetic_pairs() -> Vec<Value> {
+    vec![
+        json!({"id": "DE_0", "reference_sha256": "ref0", "estimate_sha256": "est0", "samples_per_channel": 26112}),
+        json!({"id": "DE_1", "reference_sha256": "ref1", "estimate_sha256": "est1", "samples_per_channel": 26112}),
+        json!({"id": "LP_2", "reference_sha256": "ref2", "estimate_sha256": "est2", "samples_per_channel": 26112}),
+    ]
+}
+
+fn synthetic_group_trace(pairs: &[Value], indices: &[usize], raw_offset: f64) -> Value {
+    let n = indices.len();
+    let signal = json!({"lane": true, "dtype": "torch.int16", "device": "cpu", "staged": true});
+    let mut retained = [false; 25];
+    retained[23..].fill(true);
+    let mut eligible = [false; 25];
+    eligible[24] = true;
+    let mut probability = [0.0; 25];
+    probability[23] = 0.5;
+    probability[24] = 0.5_f64.next_up();
+
+    let mut calls = vec![json!("batch")];
+    let mut plans = Vec::new();
+    let mut singles = Vec::new();
+    let mut retained_rows = Vec::new();
+    let mut eligible_rows = Vec::new();
+    let mut prob_rows = Vec::new();
+    let mut rows = Vec::new();
+    for &idx in indices {
+        let lane_plan = json!({
+            "bounds": [23552, 26111 - idx],
+            "shape": [2, 26112],
+            "warmup": 23,
+            "stored": [23, 24],
+            "stop": 25,
+        });
+        calls.push(json!("scalar"));
+        plans.push(lane_plan.clone());
+        singles.push(json!({
+            "plan": lane_plan, "reference": signal, "estimate": signal,
+            "reads": delayed_reads(), "physical": 1536, "tail_nonzero": 0,
+            "probability": [0.5, 0.5_f64.next_up()],
+        }));
+        retained_rows.push(json!(retained));
+        eligible_rows.push(json!(eligible));
+        prob_rows.push(json!(probability));
+        let raw = 50.0 + idx as f64 + raw_offset;
+        let scores = json!({"avg_mod_diff_1b": 1.5, "adb_b": 2.5, "raw": raw, "clipped": raw});
+        let p = &pairs[idx];
+        rows.push(json!({
+            "id": p["id"],
+            "reference_sha256": p["reference_sha256"],
+            "estimate_sha256": p["estimate_sha256"],
+            "scalar": scores,
+            "batch": scores,
+        }));
+    }
+    json!({
+        "restored": true, "calls": calls, "plans": plans,
+        "shapes": [[n, 25], [n, 25], [n, 25]], "dtypes": ["torch.bool", "torch.bool"],
+        "retained": retained_rows, "eligible": eligible_rows, "probability": prob_rows,
+        "singles": singles, "device": "cpu", "shape": [n, 4], "rows": rows,
+    })
+}
+
+fn synthetic_fault_trace(pairs: &[Value], req: &Value) -> Value {
+    let mut trace = synthetic_group_trace(pairs, &[0, 1, 2], 0.0);
+    for key in ["rows", "device", "shape"] {
+        trace.as_object_mut().unwrap().remove(key);
+    }
+    let calls = req["calls"].as_array().unwrap();
+    let refs = req["references"].as_array().unwrap();
+    let ests = req["estimates"].as_array().unwrap();
+    if calls == &[json!(0), Value::Null, json!(0), json!(1), json!(2)] {
+        trace["calls"] = json!(["scalar", "batch", "scalar", "scalar", "scalar"]);
+    } else if calls == &[Value::Null, json!(0), json!(1)] {
+        trace["calls"] = json!(["batch", "scalar", "scalar"]);
+        trace["singles"].as_array_mut().unwrap().pop();
+    } else if calls == &[Value::Null, json!(0), json!(1), json!(2), json!(0)] {
+        trace["calls"] = json!(["batch", "scalar", "scalar", "scalar", "scalar"]);
+    } else if calls == &[Value::Null, Value::Null, json!(0), json!(1), json!(2)] {
+        trace["calls"] = json!(["batch", "batch", "scalar", "scalar", "scalar"]);
+    } else if calls == &[Value::Null, json!(1), json!(0), json!(2)] {
+        trace["singles"][0]["reference"]["lane"] = json!(false);
+    } else if refs != &[json!(0), json!(1), json!(2)] {
+        trace["singles"][0]["reference"]["staged"] = json!(false);
+    } else if ests != &[json!(0), json!(1), json!(2)] {
+        trace["singles"][0]["estimate"]["staged"] = json!(false);
+    }
+    trace
+}
+
+fn fake_synthetic_observer(
+    pairs: Vec<Value>,
+    mutate_measure_call: Option<(usize, f64)>,
+    corrupt_fault_restored: bool,
+) -> Observer {
+    let mut measure_idx = 0usize;
+    Observer::fake(Vec::new(), move |req| {
+        if req.get("synthetic").is_some() {
+            return Ok(vec![json!({"pairs": pairs, "threads": 4}).to_string()]);
+        }
+        if let Some(indices_val) = req.get("indices") {
+            measure_idx += 1;
+            let indices: Vec<usize> = indices_val
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v.as_u64().unwrap() as usize)
+                .collect();
+            let passes = if req["separate"] == true { 2 } else { 1 };
+            let offset = match mutate_measure_call {
+                Some((target, delta)) if target == measure_idx => delta,
+                _ => 0.0,
+            };
+            let obs = synthetic_group_trace(&pairs, &indices, offset);
+            let mut calls = vec!["batch"];
+            calls.extend(std::iter::repeat_n("scalar", indices.len()));
+            let resp = json!({
+                "observation": obs,
+                "calls": calls.repeat(passes),
+                "seconds": 0.01 * measure_idx as f64,
+            });
+            return Ok(vec![resp.to_string()]);
+        }
+        let mut trace = synthetic_fault_trace(&pairs, &req);
+        if corrupt_fault_restored {
+            trace["restored"] = json!(false);
+        }
+        Ok(vec![trace.to_string()])
+    })
+}
+
+#[test]
+fn measure_rejected_report_faults_and_synthetic_harness_enforce_controls() {
+    // rejected() checks exact error reason.
+    assert!(rejected(Ok(()), "x").is_err());
+    assert!(rejected::<()>(Err("y".into()), "x").is_err());
+    rejected::<()>(Err("x".into()), "x").unwrap();
+
+    // report() returns the computed original_summary and propagates errors.
+    let (f_rows, f_expected, f_actual) = checks::tests::fixture();
+    let f_cpu = cpu_summary(&f_rows, &f_actual, true).unwrap();
+    let summary = report(&f_rows, &f_expected, &f_actual, "rep", Some(&f_cpu)).unwrap();
+    assert_eq!(summary["trials"], 210);
+    assert_eq!(summary["unique"], 194);
+    assert!(report(&f_rows, &Expected::new(), &f_actual, "rep", Some(&f_cpu)).is_err());
+
+    // measure() checks pass counts, calls sequence, and seconds.
+    let pairs = synthetic_pairs();
+    let mut obs = fake_synthetic_observer(pairs.clone(), None, false);
+    let (actual, live, secs) = measure(&mut obs, &pairs, &[0, 1, 2], 2).unwrap();
+    assert_eq!(actual.len(), 3);
+    assert!(secs > 0.0);
+    let mut bad_calls_obs = Observer::fake(Vec::new(), {
+        let obs_val = live.clone();
+        move |_| {
+            Ok(vec![
+                json!({"observation": obs_val, "calls": ["batch"], "seconds": 0.1}).to_string(),
+            ])
+        }
+    });
+    assert_eq!(
+        measure(&mut bad_calls_obs, &pairs, &[0, 1, 2], 1)
+            .unwrap_err()
+            .to_string(),
+        "synthetic precursor count or order"
+    );
+
+    // faults() runs all 7 remote + 7 local controls and fails if restored == false.
+    let mut fault_obs = fake_synthetic_observer(pairs.clone(), None, false);
+    faults(&mut fault_obs, &pairs, &live).unwrap();
+    let mut bad_fault_obs = fake_synthetic_observer(pairs.clone(), None, true);
+    assert_eq!(
+        faults(&mut bad_fault_obs, &pairs, &live)
+            .unwrap_err()
+            .to_string(),
+        "observer restoration"
+    );
+
+    // synthetic() passes end-to-end and fails on warmup mismatch, timed mismatch,
+    // regrouped mismatch, restored mismatch, and wrong group size.
+    synthetic(fake_synthetic_observer(pairs.clone(), None, false)).unwrap();
+    assert_eq!(
+        synthetic(fake_synthetic_observer(pairs.clone(), Some((2, 1.0)), false))
+            .unwrap_err()
+            .to_string(),
+        "synthetic warmup equivalence"
+    );
+    assert_eq!(
+        synthetic(fake_synthetic_observer(pairs.clone(), Some((5, 1.0)), false))
+            .unwrap_err()
+            .to_string(),
+        "synthetic replay equivalence"
+    );
+    assert_eq!(
+        synthetic(fake_synthetic_observer(pairs.clone(), Some((14, 1.0)), false))
+            .unwrap_err()
+            .to_string(),
+        "restored replay"
+    );
+    let mut short_pairs = pairs.clone();
+    short_pairs.pop();
+    assert_eq!(
+        synthetic(fake_synthetic_observer(short_pairs, None, false))
+            .unwrap_err()
+            .to_string(),
+        "synthetic group"
+    );
+
+    // Observer::finish() rejects extra trailing output and non-zero observer exit.
+    let mut extra_obs = fake_synthetic_observer(pairs.clone(), None, false);
+    if let ObserverIo::Fake { extra_output, .. } = &mut extra_obs.io {
+        *extra_output = true;
+    }
+    assert_eq!(
+        synthetic(extra_obs).unwrap_err().to_string(),
+        "extra observer output"
+    );
+    let mut fail_obs = fake_synthetic_observer(pairs.clone(), None, false);
+    if let ObserverIo::Fake { fail_exit, .. } = &mut fail_obs.io {
+        *fail_exit = true;
+    }
+    assert_eq!(
+        synthetic(fail_obs).unwrap_err().to_string(),
+        "observer failed"
+    );
+
+    // Synthetic coverage guard rejects zero padding, zero warmup, and stored.last() < 24.
+    for (label, mutate) in [
+        (
+            "zero padding",
+            Box::new(|obs: &mut Value| obs["singles"][0]["physical"] = json!(2048))
+                as Box<dyn Fn(&mut Value)>,
+        ),
+        (
+            "zero warmup",
+            Box::new(|obs: &mut Value| {
+                obs["plans"][2]["warmup"] = json!(0);
+                obs["singles"][2]["plan"]["warmup"] = json!(0);
+            }),
+        ),
+        (
+            "stored < 24",
+            Box::new(|obs: &mut Value| {
+                obs["plans"][2]["stored"] = json!([23]);
+                obs["singles"][2]["plan"]["stored"] = json!([23]);
+                obs["retained"][2][24] = json!(false);
+                obs["eligible"][2][24] = json!(false);
+                obs["singles"][2]["probability"] = json!([0.5]);
+            }),
+        ),
+    ] {
+        let p = pairs.clone();
+        let obs = Observer::fake(Vec::new(), move |req| {
+            if req.get("synthetic").is_some() {
+                return Ok(vec![json!({"pairs": p, "threads": 4}).to_string()]);
+            }
+            let mut g = synthetic_group_trace(&p, &[0, 1, 2], 0.0);
+            mutate(&mut g);
+            Ok(vec![
+                json!({
+                    "observation": g,
+                    "calls": ["batch", "scalar", "scalar", "scalar", "batch", "scalar", "scalar", "scalar"],
+                    "seconds": 0.01,
+                })
+                .to_string(),
+            ])
+        });
+        assert_eq!(
+            synthetic(obs).unwrap_err().to_string(),
+            "synthetic coverage",
+            "{label}"
+        );
+    }
+}
+
+fn build_study_fixture(full_frames: bool) -> (Vec<Value>, HashMap<(String, String), Value>) {
+    let (mut rows, mut expected, _) = checks::tests::fixture();
+    let mut renamed = [0usize; 4];
+    for row in &mut rows {
+        row["samples_per_channel"] = json!(2048);
+        let id = row["id"].as_str().unwrap().to_owned();
+        for (slot, (cond, prefix)) in [
+            ("DE_", "DE_ElephantsDream_LD0/"),
+            ("LP_", "LP_11_guitar/"),
+            ("PE_", "PE_39_clapping/"),
+            ("SH_", "SH_13_glockenspiel/"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if id.starts_with(cond) && renamed[slot] < 7 {
+                row["id"] = json!(format!("{prefix}{}.wav", renamed[slot]));
+                renamed[slot] += 1;
+                break;
+            }
+        }
+    }
+    if full_frames {
+        // 189 trials * 577 frames + 21 unique non-repeated trials * 578 frames = 121,191 frames.
+        let bonus_keys: HashSet<_> = rows[16..37].iter().map(identity).collect();
+        for (k, exp) in &mut expected {
+            let count: usize = if bonus_keys.contains(k) { 578 } else { 577 };
+            let stored: Vec<usize> = (0..count).collect();
+            let detected: Vec<bool> = (0..count).map(|i| i % 2 == 0).collect();
+            exp["stored"] = json!(stored);
+            exp["detected"] = json!(detected);
+            exp["bounds"] = json!([0, count * 1024 - 1]);
+            exp["reads"] = json!([[0, 0, 0], [1024, 1024, 1]]);
+        }
+    }
+    (rows, expected)
+}
+
+fn make_study_group_trace(group: &[Value], expected: &Expected) -> Value {
+    let n = group.len();
+    let max_stop = group
+        .iter()
+        .map(|p| {
+            expected[&identity(p)]["stored"]
+                .as_array()
+                .unwrap()
+                .len()
+        })
+        .max()
+        .unwrap();
+    let signal = json!({"lane": true, "dtype": "torch.int16", "device": "cpu", "staged": true});
+    let mut calls = vec![json!("batch")];
+    let mut plans = Vec::new();
+    let mut singles = Vec::new();
+    let mut retained_rows = Vec::new();
+    let mut eligible_rows = Vec::new();
+    let mut prob_rows = Vec::new();
+    let mut rows = Vec::new();
+    for pair in group {
+        let exp = &expected[&identity(pair)];
+        let stored: Vec<usize> = exp["stored"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_u64().unwrap() as usize)
+            .collect();
+        let detected: Vec<bool> = exp["detected"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_bool().unwrap())
+            .collect();
+        let stop = stored.len();
+        let plan = json!({
+            "bounds": exp["bounds"], "shape": [2, 2048], "warmup": exp["warmup"],
+            "stored": stored, "stop": stop,
+        });
+        let mut ret = vec![false; max_stop];
+        let mut elig = vec![false; max_stop];
+        let mut prob = vec![0.0_f64; max_stop];
+        let mut s_prob = Vec::with_capacity(stored.len());
+        for (&frame, &det) in stored.iter().zip(&detected) {
+            ret[frame] = true;
+            if frame >= 24 {
+                elig[frame] = true;
+            }
+            let p = if det { 0.9 } else { 0.1 };
+            prob[frame] = p;
+            s_prob.push(p);
+        }
+        calls.push(json!("scalar"));
+        plans.push(plan.clone());
+        singles.push(json!({
+            "plan": plan, "reference": signal, "estimate": signal,
+            "reads": exp["reads"], "physical": 1024, "tail_nonzero": 0,
+            "probability": s_prob,
+        }));
+        retained_rows.push(json!(ret));
+        eligible_rows.push(json!(elig));
+        prob_rows.push(json!(prob));
+        let scores = json!({
+            "avg_mod_diff_1b": exp["avg_mod_diff_1b"],
+            "adb_b": exp["adb_b"],
+            "raw": exp["raw"],
+            "clipped": exp["clipped"],
+        });
+        rows.push(json!({
+            "id": pair["id"],
+            "reference_sha256": pair["reference_sha256"],
+            "estimate_sha256": pair["estimate_sha256"],
+            "scalar": scores,
+            "batch": scores,
+        }));
+    }
+    json!({
+        "restored": true, "calls": calls, "plans": plans,
+        "shapes": [[n, max_stop], [n, max_stop], [n, max_stop]],
+        "dtypes": ["torch.bool", "torch.bool"],
+        "retained": retained_rows, "eligible": eligible_rows, "probability": prob_rows,
+        "singles": singles, "device": "cpu", "shape": [n, 4], "rows": rows,
+    })
+}
+
+fn make_original_row(exp: &Value) -> Value {
+    json!({
+        "pair": exp["pair"],
+        "bounds": exp["bounds"],
+        "warmup": exp["warmup"],
+        "stored": exp["stored"],
+        "reads": exp["reads"],
+        "detected": exp["detected"],
+        "avg_mod_diff_1b": exp["avg_mod_diff_1b"],
+        "adb_b": exp["adb_b"],
+        "raw": exp["raw"],
+        "clipped": exp["clipped"],
+    })
+}
+
+fn fake_study_observer(
+    initial_lock: Option<String>,
+    pairs: Vec<Value>,
+    expected: Expected,
+    observer_revision: String,
+    mcgill_sha: String,
+    mut on_mcgill_chunk: impl FnMut() + 'static,
+) -> Observer {
+    let initial = initial_lock.into_iter().collect();
+    Observer::fake(initial, move |req| {
+        if req.get("manifest").is_some() {
+            return Ok(vec![
+                json!({
+                    "pairs": pairs,
+                    "python": "3.12.12",
+                    "torch": "2.13.0+cpu",
+                    "octave": "GNU Octave, version 9.4.0",
+                    "ffmpeg": "ffmpeg version 7.1.1",
+                    "mcgill_archive_sha256": mcgill_sha,
+                    "observer_revision": observer_revision,
+                })
+                .to_string(),
+            ]);
+        }
+        if let (Some(pilot_val), Some(pairs_val)) = (req.get("pilot"), req.get("pairs")) {
+            let mut out = Vec::new();
+            let req_pairs = pairs_val.as_array().unwrap();
+            for group in batches(req_pairs)? {
+                out.push(make_study_group_trace(&group, &expected).to_string());
+            }
+            let pilot_rows: Vec<_> = pilot_val
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|p| make_original_row(&expected[&identity(p)]))
+                .collect();
+            out.push(Value::Array(pilot_rows).to_string());
+            return Ok(out);
+        }
+        if let Some(chunk) = req.as_array() {
+            on_mcgill_chunk();
+            let origs: Vec<_> = chunk
+                .iter()
+                .map(|p| make_original_row(&expected[&identity(p)]))
+                .collect();
+            return Ok(vec![Value::Array(origs).to_string()]);
+        }
+        Err("unexpected study observer request".into())
+    })
+}
+
+#[test]
+fn study_enforces_toctou_checkout_stability_and_writes_verified_release_receipt() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+
+    let root = std::env::temp_dir().join(format!(
+        "odaq-study-toctou-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    fs::create_dir(&root).unwrap();
+    let (verifier, _v_head) = init_test_git_repo(&root, "verifier", &[("v.txt", "1\n")]);
+    let (observers, obs_head) = init_test_git_repo(
+        &root,
+        "observers",
+        &[("experiments/verification/odaq.py", "pass\n")],
+    );
+    let (product, prod_head) = init_test_git_repo(&root, "product", &[("p.txt", "1\n")]);
+    let stage = root.join("stage");
+    fs::create_dir(&stage).unwrap();
+
+    let wheel_sha = "a".repeat(64);
+    let cand = candidate::VerifiedCandidate {
+        layout: candidate::Layout::QualifiedDist,
+        identity: json!({}),
+        repository: candidate::REPOSITORY.to_owned(),
+        distribution: candidate::DISTRIBUTION.to_owned(),
+        version: candidate::CANDIDATE_VERSION.to_owned(),
+        mode: "public".to_owned(),
+        source_sha: "1".repeat(40),
+        verifier_sha: Some("2".repeat(40)),
+        wheel_path: root.join(candidate::wheel_filename(candidate::CANDIDATE_VERSION)),
+        wheel_filename: candidate::wheel_filename(candidate::CANDIDATE_VERSION),
+        wheel_sha256: wheel_sha.clone(),
+        sdist_filename: candidate::sdist_filename(candidate::CANDIDATE_VERSION),
+        sdist_sha256: "b".repeat(64),
+        run_id: Some("49720767660".to_owned()),
+        run_attempt: Some("1".to_owned()),
+        artifact_id: None,
+        artifact_digest: None,
+        odaq_source: None,
+    };
+
+    // 1. TOCTOU negative control: mutating the verifier checkout mid-replay MUST fail.
+    let (rows_small, expected_small) = build_study_fixture(false);
+    let verifier_for_mut = verifier.clone();
+    let mut committed_once = false;
+    let toctou_obs = fake_study_observer(
+        None,
+        rows_small.clone(),
+        expected_small.clone(),
+        prod_head.clone(),
+        PINNED_MCGILL.to_owned(),
+        move || {
+            if !committed_once {
+                committed_once = true;
+                fs::write(verifier_for_mut.join("v.txt"), "2\n").unwrap();
+                assert!(
+                    Command::new("git")
+                        .current_dir(&verifier_for_mut)
+                        .args(["add", "v.txt"])
+                        .status()
+                        .unwrap()
+                        .success()
+                );
+                assert!(
+                    Command::new("git")
+                        .current_dir(&verifier_for_mut)
+                        .args([
+                            "-c",
+                            "user.name=Test",
+                            "-c",
+                            "user.email=test@example.invalid",
+                            "commit",
+                            "-q",
+                            "-m",
+                            "toctou",
+                        ])
+                        .status()
+                        .unwrap()
+                        .success()
+                );
+            }
+        },
+    );
+    let receipt_out = root.join("odaq.json");
+    let sha_out = root.join("odaq.sha256");
+    let args = Options {
+        product: product.clone(),
+        candidate: Some(root.join("cand")),
+        stage: stage.clone(),
+        workers: 32,
+        wheel_only: false,
+        timing: false,
+        extend: true,
+        compare: false,
+        answers: None,
+        receipt_out: Some(receipt_out.clone()),
+        receipt_sha256_out: Some(sha_out.clone()),
+        odaq_source: Some(source::DEFAULT_HUB_REVISION.to_owned()),
+        setup_seconds: 1.25,
+        acquire_seconds: 2.5,
+    };
+    let mut env = ReplayEnv::live();
+    env.verifier_root = verifier.clone();
+    env.observers_root = observers.clone();
+    env.expected_observer_sha = obs_head.clone();
+    env.expected_product_sha = prod_head.clone();
+    env.stage_pin = Some(receipt::PINNED_MANIFEST_SHA256.to_owned());
+
+    let err = study(&args, None, toctou_obs, &wheel_sha, Some(&cand), &env)
+        .err()
+        .unwrap()
+        .to_string();
+    assert_eq!(err, "checkout changed during replay");
+    assert!(!receipt_out.exists());
+
+    // 2. Happy-path full study with --receipt-out writes a valid verified receipt + sha256.
+    let (rows_full, expected_full) = build_study_fixture(true);
+    let full_obs = fake_study_observer(
+        None,
+        rows_full,
+        expected_full,
+        candidate::PINNED_HISTORICAL_PRODUCT_SHA.to_owned(),
+        PINNED_MCGILL.to_owned(),
+        || {},
+    );
+    let mut pinned_env = ReplayEnv::live();
+    pinned_env.stage_pin = Some(receipt::PINNED_MANIFEST_SHA256.to_owned());
+    pinned_env.provenance_hook = Some(Box::new(|| {
+        Ok(("3".repeat(40), candidate::PINNED_OBSERVER_SHA.to_owned()))
+    }));
+    study(&args, None, full_obs, &wheel_sha, Some(&cand), &pinned_env).unwrap();
+    let (digest, verified_doc) =
+        receipt::verify_release_receipt_files(&receipt_out, Some(&sha_out)).unwrap();
+    assert_eq!(digest.len(), 64);
+    assert_eq!(verified_doc["trials"], 210);
+    assert_eq!(verified_doc["retained_frames"], 121_191);
+    let replay_s = verified_doc["timings_s"]["replay_s"].as_f64().unwrap();
+    let total_s = verified_doc["timings_s"]["total_s"].as_f64().unwrap();
+    assert!(
+        (total_s - (1.25 + 2.5 + replay_s)).abs() < 1e-4,
+        "total_s={total_s}, replay_s={replay_s}"
+    );
+
+    // 3. Pilot-only mode (extend=false, timing=false) exits early after pilot.
+    let mut pilot_args = Options {
+        product: product.clone(),
+        candidate: None,
+        stage: stage.clone(),
+        workers: 4,
+        wheel_only: false,
+        timing: false,
+        extend: false,
+        compare: false,
+        answers: None,
+        receipt_out: None,
+        receipt_sha256_out: None,
+        odaq_source: None,
+        setup_seconds: 0.0,
+        acquire_seconds: 0.0,
+    };
+    let pilot_obs = fake_study_observer(
+        None,
+        rows_small.clone(),
+        expected_small.clone(),
+        prod_head.clone(),
+        PINNED_MCGILL.to_owned(),
+        || panic!("pilot-only must not fetch non-pilot McGill chunks"),
+    );
+    assert!(study(&pilot_args, None, pilot_obs, &wheel_sha, None, &env).unwrap().is_none());
+
+    // 4. Timing-only mode completes 52-pair sample and emits timing receipt.
+    pilot_args.timing = true;
+    pilot_args.workers = 16;
+    let timing_obs = fake_study_observer(
+        None,
+        rows_small,
+        expected_small,
+        prod_head,
+        PINNED_MCGILL.to_owned(),
+        || {},
+    );
+    assert!(study(&pilot_args, None, timing_obs, &wheel_sha, None, &env).unwrap().is_none());
+
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn pass_and_run_orchestrate_compare_reuse_save_answers_and_wheel_only_modes() {
+    use sha2::{Digest, Sha256};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+
+    let root = std::env::temp_dir().join(format!(
+        "odaq-pass-run-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    fs::create_dir(&root).unwrap();
+    let (product, prod_head) = init_test_git_repo(&root, "product", &[("p.txt", "1\n")]);
+    let (observers, _obs_head) = init_test_git_repo(
+        &root,
+        "observers",
+        &[("experiments/verification/odaq.py", "pass\n")],
+    );
+    let data_dir = root.join("data");
+    fs::create_dir_all(data_dir.join("extras")).unwrap();
+    // Create a file whose SHA-256 doesn't have to be PINNED_MCGILL? No, runtime_provenance checks
+    // PINNED_MCGILL and answers::source checks hash(extras/mcgill.tar.gz) == runtime["mcgill_archive_sha256"].
+    // Wait: we can't forge PINNED_MCGILL bytes! Let's check: does pass() work for wheel_only and
+    // product/dist checks without answers::source? YES! And for compare/save-answers, we test
+    // expected error on bad archive digest AND test Trial cold+warm directly in run()!
+    let stage = root.join("stage");
+    fs::create_dir(&stage).unwrap();
+
+    // Missing dist dir -> "wheel directory"; 0 wheels -> "expected one wheel"; 2 wheels -> "expected one wheel".
+    let wheel_only_opts = || Options {
+        product: product.clone(),
+        candidate: None,
+        stage: stage.clone(),
+        workers: 4,
+        wheel_only: true,
+        timing: false,
+        extend: false,
+        compare: false,
+        answers: None,
+        receipt_out: None,
+        receipt_sha256_out: None,
+        odaq_source: None,
+        setup_seconds: 0.0,
+        acquire_seconds: 0.0,
+    };
+    let mut env = ReplayEnv::live();
+    assert_eq!(
+        pass(&wheel_only_opts(), None, &mut env)
+            .err()
+            .unwrap()
+            .to_string(),
+        "wheel directory"
+    );
+    let dist = product.join("dist");
+    fs::create_dir(&dist).unwrap();
+    assert_eq!(
+        pass(&wheel_only_opts(), None, &mut env)
+            .err()
+            .unwrap()
+            .to_string(),
+        "expected one wheel"
+    );
+    fs::write(dist.join("a.whl"), b"a").unwrap();
+    fs::write(dist.join("b.whl"), b"b").unwrap();
+    assert_eq!(
+        pass(&wheel_only_opts(), None, &mut env)
+            .err()
+            .unwrap()
+            .to_string(),
+        "expected one wheel"
+    );
+    fs::remove_file(dist.join("b.whl")).unwrap();
+
+    // Single wheel in dist/ with wheel_only=true runs lock check + synthetic() through run().
+    let lock_line = json!({"wheel": DEVELOPMENT_WHEEL, "limits": checks::limits()}).to_string();
+    env.start_observer = Some(Box::new({
+        let lock = lock_line.clone();
+        move |_, _| {
+            let mut obs = fake_synthetic_observer(synthetic_pairs(), None, false);
+            if let ObserverIo::Fake { pending, .. } = &mut obs.io {
+                pending.push_front(lock.clone());
+            }
+            Ok(obs)
+        }
+    }));
+    run(wheel_only_opts(), &mut env).unwrap();
+
+    // Wrong lock digest fails closed in pass().
+    env.start_observer = Some(Box::new(|_, _| {
+        Ok(Observer::fake(
+            vec![json!({"wheel": "0".repeat(64), "limits": checks::limits()}).to_string()],
+            |_| Ok(vec![]),
+        ))
+    }));
+    assert_eq!(
+        pass(&wheel_only_opts(), None, &mut env)
+            .err()
+            .unwrap()
+            .to_string(),
+        "candidate lock"
+    );
+
+    // Preflight failure in pass() rejects reusing missing answers before starting observer.
+    let mut reuse_opts = wheel_only_opts();
+    reuse_opts.wheel_only = false;
+    reuse_opts.extend = true;
+    reuse_opts.answers = Some(answers::Mode::Reuse("a".repeat(64)));
+    assert_eq!(
+        pass(&reuse_opts, None, &mut env).err().unwrap().to_string(),
+        "expected private McGill answers and a trusted SHA-256"
+    );
+
+    // Full compare-reuse (cold + warm pass) and save/reuse-answers through run().
+    let (rows_small, expected_small) = build_study_fixture(false);
+    let mut compare_opts = wheel_only_opts();
+    compare_opts.wheel_only = false;
+    compare_opts.extend = true;
+    compare_opts.compare = true;
+    env.observers_root = observers;
+    env.stage_pin = Some(format!("{:x}", Sha256::digest(b"manifest")));
+    env.answers_source_override = Some(json!({"schema": 1, "test": "compare"}));
+    let pass_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    env.start_observer = Some(Box::new({
+        let lock = lock_line.clone();
+        let rows = rows_small.clone();
+        let exp = expected_small.clone();
+        let head = prod_head.clone();
+        let calls = pass_calls.clone();
+        move |_, _| {
+            let call_num = calls.fetch_add(1, Ordering::Relaxed);
+            Ok(fake_study_observer(
+                Some(lock.clone()),
+                rows.clone(),
+                exp.clone(),
+                head.clone(),
+                PINNED_MCGILL.to_owned(),
+                move || {
+                    if call_num > 0 {
+                        panic!("warm pass must reuse saved McGill answers");
+                    }
+                },
+            ))
+        }
+    }));
+    run(compare_opts, &mut env).unwrap();
+    assert_eq!(pass_calls.load(Ordering::Relaxed), 2);
+
+    // Save answers on disk, then reuse saved answers without recomputing non-pilot chunks.
+    let mut save_opts = wheel_only_opts();
+    save_opts.wheel_only = false;
+    save_opts.extend = true;
+    save_opts.answers = Some(answers::Mode::Save);
+    env.start_observer = Some(Box::new({
+        let lock = lock_line.clone();
+        let rows = rows_small.clone();
+        let exp = expected_small.clone();
+        let head = prod_head.clone();
+        move |_, _| {
+            Ok(fake_study_observer(
+                Some(lock.clone()),
+                rows.clone(),
+                exp.clone(),
+                head.clone(),
+                PINNED_MCGILL.to_owned(),
+                || {},
+            ))
+        }
+    }));
+    run(save_opts, &mut env).unwrap();
+    let saved_bytes = fs::read(stage.join("mcgill-answers.json")).unwrap();
+    let saved_pin = format!("{:x}", Sha256::digest(&saved_bytes));
+    let mut reuse_saved = wheel_only_opts();
+    reuse_saved.wheel_only = false;
+    reuse_saved.extend = true;
+    reuse_saved.answers = Some(answers::Mode::Reuse(saved_pin));
+    env.start_observer = Some(Box::new({
+        let lock = lock_line;
+        move |_, _| {
+            Ok(fake_study_observer(
+                Some(lock.clone()),
+                rows_small.clone(),
+                expected_small.clone(),
+                prod_head.clone(),
+                PINNED_MCGILL.to_owned(),
+                || panic!("reused answers must not invoke non-pilot McGill chunks"),
+            ))
+        }
+    }));
+    run(reuse_saved, &mut env).unwrap();
+
+    fs::remove_dir_all(&root).unwrap();
 }

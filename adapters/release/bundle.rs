@@ -869,6 +869,10 @@ fn read_member(zip: &mut Archive<'_>, name: &str) -> Result<Vec<u8>> {
 // Read the authenticated source archive without extracting files into the
 // replay directory. Drain stdout while writing stdin, bounding both outputs.
 fn tar(data: &[u8], args: &[&str]) -> Result<Vec<u8>> {
+    tar_bounded(data, args, MAX_MEMBER)
+}
+
+fn tar_bounded(data: &[u8], args: &[&str], limit: u64) -> Result<Vec<u8>> {
     let mut child = Command::new("tar")
         .args(args)
         .stdin(Stdio::piped())
@@ -879,12 +883,12 @@ fn tar(data: &[u8], args: &[&str]) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
     let (written, read) = std::thread::scope(|scope| {
         let writer = scope.spawn(move || input.write_all(data));
-        let read = output.take(MAX_MEMBER + 1).read_to_end(&mut bytes);
+        let read = output.take(limit + 1).read_to_end(&mut bytes);
         (writer.join().unwrap(), read)
     });
     let status = child.wait()?;
     written?;
-    if !status.success() || read? as u64 > MAX_MEMBER {
+    if !status.success() || read? as u64 > limit {
         return Err("invalid or oversized sdist metadata".into());
     }
     Ok(bytes)
@@ -2827,6 +2831,384 @@ mod tests {
             CANDIDATE.check_wheel(wheel_path, &non_utf8),
             "non-UTF-8 ZIP name",
         );
+        Ok(())
+    }
+
+    #[test]
+    fn replay_verify_wheel_enforces_digest_and_wheel_structure() -> Result<()> {
+        let dir = env::temp_dir().join(format!(
+            "bundle-verify-wheel-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        fs::create_dir(&dir)?;
+        let wheel_path = dir.join("torch2fmodel-0.9.0-py3-none-any.whl");
+        let valid = wheel_with_metadata(
+            CONTROL,
+            b"Name: torch2fmodel\nVersion: 0.9.0\nRequires-Dist: torch>=2.13\n",
+        )?;
+        fs::write(&wheel_path, &valid)?;
+        let valid_sha = sha256(&valid);
+        let identity = json!({
+            "mode": "development-control",
+            "source_sha": "1".repeat(40),
+            "verifier_sha": "2".repeat(40),
+            "wheel_sha256": valid_sha,
+        });
+        let replay = Replay::new(identity.clone(), "turian/verify2fmodel", valid_sha)?;
+        replay.verify_wheel(&wheel_path)?;
+
+        // Tampered bytes on disk fail the digest check.
+        fs::write(&wheel_path, b"not-a-wheel")?;
+        rejected(replay.verify_wheel(&wheel_path), "replay wheel");
+
+        // Structurally invalid wheel whose digest matches approved still fails check_wheel.
+        let bad_wheel = custom_wheel(&[], &[("sitecustomize.py", b"x = 1\n")], None)?;
+        let bad_sha = sha256(&bad_wheel);
+        let bad_path = dir.join(WHEEL);
+        fs::write(&bad_path, &bad_wheel)?;
+        let cand_identity = json!({
+            "mode": "private",
+            "source_sha": "1".repeat(40),
+            "verifier_sha": "2".repeat(40),
+            "run_id": "3",
+            "run_attempt": "1",
+            "artifact_id": "7",
+            "artifact_digest": "a".repeat(64),
+            "wheel_sha256": bad_sha,
+            "sdist_sha256": "c".repeat(64),
+        });
+        let cand_replay = Replay::new(cand_identity, REPO, bad_sha)?;
+        rejected(cand_replay.verify_wheel(&bad_path), "unexpected wheel path");
+
+        fs::remove_dir_all(&dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_unsafe_unix_modes_and_accepts_zero_kind_regular_and_dir() -> Result<()> {
+        let wheel_path = Path::new(WHEEL);
+        let base = custom_wheel(
+            &["torch2fmodel/"],
+            &[("torch2fmodel/mod.py", b"x = 1\n")],
+            None,
+        )?;
+        CANDIDATE.check_wheel(wheel_path, &base)?;
+
+        let patch_entry_mode = |archive: &[u8], entry_name: &str, mode: u16| -> Result<Vec<u8>> {
+            let cd_off = {
+                let mut z = ZipArchive::new(Cursor::new(archive))?;
+                usize::try_from(z.by_name(entry_name)?.central_header_start())?
+            };
+            let mut out = archive.to_vec();
+            out[cd_off + 5] = 3; // Unix version-made-by
+            out[cd_off + 40..cd_off + 42].copy_from_slice(&mode.to_le_bytes());
+            Ok(out)
+        };
+
+        // Zero file-type bits (kind == 0) and explicit regular/dir modes pass.
+        CANDIDATE.check_wheel(
+            wheel_path,
+            &patch_entry_mode(&base, "torch2fmodel/mod.py", 0o000_644)?,
+        )?;
+        CANDIDATE.check_wheel(
+            wheel_path,
+            &patch_entry_mode(&base, "torch2fmodel/mod.py", 0o100_644)?,
+        )?;
+        CANDIDATE.check_wheel(
+            wheel_path,
+            &patch_entry_mode(&base, "torch2fmodel/", 0o040_755)?,
+        )?;
+
+        // Symlink, FIFO, and character device modes must fail closed.
+        for bad_mode in [0o120_777_u16, 0o010_644, 0o020_644] {
+            let mutated = patch_entry_mode(&base, "torch2fmodel/mod.py", bad_mode)?;
+            rejected(
+                CANDIDATE.check_wheel(wheel_path, &mutated),
+                "unsafe wheel entry type",
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_strong_encryption_flags_record_omissions_and_defense_in_depth_header_tampering()
+    -> Result<()> {
+        let wheel_path = Path::new(WHEEL);
+        let base = custom_wheel(&[], &[("torch2fmodel/mod.py", b"x = 1\n")], None)?;
+        let cd = usize::try_from(ZipArchive::new(Cursor::new(&base))?.central_directory_start())?;
+
+        // Strong encryption (0x0040) and central-directory encryption (0x2000) flags.
+        for bit in [0x0040_u16, 0x2000_u16] {
+            let mut mutated = base.clone();
+            let flags = le_u16(&mutated, 6) | bit;
+            mutated[6..8].copy_from_slice(&flags.to_le_bytes());
+            mutated[cd + 8..cd + 10].copy_from_slice(&flags.to_le_bytes());
+            rejected(
+                CANDIDATE.check_wheel(wheel_path, &mutated),
+                "unsupported or mismatched ZIP flags",
+            );
+        }
+
+        // MAX_MEMBER header guard: MAX_MEMBER passes header checks; +1 and +2 fail.
+        for (size, should_pass) in [
+            (u32::try_from(MAX_MEMBER)?, true),
+            (u32::try_from(MAX_MEMBER + 1)?, false),
+            (u32::try_from(MAX_MEMBER + 2)?, false),
+        ] {
+            let mut mutated = base.clone();
+            mutated[22..26].copy_from_slice(&size.to_le_bytes());
+            mutated[cd + 24..cd + 28].copy_from_slice(&size.to_le_bytes());
+            let mut z = ZipArchive::new(Cursor::new(mutated.as_slice()))?;
+            let res = check_wheel_headers(&mut z, &mutated);
+            if should_pass {
+                res?;
+            } else {
+                rejected(res, "Unexpected candidate member size");
+            }
+        }
+
+        // Defense-in-depth checks inside check_archive_headers() isolated from zip::ZipArchive.
+        let check_mutated = |mutate: &dyn Fn(&mut Vec<u8>), expected: &str| -> Result<()> {
+            let mut mutated = base.clone();
+            mutate(&mut mutated);
+            let mut z = ZipArchive::new(Cursor::new(base.as_slice()))?;
+            rejected(check_archive_headers(&mut z, &mutated, true), expected);
+            Ok(())
+        };
+        let local1 = usize::try_from(
+            ZipArchive::new(Cursor::new(&base))?.by_index_raw(1)?.header_start(),
+        )?;
+        check_mutated(&|m| m[cd] ^= 1, "duplicate or inconsistent ZIP entry")?;
+        check_mutated(&|m| m[local1] ^= 1, "duplicate or inconsistent ZIP entry")?;
+        check_mutated(&|m| {
+            let n = le_u16(m, cd + 28) + 1;
+            m[cd + 28..cd + 30].copy_from_slice(&n.to_le_bytes());
+        }, "inconsistent ZIP names")?;
+        check_mutated(&|m| {
+            let n = le_u16(m, 26) + 1;
+            m[26..28].copy_from_slice(&n.to_le_bytes());
+        }, "inconsistent ZIP names")?;
+        check_mutated(&|m| m[cd + 46] ^= 1, "inconsistent ZIP names")?;
+        check_mutated(&|m| m[30] ^= 1, "inconsistent ZIP names")?;
+        check_mutated(&|m| m[cd + 32..cd + 34].copy_from_slice(&1_u16.to_le_bytes()), "unexpected ZIP entry comment")?;
+        check_mutated(&|m| m[14] ^= 1, "mismatched local and central ZIP headers")?;
+        check_mutated(&|m| m[18] ^= 1, "mismatched local and central ZIP headers")?;
+        check_mutated(&|m| m[22] ^= 1, "mismatched local and central ZIP headers")?;
+        // Central-only uncompressed size mismatch isolates `local_uncomp != central_uncomp` from `local_uncomp != member.size()`.
+        check_mutated(&|m| m[cd + 24] ^= 1, "mismatched local and central ZIP headers")?;
+        check_mutated(&|m| {
+            let v = le_u32(m, 18) + 1;
+            m[18..22].copy_from_slice(&v.to_le_bytes());
+            m[cd + 20..cd + 24].copy_from_slice(&v.to_le_bytes());
+        }, "mismatched local and central ZIP headers")?;
+        check_mutated(&|m| {
+            let v = le_u32(m, 22) + 1;
+            m[22..26].copy_from_slice(&v.to_le_bytes());
+            m[cd + 24..cd + 28].copy_from_slice(&v.to_le_bytes());
+        }, "mismatched local and central ZIP headers")?;
+        check_mutated(&|m| {
+            let v = le_u32(m, cd + 42) + 1;
+            m[cd + 42..cd + 46].copy_from_slice(&v.to_le_bytes());
+        }, "mismatched local and central ZIP headers")?;
+
+        // RECORD self-row partial hash/size and independent missing RECORD vs METADATA row.
+        let info = CANDIDATE.info();
+        let meta_row = format!(
+            "{info}/METADATA,sha256={},{}\n",
+            record_digest(MINIMAL_METADATA),
+            MINIMAL_METADATA.len()
+        );
+        for (record_body, expected_err) in [
+            (
+                format!("{meta_row}{info}/RECORD,sha256=abc,\n"),
+                "invalid wheel RECORD row",
+            ),
+            (
+                format!("{meta_row}{info}/RECORD,,10\n"),
+                "invalid wheel RECORD row",
+            ),
+            (
+                meta_row.clone(),
+                "expected one RECORD and METADATA row in wheel RECORD",
+            ),
+            (
+                format!("{info}/RECORD,,\n"),
+                "expected one RECORD and METADATA row in wheel RECORD",
+            ),
+        ] {
+            let wheel = custom_wheel(&[], &[], Some(&record_body))?;
+            rejected(CANDIDATE.check_wheel(wheel_path, &wheel), expected_err);
+        }
+
+        // EOCD tail: ZIP64 record size < 44 fails, > 44 (extensible data sector) passes,
+        // and independent eocd_cd_offset mismatches fail.
+        let (zip64, cd_start, cd_end) = with_zip64_eocd(&base)?;
+        let mut zip64_ext = Vec::with_capacity(zip64.len() + 4);
+        zip64_ext.extend_from_slice(&zip64[..cd_end + 56]);
+        zip64_ext[cd_end + 4..cd_end + 12].copy_from_slice(&48_u64.to_le_bytes());
+        zip64_ext.extend_from_slice(&[0u8; 4]);
+        zip64_ext.extend_from_slice(&zip64[cd_end + 56..]);
+        check_eocd_tail(&zip64_ext, cd_start, cd_end, true)?;
+        for bad_eocd64_size in [43_u64, 0_u64] {
+            let mut mutated = zip64.clone();
+            mutated[cd_end + 4..cd_end + 12].copy_from_slice(&bad_eocd64_size.to_le_bytes());
+            rejected(
+                check_eocd_tail(&mutated, cd_start, cd_end, true),
+                "duplicate or inconsistent ZIP entry",
+            );
+        }
+        let mut zip64_bad_eocd_off = zip64;
+        let eocd_pos = zip64_bad_eocd_off.len() - 22;
+        zip64_bad_eocd_off[eocd_pos + 16..eocd_pos + 20]
+            .copy_from_slice(&u32::try_from(cd_start + 1)?.to_le_bytes());
+        rejected(
+            check_eocd_tail(&zip64_bad_eocd_off, cd_start, cd_end, true),
+            "duplicate or inconsistent ZIP entry",
+        );
+        let base_cd_end = base.len() - 22;
+        for bad_offset in [u32::MAX, u32::try_from(cd_start + 1)?] {
+            let mut mutated = base.clone();
+            mutated[base_cd_end + 16..base_cd_end + 20].copy_from_slice(&bad_offset.to_le_bytes());
+            rejected(
+                check_eocd_tail(&mutated, cd_start, base_cd_end, true),
+                "duplicate or inconsistent ZIP entry",
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn enforces_read_bounded_tar_bounded_and_parsing_edge_controls() -> Result<()> {
+        // read_bounded boundaries.
+        assert_eq!(read_bounded(Cursor::new(b"abcd"), 4, 4)?, b"abcd");
+        assert_eq!(read_bounded(Cursor::new(b""), 0, 0)?, b"");
+        rejected(read_bounded(Cursor::new(b"abcde"), 5, 4), "Unexpected candidate member size");
+        rejected(read_bounded(Cursor::new(b"abcdef"), 6, 4), "Unexpected candidate member size");
+        rejected(read_bounded(Cursor::new(b"abcde"), 4, 4), "Unexpected candidate member size");
+        rejected(read_bounded(Cursor::new(b"abcd"), 3, 4), "Unexpected candidate member size");
+        rejected(read_bounded(Cursor::new(b"abc"), 4, 4), "Unexpected candidate member size");
+
+        // tar_bounded limits and non-zero status.
+        let sdist = source_bytes("")?;
+        let listing = tar(&sdist, &["-tzf", "-"])?;
+        let exact_limit = u64::try_from(listing.len())?;
+        assert_eq!(tar_bounded(&sdist, &["-tzf", "-"], exact_limit)?, listing);
+        rejected(
+            tar_bounded(&sdist, &["-tzf", "-"], exact_limit - 1),
+            "invalid or oversized sdist metadata",
+        );
+        rejected(
+            tar_bounded(&sdist, &["-tzf", "-"], exact_limit - 2),
+            "invalid or oversized sdist metadata",
+        );
+        rejected(
+            tar_bounded(b"not-a-tar-gz", &["-tzf", "-"], MAX_MEMBER),
+            "invalid or oversized sdist metadata",
+        );
+
+        // Independent RFC 4648 base64url SHA-256 test vector for record_digest().
+        assert_eq!(
+            record_digest(b"hello"),
+            "LPJNul-wow4m6DsqxbninhsWHlwfp0JecwQzYpOLmCQ"
+        );
+
+        // Requirement boundary characters, metadata Dynamic/non-graphic headers, RECORD quotes,
+        // u64 ID overflow, and multi-field ZIP extra parsing.
+        for bad_spec in ["-torch", "torch-", ".torch", "torch."] {
+            assert_eq!(parse_requirement_spec(bad_spec), None, "{bad_spec}");
+        }
+        // Non-Dynamic header whose value equals "Requires-Dist" is allowed.
+        assert!(!CANDIDATE.metadata_metrics(
+            b"Name: torch2fmodel\nVersion: 0.9.2\nSummary: Requires-Dist\nRequires-Dist: torch>=2.13\n",
+        )?);
+        rejected(
+            CANDIDATE.metadata_metrics(
+                b"Name: torch2fmodel\nVersion: 0.9.2\nDynamic: Provides-Extra\nRequires-Dist: torch>=2.13\n",
+            ),
+            "unexpected dynamic metadata",
+        );
+        rejected(
+            CANDIDATE.metadata_metrics(
+                b"Name: torch2fmodel\nVersion: 0.9.2\nDynamic: Requires-Dist\nRequires-Dist: torch>=2.13\n",
+            ),
+            "unexpected dynamic metadata",
+        );
+        rejected(
+            CANDIDATE.metadata_metrics(b"Na me: torch2fmodel\nVersion: 0.9.2\n"),
+            "invalid metadata header",
+        );
+
+        let info_dir = CANDIDATE.info();
+        let info_prefix = format!("{info_dir}/");
+        check_wheel_path(&info_prefix, &info_dir, &info_prefix, true)?;
+        for bad_path in [
+            "",
+            "/torch2fmodel/a.py",
+            "torch2fmodel/a\rb",
+            "torch2fmodel/a\nb",
+            "torch2fmodel/a\0b",
+        ] {
+            rejected(
+                check_wheel_path(bad_path, &info_dir, &info_prefix, false),
+                "unsafe wheel path",
+            );
+        }
+        rejected(
+            check_wheel_path("torch2fmodel/sub.dist-info/x", &info_dir, &info_prefix, false),
+            "unexpected wheel metadata path",
+        );
+        assert!(check_wheel_path("torch2fmodel/sub.dist-info/", &info_dir, &info_prefix, true).is_err());
+
+        for bad_row in [
+            "a\"b,sha256=x,1",
+            "a,sha256=\"x\",1",
+            "a,sha256=x,\"1\"",
+            "a,sha256=x,1,2",
+        ] {
+            rejected(parse_record_row(bad_row), "invalid wheel RECORD row");
+        }
+
+        let mut overflow_req = request();
+        overflow_req.run_id = "99999999999999999999999".into();
+        rejected(overflow_req.validate(), "Invalid workflow");
+
+        // Multiple consecutive extra fields: valid pair passes; second unknown field fails.
+        let mut two_valid = Vec::new();
+        two_valid.extend_from_slice(&0x5455_u16.to_le_bytes());
+        two_valid.extend_from_slice(&1_u16.to_le_bytes());
+        two_valid.push(1);
+        two_valid.extend_from_slice(&0x7875_u16.to_le_bytes());
+        two_valid.extend_from_slice(&2_u16.to_le_bytes());
+        two_valid.extend_from_slice(&[1, 0]);
+        check_extra_fields(&two_valid, true)?;
+        let mut second_bad = two_valid[..5].to_vec();
+        second_bad.extend_from_slice(&0x1234_u16.to_le_bytes());
+        second_bad.extend_from_slice(&1_u16.to_le_bytes());
+        second_bad.push(0);
+        rejected(check_extra_fields(&second_bad, true), "unexpected ZIP extra field 0x1234");
+
+        // sdist where PKG-INFO is a directory instead of a regular file.
+        let dir = env::temp_dir().join(format!(
+            "sdist-dir-pkginfo-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let root = dir.join("torch2fmodel-0.9.2");
+        fs::create_dir_all(root.join("PKG-INFO"))?;
+        for file in ["pyproject.toml", "pyproject.toml.orig"] {
+            fs::write(
+                root.join(file),
+                "[project]\nname='torch2fmodel'\nversion='0.9.2'\ndependencies=['torch>=2.13']\n",
+            )?;
+        }
+        let bad_sdist = Command::new("tar")
+            .current_dir(&dir)
+            .args(["-czf", "-", "torch2fmodel-0.9.2"])
+            .output()?;
+        fs::remove_dir_all(&dir)?;
+        assert!(bad_sdist.status.success());
+        rejected(check_sdist(&bad_sdist.stdout), "expected one sdist");
         Ok(())
     }
 }
