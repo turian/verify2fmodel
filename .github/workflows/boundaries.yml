@@ -42,12 +42,14 @@ jobs:
           cargo test --locked --bins
           target/debug/release --help
       - name: Check the software citation and update policy
+        env:
+          CARGO_NET_OFFLINE: "true"
         run: |
           curl --proto '=https' --proto-redir '=https' -fsSL --retry 2 -o "$RUNNER_TEMP/validator.tar.gz" https://github.com/Stranger6667/jsonschema/releases/download/cli-v0.61.2/jsonschema-cli-x86_64-unknown-linux-gnu.tar.gz
           echo "098f94604d32a7ef063079ea72b32e2c635b2929202dc69d827f8b0debf27640  $RUNNER_TEMP/validator.tar.gz" | sha256sum -c -
           mkdir "$RUNNER_TEMP/validator"
           tar -xzf "$RUNNER_TEMP/validator.tar.gz" -C "$RUNNER_TEMP/validator" jsonschema-cli
-          curl -fsSL --retry 2 -o "$RUNNER_TEMP/cff.json" https://raw.githubusercontent.com/citation-file-format/citation-file-format/396f738fb025b1d8acdb02a56ffc923f95dc8999/schema.json
+          curl --proto '=https' -fsSL --retry 2 -o "$RUNNER_TEMP/cff.json" https://raw.githubusercontent.com/citation-file-format/citation-file-format/396f738fb025b1d8acdb02a56ffc923f95dc8999/schema.json
           PATH="$RUNNER_TEMP/validator:$PATH" target/debug/citation --check --schema "$RUNNER_TEMP/cff.json"
           UV_OFFLINE=1 make cite | grep -F "/tree/$(git rev-parse HEAD)"
           UV_OFFLINE=1 make check-deps
