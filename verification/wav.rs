@@ -8,8 +8,13 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fmt;
 use std::fs;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+#[cfg(unix)]
+use std::os::unix::fs::DirBuilderExt;
 
 pub const WAV_RECEIPT_SCHEMA_VERSION: u64 = 1;
 pub const SENTINEL_SIZE: u32 = 0xFFFF_FFFF;
@@ -31,13 +36,16 @@ const SUBTYPE_IEEE_FLOAT: [u8; 16] = [
 ];
 
 /// Required strict FFmpeg input flags when non-WAV decoding remains needed.
-pub const STRICT_FFMPEG_INPUT_FLAGS: [&str; 6] = [
+pub const STRICT_FFMPEG_INPUT_FLAGS: [&str; 9] = [
     "-v",
     "error",
     "-xerror",
     "-err_detect",
     "+crccheck+bitstream+buffer+explode",
     "-nostdin",
+    "-hide_banner",
+    "-protocol_whitelist",
+    "pipe",
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -425,6 +433,9 @@ pub enum StrictFfmpegError {
     NonEmptyStderr {
         stderr: String,
     },
+    NonEmptyStdout {
+        bytes: usize,
+    },
     InputValidation(WavError),
     OutputValidation(WavError),
     EquivalenceMismatch {
@@ -445,6 +456,10 @@ impl fmt::Display for StrictFfmpegError {
                 f,
                 "strict ffmpeg emitted non-empty stderr despite exit 0: {}",
                 stderr.trim()
+            ),
+            Self::NonEmptyStdout { bytes } => write!(
+                f,
+                "strict ffmpeg emitted {bytes} unexpected stdout byte(s)"
             ),
             Self::InputValidation(err) => {
                 write!(f, "input WAV failed pure-Rust guard: {err}")
@@ -480,6 +495,7 @@ pub struct StrictFfmpegReceipt {
 pub struct FfmpegCommandOutput {
     pub status_code: Option<i32>,
     pub success: bool,
+    pub stdout: Vec<u8>,
     pub stderr: String,
 }
 
@@ -864,6 +880,9 @@ fn parse_and_validate_wav(
                 data_slice = Some(payload);
             }
             b"fact" => {
+                if fact_samples.is_some() {
+                    return Err(WavError::DuplicateChunk { chunk: "fact" });
+                }
                 if payload.len() < 4 {
                     return Err(WavError::TruncatedChunk {
                         chunk: "fact".to_owned(),
@@ -1053,8 +1072,9 @@ fn build_pair_receipt(
     })
 }
 
-/// Validate decoded planar/interleaved little-endian `f32le` PCM bytes (used in ODAQ stages)
-/// for exact sample count, finiteness, and `[-1.0, 1.0]` range.
+/// Validate decoded planar/interleaved little-endian `f32le` PCM bytes (called by
+/// `adapters/odaq/check_stage.rs` on every distinct staged ODAQ payload) for exact
+/// sample count, finiteness, and `[-1.0, 1.0]` range.
 pub fn validate_f32le_pcm_bytes(
     bytes: &[u8],
     channels: u16,
@@ -1128,11 +1148,12 @@ fn collect_wav_files(
     Ok(())
 }
 
-/// Validate a private WAV staging directory (including ODAQ-style `<trial>/reference.wav`
-/// paired with sibling `<trial>/*.wav` estimates) fail-closed and emit an immutable digest receipt.
+/// Standalone pre-staging validator for a private WAV directory (for example `<trial>/reference.wav`
+/// paired with sibling `<trial>/*.wav` estimates before conversion to staged `.f32le` payloads).
+/// Emits an immutable digest receipt.
 ///
 /// When `redacted` is true, individual filenames and paths are omitted from the receipt so
-/// private ODAQ trial names never leave the worker.
+/// private trial names never leave the worker.
 pub fn validate_wav_stage_dir(
     stage_dir: &Path,
     policy: &WavPolicy,
@@ -1244,21 +1265,32 @@ pub fn validate_wav_stage_dir(
 }
 
 /// Build the exact fail-closed FFmpeg argument vector for non-WAV fallback decoding.
+///
+/// Input bytes are always supplied through stdin (`-protocol_whitelist pipe -i pipe:0`) so FFmpeg
+/// decodes the exact bytes Rust already read and hashed rather than re-opening or URL-parsing caller
+/// paths. The output must be an absolute path inside a fresh staging directory, qualified with
+/// `file:` so caller output names cannot trigger FFmpeg output protocols.
 pub fn strict_ffmpeg_args(
-    input: &Path,
-    output: &Path,
+    staged_output: &Path,
     sample_rate: u32,
     channels: Option<u16>,
     codec: FfmpegOutputCodec,
-) -> Vec<OsString> {
+) -> Result<Vec<OsString>, StrictFfmpegError> {
+    if !staged_output.is_absolute() {
+        return Err(StrictFfmpegError::OutputValidation(WavError::InvalidStage {
+            reason: "strict ffmpeg staged output path must be absolute",
+        }));
+    }
+    let mut output_uri = OsString::from("file:");
+    output_uri.push(staged_output.as_os_str());
+
     let mut args: Vec<OsString> = STRICT_FFMPEG_INPUT_FLAGS
         .iter()
         .map(OsString::from)
         .collect();
     args.extend([
-        OsString::from("-hide_banner"),
         OsString::from("-i"),
-        input.as_os_str().to_owned(),
+        OsString::from("pipe:0"),
         OsString::from("-vn"),
         OsString::from("-sn"),
         OsString::from("-dn"),
@@ -1273,9 +1305,67 @@ pub fn strict_ffmpeg_args(
         args.push(OsString::from("-ac"));
         args.push(OsString::from(ch.to_string()));
     }
-    args.push(OsString::from("-y"));
-    args.push(output.as_os_str().to_owned());
-    args
+    args.push(output_uri);
+    Ok(args)
+}
+
+fn ensure_output_writable_regular(output: &Path) -> Result<(), WavError> {
+    if output.file_name().is_none() {
+        return Err(WavError::NotRegularFile);
+    }
+    match fs::symlink_metadata(output) {
+        Ok(meta) if meta.file_type().is_symlink() => Err(WavError::SymlinkNotAllowed),
+        Ok(meta) if !meta.is_file() => Err(WavError::NotRegularFile),
+        Ok(_) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(WavError::Io(e.to_string())),
+    }
+}
+
+struct StagedFfmpegDir {
+    dir: PathBuf,
+}
+
+impl StagedFfmpegDir {
+    fn create_for_output(output: &Path) -> Result<Self, WavError> {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let parent = match output.parent() {
+            Some(p) if !p.as_os_str().is_empty() => p,
+            _ => Path::new("."),
+        };
+        let canonical_parent =
+            fs::canonicalize(parent).map_err(|e| WavError::Io(e.to_string()))?;
+        for _ in 0..64 {
+            let candidate = canonical_parent.join(format!(
+                ".wav-guard-ffmpeg-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            let mut builder = fs::DirBuilder::new();
+            #[cfg(unix)]
+            {
+                builder.mode(0o700);
+            }
+            match builder.create(&candidate) {
+                Ok(()) => return Ok(Self { dir: candidate }),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(WavError::Io(e.to_string())),
+            }
+        }
+        Err(WavError::InvalidStage {
+            reason: "could not create fresh strict ffmpeg staging directory",
+        })
+    }
+
+    fn output_path(&self) -> PathBuf {
+        self.dir.join("decoded.wav")
+    }
+}
+
+impl Drop for StagedFfmpegDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.dir);
+    }
 }
 
 fn is_wav_input(path: &Path, bytes: &[u8]) -> bool {
@@ -1286,9 +1376,11 @@ fn is_wav_input(path: &Path, bytes: &[u8]) -> bool {
             .is_some_and(|ext| ext.eq_ignore_ascii_case("wav"))
 }
 
-/// Decode an input audio file through strict FFmpeg (`-v error -xerror -err_detect +crccheck+bitstream+buffer+explode`),
-/// rejecting non-zero exit OR any non-empty stderr, validating the output WAV with the pure-Rust guard,
-/// and checking sample-level equivalence against pure-Rust WAV decode whenever the input is a WAV.
+/// Decode an input audio file through strict FFmpeg (`-v error -xerror -err_detect +crccheck+bitstream+buffer+explode -nostdin -hide_banner -protocol_whitelist pipe -i pipe:0`),
+/// feeding the exact hashed input bytes over stdin, writing into a fresh owner-only staging
+/// directory, rejecting non-zero exit OR non-empty stderr OR non-empty stdout, validating the
+/// staged output WAV with the pure-Rust guard, checking sample-level equivalence against pure-Rust
+/// WAV decode whenever the input is a WAV, and atomically installing the validated output.
 pub fn strict_ffmpeg_decode_with<F>(
     input: &Path,
     output: &Path,
@@ -1300,11 +1392,13 @@ pub fn strict_ffmpeg_decode_with<F>(
     run_ffmpeg: F,
 ) -> Result<StrictFfmpegReceipt, StrictFfmpegError>
 where
-    F: FnOnce(&[OsString]) -> Result<FfmpegCommandOutput, String>,
+    F: FnOnce(&[OsString], &[u8], &Path) -> Result<FfmpegCommandOutput, String>,
 {
     let input_bytes = read_regular_file_no_symlink(input, policy.max_file_bytes)
         .map_err(StrictFfmpegError::InputValidation)?;
     let input_sha256 = sha256_hex(&input_bytes);
+
+    ensure_output_writable_regular(output).map_err(StrictFfmpegError::OutputValidation)?;
 
     // Always guard WAV inputs in pure Rust before invoking FFmpeg so FFmpeg cannot
     // silently zero NaN/Inf or clamp |x| > 1.0 when transcoding to PCM16.
@@ -1315,8 +1409,11 @@ where
         None
     };
 
-    let args = strict_ffmpeg_args(input, output, sample_rate, channels, codec);
-    let cmd_out = run_ffmpeg(&args).map_err(StrictFfmpegError::Spawn)?;
+    let staging =
+        StagedFfmpegDir::create_for_output(output).map_err(StrictFfmpegError::OutputValidation)?;
+    let staged_out = staging.output_path();
+    let args = strict_ffmpeg_args(&staged_out, sample_rate, channels, codec)?;
+    let cmd_out = run_ffmpeg(&args, &input_bytes, &staged_out).map_err(StrictFfmpegError::Spawn)?;
     if !cmd_out.success {
         return Err(StrictFfmpegError::NonZeroExit {
             code: cmd_out.status_code,
@@ -1328,9 +1425,14 @@ where
             stderr: cmd_out.stderr,
         });
     }
+    if !cmd_out.stdout.is_empty() {
+        return Err(StrictFfmpegError::NonEmptyStdout {
+            bytes: cmd_out.stdout.len(),
+        });
+    }
 
     let decoded_out =
-        decode_wav_file(output, policy).map_err(StrictFfmpegError::OutputValidation)?;
+        decode_wav_file(&staged_out, policy).map_err(StrictFfmpegError::OutputValidation)?;
 
     let mut max_abs_diff = None;
     if let Some(ref_wav) = rust_reference {
@@ -1393,6 +1495,10 @@ where
         max_abs_diff = Some(peak);
     }
 
+    ensure_output_writable_regular(output).map_err(StrictFfmpegError::OutputValidation)?;
+    fs::rename(&staged_out, output)
+        .map_err(|e| StrictFfmpegError::OutputValidation(WavError::Io(e.to_string())))?;
+
     let body = json!({
         "schema_version": WAV_RECEIPT_SCHEMA_VERSION,
         "input_sha256": input_sha256,
@@ -1413,7 +1519,8 @@ where
     })
 }
 
-/// Run real `ffmpeg` with strict fail-closed flags, non-empty stderr rejection, and optional Rust equivalence.
+/// Run real `ffmpeg` with strict fail-closed flags, stdin byte streaming, staged output validation,
+/// non-empty stderr/stdout rejection, and optional Rust equivalence.
 pub fn strict_ffmpeg_decode(
     ffmpeg_bin: &Path,
     input: &Path,
@@ -1432,18 +1539,74 @@ pub fn strict_ffmpeg_decode(
         channels,
         codec,
         verify_rust_equivalence,
-        |args| {
-            let out = Command::new(ffmpeg_bin)
+        |args, stdin_bytes, _staged_out| {
+            let mut child = Command::new(ffmpeg_bin)
                 .args(args)
-                .stdin(Stdio::null())
+                .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
-                .output()
+                .spawn()
                 .map_err(|e| e.to_string())?;
+
+            let mut child_stdin = child
+                .stdin
+                .take()
+                .ok_or_else(|| "missing ffmpeg stdin pipe".to_owned())?;
+            let mut child_stdout = child
+                .stdout
+                .take()
+                .ok_or_else(|| "missing ffmpeg stdout pipe".to_owned())?;
+            let mut child_stderr = child
+                .stderr
+                .take()
+                .ok_or_else(|| "missing ffmpeg stderr pipe".to_owned())?;
+
+            let (write_res, stdout_res, stderr_res) = std::thread::scope(|s| {
+                let writer = s.spawn(move || -> std::io::Result<()> {
+                    child_stdin.write_all(stdin_bytes)?;
+                    child_stdin.flush()
+                });
+                let stdout_reader = s.spawn(move || -> std::io::Result<Vec<u8>> {
+                    let mut buf = Vec::new();
+                    child_stdout.read_to_end(&mut buf)?;
+                    Ok(buf)
+                });
+                let stderr_res = {
+                    let mut buf = Vec::new();
+                    child_stderr.read_to_end(&mut buf).map(|_| buf)
+                };
+                let write_res = writer
+                    .join()
+                    .map_err(|_| std::io::Error::other("ffmpeg stdin writer thread panicked"))
+                    .and_then(|r| r);
+                let stdout_res = stdout_reader
+                    .join()
+                    .map_err(|_| std::io::Error::other("ffmpeg stdout reader thread panicked"))
+                    .and_then(|r| r);
+                (write_res, stdout_res, stderr_res)
+            });
+
+            let status = child.wait().map_err(|e| e.to_string())?;
+            let stdout = stdout_res.map_err(|e| e.to_string())?;
+            let stderr = stderr_res.map_err(|e| e.to_string())?;
+
+            match write_res {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe && !status.success() => {}
+                Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => {
+                    return Err(
+                        "strict ffmpeg exited 0 before reading all input bytes from stdin"
+                            .to_owned(),
+                    );
+                }
+                Err(e) => return Err(e.to_string()),
+            }
+
             Ok(FfmpegCommandOutput {
-                status_code: out.status.code(),
-                success: out.status.success(),
-                stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+                status_code: status.code(),
+                success: status.success(),
+                stdout,
+                stderr: String::from_utf8_lossy(&stderr).into_owned(),
             })
         },
     )
@@ -1743,7 +1906,24 @@ pub fn run_synthetic_controls() -> Result<(usize, usize), String> {
     let oor_wav = build_wav_bytes(SampleFormat::IeeeFloat32, 2, 48_000, &oor_raw, &[], &[], false);
     expect_err("float32_out_of_range", &oor_wav, "out_of_range_sample")?;
 
-    // N15. Unequal pair lengths (McGill PQevalAudio.m:141 witness)
+    // N15. Duplicate fmt chunk (identical valid 48 kHz stereo fmt chunk so removing the check accepts it)
+    let mut dup_fmt = pcm16_wav.clone();
+    let fmt_chunk = pcm16_wav[12..36].to_vec();
+    dup_fmt.extend_from_slice(&fmt_chunk);
+    let dup_fmt_riff = (dup_fmt.len() - 8) as u32;
+    dup_fmt[4..8].copy_from_slice(&dup_fmt_riff.to_le_bytes());
+    expect_err("duplicate_fmt_chunk", &dup_fmt, "duplicate_chunk")?;
+
+    // N16. Duplicate fact chunk
+    let mut dup_fact = f32_wav.clone();
+    dup_fact.extend_from_slice(b"fact");
+    dup_fact.extend_from_slice(&4_u32.to_le_bytes());
+    dup_fact.extend_from_slice(&2_u32.to_le_bytes());
+    let dup_fact_riff = (dup_fact.len() - 8) as u32;
+    dup_fact[4..8].copy_from_slice(&dup_fact_riff.to_le_bytes());
+    expect_err("duplicate_fact_chunk", &dup_fact, "duplicate_chunk")?;
+
+    // N17. Unequal pair lengths (McGill PQevalAudio.m:141 witness)
     let short_raw = vec![0_u8; 8];
     let short_wav = build_wav_bytes(SampleFormat::Pcm16, 2, 48_000, &short_raw, &[], &[], false);
     match validate_wav_pair_bytes(&pcm16_wav, &short_wav, &policy) {
@@ -1754,7 +1934,40 @@ pub fn run_synthetic_controls() -> Result<(usize, usize), String> {
         other => return Err(format!("unequal_pair_lengths negative control failed: {other:?}")),
     }
 
-    // N16. f32le payload validation (positive + non-finite/out-of-range/length negative controls)
+    // N18. Unequal pair channel counts (mono vs stereo under strict_48k)
+    let mono_4f_raw = vec![0_u8; 8];
+    let mono_4f_wav =
+        build_wav_bytes(SampleFormat::Pcm16, 1, 48_000, &mono_4f_raw, &[], &[], false);
+    match validate_wav_pair_bytes(&mono_4f_wav, &pcm16_wav, &policy) {
+        Err(WavError::UnequalPairChannels {
+            reference: 1,
+            estimate: 2,
+        }) => negative += 1,
+        other => {
+            return Err(format!(
+                "unequal_pair_channels negative control failed: {other:?}"
+            ));
+        }
+    }
+
+    // N19. Unequal pair sample rates under a two-rate policy
+    let two_rate_policy = WavPolicy {
+        allowed_sample_rates: vec![44_100, 48_000],
+        ..WavPolicy::strict_48k()
+    };
+    match validate_wav_pair_bytes(&pcm16_wav, &sr441, &two_rate_policy) {
+        Err(WavError::UnequalPairSampleRate {
+            reference: 48_000,
+            estimate: 44_100,
+        }) => negative += 1,
+        other => {
+            return Err(format!(
+                "unequal_pair_sample_rates negative control failed: {other:?}"
+            ));
+        }
+    }
+
+    // N20. f32le payload validation (positive + non-finite/out-of-range/length negative controls)
     let f32le_ok: Vec<u8> = [-1.0_f32, 0.0, 0.5, 1.0]
         .iter()
         .flat_map(|s| s.to_le_bytes())

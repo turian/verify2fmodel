@@ -202,6 +202,7 @@ mod tests {
     use super::wav::*;
     use super::*;
     use std::fs;
+    use std::path::Path;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     struct TempDir(PathBuf);
@@ -246,7 +247,7 @@ mod tests {
     fn synthetic_controls_entry_point_passes() {
         let (pos, neg) = run_synthetic_controls().expect("synthetic controls must pass");
         assert!(pos >= 7, "expected >= 7 positive controls, got {pos}");
-        assert!(neg >= 15, "expected >= 15 negative controls, got {neg}");
+        assert!(neg >= 19, "expected >= 19 negative controls, got {neg}");
 
         let (code, stdout, stderr) = run_cli(&[OsString::from("--controls")]);
         assert_eq!(code, 0, "stderr={stderr}");
@@ -517,6 +518,36 @@ mod tests {
             validate_wav_bytes(&data_first, &policy),
             Err(WavError::DataBeforeFmt)
         );
+
+        // 17. Duplicate fmt chunk (identical valid second fmt chunk so removing the check accepts it)
+        let mut dup_fmt = valid.clone();
+        let fmt_chunk = valid[12..36].to_vec();
+        dup_fmt.extend_from_slice(&fmt_chunk);
+        let dup_fmt_sz = (dup_fmt.len() - 8) as u32;
+        dup_fmt[4..8].copy_from_slice(&dup_fmt_sz.to_le_bytes());
+        assert_eq!(
+            validate_wav_bytes(&dup_fmt, &policy),
+            Err(WavError::DuplicateChunk { chunk: "fmt " })
+        );
+
+        // 18. Duplicate fact chunk (bad count followed by matching count must still fail)
+        let f32_clean: Vec<u8> = [0.0_f32, 0.25, -0.25, 0.5]
+            .iter()
+            .flat_map(|s| s.to_le_bytes())
+            .collect();
+        let mut dup_fact =
+            build_wav_bytes(SampleFormat::IeeeFloat32, 2, 48_000, &f32_clean, &[], &[], true);
+        let fpos = find_chunk(&dup_fact, b"fact");
+        dup_fact[fpos + 8..fpos + 12].copy_from_slice(&999_u32.to_le_bytes());
+        dup_fact.extend_from_slice(b"fact");
+        dup_fact.extend_from_slice(&4_u32.to_le_bytes());
+        dup_fact.extend_from_slice(&2_u32.to_le_bytes());
+        let dup_fact_sz = (dup_fact.len() - 8) as u32;
+        dup_fact[4..8].copy_from_slice(&dup_fact_sz.to_le_bytes());
+        assert_eq!(
+            validate_wav_bytes(&dup_fact, &policy),
+            Err(WavError::DuplicateChunk { chunk: "fact" })
+        );
     }
 
     #[test]
@@ -650,6 +681,51 @@ mod tests {
                 ..
             })
         ));
+
+        // Basic 18-byte fmt chunk with non-zero cbSize must fail.
+        let mut bad_basic_cb = Vec::new();
+        let pcm_valid = pcm16_stereo(4);
+        bad_basic_cb.extend_from_slice(b"RIFF");
+        bad_basic_cb.extend_from_slice(&0_u32.to_le_bytes());
+        bad_basic_cb.extend_from_slice(b"WAVE");
+        bad_basic_cb.extend_from_slice(b"fmt ");
+        bad_basic_cb.extend_from_slice(&18_u32.to_le_bytes());
+        bad_basic_cb.extend_from_slice(&pcm_valid[20..36]);
+        bad_basic_cb.extend_from_slice(&2_u16.to_le_bytes()); // non-zero cbSize
+        let dpos = find_chunk(&pcm_valid, b"data");
+        bad_basic_cb.extend_from_slice(&pcm_valid[dpos..]);
+        let sz = (bad_basic_cb.len() - 8) as u32;
+        bad_basic_cb[4..8].copy_from_slice(&sz.to_le_bytes());
+        assert!(matches!(
+            validate_wav_bytes(&bad_basic_cb, &policy),
+            Err(WavError::InconsistentFmt { .. })
+        ));
+
+        // WAVE_FORMAT_EXTENSIBLE invalid cbSize, valid_bits, and unknown subformat GUID.
+        let ext_valid = build_extensible_wav_bytes(SampleFormat::Pcm16, 2, 48_000, &data);
+        let mut ext_bad_cb = ext_valid.clone();
+        ext_bad_cb[36..38].copy_from_slice(&20_u16.to_le_bytes());
+        assert!(matches!(
+            validate_wav_bytes(&ext_bad_cb, &policy),
+            Err(WavError::InvalidExtensibleHeader { .. })
+        ));
+
+        let mut ext_bad_bits = ext_valid.clone();
+        ext_bad_bits[38..40].copy_from_slice(&12_u16.to_le_bytes());
+        assert!(matches!(
+            validate_wav_bytes(&ext_bad_bits, &policy),
+            Err(WavError::InvalidExtensibleHeader { .. })
+        ));
+
+        let mut ext_bad_guid = ext_valid.clone();
+        ext_bad_guid[44] = 0x99;
+        assert_eq!(
+            validate_wav_bytes(&ext_bad_guid, &policy),
+            Err(WavError::UnsupportedFormat {
+                format_tag: WAVE_FORMAT_EXTENSIBLE,
+                bits_per_sample: 16
+            })
+        );
     }
 
     #[test]
@@ -671,6 +747,46 @@ mod tests {
             Err(WavError::UnequalPairLength {
                 reference: 32,
                 estimate: 64
+            })
+        );
+
+        // Unequal pair channel counts under strict_48k (mono vs stereo)
+        let strict = WavPolicy::strict_48k();
+        let mono_32 = build_wav_bytes(SampleFormat::Pcm16, 1, 48_000, &[0_u8; 64], &[], &[], false);
+        assert_eq!(
+            validate_wav_pair_bytes(&mono_32, &w_4096, &strict),
+            Err(WavError::UnequalPairChannels {
+                reference: 1,
+                estimate: 2
+            })
+        );
+        assert_eq!(
+            validate_wav_pair_bytes(&w_4096, &mono_32, &strict),
+            Err(WavError::UnequalPairChannels {
+                reference: 2,
+                estimate: 1
+            })
+        );
+
+        // Unequal pair sample rates under a two-rate policy
+        let two_rates = WavPolicy {
+            allowed_sample_rates: vec![44_100, 48_000],
+            ..WavPolicy::strict_48k()
+        };
+        let stereo_441 =
+            build_wav_bytes(SampleFormat::Pcm16, 2, 44_100, &[0_u8; 128], &[], &[], false);
+        assert_eq!(
+            validate_wav_pair_bytes(&w_4096, &stereo_441, &two_rates),
+            Err(WavError::UnequalPairSampleRate {
+                reference: 48_000,
+                estimate: 44_100
+            })
+        );
+        assert_eq!(
+            validate_wav_pair_bytes(&stereo_441, &w_4096, &two_rates),
+            Err(WavError::UnequalPairSampleRate {
+                reference: 44_100,
+                estimate: 48_000
             })
         );
 
@@ -776,31 +892,54 @@ mod tests {
         fs::write(&input_wav, &valid).unwrap();
         let policy = WavPolicy::odaq_stereo_48k();
 
-        // Verify exact required strict flags appear before -i.
-        let args = strict_ffmpeg_args(
-            &input_wav,
-            &output_wav,
-            48_000,
-            Some(2),
-            FfmpegOutputCodec::PcmS16Le,
-        );
+        // Verify the exact literal strict FFmpeg argument vector (independent of STRICT_FFMPEG_INPUT_FLAGS).
+        let abs_staged = tmp.0.join("staged_decoded.wav");
+        let args = strict_ffmpeg_args(&abs_staged, 48_000, Some(2), FfmpegOutputCodec::PcmS16Le)
+            .expect("absolute staged path must build strict args");
         let arg_strs: Vec<String> = args
             .iter()
             .map(|a| a.to_string_lossy().into_owned())
             .collect();
-        let i_pos = arg_strs.iter().position(|a| a == "-i").unwrap();
-        for required in STRICT_FFMPEG_INPUT_FLAGS {
-            let pos = arg_strs
-                .iter()
-                .position(|a| a == required)
-                .unwrap_or_else(|| panic!("missing strict flag {required}"));
-            assert!(
-                pos < i_pos,
-                "strict flag {required} must precede -i ({arg_strs:?})"
-            );
-        }
+        let expected_output_uri = format!("file:{}", abs_staged.display());
+        assert_eq!(
+            arg_strs,
+            vec![
+                "-v",
+                "error",
+                "-xerror",
+                "-err_detect",
+                "+crccheck+bitstream+buffer+explode",
+                "-nostdin",
+                "-hide_banner",
+                "-protocol_whitelist",
+                "pipe",
+                "-i",
+                "pipe:0",
+                "-vn",
+                "-sn",
+                "-dn",
+                "-acodec",
+                "pcm_s16le",
+                "-f",
+                "wav",
+                "-ar",
+                "48000",
+                "-ac",
+                "2",
+                expected_output_uri.as_str(),
+            ]
+        );
+        assert!(matches!(
+            strict_ffmpeg_args(
+                Path::new("relative_out.wav"),
+                48_000,
+                Some(2),
+                FfmpegOutputCodec::PcmS16Le,
+            ),
+            Err(StrictFfmpegError::OutputValidation(WavError::InvalidStage { .. }))
+        ));
 
-        // 1. Positive control: exit 0, empty stderr, identical output WAV -> PASS with max_abs_diff = 0.0
+        // 1. Positive control: exit 0, empty stderr/stdout, identical staged output WAV -> PASS with max_abs_diff = 0.0
         let receipt = strict_ffmpeg_decode_with(
             &input_wav,
             &output_wav,
@@ -809,11 +948,13 @@ mod tests {
             Some(2),
             FfmpegOutputCodec::PcmS16Le,
             true,
-            |_| {
-                fs::write(&output_wav, &valid).unwrap();
+            |_args, stdin_bytes, staged_out| {
+                assert_eq!(stdin_bytes, valid.as_slice());
+                fs::write(staged_out, &valid).unwrap();
                 Ok(FfmpegCommandOutput {
                     status_code: Some(0),
                     success: true,
+                    stdout: Vec::new(),
                     stderr: String::new(),
                 })
             },
@@ -822,6 +963,7 @@ mod tests {
         assert!(receipt.rust_equivalence_checked);
         assert_eq!(receipt.max_abs_diff, Some(0.0));
         assert_eq!(receipt.output.file_sha256, sha256_hex(&valid));
+        assert_eq!(fs::read(&output_wav).unwrap(), valid);
 
         // 2. Negative control: exit 0 with non-empty stderr (e.g. "Packet corrupt") -> FAIL
         let err = strict_ffmpeg_decode_with(
@@ -832,11 +974,12 @@ mod tests {
             Some(2),
             FfmpegOutputCodec::PcmS16Le,
             true,
-            |_| {
-                fs::write(&output_wav, &valid).unwrap();
+            |_args, _stdin_bytes, staged_out| {
+                fs::write(staged_out, &valid).unwrap();
                 Ok(FfmpegCommandOutput {
                     status_code: Some(0),
                     success: true,
+                    stdout: Vec::new(),
                     stderr: "[wav @ 0x1] Packet corrupt (stream = 0)\n".to_owned(),
                 })
             },
@@ -853,10 +996,11 @@ mod tests {
             Some(2),
             FfmpegOutputCodec::PcmS16Le,
             true,
-            |_| {
+            |_args, _stdin_bytes, _staged_out| {
                 Ok(FfmpegCommandOutput {
                     status_code: Some(183),
                     success: false,
+                    stdout: Vec::new(),
                     stderr: "Invalid data found when processing input\n".to_owned(),
                 })
             },
@@ -882,11 +1026,12 @@ mod tests {
             Some(2),
             FfmpegOutputCodec::PcmS16Le,
             true,
-            |_| {
-                fs::write(&output_wav, &mutated).unwrap();
+            |_args, _stdin_bytes, staged_out| {
+                fs::write(staged_out, &mutated).unwrap();
                 Ok(FfmpegCommandOutput {
                     status_code: Some(0),
                     success: true,
+                    stdout: Vec::new(),
                     stderr: String::new(),
                 })
             },
@@ -913,11 +1058,13 @@ mod tests {
             Some(2),
             FfmpegOutputCodec::PcmS16Le,
             false,
-            |_| {
-                fs::write(&output_wav, &corrupt_out).unwrap();
+            |_args, stdin_bytes, staged_out| {
+                assert_eq!(stdin_bytes, b"fLaCmock");
+                fs::write(staged_out, &corrupt_out).unwrap();
                 Ok(FfmpegCommandOutput {
                     status_code: Some(0),
                     success: true,
+                    stdout: Vec::new(),
                     stderr: String::new(),
                 })
             },
@@ -948,12 +1095,182 @@ mod tests {
             Some(2),
             FfmpegOutputCodec::PcmS16Le,
             false,
-            |_| panic!("ffmpeg must not be invoked on a corrupt WAV input"),
+            |_args, _stdin_bytes, _staged_out| {
+                panic!("ffmpeg must not be invoked on a corrupt WAV input")
+            },
         )
         .unwrap_err();
         assert!(matches!(
             err,
             StrictFfmpegError::InputValidation(WavError::NonFiniteSample { .. })
         ));
+
+        // 7. Negative control: unexpected stdout bytes must fail closed even when exit == 0.
+        let err = strict_ffmpeg_decode_with(
+            &fake_flac,
+            &output_wav,
+            &policy,
+            48_000,
+            Some(2),
+            FfmpegOutputCodec::PcmS16Le,
+            false,
+            |_args, _stdin_bytes, staged_out| {
+                fs::write(staged_out, &valid).unwrap();
+                Ok(FfmpegCommandOutput {
+                    status_code: Some(0),
+                    success: true,
+                    stdout: b"RIFF".to_vec(),
+                    stderr: String::new(),
+                })
+            },
+        )
+        .unwrap_err();
+        assert_eq!(err, StrictFfmpegError::NonEmptyStdout { bytes: 4 });
+
+        // 8. Negative control: stale valid WAV at output path must never be validated if staged output was not written.
+        let stale_wav = pcm16_stereo(16);
+        fs::write(&output_wav, &stale_wav).unwrap();
+        let err = strict_ffmpeg_decode_with(
+            &fake_flac,
+            &output_wav,
+            &policy,
+            48_000,
+            Some(2),
+            FfmpegOutputCodec::PcmS16Le,
+            false,
+            |_args, _stdin_bytes, _staged_out| {
+                Ok(FfmpegCommandOutput {
+                    status_code: Some(0),
+                    success: true,
+                    stdout: Vec::new(),
+                    stderr: String::new(),
+                })
+            },
+        )
+        .unwrap_err();
+        assert!(matches!(
+            err,
+            StrictFfmpegError::OutputValidation(WavError::Io(_))
+        ));
+
+        // 9. Defensive path-handling control (scheme-prefixed input filename):
+        // FFmpeg always receives the hashed bytes over stdin (`pipe:0`), never the caller's path.
+        let sibling_stereo = tmp.0.join("sample.wav");
+        let prefixed_mono = tmp.0.join("file:sample.wav");
+        let mono_16 = build_wav_bytes(SampleFormat::Pcm16, 1, 48_000, &[0_u8; 32], &[], &[], false);
+        fs::write(&sibling_stereo, &valid).unwrap();
+        fs::write(&prefixed_mono, &mono_16).unwrap();
+        let strict_policy = WavPolicy::strict_48k();
+        let mono_out = tmp.0.join("mono_out.wav");
+        let mono_receipt = strict_ffmpeg_decode_with(
+            &prefixed_mono,
+            &mono_out,
+            &strict_policy,
+            48_000,
+            None,
+            FfmpegOutputCodec::PcmS16Le,
+            true,
+            |args, stdin_bytes, staged_out| {
+                let arg_strings: Vec<String> = args
+                    .iter()
+                    .map(|a| a.to_string_lossy().into_owned())
+                    .collect();
+                assert!(arg_strings.windows(2).any(|w| w == ["-protocol_whitelist", "pipe"]));
+                assert!(arg_strings.windows(2).any(|w| w == ["-i", "pipe:0"]));
+                assert!(
+                    !arg_strings.iter().any(|a| a.contains("sample.wav")),
+                    "caller input path must not be passed to ffmpeg: {arg_strings:?}"
+                );
+                assert_eq!(stdin_bytes, mono_16.as_slice());
+                fs::write(staged_out, stdin_bytes).unwrap();
+                Ok(FfmpegCommandOutput {
+                    status_code: Some(0),
+                    success: true,
+                    stdout: Vec::new(),
+                    stderr: String::new(),
+                })
+            },
+        )
+        .unwrap();
+        assert_eq!(mono_receipt.input_sha256, sha256_hex(&mono_16));
+        assert_eq!(mono_receipt.output.channels, 1);
+        assert_eq!(mono_receipt.output.samples_per_channel, 16);
+
+        // 10. Defensive path-handling control (scheme-prefixed output filename with stale file):
+        // FFmpeg writes to a fresh staged `file:<abs>` path and cannot validate stale output bytes.
+        let pipe_named_output = tmp.0.join("pipe:1");
+        fs::write(&pipe_named_output, &stale_wav).unwrap();
+        let err = strict_ffmpeg_decode_with(
+            &fake_flac,
+            &pipe_named_output,
+            &policy,
+            48_000,
+            Some(2),
+            FfmpegOutputCodec::PcmS16Le,
+            false,
+            |args, _stdin_bytes, _staged_out| {
+                let last = args.last().unwrap().to_string_lossy();
+                assert!(last.starts_with("file:"), "expected file: output URI, got {last}");
+                assert!(!last.ends_with("pipe:1"), "caller output name must not reach ffmpeg");
+                Ok(FfmpegCommandOutput {
+                    status_code: Some(0),
+                    success: true,
+                    stdout: valid.clone(),
+                    stderr: String::new(),
+                })
+            },
+        )
+        .unwrap_err();
+        assert_eq!(err, StrictFfmpegError::NonEmptyStdout { bytes: valid.len() });
+
+        let fresh_receipt = strict_ffmpeg_decode_with(
+            &fake_flac,
+            &pipe_named_output,
+            &policy,
+            48_000,
+            Some(2),
+            FfmpegOutputCodec::PcmS16Le,
+            false,
+            |_args, _stdin_bytes, staged_out| {
+                fs::write(staged_out, &valid).unwrap();
+                Ok(FfmpegCommandOutput {
+                    status_code: Some(0),
+                    success: true,
+                    stdout: Vec::new(),
+                    stderr: String::new(),
+                })
+            },
+        )
+        .unwrap();
+        assert_eq!(fresh_receipt.output.file_sha256, sha256_hex(&valid));
+        assert_ne!(fresh_receipt.output.file_sha256, sha256_hex(&stale_wav));
+        assert_eq!(fs::read(&pipe_named_output).unwrap(), valid);
+
+        // 11. Output symlink rejection before FFmpeg runs (never writes through a symlink target).
+        #[cfg(unix)]
+        {
+            let target = tmp.0.join("protected_target.wav");
+            fs::write(&target, &stale_wav).unwrap();
+            let link_out = tmp.0.join("linked_out.wav");
+            std::os::unix::fs::symlink(&target, &link_out).unwrap();
+            let err = strict_ffmpeg_decode_with(
+                &input_wav,
+                &link_out,
+                &policy,
+                48_000,
+                Some(2),
+                FfmpegOutputCodec::PcmS16Le,
+                true,
+                |_args, _stdin_bytes, _staged_out| {
+                    panic!("ffmpeg must not run when output is a symlink")
+                },
+            )
+            .unwrap_err();
+            assert_eq!(
+                err,
+                StrictFfmpegError::OutputValidation(WavError::SymlinkNotAllowed)
+            );
+            assert_eq!(fs::read(&target).unwrap(), stale_wav);
+        }
     }
 }
