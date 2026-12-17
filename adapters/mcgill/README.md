@@ -39,47 +39,65 @@ milliseconds, while an honest forward re-pin of both `pins.json` and
   - `N = 8192` (`16428` bytes, SHA-256 `eb3ab317d2f2676c32d591f6cc595e41630e2bc0b569d26d5ba74e5367c0cdc2`)
   - `N = 4096` (`8236` bytes, SHA-256 `bc9a4977e54c80620d129fd41076e5fbcc4edac14742e127c9b7e9704736853f`)
 
-  Unmodified McGill under GNU Octave `8.4.0` scores `ADBB = 3.3609510895500123`
-  (`0x400ae33a5328953d`, `ODG = -1.1729434965884389`) on `(8192, 4096)` and
-  `ADBB = 3.335251796975415` (`0x400aae987e7f7a24`, `ODG = -0.73566682851724075`)
-  on `(4096, 8192)`, versus `ADBB = 0.0` on equal-length `(8192, 8192)` and
-  `(4096, 4096)` controls (Modal `ap-zMriJs1iGCpbLznztnI1ui`). [claims.rs](claims.rs)
-  regenerates both WAVs in memory and verifies their exact byte lengths, prefix
-  identity, and SHA-256 digests on every test run. The live fail-closed WAV
-  ingestion guard is tracked separately in
-  [verify2fmodel#258](https://github.com/turian/verify2fmodel/issues/258).
+  Unmodified McGill under GNU Octave `8.4.0` pinned to `OMP_NUM_THREADS=1`,
+  `OPENBLAS_NUM_THREADS=1`, `MKL_NUM_THREADS=1`, `OPENBLAS_CORETYPE=Haswell`,
+  `fftw('threads', 1)`, and `fftw('planner', 'estimate')` on FMA-capable x86-64
+  hosts scores `ADBB = 3.3609510895500123` (`0x400ae33a5328953d`,
+  `ODG = -1.1729434965884389`, `0xbff2c460665e73a4`) on `(8192, 4096)` and
+  `ADBB = 3.335251796975415` (`0x400aae987e7f7a24`,
+  `ODG = -0.73566682851724075`, `0xbfe78a9529277990`) on `(4096, 8192)`, versus
+  `ADBB = 0.0` on equal-length `(8192, 8192)` and `(4096, 4096)` controls
+  (reproduced at `0 ULP` across 6 independent Modal sandboxes spanning Zen 3
+  without AVX-512 and Zen 4 with AVX-512 in `ap-SzmOhiX3C8RMpw9OL4tTcb`;
+  leaving `OMP_NUM_THREADS` unset defaults GNU Octave `8.4.0` to
+  `fftw('threads') = 3`, shifting those three outputs to `0xbff2c460665e731a`,
+  `0x400aae987e7f7a25`, and `0xbfe78a95292777d8`, while disabling FMA in glibc
+  `libm` shifts `(4096, 8192)` `ADBB` by `-1 ULP` to `0x400aae987e7f7a23`; see
+  [verify2fmodel#268#issuecomment-7823611582](https://github.com/turian/verify2fmodel/issues/268#issuecomment-7823611582)).
+  [claims.rs](claims.rs) regenerates both WAVs in memory and verifies their exact
+  byte lengths, prefix identity, SHA-256 digests, and pinned runtime contract on
+  every test run. The live fail-closed WAV ingestion guard is tracked separately
+  in [verify2fmodel#258](https://github.com/turian/verify2fmodel/issues/258).
 - **`PQopt.DataBounds` default and dead-branch typo (`PQevalAudio.m:27,148`).**
   `PQevalAudio.m` sets `PQopt.DataBounds = 1` unconditionally on line `27`.
   `PQopt.DataBounds = 0` is reachable only by editing the driver, where line
   `148` (`Lim = [Starts(1), StartS(1) + Ns - 1];`) fails with
   `'Starts' undefined near line 148, column 12`.
 
-## Band-probability guard unit checks and numerical budget notes
+## Band-probability qualification receipts, guard checks, and numerical budget notes
 
-- **Guard unit checks and missing corpus observation.** Across a 7,194-band
-  sweep under Octave `8.4.0` IEEE-754 round-to-nearest-even, `PQmovPD` produced
-  `0` negative probabilities. However, `MOV/PQmovPD.m` has no `[0, 1]` guard:
-  injecting `-2^-52 = -2.220446049250313e-16` (`0xbcb0000000000000`,
+- **Qualification-corpus band-probability receipts (`MEASURED`, Modal `ap-Uuy0ryep5XLTC8RdJ5ts84`).**
+  Across all `392` stereo qualification trials (`210` ODAQ trials / `194` distinct
+  pairs, `121,191` retained frames, `26,419,638` band evaluations, manifest
+  `42ad571d…`; and `182` SASSEC pairs, `81,094` retained frames, `17,678,492`
+  band evaluations, `SASSEC.zip` `775de730…`), both `torch2fmodel` (`origin/main`
+  `eb8e1038`, pre-guard and post-guard) and pinned McGill `MOV/PQmovPD.m` line
+  `40` (`df2ffcbe…`, verified `0 ULP` observer invariance) produced `0` negative
+  probabilities, `0` `-0.0` sign bits, `0` `[-4*eps, 0)` guard triggers, `0`
+  values `> 1`, `0` non-finite values, and `0` zero/non-zero disagreements
+  ([verify2fmodel#259#issuecomment-7824821714](https://github.com/turian/verify2fmodel/issues/259#issuecomment-7824821714)):
+  - **ODAQ (`26,419,638` bands):** `min(raw_p) = 0.0`, `min(p > 0) = 2^-53 = 1.1102230246251565e-16` (`0x3ca0000000000000`), `zero_count = 3,883,904` (`14.701%`, all from `1 - 0.5^x` cancellation with `max(-expm1) = 5.5511e-17`), `p0.1 = p1 = 0.0` (`2^-53` / `2^-53` on `p > 0`), `min(1 - p) = 0.0` (`4,162,861` ones), max Torch-vs-McGill diff `1.4688e-13` overall and `2^-53` below `1e-6` (`max |Δ log10 p| = 8.6957e-6`, `max rel diff = 2.0022e-5`).
+  - **SASSEC (`17,678,492` bands):** `min(raw_p) = 0.0`, `min(p > 0) = 2^-53 = 1.1102230246251565e-16` (`0x3ca0000000000000`), `zero_count = 4,869,302` (`27.544%`, `3,509,365` from `1 - 0.5^x` cancellation plus `1,359,937` from 14 identity pairs), `p0.1 = p1 = 0.0` (`2^-53` / `3·2^-53` on `p > 0`), `min(1 - p) = 0.0` (`4,555,293` ones), max Torch-vs-McGill diff `8.4754e-13` overall and `2^-53` below `1e-6` (`max |Δ log10 p| = 3.2037e-8`, `max rel diff = 7.3767e-8`).
+  - All `1,522` McGill preroll frames (`469` ODAQ + `1,053` SASSEC) also had `0` negative and `0` non-finite probabilities (`min = 0.0`).
+- **Missing-guard injection witness and guard checks.** Across a 7,194-band
+  synthetic sweep under Octave `8.4.0` IEEE-754 round-to-nearest-even, `PQmovPD`
+  produced `0` negative probabilities. However, `MOV/PQmovPD.m` has no `[0, 1]`
+  guard: injecting `-2^-52 = -2.220446049250313e-16` (`0xbcb0000000000000`,
   [torch2fmodel#401](https://github.com/turian/torch2fmodel/issues/401)) across
   all 109 bands is silently amplified `109×` by McGill's `PQframeMOV` to
   `Pc = -2.4202861936828413e-14` (`ADBB = 0`), whereas
   `torch2fmodel.detection.pool_detection` raises `ValueError`.
-  `validate_band_probabilities` enforces finite values in `[0, 1]` and also
-  rejects `-0.0` as a sign-bit convention matching the forward clamp in
-  [torch2fmodel#408](https://github.com/turian/torch2fmodel/pull/408) (neither
-  unmodified McGill nor `pool_detection` at `ef6edea8` rejects `-0.0`).
-  **Missing observation**: `validate_band_probabilities` currently runs unit
-  checks and the synthetic `-1 ULP` replay only; no observed band probabilities
-  from qualification corpora reach it yet because release `odaq.json` receipts
-  store aggregate MOVs. Wiring observed corpus band probabilities is tracked in
-  [torch2fmodel#409](https://github.com/turian/torch2fmodel/issues/409) and
-  [verify2fmodel#259](https://github.com/turian/verify2fmodel/issues/259).
+  `validate_band_probabilities` enforces finite values in `[0, 1]` and rejects
+  `-0.0`, matching the forward clamp in
+  [torch2fmodel#408](https://github.com/turian/torch2fmodel/pull/408), and
+  [claims.rs](claims.rs) validates both the synthetic boundary witnesses and the
+  committed ODAQ and SASSEC qualification receipts on every test run.
 - **`1 - 0.5^x` cancellation and `L -> 0+` pole.** At `x = 1e-16`, naive
   `1 - 0.5^x` suffers 100% cancellation (interval width `1.11e-16`), while
   `-expm1(x * ln(0.5))` encloses `[6.9314718055994503e-17, 6.931471805599454e-17]`
   (`3.0 × 10^15×` tighter). As excitation level `L -> 0+`, McGill's `PQmovPD`
-  sensitivity `s(L)` has an unbounded pole (`2723422434147.2407`,
-  `0x4283d0c5039b19ed`, at `L = 1e-6`).
+  sensitivity formula `s(L)` has an unbounded pole (evaluated directly in Octave
+  `8.4.0` at `L = 1e-6` as `2723422434147.2407`, `0x4283d0c5039b19ed`).
 
 ## Bidirectional `torch2fmodel` mirror record
 
