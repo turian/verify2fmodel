@@ -5,7 +5,7 @@ mod bundle;
 use bundle::{Release, Replay};
 use serde_json::json;
 use sha2::{Digest, Sha256};
-use std::io::{Cursor, Read, Write};
+use std::io::{Cursor, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::{env, fs};
@@ -59,27 +59,38 @@ fn csv_name(name: &str) -> String {
     }
 }
 
-fn rewrite(release: Release, path: &Path, wheel: &[u8], fault: &str) -> Result<Vec<u8>> {
+fn rewrite_with_limit(
+    release: Release,
+    path: &Path,
+    wheel: &[u8],
+    fault: &str,
+    limit: u64,
+) -> Result<Vec<u8>> {
     release.check_wheel(path, wheel)?;
     let (target, old, new) = mutation(fault)?;
     let mut input = ZipArchive::new(Cursor::new(wheel))?;
+    if input.has_duplicate_names() {
+        return Err("duplicate wheel member".into());
+    }
+    input.validate_header_consistency()?;
     let mut output = ZipWriter::new(Cursor::new(Vec::new()));
     let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
     let record = format!("{}/RECORD", release.info());
     let mut rows = Vec::new();
     let mut changed = false;
     for index in 0..input.len() {
-        let mut file = input.by_index(index)?;
-        let name = file.name().to_owned();
+        let file = input.by_index(index)?;
+        std::str::from_utf8(file.name_raw()).map_err(|_| "non-UTF-8 wheel entry name")?;
+        let name = file.name()?.into_owned();
         if file.is_dir() {
             output.add_directory(name, options)?;
             continue;
         }
-        let mut data = Vec::new();
-        file.read_to_end(&mut data)?;
         if name == record {
             continue;
         }
+        let size = file.size();
+        let mut data = bundle::read_bounded(file, size, limit)?;
         if name == target {
             let source = std::str::from_utf8(&data)?;
             let sites = source.matches(old).count();
@@ -113,6 +124,10 @@ fn rewrite(release: Release, path: &Path, wheel: &[u8], fault: &str) -> Result<V
     Ok(bytes)
 }
 
+fn rewrite(release: Release, path: &Path, wheel: &[u8], fault: &str) -> Result<Vec<u8>> {
+    rewrite_with_limit(release, path, wheel, fault, bundle::MAX_MEMBER)
+}
+
 fn main() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
     let [wheel, directory, fault] = args.as_slice() else {
@@ -138,6 +153,7 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Read;
 
     fn archive(files: &[(&str, &str)]) -> Vec<u8> {
         let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
@@ -148,6 +164,15 @@ mod tests {
         zip.finish().unwrap().into_inner()
     }
 
+    fn record_row(name: &str, text: &str) -> String {
+        format!(
+            "{},sha256={},{}\n",
+            csv_name(name),
+            bundle::record_digest(text.as_bytes()),
+            text.len()
+        )
+    }
+
     #[test]
     fn exact_mutations_and_record_bytes() {
         for (release, version) in [(bundle::CONTROL, "0.9.0"), (bundle::CANDIDATE, "0.9.1")] {
@@ -155,7 +180,6 @@ mod tests {
             let record = format!("torch2fmodel-{version}.dist-info/RECORD");
             let metadata = format!("torch2fmodel-{version}.dist-info/METADATA");
             let headers = format!("Name: torch2fmodel\nVersion: {version}\n");
-            let original_rows = format!("{metadata},,\n{record},,\n");
             for (fault, path, original, expected, hash) in [
                 (
                     "inclusive",
@@ -179,24 +203,31 @@ mod tests {
                     "NoTU6bRF7GBm3v2r0WrgIJ4GAdMGmztK3lZ62OO2XHI",
                 ),
             ] {
+                let quoted = "torch2fmodel/a,b";
+                let original_rows = format!(
+                    "{}{}{}{record},,\n",
+                    record_row(&metadata, &headers),
+                    record_row(path, original),
+                    record_row(quoted, "abc"),
+                );
                 let source = archive(&[
                     (&record, &original_rows),
                     (path, original),
-                    ("a,b", "abc"),
+                    (quoted, "abc"),
                     (&metadata, &headers),
                 ]);
                 let bytes = rewrite(release, Path::new(&wheel), &source, fault).unwrap();
                 let mut zip = ZipArchive::new(Cursor::new(bytes)).unwrap();
                 assert_eq!(zip.len(), 4);
                 let rows = format!(
-                    "{path},sha256={hash},{}\n\"a,b\",sha256=ungWv48Bz-pBQUDeXa4iI7ADYaOWF3qctBD_YfIAFa0,3\n{metadata},sha256={},{}\n{record},,\n",
+                    "{path},sha256={hash},{}\n\"{quoted}\",sha256=ungWv48Bz-pBQUDeXa4iI7ADYaOWF3qctBD_YfIAFa0,3\n{metadata},sha256={},{}\n{record},,\n",
                     expected.len(),
                     record_digest(headers.as_bytes()).unwrap(),
                     headers.len()
                 );
                 for (name, text) in [
                     (path, expected),
-                    ("a,b", "abc"),
+                    (quoted, "abc"),
                     (record.as_str(), rows.as_str()),
                     (metadata.as_str(), headers.as_str()),
                 ] {
@@ -217,11 +248,23 @@ mod tests {
         let record = "torch2fmodel-0.9.1.dist-info/RECORD";
         let metadata = "torch2fmodel-0.9.1.dist-info/METADATA";
         let headers = (metadata, "Name: torch2fmodel\nVersion: 0.9.1\n");
-        let rows = format!("{metadata},,\n{record},,\n");
-        let manifest = (record, rows.as_str());
         let site = ".sum(dim=-1) > 200";
         let twice = site.repeat(2);
-        let valid = archive(&[headers, manifest, (FRAMES, site)]);
+        let with_frames = |body: &str| {
+            let rows = format!(
+                "{}{}{record},,\n",
+                record_row(metadata, headers.1),
+                record_row(FRAMES, body),
+            );
+            archive(&[headers, (record, &rows), (FRAMES, body)])
+        };
+        let rows = format!(
+            "{}{}{record},,\n",
+            record_row(metadata, headers.1),
+            record_row(FRAMES, site),
+        );
+        let manifest = (record, rows.as_str());
+        let valid = with_frames(site);
         assert!(
             rewrite(
                 release,
@@ -233,8 +276,8 @@ mod tests {
         );
         for bytes in [
             archive(&[headers, manifest]),
-            archive(&[headers, manifest, (FRAMES, "unrelated")]),
-            archive(&[headers, manifest, (FRAMES, &twice)]),
+            with_frames("unrelated"),
+            with_frames(&twice),
             archive(&[headers, (FRAMES, site)]),
             archive(&[
                 headers,
@@ -261,5 +304,89 @@ mod tests {
             assert!(rewrite(release, Path::new(&wheel), &bytes, "inclusive").is_err());
         }
         assert!(mutation("unknown").is_err());
+
+        // Reject top-level modules, .data entries, and mismatched local headers before rewriting.
+        for stray in [
+            "sitecustomize.py",
+            "torch2fmodel-0.9.1.data/purelib/extra.py",
+        ] {
+            let stray_rows = format!(
+                "{}{}{}{record},,\n",
+                record_row(metadata, headers.1),
+                record_row(FRAMES, site),
+                record_row(stray, "x = 1\n"),
+            );
+            let stray_wheel = archive(&[headers, (record, &stray_rows), (FRAMES, site), (stray, "x = 1\n")]);
+            let err = rewrite(release, Path::new(&wheel), &stray_wheel, "inclusive")
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("unexpected wheel path"), "{err}");
+        }
+        let mut mismatched = valid;
+        mismatched[14] ^= 1;
+        let err = rewrite(release, Path::new(&wheel), &mismatched, "inclusive")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("header inconsistency detected"), "{err}");
+    }
+
+    #[test]
+    fn reject_oversized_member_without_unbounded_read() {
+        // An infinite stream with a falsified small header size must fail at the cap.
+        let err = bundle::read_bounded(std::io::repeat(b'a'), 10, 64)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("Unexpected candidate member size"), "{err}");
+
+        // A Deflated ZIP member whose header lies about its uncompressed size.
+        let payload = vec![b'x'; 256];
+        let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
+        let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+        writer.start_file("bomb", options).unwrap();
+        writer.write_all(&payload).unwrap();
+        let mut forged = writer.finish().unwrap().into_inner();
+        let cd = usize::try_from(
+            ZipArchive::new(Cursor::new(&forged))
+                .unwrap()
+                .central_directory_start(),
+        )
+        .unwrap();
+        assert_eq!(&forged[22..26], &256_u32.to_le_bytes());
+        assert_eq!(&forged[cd + 24..cd + 28], &256_u32.to_le_bytes());
+        forged[22..26].copy_from_slice(&16_u32.to_le_bytes());
+        forged[cd + 24..cd + 28].copy_from_slice(&16_u32.to_le_bytes());
+        let mut zip = ZipArchive::new(Cursor::new(&forged)).unwrap();
+        let file = zip.by_index(0).unwrap();
+        let claimed = file.size();
+        assert_eq!(claimed, 16);
+        let err = bundle::read_bounded(file, claimed, 128)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("File is larger than its declared uncompressed size"),
+            "{err}"
+        );
+
+        // End-to-end rewrite rejects a wheel member exceeding the read limit.
+        let release = bundle::CANDIDATE;
+        let wheel = release.wheel();
+        let record = "torch2fmodel-0.9.1.dist-info/RECORD";
+        let metadata = "torch2fmodel-0.9.1.dist-info/METADATA";
+        let headers = "Name: torch2fmodel\nVersion: 0.9.1\n";
+        let oversized_body = format!("{}.sum(dim=-1) > 200", "#".repeat(256));
+        let rows = format!(
+            "{}{}{record},,\n",
+            record_row(metadata, headers),
+            record_row(FRAMES, &oversized_body),
+        );
+        let source = archive(&[
+            (metadata, headers),
+            (record, &rows),
+            (FRAMES, &oversized_body),
+        ]);
+        let err = rewrite_with_limit(release, Path::new(&wheel), &source, "inclusive", 128)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("Unexpected candidate member size"), "{err}");
     }
 }

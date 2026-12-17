@@ -111,22 +111,26 @@ impl Inventory {
         let lock: Value = toml::from_str(text)?;
         for item in array(&lock["package"])? {
             let source = &item["source"];
-            if path.ends_with("Cargo.lock")
-                && source.as_str().is_some_and(|s| s.starts_with("registry+"))
-            {
-                // Local-only extraction crates need no registry updates.
-                let dir = path.parent().ok_or("missing lock directory")?;
-                self.cover("cargo", &format!("/{}", dir.display()));
-                self.packages.insert((
-                    "crates.io",
-                    string(&item["name"])?.into(),
-                    string(&item["version"])?.into(),
-                ));
+            if path.ends_with("Cargo.lock") {
+                if source.as_str().is_some_and(|s| s.starts_with("registry+")) {
+                    // Local-only extraction crates need no registry updates.
+                    let dir = path.parent().ok_or("missing lock directory")?;
+                    self.cover("cargo", &format!("/{}", dir.display()));
+                    self.packages.insert((
+                        "crates.io",
+                        string(&item["name"])?.into(),
+                        string(&item["version"])?.into(),
+                    ));
+                } else if source.as_str().is_some_and(|s| s.starts_with("git+")) {
+                    return Err(format!("untracked git lockfile source {source}").into());
+                }
             } else if source.get("registry").is_some() {
                 self.pypi(
                     string(&item["name"])?,
                     public_version(string(&item["version"])?)?,
                 )?;
+            } else if source.get("git").is_some() {
+                return Err(format!("untracked git lockfile source {source}").into());
             }
         }
         Ok(())
@@ -152,17 +156,37 @@ impl Inventory {
 
     fn requirements(&mut self, text: &str) -> Result<()> {
         let mut found = false;
-        for line in text.lines() {
-            let spec = line
-                .trim_start()
-                .split(|c: char| c.is_whitespace() || c == ';' || c == '#')
-                .next()
-                .unwrap_or_default();
-            if spec.contains("==") {
+        let mut logical = String::new();
+        let mut lines = text.lines().peekable();
+        while let Some(raw) = lines.next() {
+            let line = raw.trim_end_matches('\r');
+            if logical.is_empty() && line.trim_start().starts_with('#') {
+                continue;
+            }
+            if let Some(prefix) = line.strip_suffix('\\') {
+                logical.push_str(prefix);
+                logical.push(' ');
+                if lines.peek().is_some() {
+                    continue;
+                }
+            } else {
+                logical.push_str(line);
+            }
+            let entry = logical.trim();
+            if !entry.is_empty() && !entry.starts_with('#') {
+                let before_comment = entry.split([';', '#']).next().unwrap_or_default();
+                let mut parts = before_comment.split_whitespace();
+                let spec = parts.next().unwrap_or_default();
                 let (name, version) = pinned(spec)?;
-                self.pypi(name, public_version(version)?)?;
+                for extra in parts {
+                    if !extra.starts_with("--hash=") {
+                        return Err(format!("unexpected requirement token {extra}").into());
+                    }
+                }
+                self.pypi(&name.to_lowercase(), public_version(version)?)?;
                 found = true;
             }
+            logical.clear();
         }
         if !found {
             return Err("no pinned versions".into());
@@ -206,6 +230,34 @@ impl Inventory {
         Ok(())
     }
 
+    fn run_pins(&mut self, script: &str) -> Result<()> {
+        for args in shell_commands(script) {
+            let uv = is_uv_command(&args);
+            let mut iter = args.iter();
+            while let Some(arg) = iter.next() {
+                if arg == "--" {
+                    break;
+                }
+                let spec = if arg == "--with" || (uv && arg == "-w") {
+                    iter.next()
+                        .map(String::as_str)
+                        .ok_or("missing package pin after --with")?
+                } else if let Some(value) = arg.strip_prefix("--with=") {
+                    value
+                } else if uv && let Some(value) = arg.strip_prefix("-w=") {
+                    value
+                } else {
+                    continue;
+                };
+                for item in spec.split(',') {
+                    let (name, version) = pinned(item)?;
+                    self.pypi(&name.to_lowercase(), public_version(version)?)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn workflow(&mut self, text: &str) -> Result<()> {
         let doc = yaml(text)?;
         let mut jobs = Vec::new();
@@ -223,18 +275,10 @@ impl Inventory {
             if let Some(steps) = job.get("steps") {
                 for step in array(steps)? {
                     self.action(step)?;
+                    if let Some(script) = step.get("run") {
+                        self.run_pins(string(script)?)?;
+                    }
                 }
-            }
-        }
-        for tail in text.split("--with ").skip(1) {
-            let spec = tail.trim_start().trim_start_matches(['\'', '"']);
-            let spec = spec
-                .split(|c: char| !(name_char(c) || matches!(c, '=' | '+')))
-                .next()
-                .unwrap_or_default();
-            if spec.contains("==") {
-                let (name, version) = pinned(spec)?;
-                self.pypi(&name.to_lowercase(), version)?;
             }
         }
         Ok(())
@@ -256,18 +300,152 @@ impl Inventory {
     }
 }
 
-fn check_manifest(text: &str, locked: bool) -> Result<()> {
-    let manifest: Value = toml::from_str(text)?;
-    for key in ["dependencies", "dev-dependencies", "build-dependencies"] {
-        if let Some(deps) = manifest.get(key)
+fn shell_commands(script: &str) -> Vec<Vec<String>> {
+    let mut commands = Vec::new();
+    let mut args = Vec::new();
+    let mut current = String::new();
+    let mut in_token = false;
+    let mut chars = script.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\'' => {
+                in_token = true;
+                for c in chars.by_ref() {
+                    if c == '\'' {
+                        break;
+                    }
+                    current.push(c);
+                }
+            }
+            '"' => {
+                in_token = true;
+                while let Some(c) = chars.next() {
+                    if c == '"' {
+                        break;
+                    }
+                    if c == '\\'
+                        && let Some(next) = chars.peek().copied()
+                        && matches!(next, '"' | '\\' | '$' | '`' | '\n')
+                    {
+                        chars.next();
+                        if next != '\n' {
+                            current.push(next);
+                        }
+                        continue;
+                    }
+                    current.push(c);
+                }
+            }
+            '\\' => {
+                if let Some(next) = chars.next()
+                    && next != '\n'
+                {
+                    in_token = true;
+                    current.push(next);
+                }
+            }
+            '#' if !in_token => {
+                for c in chars.by_ref() {
+                    if c == '\n' {
+                        break;
+                    }
+                }
+                if !args.is_empty() {
+                    commands.push(std::mem::take(&mut args));
+                }
+            }
+            '\n' | ';' | '|' | '&' | '(' | ')' => {
+                if in_token {
+                    args.push(std::mem::take(&mut current));
+                    in_token = false;
+                }
+                if !args.is_empty() {
+                    commands.push(std::mem::take(&mut args));
+                }
+            }
+            ' ' | '\t' | '\r' => {
+                if in_token {
+                    args.push(std::mem::take(&mut current));
+                    in_token = false;
+                }
+            }
+            _ => {
+                in_token = true;
+                current.push(ch);
+            }
+        }
+    }
+    if in_token {
+        args.push(current);
+    }
+    if !args.is_empty() {
+        commands.push(args);
+    }
+    commands
+}
+
+fn is_env_assignment(token: &str) -> bool {
+    let Some((name, _)) = token.split_once('=') else {
+        return false;
+    };
+    let mut bytes = name.bytes();
+    bytes
+        .next()
+        .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+        && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+fn is_uv_command(args: &[String]) -> bool {
+    let Some(program) = args.iter().find(|arg| {
+        !is_env_assignment(arg)
+            && !matches!(
+                arg.as_str(),
+                "if" | "then"
+                    | "else"
+                    | "elif"
+                    | "do"
+                    | "!"
+                    | "env"
+                    | "exec"
+                    | "time"
+                    | "command"
+            )
+    }) else {
+        return false;
+    };
+    matches!(program.rsplit('/').next(), Some("uv" | "uvx"))
+}
+
+fn has_dependencies(table: &Value, keys: &[&str]) -> Result<bool> {
+    for &key in keys {
+        if let Some(deps) = table.get(key)
             && !deps
                 .as_object()
                 .ok_or("invalid dependency table")?
                 .is_empty()
-            && !locked
         {
-            return Err("missing tracked Cargo.lock".into());
+            return Ok(true);
         }
+    }
+    Ok(false)
+}
+
+fn check_manifest(text: &str, locked: bool) -> Result<()> {
+    const DEP_KEYS: [&str; 3] = ["dependencies", "dev-dependencies", "build-dependencies"];
+    let manifest: Value = toml::from_str(text)?;
+    let mut has_deps = has_dependencies(&manifest, &DEP_KEYS)?;
+    if let Some(workspace) = manifest.get("workspace") {
+        let _ = workspace.as_object().ok_or("invalid workspace table")?;
+        has_deps |= has_dependencies(workspace, &["dependencies"])?;
+    }
+    if let Some(targets) = manifest.get("target") {
+        for target in targets.as_object().ok_or("invalid target table")?.values() {
+            let _ = target.as_object().ok_or("invalid target entry")?;
+            has_deps |= has_dependencies(target, &DEP_KEYS)?;
+        }
+    }
+    if has_deps && !locked {
+        return Err("missing tracked Cargo.lock".into());
     }
     Ok(())
 }
@@ -370,26 +548,165 @@ fn release(tags: &Value, sha: &str) -> Result<String> {
     Ok(versions.pop_first().unwrap().into())
 }
 
-fn request(url: &str, body: Option<&[u8]>) -> Result<Value> {
+fn github_token() -> Option<String> {
+    for key in ["GH_TOKEN", "GITHUB_TOKEN"] {
+        if let Ok(token) = env::var(key)
+            && !token.is_empty()
+        {
+            return Some(token);
+        }
+    }
+    None
+}
+
+fn auth_config(token: &str) -> Result<String> {
+    if token.is_empty()
+        || token
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '"' | '\\'))
+    {
+        return Err("invalid characters in GitHub token".into());
+    }
+    Ok(format!("header = \"Authorization: Bearer {token}\"\n"))
+}
+
+fn split_http_response(raw: &[u8]) -> Result<(&str, &[u8])> {
+    let mut rest = raw;
+    let mut last_headers = None;
+    while rest.starts_with(b"HTTP/") {
+        let (header_len, sep_len) =
+            if let Some(pos) = rest.windows(4).position(|w| w == b"\r\n\r\n") {
+                (pos, 4)
+            } else if let Some(pos) = rest.windows(2).position(|w| w == b"\n\n") {
+                (pos, 2)
+            } else {
+                return Err("malformed HTTP response headers".into());
+            };
+        last_headers = Some(std::str::from_utf8(&rest[..header_len])?);
+        rest = &rest[header_len + sep_len..];
+    }
+    let headers = last_headers.ok_or("missing HTTP response headers")?;
+    Ok((headers, rest))
+}
+
+fn next_link(headers: &str) -> Result<Option<String>> {
+    for line in headers.lines() {
+        let Some((name, value)) = line.split_once(':') else {
+            continue;
+        };
+        if !name.trim().eq_ignore_ascii_case("link") {
+            continue;
+        }
+        for part in value.split(',') {
+            let mut segments = part.split(';');
+            let Some(target) = segments.next().map(str::trim) else {
+                continue;
+            };
+            let is_next = segments.any(|param| {
+                let Some((k, v)) = param.trim().split_once('=') else {
+                    return false;
+                };
+                k.trim().eq_ignore_ascii_case("rel") && v.trim().trim_matches('"') == "next"
+            });
+            if is_next {
+                let url = target
+                    .strip_prefix('<')
+                    .and_then(|s| s.strip_suffix('>'))
+                    .ok_or("malformed Link header URL")?;
+                if !url.starts_with("https://api.github.com/")
+                    || url.chars().any(|c| c.is_whitespace() || c.is_control())
+                {
+                    return Err(format!("unexpected GitHub pagination URL {url}").into());
+                }
+                return Ok(Some(url.to_owned()));
+            }
+        }
+    }
+    Ok(None)
+}
+
+fn github_get(url: &str, token: Option<&str>) -> Result<(Value, Option<String>)> {
+    if !url.starts_with("https://api.github.com/") {
+        return Err(format!("unexpected GitHub API URL {url}").into());
+    }
     let mut curl = Command::new("curl");
-    curl.args(["-q", "-fsS", "--max-time", "30", "--proto", "=https", url]);
-    if body.is_some() {
-        curl.args([
-            "-H",
-            "Content-Type: application/json",
-            "--data-binary",
-            "@-",
-        ])
-        .stdin(Stdio::piped());
+    curl.args([
+        "-q",
+        "-fsS",
+        "-i",
+        "--max-time",
+        "30",
+        "--proto",
+        "=https",
+        "-H",
+        "Accept: application/vnd.github+json",
+        url,
+    ]);
+    let config = token.map(auth_config).transpose()?;
+    if config.is_some() {
+        curl.args(["-K", "-"]).stdin(Stdio::piped());
     }
     let mut child = curl.stdout(Stdio::piped()).spawn()?;
-    if let Some(bytes) = body {
+    if let Some(bytes) = config {
         child
             .stdin
             .take()
             .ok_or("missing curl stdin")?
-            .write_all(bytes)?;
+            .write_all(bytes.as_bytes())?;
     }
+    let output = child.wait_with_output()?;
+    if !output.status.success() {
+        return Err(format!("request failed for {url}: {}", output.status).into());
+    }
+    let (headers, body) = split_http_response(&output.stdout)?;
+    Ok((serde_json::from_slice(body)?, next_link(headers)?))
+}
+
+fn fetch_tags<F>(repo: &str, mut fetch: F) -> Result<Value>
+where
+    F: FnMut(&str) -> Result<(Value, Option<String>)>,
+{
+    const MAX_TAG_PAGES: usize = 50;
+    let mut url = format!("https://api.github.com/repos/{repo}/tags?per_page=100");
+    let mut seen = BTreeSet::new();
+    let mut all = Vec::new();
+    for _ in 0..MAX_TAG_PAGES {
+        if !seen.insert(url.clone()) {
+            return Err("cyclic GitHub tag pagination".into());
+        }
+        let (page, next) = fetch(&url)?;
+        all.extend(array(&page)?.iter().cloned());
+        let Some(next_url) = next else {
+            return Ok(Value::Array(all));
+        };
+        url = next_url;
+    }
+    Err("too many GitHub tag pages".into())
+}
+
+fn request(url: &str, body: &[u8]) -> Result<Value> {
+    let mut curl = Command::new("curl");
+    curl.args([
+        "-q",
+        "-fsS",
+        "--max-time",
+        "30",
+        "--proto",
+        "=https",
+        "-H",
+        "Content-Type: application/json",
+        "--data-binary",
+        "@-",
+        url,
+    ])
+    .stdin(Stdio::piped())
+    .stdout(Stdio::piped());
+    let mut child = curl.spawn()?;
+    child
+        .stdin
+        .take()
+        .ok_or("missing curl stdin")?
+        .write_all(body)?;
     let output = child.wait_with_output()?;
     if !output.status.success() {
         return Err(format!("request failed for {url}: {}", output.status).into());
@@ -425,11 +742,9 @@ fn report(rows: &[Package], response: &Value) -> Result<Value> {
 }
 
 fn audit(mut inv: Inventory) -> Result<ExitCode> {
+    let token = github_token();
     for (repo, sha) in inv.actions {
-        let tags = request(
-            &format!("https://api.github.com/repos/{repo}/tags?per_page=100"),
-            None,
-        )?;
+        let tags = fetch_tags(&repo, |url| github_get(url, token.as_deref()))?;
         let version = release(&tags, &sha).map_err(|e| format!("{repo}: {e}"))?;
         inv.packages.insert(("GitHub Actions", repo, version));
     }
@@ -439,7 +754,7 @@ fn audit(mut inv: Inventory) -> Result<ExitCode> {
     }).collect();
     let body = serde_json::to_vec(&json!({"queries": queries}))?;
     eprintln!("OSV request SHA-256: {:x}", Sha256::digest(&body));
-    let response = request("https://api.osv.dev/v1/querybatch", Some(&body))?;
+    let response = request("https://api.osv.dev/v1/querybatch", &body)?;
     let output = report(&rows, &response)?;
     println!("{}", serde_json::to_string_pretty(&output)?);
     Ok(if array(&output["matches"])?.is_empty() {
@@ -529,13 +844,38 @@ mod tests {
         assert!(check_manifest(deps, false).is_err());
         check_manifest(deps, true).unwrap();
         check_manifest("[package]\nname = 'local'", false).unwrap();
+        for manifest in [
+            "[workspace.dependencies]\ntoml = '=1.1.6'",
+            "[target.'cfg(unix)'.dependencies]\nlibc = '=0.2.155'",
+            "[target.'cfg(unix)'.dev-dependencies]\nlibc = '=0.2.155'",
+            "[target.x86_64-unknown-linux-gnu.build-dependencies]\ncc = '=1.0.0'",
+        ] {
+            assert!(check_manifest(manifest, false).is_err(), "{manifest}");
+            check_manifest(manifest, true).unwrap();
+        }
+        check_manifest("[workspace.dependencies]", false).unwrap();
+        check_manifest("[target.'cfg(unix)'.dependencies]", false).unwrap();
+        assert!(
+            inv.lock(
+                Path::new("Cargo.lock"),
+                "[[package]]\nname = 'g'\nversion = '0.1.0'\nsource = 'git+https://example.com/r'"
+            )
+            .is_err()
+        );
+        assert!(
+            inv.lock(
+                Path::new("uv.lock"),
+                "[[package]]\nname = 'g'\nversion = '0.1.0'\nsource = {git = 'https://example.com/r'}"
+            )
+            .is_err()
+        );
     }
 
     #[test]
     fn inventory_python_registry_and_tool_pins() {
         let mut inv = Inventory::default();
         inv.lock(Path::new("uv.lock"), "[[package]]\nname = 'torch'\nversion = '2.14+cpu'\nsource = {registry = 'https://pypi.org/simple'}").unwrap();
-        inv.requirements("a-b==1.3+local \\\n    --hash=sha256:123")
+        inv.requirements("# header \\\n\na-b==1.3+local \\\n    --hash=sha256:123\nc-d==2.0 ; python_version >= '3.11'")
             .unwrap();
         inv.inline_pins("# /// script\n# dependencies = ['Tool==1.0']\n# ///")
             .unwrap();
@@ -544,10 +884,21 @@ mod tests {
             BTreeSet::from([
                 ("PyPI", "torch".into(), "2.14".into()),
                 ("PyPI", "a-b".into(), "1.3".into()),
+                ("PyPI", "c-d".into(), "2.0".into()),
                 ("PyPI", "tool".into(), "1.0".into()),
             ])
         );
-        assert!(inv.requirements("pkg>=1.3").is_err());
+        for bad in [
+            "pkg>=1.3",
+            "a-b==1.3\npkg>=1.0",
+            "a-b==1.3\nunpinned",
+            "a-b==1.3\ngit+https://example.com/repo.git",
+            "a-b==1.3\n-r other.txt",
+            "a-b==1.3 b-c>=2.0",
+            "a-b==1.3 @ https://example.com/a.whl",
+        ] {
+            assert!(Inventory::default().requirements(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]
@@ -561,15 +912,36 @@ mod tests {
       - uses: ./local
       - uses: astral-sh/setup-uv@{SHA}
         with: {{version: '0.13.10'}}
-      - run: uv run --with Example==2.0 tool"#
+      - run: |
+          uv run --with Example==2.0 --with=Inline==1.5 -w 'Short==3.0+cpu' tool
+          uvx -w=Tool==4.0 check -- -w ignored
+          grep -w pattern file"#
         );
         let mut inv = Inventory::default();
         inv.workflow(&text).unwrap();
         assert_eq!(inv.actions.len(), 2);
-        assert!(
-            inv.packages
-                .contains(&("PyPI", "example".into(), "2.0".into()))
-        );
+        for expected in [
+            ("PyPI", "example".into(), "2.0".into()),
+            ("PyPI", "inline".into(), "1.5".into()),
+            ("PyPI", "short".into(), "3.0".into()),
+            ("PyPI", "tool".into(), "4.0".into()),
+        ] {
+            assert!(inv.packages.contains(&expected), "missing {expected:?}");
+        }
+        for bad_run in [
+            "uv run --with pkg>=1.0 tool",
+            "uv run --with=pkg>=1.0 tool",
+            "uv run --with pkg tool",
+            "uv run --with=pkg tool",
+            "uv run -w pkg>=1.0 tool",
+            "uv run -w pkg tool",
+            "uv run -w=pkg tool",
+            "uv run --with",
+            "uv run --with=",
+        ] {
+            let wf = format!("jobs:\n  c:\n    steps:\n      - run: {bad_run}");
+            assert!(Inventory::default().workflow(&wf).is_err(), "{bad_run}");
+        }
         inv.check_uv("0.13.10").unwrap();
         assert!(inv.check_uv("0.13.8").is_err());
         inv.workflow(&text.replace("0.13.10", "0.13.8")).unwrap();
@@ -589,6 +961,73 @@ mod tests {
             inv.workflow(&composite.replace(SHA, &"a".repeat(40)))
                 .is_err()
         );
+    }
+
+    #[test]
+    fn paginates_github_tags_and_validates_links_and_tokens() {
+        let raw = b"HTTP/1.1 200 Connection established\r\n\r\nHTTP/2 200\r\nlink: <https://api.github.com/repositories/1/tags?per_page=100&page=2>; rel=\"next\", <https://api.github.com/repositories/1/tags?per_page=100&page=2>; rel=\"last\"\r\n\r\n[{\"name\":\"v1.0.0\"}]";
+        let (headers, body) = split_http_response(raw).unwrap();
+        assert_eq!(body, b"[{\"name\":\"v1.0.0\"}]".as_slice());
+        assert_eq!(
+            next_link(headers).unwrap().as_deref(),
+            Some("https://api.github.com/repositories/1/tags?per_page=100&page=2")
+        );
+        assert_eq!(
+            next_link("Link: <https://api.github.com/repositories/1/tags?page=1>; rel=\"prev\"")
+                .unwrap(),
+            None
+        );
+        assert!(
+            next_link("Link: <https://evil.example/tags?page=2>; rel=\"next\"").is_err()
+        );
+
+        let page1 = "https://api.github.com/repos/org/act/tags?per_page=100";
+        let page2 = "https://api.github.com/repositories/1/tags?per_page=100&page=2";
+        let tags = fetch_tags("org/act", |url| {
+            if url == page1 {
+                Ok((
+                    json!([{"name":"v2.0.0","commit":{"sha":"other"}}]),
+                    Some(page2.into()),
+                ))
+            } else if url == page2 {
+                Ok((
+                    json!([{"name":"v1.2.3","commit":{"sha":SHA}}]),
+                    None,
+                ))
+            } else {
+                panic!("unexpected url {url}");
+            }
+        })
+        .unwrap();
+        assert_eq!(release(&tags, SHA).unwrap(), "1.2.3");
+
+        let dup_across_pages = fetch_tags("org/act", |url| {
+            if url == page1 {
+                Ok((
+                    json!([{"name":"v1.2.3","commit":{"sha":SHA}}]),
+                    Some(page2.into()),
+                ))
+            } else {
+                Ok((
+                    json!([{"name":"v1.2.4","commit":{"sha":SHA}}]),
+                    None,
+                ))
+            }
+        })
+        .unwrap();
+        assert!(release(&dup_across_pages, SHA).is_err());
+
+        assert!(
+            fetch_tags("org/act", |url| Ok((json!([]), Some(url.to_owned())))).is_err()
+        );
+
+        assert_eq!(
+            auth_config("ghs_valid_123").unwrap(),
+            "header = \"Authorization: Bearer ghs_valid_123\"\n"
+        );
+        for bad in ["", "a\nb", "a\"b", "a\\b", "a b"] {
+            assert!(auth_config(bad).is_err(), "{bad:?}");
+        }
     }
 
     #[test]
