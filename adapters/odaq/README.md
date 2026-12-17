@@ -276,11 +276,19 @@ If the file is absent, expired or stale, use a fresh full comparison only
 with permission for the inputs and the new study. Report
 integrity failures before restarting. Never repin a failed file.
 
-These private noncommercial research modes emit no release receipt.
-The [public qualification workflow](https://github.com/turian/torch2fmodel/blob/c9002cf83cb15c9a35b6efda4ebb7d81d7962e5e/docs/release.md#qualify-once-on-reviewed-torch-main)
-still requires all 194 fresh originals. Any future change would need
-independent review and evidence binding the answer digest and provenance
-to both release archives.
+Without `--receipt-out`, these private noncommercial research modes emit no
+release receipt. Passing `--receipt-out PATH` (alongside `--candidate-dir DIR`
+and `EXTEND=true`, or running `make odaq-release` on an approved Linux worker)
+emits a standalone verified `schema_version: 2` `odaq.json` receipt and
+`odaq.sha256` digest without requiring `GITHUB_STEP_SUMMARY` or `GITHUB_OUTPUT`.
+`--candidate-dir DIR` verifies either an unpacked `qualified-dist` directory
+(`qualification.json`, `checksums.sha256`, sdist, wheel, and optional
+`evidence.json`) or a legacy `identity.json` directory. The receipt records
+whether all 194 McGill pairs ran fresh (`mcgill.provenance = "fresh"`) or
+whether 4 fresh Octave pilot controls verified 190 reused pairs against a
+pinned `mcgill.answers_sha256` (`mcgill.provenance = "reused"`). We check any
+emitted receipt offline with
+`replay_odaq --verify-receipt odaq.json --receipt-sha256 odaq.sha256`.
 
 ## When will the replay finish?
 

@@ -193,17 +193,46 @@ commit `64f2f2e7f8bc43a788d534a6c95a1372eacccf3b` (tag `zenodo-23425817`), with
 direct Zenodo downloads disabled by default and available only via explicit
 opt-in (`odaq_source=zenodo`).
 
-On an approved 24- or 32-vCPU host outside GitHub Actions, `replay_odaq` accepts
-`--workers 24` and `--workers 32` for timing runs (`--timing-only`) and private
-answer runs (`--save-answers` and `--reuse-answers <SHA256>`). Those private
-noncommercial research modes emit no public release receipt, and saved McGill
-answers remain reusable only while the runtime versions, `runtime.workers`, and
-pinned driver, checker, and observer digests stay byte-identical. Until
-[the devbox release-verification target](https://github.com/turian/verify2fmodel/issues/233)
-lands `make odaq-release` with a verified off-Actions candidate ODAQ receipt
-writer, the hosted `odaq.yml` candidate job remains the producer of the public
-`odaq.json` release receipt. Save the run ID and attempt when using Actions.
-Export aggregates only.
+On an approved 32-vCPU Linux worker outside GitHub Actions, we run full 210-trial
+ODAQ candidate qualification with `make odaq-release` (admitted on devbox via
+`devbox run -workload octave -size 8xlarge -data-in DIR -data-out NEW_DIR turian/verify2fmodel@<sha> -- make odaq-release`,
+closing [verify2fmodel#233](https://github.com/turian/verify2fmodel/issues/233)).
+`make odaq-release` refuses non-Linux hosts with `BLOCKED` (exit `2`), defaults
+to `WORKERS=32` and the pinned Hugging Face Hub commit
+`64f2f2e7f8bc43a788d534a6c95a1372eacccf3b` (`turian/ODAQ-Collection`), verifies
+the staged candidate directory (`CANDIDATE_DIR` or `DEVBOX_DATA_DIR`, accepting
+either an unpacked `qualified-dist` directory containing `qualification.json`,
+`checksums.sha256`, sdist and wheel, or a legacy `identity.json` directory)
+without requiring `GITHUB_*` variables or `gh api`, and writes the cleared
+canonical `schema_version: 2` receipt (`odaq.json` and `odaq.sha256`) into
+`OUT_DIR` (or `DEVBOX_OUT_DIR`).
+
+Each standalone `odaq.json` receipt binds the verifier, observer, historical
+product, and candidate source commits, both candidate archive filenames and
+SHA-256 digests, the Hub dataset and commit with the staged manifest digest, the
+McGill archive digest and explicit provenance (`fresh` 194-pair vs `reused`
+4-fresh + 190-reused with `answers_sha256`), runtime versions (`python`, `torch`,
+`octave`, `ffmpeg`, `workers`, `cpu_cores`, `cpu_model`), full 210-trial /
+194-pair / 22-reference / 121,191-frame coverage, overall and per-condition
+error maxima, budget verdict (`PASS`), and separate wall-clock timings
+(`setup_s`, `acquire_s`, `replay_s`, `cpu_s`, `mcgill_s`, `total_s`), with no
+private audio, per-trial predictions, or host paths. We verify an emitted
+receipt offline with
+`replay_odaq --verify-receipt odaq.json --receipt-sha256 odaq.sha256`.
+
+Saved McGill answers (`--save-answers` and `--reuse-answers <SHA256>`) remain
+reusable only while the runtime versions, `runtime.workers`, and pinned driver,
+checker, and observer digests stay byte-identical. Because the current devbox
+`octave` workload provides GNU Octave 9.4.0 without pre-installed Cargo, FFmpeg,
+or Hugging Face/McGill egress, a devbox run requires either staging the
+verified inputs and prebuilt Linux binaries under `-data-in` or extending the
+`octave` workload profile before the first live box run. The hosted `odaq.yml`
+workflow remains intact until
+[torch2fmodel#396](https://github.com/turian/torch2fmodel/pull/396) (tracked in
+[torch2fmodel#395](https://github.com/turian/torch2fmodel/issues/395) and
+[torch2fmodel#393](https://github.com/turian/torch2fmodel/issues/393)) switches
+release preflight to verify `odaq.json` directly and removes the hosted ODAQ
+gate. Save the run ID and attempt when using Actions. Export aggregates only.
 
 ```sh
 (
