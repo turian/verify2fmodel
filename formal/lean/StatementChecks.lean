@@ -4,7 +4,7 @@ import Model
 /-!
 We test what the frozen model statements mean without changing them. Nothing
 here is imported by `Challenge.lean` or `Model.lean`, so Comparator checks the
-same two theorems as before.
+frozen statements independently of these probes.
 
 * L1: the Lake package sets `autoImplicit` and `relaxedAutoImplicit` to false.
   Lean 4.36.0 defaults both to true. If any model or challenge statement had
@@ -231,7 +231,7 @@ theorem noneRefuted : ¬ Correct (fun i => if i = 4 then 201 else 0) (fun _ => 0
 #print axioms extraCursorRereadsZero
 #print axioms extraCursorIncorrect
 #print axioms upper_short
-#print axioms reverse_correct_any_length
+#print axioms FirstSlice.Historical.Checks.reverse_correct_any_length
 #print axioms reverse_correct_inhabited
 #print axioms noneRefuted
 

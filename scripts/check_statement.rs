@@ -152,15 +152,34 @@ fn replace_once(source: &str, old: &str, new: &str) -> Result<String> {
 
 const PCM: &str = "formal/lean/PcmBounds.lean";
 const REVERSE: &str = "formal/lean/ReverseEndpoint.lean";
+const BRIDGE: &str = "formal/lean/EndpointBridge.lean";
 
 fn weaker_pcm(source: &str) -> Result<String> {
     let theorem = "\ntheorem fiveMagnitudeSum_le (a b c d e : Int)";
     replace_once(source, theorem, &format!("{theorem} (_same : a = b)"))
 }
 
+fn weaker_bounds_exchange(source: &str) -> Result<String> {
+    let theorem = "\ntheorem bounds_exchange (r : Reference) :";
+    replace_once(
+        source,
+        theorem,
+        "\ntheorem bounds_exchange (r : Reference) (_nonempty : r ≠ []) :",
+    )
+}
+
 fn weaker_reverse(source: &str) -> Result<String> {
     let theorem = "\ntheorem reverse_correct (l r : Channel)";
     replace_once(source, theorem, &format!("{theorem} (_mono : l = r)"))
+}
+
+fn weaker_bridge(source: &str) -> Result<String> {
+    let theorem = "\ntheorem bounds_snd_eq_upper (r : PcmBounds.Reference) :";
+    replace_once(
+        source,
+        theorem,
+        "\ntheorem bounds_snd_eq_upper (r : PcmBounds.Reference) (_nonempty : r ≠ []) :",
+    )
 }
 
 // Assume only the helper bound. Keep the target theorem and its proof intact.
@@ -188,13 +207,15 @@ fn check(work: &Path) -> Result {
         "Challenge.lean",
         PCM,
         REVERSE,
+        BRIDGE,
         "formal/lean/Model.lean",
     ] {
         fs::copy(file, work.join(file))?;
     }
-    run(Command::new("sha256sum").args(["Challenge.lean", "comparator.json", REVERSE]))?;
+    run(Command::new("sha256sum").args(["Challenge.lean", "comparator.json", REVERSE, BRIDGE]))?;
     let pcm = fs::read_to_string(work.join(PCM))?;
     let reverse = fs::read_to_string(work.join(REVERSE))?;
+    let bridge = fs::read_to_string(work.join(BRIDGE))?;
 
     // Only two phases run lake check. Estimate each repeated operation separately.
     let started = Instant::now();
@@ -202,7 +223,7 @@ fn check(work: &Path) -> Result {
         let elapsed = started.elapsed().as_secs();
         let _ = writeln!(
             io::stderr(),
-            "Lean {done}/5 complete | {phase} | elapsed {elapsed}s | ETA {eta}"
+            "Lean {done}/7 complete | {phase} | elapsed {elapsed}s | ETA {eta}"
         );
     };
     progress(0, "original statements", "unavailable");
@@ -212,7 +233,7 @@ fn check(work: &Path) -> Result {
     let kernels = replay_start.elapsed();
 
     let repeat = started.elapsed().as_secs();
-    let eta = format!("~{repeat}s plus build and three rejections");
+    let eta = format!("~{repeat}s plus build and five rejections");
     progress(1, "weaker magnitude bound", &eta);
     fs::write(work.join(PCM), weaker_pcm(&pcm)?)?;
     run(Command::new("lake").current_dir(work).arg("check"))?;
@@ -224,15 +245,25 @@ fn check(work: &Path) -> Result {
     let rejection = rejection_start.elapsed();
 
     let remaining = |n: u32| format!("~{}s plus build", (kernels + rejection * n).as_secs());
-    progress(2, "extra axiom", &remaining(2));
+    progress(2, "extra axiom", &remaining(4));
     fs::write(work.join(PCM), extra_axiom(&pcm)?)?;
     reject(
         work,
         "Illegal axiom detected: 'FirstSlice.PcmBounds.pcm16MagnitudeBound'",
     )?;
+
+    progress(3, "weaker bounds exchange", &remaining(3));
+    fs::write(work.join(PCM), weaker_bounds_exchange(&pcm)?)?;
+    run(Command::new("lake")
+        .current_dir(work)
+        .args(["build", "Model"]))?;
+    reject(
+        work,
+        "Challenge and solution theorem statement do not match: 'FirstSlice.PcmBounds.bounds_exchange'",
+    )?;
     fs::write(work.join(PCM), pcm)?;
 
-    progress(3, "weaker reverse endpoint", &remaining(1));
+    progress(4, "weaker reverse endpoint", &remaining(2));
     fs::write(work.join(REVERSE), weaker_reverse(&reverse)?)?;
     run(Command::new("lake")
         .current_dir(work)
@@ -243,12 +274,23 @@ fn check(work: &Path) -> Result {
     )?;
     fs::write(work.join(REVERSE), reverse)?;
 
+    progress(5, "weaker endpoint bridge", &remaining(1));
+    fs::write(work.join(BRIDGE), weaker_bridge(&bridge)?)?;
+    run(Command::new("lake")
+        .current_dir(work)
+        .args(["build", "Model"]))?;
+    reject(
+        work,
+        "Challenge and solution theorem statement do not match: 'FirstSlice.EndpointBridge.bounds_snd_eq_upper'",
+    )?;
+    fs::write(work.join(BRIDGE), bridge)?;
+
     let eta = format!("~{}s", kernels.as_secs());
-    progress(4, "restored statements", &eta);
+    progress(6, "restored statements", &eta);
     replay(work, "restored")?;
-    progress(5, "verified", "0s");
+    progress(7, "verified", "0s");
     println!(
-        "We rejected two weaker statements and the unapproved axiom, then rechecked the originals."
+        "We rejected four weaker statements and the unapproved axiom, then rechecked the originals."
     );
     Ok(())
 }
@@ -257,8 +299,15 @@ fn check(work: &Path) -> Result {
 fn independent_mutations() {
     let pcm = include_str!("../formal/lean/PcmBounds.lean");
     let reverse = include_str!("../formal/lean/ReverseEndpoint.lean");
+    let bridge = include_str!("../formal/lean/EndpointBridge.lean");
     assert_eq!(
         weaker_pcm(pcm).unwrap().replace(" (_same : a = b)", ""),
+        pcm
+    );
+    assert_eq!(
+        weaker_bounds_exchange(pcm)
+            .unwrap()
+            .replace(" (_nonempty : r ≠ [])", ""),
         pcm
     );
     assert_eq!(
@@ -266,6 +315,12 @@ fn independent_mutations() {
             .unwrap()
             .replace(" (_mono : l = r)", ""),
         reverse
+    );
+    assert_eq!(
+        weaker_bridge(bridge)
+            .unwrap()
+            .replace(" (_nonempty : r ≠ [])", ""),
+        bridge
     );
     let mutated = extra_axiom(pcm).unwrap();
     assert!(mutated.contains("axiom pcm16MagnitudeBound (x : Int)"));
