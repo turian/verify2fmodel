@@ -753,6 +753,8 @@ mod tests {
         let rev = std::env::var(ENV_REV).unwrap_or_else(|_| VALID_REV.to_owned());
         let mut stdout = io::stdout().lock();
         let mut stderr = io::stderr().lock();
+        // End libtest's partial `test ... ` line so helper stdout lines start at column 0.
+        let _ = writeln!(stdout);
         let code = match scenario.as_str() {
             "hub-unavailable" => {
                 let port: u16 = std::env::var(ENV_PORT).unwrap().parse().unwrap();
