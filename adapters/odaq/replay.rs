@@ -1,4 +1,5 @@
 //! Replay the installed wheel against McGill. Only aggregates leave the worker.
+mod acquire;
 mod answers;
 mod checks;
 #[allow(dead_code)]
@@ -248,6 +249,10 @@ fn parse_identity(bytes: &[u8]) -> Result<Value> {
         obj.keys().all(|key| IDENTITY_FIELDS.contains(&key.as_str())),
         "candidate identity fields",
     )?;
+    if let Some(source) = obj.get("odaq_source") {
+        let source = source.as_str().ok_or("candidate identity fields")?;
+        acquire::select_source(source).map_err(|_| "candidate identity fields")?;
+    }
     Ok(value)
 }
 
@@ -1042,13 +1047,25 @@ fn run(args: Options) -> Result<()> {
     Ok(())
 }
 
+fn help_text() -> String {
+    format!(
+        "{USAGE}\n{}\n{}",
+        acquire::ACQUIRE_HUB_USAGE,
+        acquire::ACQUIRE_ZENODO_USAGE
+    )
+}
+
 fn main() -> ExitCode {
-    if env::args_os().skip(1).any(|a| a == "--help" || a == "-h") {
-        println!("{USAGE}");
+    let raw_args: Vec<_> = env::args_os().skip(1).collect();
+    if let Some(code) = acquire::maybe_run(&raw_args) {
+        return code;
+    }
+    if raw_args.iter().any(|a| a == "--help" || a == "-h") {
+        println!("{}", help_text());
         return ExitCode::SUCCESS;
     }
-    let args = env::args_os()
-        .skip(1)
+    let args = raw_args
+        .into_iter()
         .map(|a| a.into_string().map_err(|_| USAGE))
         .collect::<std::result::Result<Vec<_>, _>>();
     let Ok(args) = args.map_err(Into::into).and_then(|a| {

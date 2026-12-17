@@ -2,7 +2,10 @@ name: ODAQ waveform replication
 on:
   workflow_call:
     inputs:
-      odaq_source: {type: string, default: zenodo}
+      odaq_source:
+        description: "Primary: pinned 40-char turian/ODAQ-Collection Hub commit; explicit opt-in fallback: zenodo (disabled by default)"
+        type: string
+        default: 64f2f2e7f8bc43a788d534a6c95a1372eacccf3b
       noncommercial_research: {type: boolean, required: true}
       source_sha: {type: string, required: true}
       run_id: {type: string, required: true}
@@ -19,10 +22,10 @@ on:
   workflow_dispatch:
     inputs:
       odaq_source:
-        description: "Full Hugging Face dataset commit for turian/ODAQ-Collection, or zenodo for the original archives"
+        description: "Primary: pinned 40-char turian/ODAQ-Collection Hub commit; explicit opt-in fallback: zenodo (disabled by default)"
         type: string
         required: true
-        default: zenodo
+        default: 64f2f2e7f8bc43a788d534a6c95a1372eacccf3b
       noncommercial_research:
         description: Run on the ephemeral worker for permitted noncommercial research
         type: boolean
@@ -72,6 +75,13 @@ jobs:
       - name: Reject unconfirmed candidate studies
         if: github.repository == 'turian/torch2fmodel' && (github.event_name != 'workflow_dispatch' || !inputs.source_sha || !inputs.noncommercial_research)
         run: echo "Candidate ODAQ requires a manual product dispatch with explicit research confirmation." >&2 && exit 2
+      - name: Reject a non-commit Hub source before touching candidate files or audio
+        if: inputs.odaq_source != 'zenodo'
+        shell: bash
+        env:
+          LC_ALL: C
+          REVISION: ${{ inputs.odaq_source }}
+        run: '[[ "$REVISION" =~ ^[0-9a-f]{40}$ ]] || (echo "ODAQ acquisition failed: bad_revision" >&2 && exit 2)'
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: turian/verify2fmodel
@@ -174,16 +184,6 @@ jobs:
       - if: *study
         working-directory: ${{ runner.temp }}
         run: umask 077 && echo '0a48b80c61e71ab6cda813679a7c699a1bc679565fdb717f8be33a63c7ee37c3  reader.py' | sha256sum -c -
-      - if: &zenodo inputs.noncommercial_research && !inputs.wheel_only && inputs.odaq_source == 'zenodo'
-        working-directory: ${{ runner.temp }}
-        run: umask 077 && curl --proto '=https' --proto-redir '=https' -fsSL -o ODAQ.zip https://zenodo.org/api/records/10405774/files/ODAQ.zip/content
-      - if: *zenodo
-        working-directory: ${{ runner.temp }}
-        run: umask 077 && curl --proto '=https' --proto-redir '=https' -fsSL -o BSU.zip https://zenodo.org/api/records/13377284/files/ODAQ_v1_BSU.zip/content
-      - name: Decode the original Zenodo archives
-        if: *zenodo
-        working-directory: ${{ runner.temp }}
-        run: umask 077 && python3 -I prepare.py ODAQ.zip BSU.zip stage
       - name: Fetch the shared ODAQ collection reader
         if: &hub inputs.noncommercial_research && !inputs.wheel_only && inputs.odaq_source != 'zenodo'
         working-directory: ${{ runner.temp }}
@@ -191,12 +191,22 @@ jobs:
       - if: *hub
         working-directory: ${{ runner.temp }}
         run: echo '6fe39832b43b94cf38b684eff626a6ca160ee06c7a556dcda8b301aed2a690a6  collection.py' | sha256sum -c -
-      - name: Stage the two 2024 cohorts from a pinned Hub revision
+      - name: Stage the two 2024 cohorts from the pinned Hub revision
         if: *hub
         working-directory: ${{ runner.temp }}
         env:
           REVISION: ${{ inputs.odaq_source }}
-        run: umask 077 && python3 -I collection.py -- "$REVISION" prepare.py stage 2>stage.stderr
+        run: umask 077 && "$GITHUB_WORKSPACE/target/debug/replay_odaq" --acquire-hub collection.py prepare.py stage stage.stderr --revision "$REVISION"
+      - if: &zenodo inputs.noncommercial_research && !inputs.wheel_only && inputs.odaq_source == 'zenodo'
+        working-directory: ${{ runner.temp }}
+        run: umask 077 && curl --proto '=https' --proto-redir '=https' -fsSL -o ODAQ.zip https://zenodo.org/api/records/10405774/files/ODAQ.zip/content
+      - if: *zenodo
+        working-directory: ${{ runner.temp }}
+        run: umask 077 && curl --proto '=https' --proto-redir '=https' -fsSL -o BSU.zip https://zenodo.org/api/records/13377284/files/ODAQ_v1_BSU.zip/content
+      - name: Decode the original Zenodo archives (explicit opt-in fallback)
+        if: *zenodo
+        working-directory: ${{ runner.temp }}
+        run: umask 077 && "$GITHUB_WORKSPACE/target/debug/replay_odaq" --acquire-zenodo prepare.py ODAQ.zip BSU.zip stage stage.stderr
       # The full-study evidence reader requires this step on either source.
       - name: Fetch the original programs and stage the same full-length recordings as Zimtohrli
         if: *study

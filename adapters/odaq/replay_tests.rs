@@ -553,14 +553,37 @@ fn candidate_identity_rejects_duplicate_keys_and_unknown_fields() {
     let valid = candidate.to_string();
     assert_eq!(parse_identity(valid.as_bytes()).unwrap(), candidate);
 
-    let mut with_workflow_inputs = candidate.clone();
-    with_workflow_inputs["odaq_source"] = json!("zenodo");
-    with_workflow_inputs["noncommercial_research"] = json!(true);
-    with_workflow_inputs["version"] = json!("0.9.1");
-    assert_eq!(
-        parse_identity(with_workflow_inputs.to_string().as_bytes()).unwrap(),
-        with_workflow_inputs
-    );
+    for source in [
+        acquire::DEFAULT_HUB_REVISION,
+        acquire::EXPLICIT_ZENODO_SOURCE,
+    ] {
+        let mut with_workflow_inputs = candidate.clone();
+        with_workflow_inputs["odaq_source"] = json!(source);
+        with_workflow_inputs["noncommercial_research"] = json!(true);
+        with_workflow_inputs["version"] = json!("0.9.1");
+        assert_eq!(
+            parse_identity(with_workflow_inputs.to_string().as_bytes()).unwrap(),
+            with_workflow_inputs
+        );
+    }
+
+    for bad_source in [
+        json!(""),
+        json!("main"),
+        json!("zenodo-23425817"),
+        json!("ZENODO"),
+        json!(&acquire::DEFAULT_HUB_REVISION[..39]),
+        json!(123),
+    ] {
+        let mut with_bad_source = candidate.clone();
+        with_bad_source["odaq_source"] = bad_source;
+        assert_eq!(
+            parse_identity(with_bad_source.to_string().as_bytes())
+                .unwrap_err()
+                .to_string(),
+            "candidate identity fields"
+        );
+    }
 
     let good = candidate["wheel_sha256"].as_str().unwrap();
     let bad = "0".repeat(64);
