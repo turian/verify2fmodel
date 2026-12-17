@@ -8,6 +8,10 @@ use std::process::{Command, ExitCode, Stdio};
 #[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
 
+#[allow(dead_code)]
+#[path = "../../verification/wav.rs"]
+mod wav;
+
 const MAX_STDOUT_LINE: usize = 4096;
 const MAX_STDERR_SLICE: u64 = 128 * 1024;
 pub use super::source::{
@@ -16,6 +20,8 @@ pub use super::source::{
 };
 pub const ACQUIRE_HUB_USAGE: &str = "replay_odaq --acquire-hub COLLECTION IMPORTER STAGE STDERR_LOG [--revision REVISION] [--decoder-sha256 SHA256]";
 pub const ACQUIRE_ZENODO_USAGE: &str = "replay_odaq --acquire-zenodo IMPORTER ODAQ_ZIP BSU_ZIP STAGE STDERR_LOG [--decoder-sha256 SHA256]";
+pub const GUARD_WAV_STAGE_USAGE: &str =
+    "replay_odaq --guard-wav-stage STAGE [--receipt-out PATH]";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
@@ -213,6 +219,9 @@ pub fn classify_failure(source: SourceKind, phase: Phase, stderr: &str) -> Failu
         "ValueError: expected stereo 48 kHz PCM16",
         "ValueError: incomplete stereo PCM",
         "ValueError: unmatched ODAQ durations",
+        "ValueError: WAV ingestion guard",
+        "ValueError: non-empty FFmpeg stderr",
+        "ValueError: FFmpeg equivalence mismatch",
         "subprocess.CalledProcessError",
         "wave.Error",
     ] {
@@ -520,6 +529,10 @@ enum ParsedCli {
         stderr_log: PathBuf,
         decoder_sha256: Option<String>,
     },
+    GuardWavStage {
+        stage: PathBuf,
+        receipt_out: Option<PathBuf>,
+    },
 }
 
 enum CliError {
@@ -608,6 +621,53 @@ fn parse_zenodo_cli(args: &[OsString]) -> Result<ParsedCli, CliError> {
     })
 }
 
+fn parse_guard_wav_stage_cli(args: &[OsString]) -> Result<ParsedCli, CliError> {
+    let mut stage: Option<PathBuf> = None;
+    let mut receipt_out: Option<PathBuf> = None;
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        if arg == "--receipt-out" {
+            if receipt_out.is_some() {
+                return Err(CliError::Usage(GUARD_WAV_STAGE_USAGE));
+            }
+            let val = iter.next().ok_or(CliError::Usage(GUARD_WAV_STAGE_USAGE))?;
+            receipt_out = Some(PathBuf::from(val));
+        } else if arg.to_str().is_some_and(|s| s.starts_with('-')) || stage.is_some() {
+            return Err(CliError::Usage(GUARD_WAV_STAGE_USAGE));
+        } else {
+            stage = Some(PathBuf::from(arg));
+        }
+    }
+    let stage = stage.ok_or(CliError::Usage(GUARD_WAV_STAGE_USAGE))?;
+    Ok(ParsedCli::GuardWavStage { stage, receipt_out })
+}
+
+pub fn guard_odaq_wav_stage(
+    stage: &Path,
+    receipt_out: Option<&Path>,
+    out: &mut impl Write,
+) -> Result<wav::StageWavReceipt, FailureClass> {
+    let receipt = wav::validate_wav_stage_dir(stage, &wav::WavPolicy::odaq_stereo_48k(), true)
+        .map_err(|_| FailureClass::Decode)?;
+    let value = serde_json::to_value(&receipt).map_err(|_| FailureClass::Unknown)?;
+    let line = wav::canonical_json_line(&value).map_err(|_| FailureClass::Unknown)?;
+    if let Some(path) = receipt_out {
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            options.mode(0o600);
+        }
+        let mut file = options.open(path).map_err(|_| FailureClass::Unknown)?;
+        file.write_all(line.as_bytes())
+            .and_then(|_| file.sync_all())
+            .map_err(|_| FailureClass::Unknown)?;
+    }
+    let _ = write!(out, "{line}");
+    let _ = out.flush();
+    Ok(receipt)
+}
+
 fn acquire_help(args: &[OsString]) -> Option<&'static str> {
     if args.len() != 2 || (args[1] != "--help" && args[1] != "-h") {
         return None;
@@ -615,6 +675,7 @@ fn acquire_help(args: &[OsString]) -> Option<&'static str> {
     match args[0].to_str() {
         Some("--acquire-hub") => Some(ACQUIRE_HUB_USAGE),
         Some("--acquire-zenodo") => Some(ACQUIRE_ZENODO_USAGE),
+        Some("--guard-wav-stage") => Some(GUARD_WAV_STAGE_USAGE),
         _ => None,
     }
 }
@@ -627,6 +688,7 @@ pub fn maybe_run(args: &[OsString]) -> Option<ExitCode> {
     let parsed = match args.first().and_then(|a| a.to_str()) {
         Some("--acquire-hub") => parse_hub_cli(&args[1..]),
         Some("--acquire-zenodo") => parse_zenodo_cli(&args[1..]),
+        Some("--guard-wav-stage") => parse_guard_wav_stage_cli(&args[1..]),
         _ => return None,
     };
     let parsed = match parsed {
@@ -686,6 +748,9 @@ pub fn maybe_run(args: &[OsString]) -> Option<ExitCode> {
             },
             &mut stdout,
         ),
+        ParsedCli::GuardWavStage { stage, receipt_out } => {
+            guard_odaq_wav_stage(&stage, receipt_out.as_deref(), &mut stdout).map(|_| ())
+        }
     };
     match result {
         Ok(()) => Some(ExitCode::SUCCESS),
@@ -1789,5 +1854,73 @@ mod tests {
         ] {
             assert!(readme.contains(expected), "README missing {expected}");
         }
+    }
+
+    #[test]
+    fn guard_odaq_wav_stage_emits_redacted_receipt_and_rejects_corrupt_or_unequal_pairs() {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let root = std::env::temp_dir().join(format!(
+            "odaq-wav-guard-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let trial = root.join("DE_ElephantsDream_LD0");
+        fs::create_dir_all(&trial).unwrap();
+
+        let stereo_16 = wav::build_wav_bytes(
+            wav::SampleFormat::Pcm16,
+            2,
+            48_000,
+            &[0_u8; 64],
+            &[],
+            &[],
+            false,
+        );
+        fs::write(trial.join("reference.wav"), &stereo_16).unwrap();
+        fs::write(trial.join("estimate.wav"), &stereo_16).unwrap();
+
+        let receipt_path = root.join("wav-receipt.json");
+        let mut out = Vec::new();
+        let receipt = guard_odaq_wav_stage(&root, Some(&receipt_path), &mut out).unwrap();
+        assert!(receipt.redacted);
+        assert_eq!(receipt.file_count, 2);
+        assert_eq!(receipt.pair_count, 1);
+        assert_eq!(receipt.receipt_sha256.len(), 64);
+        let emitted = String::from_utf8(out).unwrap();
+        assert!(!emitted.contains("DE_ElephantsDream_LD0"));
+        assert!(!emitted.contains("reference.wav"));
+        assert_eq!(fs::read_to_string(&receipt_path).unwrap(), emitted);
+
+        // Unequal pair length must fail closed as Decode without leaking filenames.
+        let shorter = wav::build_wav_bytes(
+            wav::SampleFormat::Pcm16,
+            2,
+            48_000,
+            &[0_u8; 32],
+            &[],
+            &[],
+            false,
+        );
+        fs::write(trial.join("estimate.wav"), &shorter).unwrap();
+        let mut err_out = Vec::new();
+        assert_eq!(
+            guard_odaq_wav_stage(&root, None, &mut err_out),
+            Err(FailureClass::Decode)
+        );
+        assert!(err_out.is_empty());
+
+        // Explicit WAV guard / strict FFmpeg errors classify as Decode.
+        for msg in [
+            "ValueError: WAV ingestion guard rejected corrupt WAV\n",
+            "ValueError: non-empty FFmpeg stderr\n",
+            "ValueError: FFmpeg equivalence mismatch\n",
+        ] {
+            assert_eq!(
+                classify_failure(SourceKind::Hub, Phase::Decoding, msg),
+                FailureClass::Decode
+            );
+        }
+
+        let _ = fs::remove_dir_all(&root);
     }
 }
