@@ -1,6 +1,10 @@
 //! McGill Basic on ordered retained frames. Only log10 uses platform libm.
 pub fn word(hex: &str) -> Result<f64, String> {
-    if hex.len() != 16 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+    if hex.len() != 16
+        || !hex
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    {
         return Err(format!("invalid binary64 hex word {hex:?}"));
     }
     let bits =
@@ -159,12 +163,22 @@ mod tests {
     }
 
     #[test]
-    fn word_rejects_sign_prefix_and_non_finite() {
+    fn word_rejects_sign_prefix_uppercase_and_non_finite() {
         assert_eq!(word("3fe0000000000000").unwrap(), 0.5);
+        assert_eq!(
+            word("a196681577a501e3").unwrap().to_bits(),
+            0xa196_6815_77a5_01e3
+        );
+        assert!(word("8000000000000000").unwrap().is_sign_negative());
+        // Negative control: `is_ascii_hexdigit` accepted uppercase [A-F] before the fix.
+        assert!("A196681577a501e3".bytes().all(|b| b.is_ascii_hexdigit()));
         for bad in [
             "+000000000000000",
             "-000000000000000",
             "000000000000000",
+            "A196681577a501e3",
+            "3FE0000000000000",
+            "3fe000000000000A",
             "7ff0000000000000",
             "7ff8000000000000",
         ] {

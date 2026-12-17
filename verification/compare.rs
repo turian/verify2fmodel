@@ -22,10 +22,12 @@ pub fn compare(label: &str, expected: &str, actual: &str) -> Result<(), String> 
         if (score - number(clip)?).abs() > tolerance {
             return Err(format!("clipped: expected {clip}, observed {clipped}"));
         }
-        // IEEE equality treats -0.0 as 0.0, but clamping a negative raw
-        // score to [0, 100] yields +0.0. Compare the sign of zero too.
+        // IEEE equality treats -0.0 as 0.0, and f64::clamp(-0.0, 0.0, 100.0)
+        // preserves -0.0, whereas clamping a non-positive raw score to [0, 100]
+        // yields canonical +0.0. Canonicalize zero and reject any negative sign.
         let clamped = submitted.clamp(0.0, 100.0);
-        if score != clamped || score.is_sign_negative() != clamped.is_sign_negative() {
+        let clamped = if clamped == 0.0 { 0.0 } else { clamped };
+        if score != clamped || score.is_sign_negative() {
             return Err(format!(
                 "clipped: expected clamp({observed}, 0, 100), observed {clipped}"
             ));
@@ -98,6 +100,37 @@ mod tests {
         assert_eq!(
             compare(LOW, "-6e-9 0 0", "-6.1e-9 0"),
             Err("raw: expected -6e-9 ± 0, observed -6.1e-9".into())
+        );
+    }
+
+    #[test]
+    fn negative_zero_raw_requires_positive_clipped_zero() {
+        // Negative control: Rust's f64::clamp preserves -0.0 (0x8000000000000000),
+        // which would invert the clipped-zero check without canonicalization.
+        let neg_zero = f64::from_bits(0x8000_0000_0000_0000);
+        assert!(neg_zero.clamp(0.0, 100.0).is_sign_negative());
+        assert_eq!(f64::from_bits(0x0000_0000_0000_0001), 5e-324);
+
+        for atol in ["0.0", "5e-324"] {
+            let expected = format!("-0.0 0.0 {atol}");
+            assert_eq!(compare("calibration/zero", &expected, "-0.0 0.0"), Ok(()));
+            for bad_clipped in ["-0.0", "-0", "-0e0", "-1e-400"] {
+                assert_eq!(
+                    compare(
+                        "calibration/zero",
+                        &expected,
+                        &format!("-0.0 {bad_clipped}")
+                    ),
+                    Err(format!(
+                        "clipped: expected clamp(-0.0, 0, 100), observed {bad_clipped}"
+                    )),
+                    "atol={atol} clipped={bad_clipped}"
+                );
+            }
+        }
+        assert_eq!(
+            compare("calibration/zero", "0.0 0.0 0.0", "0.0 -0.0"),
+            Err("clipped: expected clamp(0.0, 0, 100), observed -0.0".into())
         );
     }
 }

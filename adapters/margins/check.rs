@@ -46,13 +46,17 @@ pub fn header() {
 }
 
 pub fn probability(word: &str) -> Result<f64, String> {
-    if word.len() != 16 || !word.bytes().all(|b| b.is_ascii_hexdigit()) {
+    if word.len() != 16
+        || !word
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    {
         return Err(format!("invalid probability hex word {word:?}"));
     }
     let bits = u64::from_str_radix(word, 16)
         .map_err(|_| format!("invalid probability hex word {word:?}"))?;
     let p = f64::from_bits(bits);
-    if !p.is_finite() || !(0.0..=1.0).contains(&p) {
+    if !p.is_finite() || p.is_sign_negative() || !(0.0..=1.0).contains(&p) {
         return Err(format!("invalid probability {word:?}"));
     }
     Ok(p)
@@ -191,13 +195,24 @@ mod tests {
     }
 
     #[test]
-    fn probability_rejects_signed_hex_and_out_of_range() {
+    fn probability_rejects_signed_hex_uppercase_negative_zero_and_out_of_range() {
+        assert_eq!(probability("0000000000000000").unwrap().to_bits(), 0);
         assert_eq!(probability("3fe0000000000000").unwrap(), 0.5);
+        assert_eq!(probability("3ff0000000000000").unwrap(), 1.0);
+        // Negative controls: `is_ascii_hexdigit` accepted uppercase hex and
+        // `(0.0..=1.0).contains(&-0.0)` accepted negative zero before the fix.
+        assert!("3FE0000000000000".bytes().all(|b| b.is_ascii_hexdigit()));
+        assert!((0.0..=1.0).contains(&f64::from_bits(0x8000_0000_0000_0000)));
         for bad in [
             "+000000000000000",
             "-000000000000000",
+            "3FE0000000000000",
+            "3fe000000000000A",
+            "8000000000000000",
+            "8000000000000001",
             "bff0000000000000",
             "3ff0000000000001",
+            "7ff0000000000000",
             "7ff8000000000000",
         ] {
             assert!(probability(bad).is_err(), "{bad}");
