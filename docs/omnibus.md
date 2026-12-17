@@ -4,7 +4,7 @@ We [install the checker or import the proofs](../README.md#use-the-verifier) dir
 See the [verification roadmap](https://github.com/turian/verify2fmodel/issues/1) for the current scope and
 the [product release tracker](https://github.com/turian/torch2fmodel/issues/138) for the installation and release gates.
 Our [release runbook](release.md) links the product’s exact-artifact gates and qualifies citable verifier snapshots.
-See [where implementations disagree](comparison.md) and [which evidence we can share](provenance.md).
+See [where implementations disagree](comparison.md), [reference bugs, findings, and issues](reference-bugs.md), and [which evidence we can share](provenance.md).
 
 ## Try a window submission
 

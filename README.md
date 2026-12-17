@@ -396,7 +396,7 @@ SHA-256 on every read and cache downloads in `$XDG_CACHE_HOME/verify2fmodel`
 (default `~/.cache/verify2fmodel`). We keep the output local and
 respect each source’s terms.
 
-[Research guide](docs/omnibus.md) · [All issues](https://github.com/turian/verify2fmodel/issues) · [Product evidence record](https://github.com/turian/torch2fmodel/issues/141)
+[Research guide](docs/omnibus.md) · [Reference bugs](docs/reference-bugs.md) · [All issues](https://github.com/turian/verify2fmodel/issues) · [Product evidence record](https://github.com/turian/torch2fmodel/issues/141)
 
 ## Citation and license
 
