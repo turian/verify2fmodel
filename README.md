@@ -254,31 +254,34 @@ changed five of six calibration scores by up to 0.0804 points.
 
 ## What we have tested
 
-**The [torch2fmodel 0.9.1 wheel](https://pypi.org/project/torch2fmodel/0.9.1/) passed the CPU score comparisons**,
-including [the full ODAQ comparison](https://github.com/turian/torch2fmodel/actions/runs/49720767660/job/153166413222).
-Strict CUDA branch and sustained gradient checks failed. We distinguish this
+**The [torch2fmodel 0.9.2 wheel](https://pypi.org/project/torch2fmodel/0.9.2/) passed the CPU score and CPU gradient comparisons**,
+including [the full standalone ODAQ comparison](results/torch2fmodel/0.9.2/odaq.json).
+Strict CUDA branch checks and sustained CUDA gradient checks failed across an eight-GPU Modal sweep. We distinguish this
 product evidence from qualification of the verifier source tag.
 
-The [torch2fmodel 0.9.1 qualification record](https://github.com/turian/verify2fmodel/tree/v0.9.1/results/torch2fmodel/0.9.1)
+The [torch2fmodel 0.9.2 qualification record](https://github.com/turian/verify2fmodel/tree/v0.9.2/results/torch2fmodel/0.9.2)
 links the source, both distribution hashes, test environments, numerical
-differences and failures. We checked the two features used by the April 2020
+differences and failures (earlier records remain at
+[0.9.0](results/torch2fmodel/0.9.0/README.md) and
+[0.9.1](results/torch2fmodel/0.9.1/README.md)). We checked the two features used by the April 2020
 AudioLabs regression against McGill PQevalAudio Basic v1r0. The remaining PEAQ
 features, neural network, Objective Difference Grade and Advanced model fall
 outside this study.
 
 | Check | Evidence and limits |
 | --- | --- |
-| [Installed wheel](results/torch2fmodel/0.9.1/matrix.json) | On Linux x86-64, six Python and Torch environments each passed 31 tests and 39 examples. We observed different derivatives at the exact clipping endpoints on Torch 2.13 and 2.15. |
-| [CPU scoring](results/torch2fmodel/0.9.1/evidence.json) | Both scalar and batch calls matched 182/182 SASSEC targets across 14 references. We checked 2,748 retained frames on six pairs. We separately tested five mono cases and a duplicated stereo control. |
-| [Independent wheel replay](results/torch2fmodel/0.9.1/independent.json) | A synthetic stereo pair gave 64 reads, 63 retained frames and the expected features and score. An altered scorer failed. Restoring the original installation restored agreement. |
-| [ODAQ v1 and BSU](results/torch2fmodel/0.9.1/odaq.json) | Across 210 trials, 194 distinct decoded pairs and 22 references we compared 121,191 retained frames. Raw and clipped CPU scores differed from McGill by at most 2.85 × 10⁻¹⁴ points. We used no listener ratings. |
-| [A100 scoring and gradients](results/torch2fmodel/0.9.1/cuda.json) | All 182 published scores matched. In a separate five-case comparison, 141 louder-input choices differed. Fixed-branch derivatives passed. On the sustained fixture the samplewise gradient comparison failed at 41,495 of 131,072 coordinates on CPU and 59,804 on A100. |
+| [Installed wheel](results/torch2fmodel/0.9.2/matrix.json) | On Linux x86-64, six Python and Torch environments each passed 37 quickstart examples, verified 15 module origins and ran the 198-test suite with both base torch2fmodel and `torch2fmodel[metrics]` (182 passed on Python 3.11–3.14; 179 on Python 3.15.0 with 3 known worker-thread/checkpoint skips; 13 CUDA-only skips and 3 expected failures). We observed different derivatives at the exact clipping endpoints on Torch 2.13 and 2.15. |
+| [CPU scoring](results/torch2fmodel/0.9.2/evidence.json) | Both scalar and batch calls matched 182/182 SASSEC targets across 14 references (max abs 2.85 × 10⁻¹⁴ against McGill). We checked 2,748 retained frames on six pairs, five mono cases with a duplicated stereo control, five frozen-challenge cases (763 retained frames) and full sustained and asymmetric CPU gradients (all passed with zero failed coordinates). |
+| [Independent wheel replay](results/torch2fmodel/0.9.2/independent.json) | A synthetic stereo pair gave 64 reads, 63 retained frames and the expected features and score. An altered scorer failed. Restoring the original installation restored agreement. |
+| [ODAQ v1 and BSU](results/torch2fmodel/0.9.2/odaq.json) | Across 210 trials, 194 fresh McGill pairs and 22 references we compared 121,191 retained frames via standalone `make odaq-release` (verified offline with [its SHA-256 sidecar](results/torch2fmodel/0.9.2/odaq.sha256)). Raw and clipped CPU scores differed from McGill by at most 2.14 × 10⁻¹⁴ points and scalar and batch CPU modes agreed within 7.11 × 10⁻¹⁵ points. We used no listener ratings. |
+| [Eight-GPU CUDA sweep](results/torch2fmodel/0.9.2/cuda.json) | Across `T4`, `A10`, `A100-40GB`, `L40S`, `H200`, `B200`, `RTX-PRO-6000` and advisory `B300`, all eight GPUs matched all 182 published SASSEC scores and passed six native traces and asymmetric gradients. Strict frozen-challenge branch checks failed at frame 84 `signed_dB` on cases A, B and C, and sustained samplewise CUDA gradients differed at 46,063 or 47,412 of 131,072 coordinates across all eight GPUs. |
 | [Rust and Lean](docs/omnibus.md#independent-statement-check) | Six kernel checks accepted the model statements for the five-sample magnitude bound and [reverse endpoint](formal/lean/ReverseEndpoint.lean). The [extracted Rust proof](docs/omnibus.md#the-extracted-five-sample-gate) covers the scalar gate. Regenerating a non-strict comparison changed the result at 200 and broke that proof. |
 
 The [earlier ODAQ research study](https://github.com/turian/verify2fmodel/actions/runs/49491634987/attempts/1)
 also passed against McGill v1r0 on a development wheel. Its CPU inventory
-records the 22 references. The [product qualification](https://github.com/turian/torch2fmodel/issues/277)
-connects the complete release checks to the two tested archives.
+records the 22 references. The [product evidence record](https://github.com/turian/torch2fmodel/issues/141)
+and [0.9.1 qualification](https://github.com/turian/torch2fmodel/issues/277)
+connect the complete release checks to the tested archives.
 
 ## Why intermediate values matter
 
@@ -317,18 +320,19 @@ For audio scoring, use [torch2fmodel](https://github.com/turian/torch2fmodel#sco
 
 ### Rust
 
-The commands below target v0.9.1. For the earlier fixture set we
-use the [v0.9.0 instructions](https://github.com/turian/verify2fmodel/blob/v0.9.0/docs/release-0.9.0.md#use-the-verifier).
+The commands below target v0.9.2. For earlier releases we
+use the [v0.9.0 instructions](https://github.com/turian/verify2fmodel/blob/v0.9.0/docs/release-0.9.0.md#use-the-verifier)
+or [v0.9.1 instructions](https://github.com/turian/verify2fmodel/blob/v0.9.1/docs/release-0.9.1.md#use-the-verifier).
 With Rust 1.100.1 we save the [passing example](docs/omnibus.md#try-a-window-submission) as `results.jsonl`.
 
 ```sh
-cargo install --git https://github.com/turian/verify2fmodel.git --tag v0.9.1 --locked --bin portable-check verify2fmodel
+cargo install --git https://github.com/turian/verify2fmodel.git --tag v0.9.2 --locked --bin portable-check verify2fmodel
 portable-check --results results.jsonl
 ```
 
 The checker embeds expectations. For other implementations we use the matching
-[input recipes](https://github.com/turian/verify2fmodel/blob/v0.9.1/verification/fixtures.json)
-and [JSONL format](https://github.com/turian/verify2fmodel/blob/v0.9.1/verification/README.md#submit-observations).
+[input recipes](https://github.com/turian/verify2fmodel/blob/v0.9.2/verification/fixtures.json)
+and [JSONL format](https://github.com/turian/verify2fmodel/blob/v0.9.2/verification/README.md#submit-observations).
 
 ### Lean
 
@@ -341,7 +345,7 @@ name = "consumer"
 [[require]]
 name = "verify2fmodel"
 git = "https://github.com/turian/verify2fmodel.git"
-rev = "v0.9.1"
+rev = "v0.9.2"
 
 [[lean_lib]]
 name = "Check"
@@ -405,7 +409,7 @@ from the clean checkout used in the study.
 @software{turian_verify2fmodel,
   author = {Turian, Joseph},
   title = {{verify2fmodel}},
-  version = {0.9.1},
+  version = {0.9.2},
   year = {2026},
   url = {https://github.com/turian/verify2fmodel}
 }
