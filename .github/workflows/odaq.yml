@@ -72,6 +72,13 @@ jobs:
       - name: Reject unconfirmed candidate studies
         if: github.repository == 'turian/torch2fmodel' && (github.event_name != 'workflow_dispatch' || !inputs.source_sha || !inputs.noncommercial_research)
         run: echo "Candidate ODAQ requires a manual product dispatch with explicit research confirmation." >&2 && exit 2
+      - name: Reject a non-commit Hub source before touching candidate files or audio
+        if: inputs.odaq_source != 'zenodo'
+        shell: bash
+        env:
+          LC_ALL: C
+          REVISION: ${{ inputs.odaq_source }}
+        run: '[[ "$REVISION" =~ ^[0-9a-f]{40}$ ]] || (echo "ODAQ acquisition failed: bad_revision" >&2 && exit 2)'
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: turian/verify2fmodel
@@ -183,7 +190,7 @@ jobs:
       - name: Decode the original Zenodo archives
         if: *zenodo
         working-directory: ${{ runner.temp }}
-        run: umask 077 && python3 -I prepare.py ODAQ.zip BSU.zip stage
+        run: umask 077 && "$GITHUB_WORKSPACE/target/debug/replay_odaq" --acquire-zenodo prepare.py ODAQ.zip BSU.zip stage stage.stderr
       - name: Fetch the shared ODAQ collection reader
         if: &hub inputs.noncommercial_research && !inputs.wheel_only && inputs.odaq_source != 'zenodo'
         working-directory: ${{ runner.temp }}
@@ -196,7 +203,7 @@ jobs:
         working-directory: ${{ runner.temp }}
         env:
           REVISION: ${{ inputs.odaq_source }}
-        run: umask 077 && python3 -I collection.py -- "$REVISION" prepare.py stage 2>stage.stderr
+        run: umask 077 && "$GITHUB_WORKSPACE/target/debug/replay_odaq" --acquire-hub collection.py prepare.py stage stage.stderr --revision "$REVISION"
       # The full-study evidence reader requires this step on either source.
       - name: Fetch the original programs and stage the same full-length recordings as Zimtohrli
         if: *study
