@@ -83,7 +83,7 @@ from extraction. A missing or pending result leaves the release on hold.
 If registration takes time, we repeat only the lookup. We set `check_run`
 and `check_attempt` from the row titled `Check $tag at $ref`.
 The [read-only check](../.github/workflows/check-release.yml)
-checks the versions and both proof receipts, installs the public Git revision,
+checks the versions and both proof receipts (requiring the boundary workflow's Lake metadata and independent consumer import check), installs the public Git revision,
 tests valid and deliberately wrong submissions, and builds a separate Lake
 consumer at the same revision. It cannot tag or publish.
 

@@ -36,6 +36,10 @@ name = "check_statement"
 path = "scripts/check_statement.rs"
 
 [[bin]]
+name = "check_lake"
+path = "scripts/check_lake.rs"
+
+[[bin]]
 name = "toolchains"
 path = "scripts/toolchains.rs"
 

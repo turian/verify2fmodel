@@ -81,12 +81,13 @@ checks the head commit when its inputs change. We can also dispatch it manually.
 On the [control change](https://github.com/turian/verify2fmodel/pull/69),
 the boundary job took 5 minutes 13 seconds and extraction took 2 minutes
 7 seconds. These wall times include setup on separate GitHub-hosted runners.
-The boundary job includes offline ODAQ controls. We run the
+The boundary job includes offline ODAQ controls and the [Lake package metadata
+and independent consumer check](../scripts/check_lake.rs). We run the
 [waveform study](../adapters/odaq/README.md) separately.
 
 For maintainers with Rust, `bakery` and GitHub access, `make verify`, `make test` and `make check`
 build the [receipt reader](../src/bin/suite.rs) at `target/suite` on first use.
-It checks the clean checkout, repository, run URL, commit and status.
+It checks the clean checkout, repository, run URL, commit, status and every required boundary step (including the Lake metadata and consumer import check).
 It reports PASS (0), FAIL (1), BLOCKED (2) or PENDING (3). Make returns
 2 for a failed recipe. Use `make verify-extraction` for the separately named extraction workflow.
 
