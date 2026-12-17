@@ -54,6 +54,8 @@ jobs:
         run: |
           ./context --repo >/dev/null
           rustc --edition=2024 --test "$PWD/scripts/context.rs" -o "$RUNNER_TEMP/context-test" && "$RUNNER_TEMP/context-test"
+      - name: Test the installed-wheel reader's clip checks
+        run: rustc --edition=2021 --test "$PWD/adapters/release/check.rs" -o "$RUNNER_TEMP/release-check-test" && "$RUNNER_TEMP/release-check-test"
       - name: Check detection and clipping margins in six pinned traces
         run: target/debug/margins --pinned
       - name: Check the offline ODAQ comparison controls

@@ -151,8 +151,13 @@ fn pairs(manifest: &Value, arms: &Value, anchors: &Value, table: &str) -> Result
                 return Err(format!("Expected pair {i}, absolute frame {k}").into());
             }
             if k >= first {
-                let [ml, mr, wl, wr, qc] = [2, 3, 4, 5, 7].map(|j| replay::word(row[j]));
-                retained.push([ml, mr, wl, wr, check::probability(row[6]), qc]);
+                let ml = replay::word(row[2])?;
+                let mr = replay::word(row[3])?;
+                let wl = replay::word(row[4])?;
+                let wr = replay::word(row[5])?;
+                let pc = check::probability(row[6])?;
+                let qc = replay::word(row[7])?;
+                retained.push([ml, mr, wl, wr, pc, qc]);
             }
         }
         records.push(Pair {
@@ -160,7 +165,7 @@ fn pairs(manifest: &Value, arms: &Value, anchors: &Value, table: &str) -> Result
             excluded: first - start,
             raw,
             pc: retained.iter().map(|r| r[4]).collect(),
-            result: replay::reduce(&retained, warmup),
+            result: replay::reduce(&retained, warmup)?,
         });
     }
     if rows.next().is_some() {
@@ -204,8 +209,8 @@ fn main() -> Result<()> {
     let mut stats = <[replay::Summary; 4]>::default();
     for (i, p) in records.iter().enumerate() {
         let bits = &trace["anchors"][i]["original_reducer_bits"];
-        let adb = replay::word(bits[0].as_str().ok_or("Missing ADBB")?);
-        let modulation = replay::word(bits[1].as_str().ok_or("Missing AvgModDiff1B")?);
+        let adb = replay::word(bits[0].as_str().ok_or("Missing ADBB")?)?;
+        let modulation = replay::word(bits[1].as_str().ok_or("Missing AvgModDiff1B")?)?;
         let case = &cases[i];
         let historical = &case["historical"];
         if case["reference"] != manifest["cases"][i]["reference"]
@@ -296,5 +301,29 @@ mod tests {
         fs::remove_file(path)?;
         fs::remove_dir(root)?;
         Ok(())
+    }
+
+    #[test]
+    fn reject_signed_hex_and_invalid_reducer_inputs_without_panicking() {
+        let (manifest, mut arms, anchors) = fixture();
+        let z = "0000000000000000";
+        let plus = "+000000000000000";
+        let signed_feature = format!(
+            "{HEADER}\n0\t6\t{z}\t{z}\t{z}\t{z}\t{z}\t{z}\n0\t7\t{plus}\t{z}\t{z}\t{z}\t{z}\t{z}\n0\t8\t{z}\t{z}\t{z}\t{z}\t{z}\t{z}\n"
+        );
+        assert!(pairs(&manifest, &arms, &anchors, &signed_feature).is_err());
+
+        let signed_pc = format!(
+            "{HEADER}\n0\t6\t{z}\t{z}\t{z}\t{z}\t{z}\t{z}\n0\t7\t{z}\t{z}\t{z}\t{z}\t{plus}\t{z}\n0\t8\t{z}\t{z}\t{z}\t{z}\t{z}\t{z}\n"
+        );
+        assert!(pairs(&manifest, &arms, &anchors, &signed_pc).is_err());
+
+        let neg_qc = format!(
+            "{HEADER}\n0\t6\t{z}\t{z}\t{z}\t{z}\t{z}\t{z}\n0\t7\t{z}\t{z}\t{z}\t{z}\t3ff0000000000000\tbff0000000000000\n0\t8\t{z}\t{z}\t{z}\t{z}\t{z}\t{z}\n"
+        );
+        assert!(pairs(&manifest, &arms, &anchors, &neg_qc).is_err());
+
+        arms[0]["historical"]["warmup"] = json!(24);
+        assert!(pairs(&manifest, &arms, &anchors, &table(&[6, 7, 8])).is_err());
     }
 }
