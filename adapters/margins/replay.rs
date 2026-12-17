@@ -148,7 +148,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic]
+    #[should_panic(expected = "stats[1].max_ulp == 0")]
     fn report_rejects_a_sign_of_zero_difference_in_avg_mod_diff_1b() {
         let mut stats = <[Summary; 4]>::default();
         for s in &mut stats {
