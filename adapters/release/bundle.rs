@@ -481,45 +481,66 @@ fn check_extra_fields(extra: &[u8], strict: bool) -> Result<()> {
 
 fn check_eocd_tail(data: &[u8], cd_start: usize, cd_end: usize, require_eof: bool) -> Result<()> {
     let invalid = "artifact members: duplicate or inconsistent ZIP entry";
+    let cd_size = cd_end.checked_sub(cd_start).ok_or(invalid)?;
     let tail = data.get(cd_end..).ok_or(invalid)?;
-    let eocd_pos = if tail.starts_with(b"PK\x05\x06") {
-        cd_end
+    let (eocd_pos, has_zip64) = if tail.starts_with(b"PK\x05\x06") {
+        (cd_end, false)
     } else if tail.starts_with(b"PK\x06\x06") {
         if !require_eof {
             return Ok(());
         }
-        let header = data.get(cd_end..cd_end + 12).ok_or(invalid)?;
-        let eocd64_size = usize::try_from(le_u64(header, 4))?;
+        let eocd64 = cd_end
+            .checked_add(56)
+            .and_then(|end| data.get(cd_end..end))
+            .ok_or(invalid)?;
+        let eocd64_size = usize::try_from(le_u64(eocd64, 4)).map_err(|_| invalid)?;
         if eocd64_size < 44 {
+            return Err(invalid.into());
+        }
+        let eocd64_cd_size = le_u64(eocd64, 40);
+        let eocd64_cd_offset = le_u64(eocd64, 48);
+        if eocd64_cd_size != u64::try_from(cd_size)?
+            || eocd64_cd_offset != u64::try_from(cd_start)?
+        {
             return Err(invalid.into());
         }
         let loc_pos = cd_end
             .checked_add(12)
             .and_then(|n| n.checked_add(eocd64_size))
             .ok_or(invalid)?;
-        let locator = data.get(loc_pos..loc_pos + 20).ok_or(invalid)?;
-        if !locator.starts_with(b"PK\x06\x07") {
+        let locator = loc_pos
+            .checked_add(20)
+            .and_then(|end| data.get(loc_pos..end))
+            .ok_or(invalid)?;
+        if !locator.starts_with(b"PK\x06\x07")
+            || le_u64(locator, 8) != u64::try_from(cd_end)?
+        {
             return Err(invalid.into());
         }
-        loc_pos + 20
+        (loc_pos + 20, true)
     } else {
         return Err(invalid.into());
     };
     if !require_eof {
         return Ok(());
     }
-    let eocd = data.get(eocd_pos..eocd_pos + 22).ok_or(invalid)?;
+    let eocd = eocd_pos
+        .checked_add(22)
+        .and_then(|end| data.get(eocd_pos..end))
+        .ok_or(invalid)?;
     if !eocd.starts_with(b"PK\x05\x06") {
         return Err(invalid.into());
     }
     if le_u16(eocd, 20) != 0 {
         return Err("artifact members: unexpected ZIP archive comment".into());
     }
-    let cd_size = cd_end.checked_sub(cd_start).ok_or(invalid)?;
     let eocd_cd_size = le_u32(eocd, 12);
     let eocd_cd_offset = le_u32(eocd, 16);
-    if (eocd_cd_size != u32::MAX && usize::try_from(eocd_cd_size)? != cd_size)
-        || (eocd_cd_offset != u32::MAX && usize::try_from(eocd_cd_offset)? != cd_start)
+    let cd_size_u64 = u64::try_from(cd_size)?;
+    let cd_start_u64 = u64::try_from(cd_start)?;
+    if ((!has_zip64 || eocd_cd_size != u32::MAX) && u64::from(eocd_cd_size) != cd_size_u64)
+        || ((!has_zip64 || eocd_cd_offset != u32::MAX)
+            && u64::from(eocd_cd_offset) != cd_start_u64)
     {
         return Err(invalid.into());
     }
@@ -626,6 +647,11 @@ fn check_archive_headers(zip: &mut Archive<'_>, data: &[u8], strict_wheel: bool)
             if central_comment_len != 0 || !member.comment().is_empty() {
                 return Err("artifact members: unexpected ZIP entry comment".into());
             }
+            // Reject encrypted entries (0x0001, 0x0040, 0x2000) and ZIP data
+            // descriptors (0x0008). Current torch2fmodel wheel producers do not
+            // emit data descriptors; rejecting 0x0008 keeps local header CRC
+            // and sizes directly comparable to the central directory and fails
+            // closed if a future build backend streams wheel entries.
             let local_flags = le_u16(local_header, 6);
             let central_flags = le_u16(central_header, 8);
             if local_flags != central_flags
@@ -633,6 +659,11 @@ fn check_archive_headers(zip: &mut Archive<'_>, data: &[u8], strict_wheel: bool)
             {
                 return Err("artifact members: unsupported or mismatched ZIP flags".into());
             }
+            // Compare raw local and central method, CRC, sizes, and offset as
+            // defense-in-depth alongside zip's validate_header_consistency().
+            // Because zip compares resolved sizes after applying ZIP64 extra
+            // fields, raw comparison also rejects asymmetric ZIP64 sentinel
+            // (0xffffffff) encodings between local and central headers.
             let local_method = le_u16(local_header, 8);
             let central_method = le_u16(central_header, 10);
             if local_method != central_method || !matches!(local_method, 0 | 8) {
@@ -1689,6 +1720,58 @@ mod tests {
         Ok(out)
     }
 
+    fn crc32_ieee(bytes: &[u8]) -> u32 {
+        let mut crc = 0xffff_ffff_u32;
+        for &byte in bytes {
+            crc ^= u32::from(byte);
+            for _ in 0..8 {
+                let mask = (crc & 1).wrapping_neg();
+                crc = (crc >> 1) ^ (0xedb8_8320 & mask);
+            }
+        }
+        !crc
+    }
+
+    fn with_zip64_eocd(base: &[u8]) -> Result<(Vec<u8>, usize, usize)> {
+        let cd_start = usize::try_from(
+            ZipArchive::new(Cursor::new(base))?.central_directory_start(),
+        )?;
+        let cd_end = base.len() - 22;
+        assert_eq!(&base[cd_end..cd_end + 4], b"PK\x05\x06");
+        assert_eq!(le_u16(base, cd_end + 20), 0);
+        let cd_size = cd_end - cd_start;
+        let entries = u64::from(le_u16(base, cd_end + 10));
+
+        let mut out = Vec::with_capacity(base.len() + 76);
+        out.extend_from_slice(&base[..cd_end]);
+
+        // ZIP64 End of Central Directory Record (56 bytes: 12-byte header + 44-byte body).
+        out.extend_from_slice(b"PK\x06\x06");
+        out.extend_from_slice(&44_u64.to_le_bytes());
+        out.extend_from_slice(&45_u16.to_le_bytes());
+        out.extend_from_slice(&45_u16.to_le_bytes());
+        out.extend_from_slice(&0_u32.to_le_bytes());
+        out.extend_from_slice(&0_u32.to_le_bytes());
+        out.extend_from_slice(&entries.to_le_bytes());
+        out.extend_from_slice(&entries.to_le_bytes());
+        out.extend_from_slice(&u64::try_from(cd_size)?.to_le_bytes());
+        out.extend_from_slice(&u64::try_from(cd_start)?.to_le_bytes());
+
+        // ZIP64 End of Central Directory Locator (20 bytes).
+        out.extend_from_slice(b"PK\x06\x07");
+        out.extend_from_slice(&0_u32.to_le_bytes());
+        out.extend_from_slice(&u64::try_from(cd_end)?.to_le_bytes());
+        out.extend_from_slice(&1_u32.to_le_bytes());
+
+        // EOCD32 with ZIP64 sentinels so ZipArchive reads the ZIP64 EOCD record.
+        let mut eocd = base[cd_end..].to_vec();
+        eocd[12..16].copy_from_slice(&u32::MAX.to_le_bytes());
+        eocd[16..20].copy_from_slice(&u32::MAX.to_le_bytes());
+        out.extend_from_slice(&eocd);
+
+        Ok((out, cd_start, cd_end))
+    }
+
     fn wheel_with_options(
         metadata_options: FullFileOptions<'_, '_>,
         archive_comment: Option<&str>,
@@ -1797,6 +1880,95 @@ mod tests {
             CANDIDATE.check_wheel(wheel_path, &with_encrypted),
             "unsupported or mismatched ZIP flags",
         );
+
+        // Positive control: matching ZIP64 sentinel sizes (0xffffffff + 0x0001) pass.
+        let zip64_entry = wheel_with_options(FullFileOptions::default().large_file(true), None)?;
+        CANDIDATE.check_wheel(wheel_path, &zip64_entry)?;
+
+        // Asymmetric ZIP64 sentinel sizes: local header stores 32-bit sizes directly
+        // while the central header keeps 0xffffffff sentinels with its 0x0001 field.
+        // zip's validate_header_consistency() resolves both to the same sizes, so
+        // this isolates check_archive_headers's raw local-vs-central size check.
+        let (comp_size, uncomp_size) = {
+            let mut z = ZipArchive::new(Cursor::new(&zip64_entry))?;
+            let f = z.by_index_raw(0)?;
+            (u32::try_from(f.compressed_size())?, u32::try_from(f.size())?)
+        };
+        assert_eq!(le_u32(&zip64_entry, 18), u32::MAX);
+        assert_eq!(le_u32(&zip64_entry, 22), u32::MAX);
+        let mut asymmetric_zip64 = zip64_entry;
+        asymmetric_zip64[18..22].copy_from_slice(&comp_size.to_le_bytes());
+        asymmetric_zip64[22..26].copy_from_slice(&uncomp_size.to_le_bytes());
+        ZipArchive::new(Cursor::new(&asymmetric_zip64))?.validate_header_consistency()?;
+        rejected(
+            CANDIDATE.check_wheel(wheel_path, &asymmetric_zip64),
+            "mismatched local and central ZIP headers",
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn accepts_valid_zip64_eocd_and_rejects_mismatched_directory_bounds() -> Result<()> {
+        let wheel_path = Path::new(WHEEL);
+        let base = custom_wheel(&[], &[("torch2fmodel/mod.py", b"x = 1\n")], None)?;
+        let (zip64, cd_start, cd_end) = with_zip64_eocd(&base)?;
+        let cd_size = cd_end - cd_start;
+
+        // Positive control: valid ZIP64 EOCD + locator + EOCD32 passes.
+        CANDIDATE.check_wheel(wheel_path, &zip64)?;
+
+        // Mismatched ZIP64 central-directory size passes zip's reader and validator,
+        // isolating check_eocd_tail's ZIP64 size comparison.
+        for bad_size in [cd_size + 1, cd_size - 1] {
+            let mut mutated = zip64.clone();
+            mutated[cd_end + 40..cd_end + 48]
+                .copy_from_slice(&u64::try_from(bad_size)?.to_le_bytes());
+            ZipArchive::new(Cursor::new(&mutated))?.validate_header_consistency()?;
+            rejected(
+                CANDIDATE.check_wheel(wheel_path, &mutated),
+                "duplicate or inconsistent ZIP entry",
+            );
+        }
+
+        // Mismatched ZIP64 central-directory offset is rejected both by check_eocd_tail
+        // directly and end-to-end by check_wheel.
+        for bad_offset in [cd_start + 1, cd_start.saturating_sub(1)] {
+            let mut mutated = zip64.clone();
+            mutated[cd_end + 48..cd_end + 56]
+                .copy_from_slice(&u64::try_from(bad_offset)?.to_le_bytes());
+            rejected(
+                check_eocd_tail(&mutated, cd_start, cd_end, true),
+                "duplicate or inconsistent ZIP entry",
+            );
+            assert!(CANDIDATE.check_wheel(wheel_path, &mutated).is_err());
+        }
+
+        // Mismatched ZIP64 locator offset to the ZIP64 EOCD record is rejected.
+        let mut bad_locator = zip64.clone();
+        bad_locator[cd_end + 56 + 8..cd_end + 56 + 16]
+            .copy_from_slice(&u64::try_from(cd_end + 1)?.to_le_bytes());
+        rejected(
+            check_eocd_tail(&bad_locator, cd_start, cd_end, true),
+            "duplicate or inconsistent ZIP entry",
+        );
+
+        // Trailing bytes after a ZIP64 EOCD32 record are rejected.
+        let mut trailing = zip64;
+        trailing.extend_from_slice(b"TAIL");
+        rejected(
+            CANDIDATE.check_wheel(wheel_path, &trailing),
+            "trailing data after ZIP end record",
+        );
+
+        // ZIP32 EOCD without a ZIP64 record cannot use 0xffffffff as a size sentinel.
+        let mut fake_sentinel = base;
+        let eocd32 = fake_sentinel.len() - 22;
+        fake_sentinel[eocd32 + 12..eocd32 + 16].copy_from_slice(&u32::MAX.to_le_bytes());
+        ZipArchive::new(Cursor::new(&fake_sentinel))?.validate_header_consistency()?;
+        rejected(
+            CANDIDATE.check_wheel(wheel_path, &fake_sentinel),
+            "duplicate or inconsistent ZIP entry",
+        );
         Ok(())
     }
 
@@ -1890,10 +2062,13 @@ mod tests {
             "unexpected ZIP extra field 0x1234",
         );
 
-        // Info-ZIP Unicode Path (0x7075) extra field matching the raw name.
+        // Info-ZIP Unicode Path (0x7075) extra field with exact filename CRC-32.
+        assert_eq!(crc32_ieee(b"123456789"), 0xcbf4_3926);
         let info = CANDIDATE.info();
         let metadata_path = format!("{info}/METADATA");
-        let mut upath = vec![1, 0, 0, 0, 0];
+        let mut upath = Vec::with_capacity(5 + metadata_path.len());
+        upath.push(1);
+        upath.extend_from_slice(&crc32_ieee(metadata_path.as_bytes()).to_le_bytes());
         upath.extend_from_slice(metadata_path.as_bytes());
         let mut upath_opts = FullFileOptions::default();
         upath_opts.add_extra_field(0x7075, upath, false)?;
