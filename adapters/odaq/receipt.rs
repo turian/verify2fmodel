@@ -119,13 +119,17 @@ pub fn timing_receipt(
     {
         return Err("timing run".into());
     }
+    let pairs_per_minute = ordered.len() as f64 * 60.0 / seconds;
+    if !pairs_per_minute.is_finite() {
+        return Err("timing run".into());
+    }
     let encoded = serde_json::to_vec(&ordered).map_err(|_| "timing selection")?;
     Ok(json!({
         "study": "ODAQ-v1-BSU-timing-only", "qualifies_release": false,
         "manifest_sha256": manifest, "wheel_sha256": observed_wheel, "runtime": runtime,
         "pilot_pairs_excluded": 4, "timed_pairs": ordered.len(),
         "selection_sha256": format!("{:x}", Sha256::digest(encoded)),
-        "mcgill_seconds": seconds, "pairs_per_minute": ordered.len() as f64 * 60.0 / seconds,
+        "mcgill_seconds": seconds, "pairs_per_minute": pairs_per_minute,
     }))
 }
 
@@ -158,7 +162,7 @@ pub fn candidate_receipt(
             let limit = limit.as_f64().ok_or("aggregate error fields")?;
             if !errors[field]
                 .as_f64()
-                .is_some_and(|v| v.is_finite() && (0.0..=limit).contains(&v))
+                .is_some_and(|v| v.is_finite() && !v.is_sign_negative() && (0.0..=limit).contains(&v))
             {
                 // Only the verifier's own field name may leave the worker.
                 return Err(field.clone().into());
@@ -409,7 +413,7 @@ fn validate_maxima(errors: &Value) -> Result<[f64; 4]> {
         let limit = limits[field].as_f64().ok_or("aggregate error fields")?;
         let observed = errors[field]
             .as_f64()
-            .filter(|v| v.is_finite() && (0.0..=limit).contains(v))
+            .filter(|v| v.is_finite() && !v.is_sign_negative() && (0.0..=limit).contains(v))
             .ok_or_else(|| field.to_owned())?;
         peaks[i] = observed;
     }
@@ -437,10 +441,14 @@ fn validate_condition_maxima(by_condition: &Value, expected_overall: [f64; 4]) -
 }
 
 fn round_timing(seconds: f64) -> Result<f64> {
-    if !seconds.is_finite() || seconds < 0.0 {
+    if !seconds.is_finite() || seconds.is_sign_negative() {
         return Err("invalid timing".into());
     }
-    Ok((seconds * 1_000_000.0).round() / 1_000_000.0)
+    let rounded = (seconds * 1_000_000.0).round() / 1_000_000.0;
+    if !rounded.is_finite() || rounded.is_sign_negative() {
+        return Err("invalid timing".into());
+    }
+    Ok(rounded)
 }
 
 pub fn release_receipt(input: &ReleaseReceiptInput<'_>) -> Result<Value> {
@@ -810,7 +818,7 @@ pub fn validate_release_receipt_value(receipt: &Value) -> Result<()> {
     for key in TIMING_FIELDS {
         if !timings[key]
             .as_f64()
-            .is_some_and(|v| v.is_finite() && v >= 0.0)
+            .is_some_and(|v| v.is_finite() && !v.is_sign_negative())
         {
             return Err("receipt timings".into());
         }
@@ -1624,5 +1632,231 @@ mod tests {
                 .unwrap();
         assert_eq!(verified["verdict"], VERDICT_PASS);
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn timing_and_v1_candidate_receipts_reject_overflow_and_negative_zero() {
+        let timed: Vec<_> = (0..TIMED_PAIRS)
+            .map(|i| {
+                json!({
+                    "id": format!("private-{i}"),
+                    "reference_sha256": format!("ref-{}", i % 22),
+                    "estimate_sha256": i.to_string(),
+                })
+            })
+            .collect();
+        let subnormal = 1.130880697004018e-308_f64;
+        // Negative control: tiny finite seconds pass `> 0.0` yet overflow `48 * 60 / seconds`.
+        assert!(subnormal.is_finite() && subnormal > 0.0);
+        assert!(!(TIMED_PAIRS as f64 * 60.0 / subnormal).is_finite());
+
+        for bad_seconds in [
+            subnormal,
+            f64::from_bits(1),
+            f64::from_bits(0x8000_0000_0000_0000),
+        ] {
+            assert_eq!(
+                timing_receipt(
+                    "wheel",
+                    "manifest",
+                    &json!({"workers": 16}),
+                    &timed,
+                    bad_seconds,
+                )
+                .unwrap_err()
+                .to_string(),
+                "timing run",
+                "seconds={bad_seconds:?}"
+            );
+        }
+        // Boundary just above overflow still yields a finite JSON number (never null).
+        let min_finite_seconds = (TIMED_PAIRS as f64 * 60.0 / f64::MAX).next_up();
+        let ok_timing = timing_receipt(
+            "wheel",
+            "manifest",
+            &json!({"workers": 16}),
+            &timed,
+            min_finite_seconds,
+        )
+        .unwrap();
+        assert!(ok_timing["pairs_per_minute"].as_f64().is_some_and(f64::is_finite));
+
+        // Issue #241: v1 candidate_receipt must reject -0.0 in every error field.
+        let archived = include_str!("../../results/torch2fmodel/0.9.0/odaq.json");
+        let study: Value = serde_json::from_str(archived).unwrap();
+        let identity = study["candidate"].clone();
+        let wheel = identity["wheel_sha256"].as_str().unwrap();
+        let manifest = study["manifest_sha256"].as_str().unwrap();
+        let errors = &study["maximum_absolute_error_between_cpu_modes"];
+        let counts = json!({
+            "trials": study["trials"],
+            "unique": study["distinct_pcm_pairs"],
+            "references": study["references"],
+            "frames": study["retained_frames"],
+            "max_abs": study["maximum_absolute_error_from_original"],
+        });
+        let neg_zero = f64::from_bits(0x8000_0000_0000_0000);
+        // Negative control: Rust range containment treats -0.0 as within 0.0..=limit.
+        assert!((0.0..=1.0).contains(&neg_zero));
+
+        for field in ERROR_FIELDS {
+            let mut bad_counts = counts.clone();
+            bad_counts["max_abs"][field] = json!(neg_zero);
+            assert_eq!(
+                candidate_receipt(&identity, wheel, manifest, &study["runtime"], &bad_counts, errors)
+                    .unwrap_err()
+                    .to_string(),
+                field
+            );
+            let mut bad_cpu = errors.clone();
+            bad_cpu[field] = json!(neg_zero);
+            assert_eq!(
+                candidate_receipt(&identity, wheel, manifest, &study["runtime"], &counts, &bad_cpu)
+                    .unwrap_err()
+                    .to_string(),
+                field
+            );
+        }
+        // Positive zero remains accepted.
+        let mut zero_counts = counts.clone();
+        zero_counts["max_abs"]["raw"] = json!(0.0);
+        assert!(
+            candidate_receipt(&identity, wheel, manifest, &study["runtime"], &zero_counts, errors)
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn v2_release_receipt_and_round_timing_reject_negative_zero_and_overflow() {
+        let neg_zero = f64::from_bits(0x8000_0000_0000_0000);
+        let overflow_seconds = f64::from_bits(0x7eb0_c6f7_a0b5_ed8e);
+        assert_eq!(overflow_seconds, (f64::MAX / 1e6).next_up());
+        // Negative controls: raw comparisons/scaling miss -0.0 and scaling overflow.
+        assert!(neg_zero >= 0.0);
+        assert!((overflow_seconds * 1_000_000.0).is_infinite());
+
+        assert_eq!(round_timing(neg_zero).unwrap_err().to_string(), "invalid timing");
+        for bad_overflow in [f64::from_bits(0x7eb0_c6f7_a0b5_ed8d), overflow_seconds] {
+            assert_eq!(
+                round_timing(bad_overflow).unwrap_err().to_string(),
+                "invalid timing",
+                "seconds={bad_overflow:e}"
+            );
+        }
+        let zero = round_timing(0.0).unwrap();
+        assert_eq!(zero.to_bits(), 0x0000_0000_0000_0000);
+        let max_safe = f64::from_bits(0x7eb0_c6f7_a0b5_ed8c);
+        assert!(round_timing(max_safe).unwrap().is_finite());
+
+        let candidate = sample_candidate();
+        let (aggregate, cpu_errors) = sample_aggregate();
+        let runtime = sample_runtime();
+        let host = sample_host();
+        let timings = sample_timings();
+        let verifier_sha = "3".repeat(40);
+        let observer_sha = super::super::candidate::PINNED_OBSERVER_SHA;
+
+        // Release receipt rejects -0.0 in timings.
+        let mut neg_timings = timings;
+        neg_timings.setup_s = neg_zero;
+        assert_eq!(
+            release_receipt(&ReleaseReceiptInput {
+                candidate: &candidate,
+                observed_wheel: &candidate.wheel_sha256,
+                verifier_sha: &verifier_sha,
+                observer_sha,
+                odaq_source: source::DEFAULT_HUB_REVISION,
+                manifest_sha256: PINNED_MANIFEST_SHA256,
+                runtime: &runtime,
+                host: &host,
+                aggregate: &aggregate,
+                cpu_errors: &cpu_errors,
+                mcgill: &McgillProvenance::Fresh {
+                    answers_sha256: None,
+                },
+                timings: neg_timings,
+            })
+            .unwrap_err()
+            .to_string(),
+            "invalid timing"
+        );
+
+        // Release receipt rejects -0.0 in per-condition maxima even when overall is +0.0.
+        let mut neg_cond_agg = aggregate.clone();
+        neg_cond_agg["max_abs"]["raw"] = json!(0.0);
+        neg_cond_agg["max_abs_by_condition"]["DE"]["raw"] = json!(neg_zero);
+        assert_eq!(
+            release_receipt(&ReleaseReceiptInput {
+                candidate: &candidate,
+                observed_wheel: &candidate.wheel_sha256,
+                verifier_sha: &verifier_sha,
+                observer_sha,
+                odaq_source: source::DEFAULT_HUB_REVISION,
+                manifest_sha256: PINNED_MANIFEST_SHA256,
+                runtime: &runtime,
+                host: &host,
+                aggregate: &neg_cond_agg,
+                cpu_errors: &cpu_errors,
+                mcgill: &McgillProvenance::Fresh {
+                    answers_sha256: None,
+                },
+                timings,
+            })
+            .unwrap_err()
+            .to_string(),
+            "raw"
+        );
+
+        // Direct verification of canonical bytes rejects -0.0 in timings and error maxima
+        // even when the companion SHA-256 matches the mutated canonical JSON line.
+        let valid = release_receipt(&ReleaseReceiptInput {
+            candidate: &candidate,
+            observed_wheel: &candidate.wheel_sha256,
+            verifier_sha: &verifier_sha,
+            observer_sha,
+            odaq_source: source::DEFAULT_HUB_REVISION,
+            manifest_sha256: PINNED_MANIFEST_SHA256,
+            runtime: &runtime,
+            host: &host,
+            aggregate: &aggregate,
+            cpu_errors: &cpu_errors,
+            mcgill: &McgillProvenance::Fresh {
+                answers_sha256: None,
+            },
+            timings,
+        })
+        .unwrap();
+        let reverify = |doc: &Value| {
+            let line = receipt_line(doc).unwrap();
+            let digest = sha256_hex(line.as_bytes());
+            let sha_text = format!("{digest}  odaq.json\n");
+            verify_release_receipt_bytes(line.as_bytes(), Some(&sha_text), Some("odaq.json"))
+        };
+        reverify(&valid).unwrap();
+
+        for field in TIMING_FIELDS {
+            let mut mutated = valid.clone();
+            mutated["timings_s"][field] = json!(neg_zero);
+            if field == "total_s" {
+                mutated["timings_s"]["replay_s"] = json!(0.0);
+            }
+            assert_eq!(
+                reverify(&mutated).unwrap_err().to_string(),
+                "receipt timings",
+                "timings_s.{field} = -0.0"
+            );
+        }
+
+        let mut mutated_cond = valid.clone();
+        mutated_cond["maximum_absolute_error_from_original"]["raw"] = json!(0.0);
+        mutated_cond["maximum_absolute_error_from_original_by_condition"]["DE"]["raw"] =
+            json!(neg_zero);
+        assert_eq!(reverify(&mutated_cond).unwrap_err().to_string(), "raw");
+
+        let mut mutated_cpu = valid.clone();
+        mutated_cpu["maximum_absolute_error_between_cpu_modes"]["raw"] = json!(0.0);
+        mutated_cpu["maximum_absolute_error_between_cpu_modes_by_condition"]["DE"]["raw"] =
+            json!(neg_zero);
+        assert_eq!(reverify(&mutated_cpu).unwrap_err().to_string(), "raw");
     }
 }
