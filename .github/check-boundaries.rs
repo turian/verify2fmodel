@@ -1134,3 +1134,219 @@ info: /tmp/check.lean:3:0: 'FirstSlice.PcmBounds.signedMinimum' does not depend 
         .is_err()
     );
 }
+
+#[cfg(test)]
+fn is_env_assignment(token: &str) -> bool {
+    let Some((name, _)) = token.split_once('=') else {
+        return false;
+    };
+    let mut bytes = name.bytes();
+    matches!(bytes.next(), Some(b) if b.is_ascii_alphabetic() || b == b'_')
+        && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+#[cfg(test)]
+fn curl_restricts_to_https(tokens: &[&str]) -> bool {
+    let mut saw_proto = false;
+    let mut iter = tokens.iter().copied();
+    while let Some(token) = iter.next() {
+        if token == "--proto" {
+            let Some(val) = iter.next() else {
+                return false;
+            };
+            if !matches!(val, "'=https'" | "\"=https\"" | "=https") {
+                return false;
+            }
+            saw_proto = true;
+        } else if let Some(val) = token.strip_prefix("--proto=") {
+            if !matches!(val, "'=https'" | "\"=https\"" | "=https") {
+                return false;
+            }
+            saw_proto = true;
+        }
+    }
+    saw_proto
+}
+
+#[cfg(test)]
+fn check_boundaries_citation_step(workflow_yaml: &str) -> Result<()> {
+    let mut doc: serde_yaml_ng::Value = serde_yaml_ng::from_str(workflow_yaml)?;
+    doc.apply_merge()?;
+    let root = serde_json::to_value(doc)?;
+    let job = root
+        .pointer("/jobs/boundaries")
+        .ok_or("boundaries.yml missing jobs.boundaries")?;
+    let steps = job
+        .get("steps")
+        .and_then(serde_json::Value::as_array)
+        .ok_or("boundaries.yml missing jobs.boundaries.steps")?;
+    let step = steps
+        .iter()
+        .find(|s| {
+            s.get("name").and_then(serde_json::Value::as_str)
+                == Some("Check the software citation and update policy")
+        })
+        .ok_or("boundaries.yml missing citation and update policy step")?;
+    let env_offline = step
+        .pointer("/env/CARGO_NET_OFFLINE")
+        .or_else(|| job.pointer("/env/CARGO_NET_OFFLINE"));
+    let inherited_offline = match env_offline {
+        Some(val) => {
+            if val.as_str() != Some("true") {
+                return Err(format!("CARGO_NET_OFFLINE env must be \"true\", found {val}").into());
+            }
+            true
+        }
+        None => false,
+    };
+    let run = step
+        .get("run")
+        .and_then(serde_json::Value::as_str)
+        .ok_or("citation step missing run script")?;
+
+    let mut saw_cff_curl = false;
+    let mut saw_make_cite = false;
+    let mut saw_make_check_deps = false;
+    for raw_line in run.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let tokens: Vec<&str> = line.split_whitespace().collect();
+        for segment in tokens.split(|&t| matches!(t, "&&" | "||" | ";" | "|")) {
+            let cmd_idx = segment
+                .iter()
+                .position(|t| !is_env_assignment(t))
+                .unwrap_or(segment.len());
+            let Some(&cmd) = segment.get(cmd_idx) else {
+                continue;
+            };
+            let env_prefix = &segment[..cmd_idx];
+            let args = &segment[cmd_idx + 1..];
+            if cmd == "curl" {
+                if !curl_restricts_to_https(args) {
+                    return Err(
+                        format!("curl download must restrict protocols to HTTPS: {line}").into(),
+                    );
+                }
+                if args
+                    .iter()
+                    .any(|a| a.contains("citation-file-format") && a.contains("schema.json"))
+                {
+                    saw_cff_curl = true;
+                }
+            } else if cmd == "make"
+                && let Some(&target) = args.first()
+                && matches!(target, "cite" | "check-deps")
+            {
+                let mut inline_offline = None;
+                for &assign in env_prefix {
+                    if let Some(val) = assign.strip_prefix("CARGO_NET_OFFLINE=") {
+                        inline_offline = Some(val.trim_matches(|c| c == '\'' || c == '"'));
+                    }
+                }
+                let effective =
+                    inline_offline.or(if inherited_offline { Some("true") } else { None });
+                if effective != Some("true") {
+                    return Err(format!(
+                        "make {target} must run with CARGO_NET_OFFLINE=true: {line}"
+                    )
+                    .into());
+                }
+                if target == "cite" {
+                    saw_make_cite = true;
+                } else {
+                    saw_make_check_deps = true;
+                }
+            }
+        }
+    }
+    if !saw_cff_curl {
+        return Err("citation step missing CFF schema curl download".into());
+    }
+    if !saw_make_cite {
+        return Err("citation step missing make cite".into());
+    }
+    if !saw_make_check_deps {
+        return Err("citation step missing make check-deps".into());
+    }
+    Ok(())
+}
+
+#[test]
+fn boundaries_workflow_restricts_cff_download_to_https_and_cargo_offline() {
+    let workflow = include_str!("workflows/boundaries.yml");
+    check_boundaries_citation_step(workflow).unwrap();
+
+    // Dropping --proto '=https' from the CFF schema download must fail.
+    let cff_needle = "curl --proto '=https' -fsSL --retry 2 -o \"$RUNNER_TEMP/cff.json\"";
+    assert_eq!(workflow.matches(cff_needle).count(), 1);
+    let without_proto = workflow.replace(
+        cff_needle,
+        "curl -fsSL --retry 2 -o \"$RUNNER_TEMP/cff.json\"",
+    );
+    assert!(check_boundaries_citation_step(&without_proto).is_err());
+
+    // Weakening --proto '=https' to --proto-redir alone or allowing HTTP must fail.
+    let redir_only = workflow.replace(
+        cff_needle,
+        "curl --proto-redir '=https' -fsSL --retry 2 -o \"$RUNNER_TEMP/cff.json\"",
+    );
+    assert!(check_boundaries_citation_step(&redir_only).is_err());
+    let allows_http = workflow.replace(
+        cff_needle,
+        "curl --proto '=http,https' -fsSL --retry 2 -o \"$RUNNER_TEMP/cff.json\"",
+    );
+    assert!(check_boundaries_citation_step(&allows_http).is_err());
+
+    // Dropping --proto '=https' from the validator download in the same step must fail.
+    let validator_needle =
+        "curl --proto '=https' --proto-redir '=https' -fsSL --retry 2 -o \"$RUNNER_TEMP/validator.tar.gz\"";
+    assert_eq!(workflow.matches(validator_needle).count(), 1);
+    let validator_without_proto = workflow.replace(
+        validator_needle,
+        "curl --proto-redir '=https' -fsSL --retry 2 -o \"$RUNNER_TEMP/validator.tar.gz\"",
+    );
+    assert!(check_boundaries_citation_step(&validator_without_proto).is_err());
+
+    // Removing or weakening CARGO_NET_OFFLINE on the citation step must fail.
+    let citation_env = "      - name: Check the software citation and update policy\n        env:\n          CARGO_NET_OFFLINE: \"true\"\n";
+    assert_eq!(workflow.matches(citation_env).count(), 1);
+    let without_offline = workflow.replace(
+        citation_env,
+        "      - name: Check the software citation and update policy\n",
+    );
+    assert!(check_boundaries_citation_step(&without_offline).is_err());
+    let offline_false = workflow.replace(
+        citation_env,
+        "      - name: Check the software citation and update policy\n        env:\n          CARGO_NET_OFFLINE: \"false\"\n",
+    );
+    assert!(check_boundaries_citation_step(&offline_false).is_err());
+    let offline_numeric = workflow.replace(
+        citation_env,
+        "      - name: Check the software citation and update policy\n        env:\n          CARGO_NET_OFFLINE: \"1\"\n",
+    );
+    assert!(check_boundaries_citation_step(&offline_numeric).is_err());
+
+    // Inline CARGO_NET_OFFLINE=true on both make commands is accepted; missing one or overriding false fails.
+    let inline_both = without_offline
+        .replace(
+            "UV_OFFLINE=1 make cite",
+            "CARGO_NET_OFFLINE=true UV_OFFLINE=1 make cite",
+        )
+        .replace(
+            "UV_OFFLINE=1 make check-deps",
+            "CARGO_NET_OFFLINE=true UV_OFFLINE=1 make check-deps",
+        );
+    check_boundaries_citation_step(&inline_both).unwrap();
+    let inline_one_missing = without_offline.replace(
+        "UV_OFFLINE=1 make cite",
+        "CARGO_NET_OFFLINE=true UV_OFFLINE=1 make cite",
+    );
+    assert!(check_boundaries_citation_step(&inline_one_missing).is_err());
+    let inline_override_false = workflow.replace(
+        "UV_OFFLINE=1 make check-deps",
+        "CARGO_NET_OFFLINE=false UV_OFFLINE=1 make check-deps",
+    );
+    assert!(check_boundaries_citation_step(&inline_override_false).is_err());
+}
