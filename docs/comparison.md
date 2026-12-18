@@ -8,12 +8,21 @@ passed the forward comparison while failing a waveform gradient check.
 ## What the 182 comparisons measure
 
 We compare clipped scores from [Kastner and Herre’s 2f-model](https://doi.org/10.1109/WASPAA.2019.8937179)
-with the [April 2020 AudioLabs estimates](https://www.audiolabs-erlangen.de/resources/2019-WASPAA-SEBASS#NewModelParams). The
+with the [April 2020 AudioLabs supplement](https://www.audiolabs-erlangen.de/resources/2019-WASPAA-SEBASS#NewModelParams)
+(which recalibrated the 2f regression for McGill `PQevalAudio` Basic v1r0). The
 [archive and CSV digests](https://github.com/turian/torch2fmodel/blob/7d41aacdf1c23d6891f7e429d2929910298824c2/experiments/six-pairs/results/sassec-182-79007e9.jsonl#L1)
 identify 182 ordered reference/test pairs of aligned 48 kHz stereo PCM16
-sharing 14 references. We accept an absolute difference of at most 0.0005
-points for each of 168 three-decimal interior targets and require exactly
-100 on all 14 identities. The [six development pairs](https://github.com/turian/torch2fmodel/blob/7d41aacdf1c23d6891f7e429d2929910298824c2/experiments/six-pairs/inputs.json)
+sharing 14 references. Because these 182 SASSEC pairs are the published
+April 2020 AudioLabs calibration targets, matching them verifies numerical
+parity against the historical reference rather than unseen perceptual
+generalization (primary-text auditing of Kastner 2024 is tracked in
+[verify2fmodel#294](https://github.com/turian/verify2fmodel/issues/294)).
+In McGill `PQevalAudio` Basic v1r0 ([Kabal, 2002](https://www.mmsp.ece.mcgill.ca/Documents/Reports/2002/KabalR2002v2.pdf))
+and [torch2fmodel (`v0.9.3` `power.py#L26`)](https://github.com/turian/torch2fmodel/blob/151f26571a025bab0f99623c0cbd24ce830db983/torch2fmodel/power.py#L26),
+the default playback-level scaling assumes `Lp = 92 dB SPL` for a full-scale
+sine wave. We accept an absolute difference
+of at most 0.0005 points for each of 168 three-decimal interior targets and
+require exactly 100 on all 14 identities. The [six development pairs](https://github.com/turian/torch2fmodel/blob/7d41aacdf1c23d6891f7e429d2929910298824c2/experiments/six-pairs/inputs.json)
 share five references and are included in the 182. We expanded the Rust
 comparison [after it passed those six](https://github.com/turian/torch2fmodel/blob/7d41aacdf1c23d6891f7e429d2929910298824c2/experiments/six-pairs/README.md#full-audioeval-rs-comparison).
 
