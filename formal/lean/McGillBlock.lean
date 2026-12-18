@@ -17,10 +17,8 @@ theorem complete_window_in_block (length b i : Nat) :
   unfold block
   omega
 
-def combine (f : Nat → Nat → Nat) : Option Nat → Option Nat → Option Nat
-  | some x, some y => some (f x y)
-  | some x, none => some x
-  | none, y => y
+def combine (f : Nat → Nat → Nat) (a b : Option Nat) : Option Nat :=
+  Option.casesOn a b (fun x => Option.casesOn b (some x) (fun y => some (f x y)))
 
 def fromBoth (left right : Nat) : Nat :=
   if block left = block right then max left right else min left right
@@ -29,19 +27,17 @@ def onset : Option Nat → Option Nat → Option Nat := combine fromBoth
 
 def paperOnset : Option Nat → Option Nat → Option Nat := combine min
 
-def member (b : Nat) : Option Nat → Option Nat
-  | none => none
-  | some i => if block i = b then some i else none
+def member (b : Nat) (o : Option Nat) : Option Nat :=
+  Option.casesOn o none (fun i => if block i = b then some i else none)
 
 /-- Independent description: select the earliest active block, discard each
 channel whose first hit is outside it, and take the latest remaining start. -/
-def byWinningBlock (left right : Option Nat) : Option Nat := do
-  let b ← combine min (left.map block) (right.map block)
-  combine max (member b left) (member b right)
+def byWinningBlock (left right : Option Nat) : Option Nat :=
+  Option.bind (combine min (left.map block) (right.map block)) fun b =>
+    combine max (member b left) (member b right)
 
-def First (p : Nat → Prop) : Option Nat → Prop
-  | none => ∀ j, ¬ p j
-  | some i => p i ∧ ∀ j, p j → i ≤ j
+def First (p : Nat → Prop) (o : Option Nat) : Prop :=
+  Option.casesOn o (∀ j, ¬ p j) (fun i => p i ∧ ∀ j, p j → i ≤ j)
 
 /-- The channel's global first hit determines its first hit in the winning
 block. The precondition excludes a block later than its first hit: that

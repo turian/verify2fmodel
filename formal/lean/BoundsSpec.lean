@@ -5,15 +5,12 @@ qualifying five-sample window, or none when that channel has no hit.
 Computing those hits from PCM is outside this specification. -/
 namespace TwoF.Bounds
 
-def blockStart : Option Nat → Option Nat → Option Nat
-  | some a, some b => some (max a b)
-  | some a, none => some a
-  | none, b => b
+def blockStart (a b : Option Nat) : Option Nat :=
+  Option.casesOn a b (fun x => Option.casesOn b (some x) (fun y => some (max x y)))
 
 def firstActive : List (Option Nat) → Option Nat
   | [] => none
-  | none :: rest => firstActive rest
-  | some a :: _ => some a
+  | head :: rest => Option.casesOn head (firstActive rest) some
 
 theorem firstActive_append (xs ys : List (Option Nat)) :
     firstActive (xs ++ ys) =
