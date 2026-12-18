@@ -10,7 +10,7 @@ use bundle::{Replay, sha256};
 use serde_json::{Value, json};
 use std::env;
 use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::io::{self, Write};
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
@@ -39,11 +39,22 @@ fn run(cmd: &mut Command) -> Result<()> {
     Ok(())
 }
 
+fn check_stdin_write(written: io::Result<()>) -> io::Result<()> {
+    match written {
+        Ok(()) => Ok(()),
+        // A child that rejects early or exits without reading all of stdin closes
+        // the read end of the pipe; let wait_with_output() and the caller's
+        // stderr / exit-status checks decide rather than failing with a pipe race.
+        Err(err) if err.kind() == io::ErrorKind::BrokenPipe => Ok(()),
+        Err(err) => Err(err),
+    }
+}
+
 fn feed(cmd: &mut Command, bytes: &[u8]) -> Result<Output> {
     let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
     let written = child.stdin.take().unwrap().write_all(bytes);
     let output = child.wait_with_output()?;
-    written?;
+    check_stdin_write(written)?;
     Ok(output)
 }
 
@@ -477,6 +488,35 @@ mod tests {
                 .to_string()
                 .starts_with("gate status:")
         );
+
+        // Planted BrokenPipe control: a gate that exits without reading a large (> pipe buffer)
+        // stdin payload must be judged by its stderr and exit status, while non-BrokenPipe I/O
+        // errors are still propagated.
+        let large_values = vec!["x".repeat(4096); 256];
+        assert!(
+            verdict(&["sh", "-c", "printf 'boom\\n' >&2"], &large_values, "")
+                .unwrap_err()
+                .to_string()
+                .starts_with("gate differences:")
+        );
+        verdict(
+            &["sh", "-c", "printf 'boom\\n' >&2; exit 1"],
+            &large_values,
+            "boom\n",
+        )?;
+        assert!(
+            verdict(&["sh", "-c", "exit 1"], &large_values, "")
+                .unwrap_err()
+                .to_string()
+                .starts_with("gate status:")
+        );
+        check_stdin_write(Err(io::Error::from(io::ErrorKind::BrokenPipe)))?;
+        let non_pipe = check_stdin_write(Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "injected write failure",
+        )))
+        .unwrap_err();
+        assert_eq!(non_pipe.kind(), io::ErrorKind::PermissionDenied);
 
         // reject_wrong_row_counts() passes only when gate rejects 3-row and 5-row inputs.
         let strict_gate = [
