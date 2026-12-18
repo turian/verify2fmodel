@@ -3,16 +3,320 @@
 //! state validation (<https://github.com/turian/verify2fmodel/issues/271>,
 //! companion to <https://github.com/turian/torch2fmodel/issues/416>).
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use std::fs;
 use std::io::{self, Read};
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 const RECIPE_SCHEMA: &str = "metric-state-recipe-v1";
 const OBSERVATION_SCHEMA: &str = "metric-state-observation-v1";
+const PINNED_VERSION: &str = "0.9.3";
+const PINNED_WHEEL_SHA256: &str =
+    "7736d69ba44db47e79dc892a689c0ed859e793ab695ab39cba74f3a30252fc46";
+const PINNED_OBSERVER_SHA256: &str =
+    "1227b126109e4f5d9490ba30fe0feb49a8c5928b0dd400e3a65c3975c55b9758";
+const PINNED_INSTALLATION_HELPER_SHA256: &str =
+    "de559a0d4ebe18dd8a2679a06103b7219a89e2d330f520d08c79266810608b5b";
 
-#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PinPolicy {
+    PinnedRelease,
+    CandidateFormat,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct ProvenanceInput {
+    wheel_sha256: Option<String>,
+    observer_sha256: Option<String>,
+    installation_helper_sha256: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct VerifiedProvenance {
+    wheel_sha256: Option<String>,
+    observer_sha256: Option<String>,
+    installation_helper_sha256: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+struct CheckCliOptions {
+    wheel_path: Option<PathBuf>,
+    wheel_sha256: Option<String>,
+    observer_path: Option<PathBuf>,
+    observer_sha256: Option<String>,
+    installation_sha256: Option<String>,
+    pin_policy: PinPolicy,
+}
+
+fn is_lower_hex_sha256(s: &str) -> bool {
+    s.len() == 64
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn sha256_file(path: &Path) -> Result<String, String> {
+    let bytes = fs::read(path).map_err(|err| format!("read {}: {err}", path.display()))?;
+    Ok(format!("{:x}", Sha256::digest(&bytes)))
+}
+
+fn check_digest_pair(
+    label: &str,
+    cli: Option<&str>,
+    obs: Option<&str>,
+    require_cli: bool,
+) -> Result<Option<String>, String> {
+    if let Some(c) = cli
+        && !is_lower_hex_sha256(c)
+    {
+        return Err(format!("invalid {label} (expected 64 lowercase hex): {c:?}"));
+    }
+    if let Some(o) = obs
+        && !is_lower_hex_sha256(o)
+    {
+        return Err(format!(
+            "invalid {label} in observation JSON (expected 64 lowercase hex): {o:?}"
+        ));
+    }
+    match (cli, obs) {
+        (Some(c), Some(o)) if c != o => Err(format!(
+            "{label} mismatch between CLI ({c}) and observation JSON ({o})"
+        )),
+        (Some(c), _) => Ok(Some(c.to_owned())),
+        (None, Some(o)) => {
+            if require_cli {
+                Err(format!(
+                    "missing CLI {label} provenance (self-reported JSON {label} alone is rejected under PinnedRelease; pass CLI flags or --allow-candidate-pins)"
+                ))
+            } else {
+                Ok(Some(o.to_owned()))
+            }
+        }
+        (None, None) => {
+            if require_cli {
+                Err(format!(
+                    "missing CLI {label} provenance (pass CLI flags or --allow-candidate-pins)"
+                ))
+            } else {
+                Ok(None)
+            }
+        }
+    }
+}
+
+fn verify_provenance(
+    obs_version: &str,
+    obs_wheel_sha256: Option<&str>,
+    obs_observer_sha256: Option<&str>,
+    cli: &ProvenanceInput,
+    pin_policy: PinPolicy,
+) -> Result<VerifiedProvenance, String> {
+    let require_cli = pin_policy == PinPolicy::PinnedRelease;
+    let wheel_sha256 = check_digest_pair(
+        "wheel_sha256",
+        cli.wheel_sha256.as_deref(),
+        obs_wheel_sha256,
+        require_cli,
+    )?;
+    let observer_sha256 = check_digest_pair(
+        "observer_sha256",
+        cli.observer_sha256.as_deref(),
+        obs_observer_sha256,
+        require_cli,
+    )?;
+    if let Some(h) = cli.installation_helper_sha256.as_deref()
+        && !is_lower_hex_sha256(h)
+    {
+        return Err(format!(
+            "invalid installation.py sha256 (expected 64 lowercase hex): {h:?}"
+        ));
+    }
+
+    if pin_policy == PinPolicy::PinnedRelease {
+        if obs_version != PINNED_VERSION {
+            return Err(format!(
+                "torch2fmodel_version mismatch: expected pinned {PINNED_VERSION:?}, observed {obs_version:?}"
+            ));
+        }
+        let wheel = wheel_sha256
+            .as_deref()
+            .expect("require_cli guarantees Some(wheel_sha256)");
+        if wheel != PINNED_WHEEL_SHA256 {
+            return Err(format!(
+                "wheel_sha256 mismatch: expected pinned {PINNED_WHEEL_SHA256}, observed {wheel}"
+            ));
+        }
+        let observer = observer_sha256
+            .as_deref()
+            .expect("require_cli guarantees Some(observer_sha256)");
+        if observer != PINNED_OBSERVER_SHA256 {
+            return Err(format!(
+                "observer_sha256 mismatch: expected pinned {PINNED_OBSERVER_SHA256}, observed {observer}"
+            ));
+        }
+        let Some(ref helper) = cli.installation_helper_sha256 else {
+            return Err(
+                "missing CLI installation.py sha256 provenance (pass --observer <path> or --installation-sha256 <hex>, or --allow-candidate-pins)"
+                    .into(),
+            );
+        };
+        if helper != PINNED_INSTALLATION_HELPER_SHA256 {
+            return Err(format!(
+                "installation.py sha256 mismatch: expected pinned {PINNED_INSTALLATION_HELPER_SHA256}, observed {helper}"
+            ));
+        }
+    }
+
+    Ok(VerifiedProvenance {
+        wheel_sha256,
+        observer_sha256,
+        installation_helper_sha256: cli.installation_helper_sha256.clone(),
+    })
+}
+
+fn parse_check_args(args: &[&str]) -> Result<CheckCliOptions, String> {
+    let mut wheel_path: Option<PathBuf> = None;
+    let mut wheel_sha256: Option<String> = None;
+    let mut observer_path: Option<PathBuf> = None;
+    let mut observer_sha256: Option<String> = None;
+    let mut installation_sha256: Option<String> = None;
+    let mut allow_candidate_pins = false;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i] {
+            "--wheel" => {
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    return Err("missing path after --wheel".into());
+                };
+                if wheel_path.is_some() || wheel_sha256.is_some() {
+                    return Err("duplicate --wheel / --wheel-sha256 option".into());
+                }
+                wheel_path = Some(PathBuf::from(val));
+            }
+            "--wheel-sha256" => {
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    return Err("missing hex digest after --wheel-sha256".into());
+                };
+                if wheel_path.is_some() || wheel_sha256.is_some() {
+                    return Err("duplicate --wheel / --wheel-sha256 option".into());
+                }
+                wheel_sha256 = Some((*val).to_owned());
+            }
+            "--observer" => {
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    return Err("missing path after --observer".into());
+                };
+                if observer_path.is_some() || observer_sha256.is_some() {
+                    return Err("duplicate --observer / --observer-sha256 option".into());
+                }
+                observer_path = Some(PathBuf::from(val));
+            }
+            "--observer-sha256" => {
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    return Err("missing hex digest after --observer-sha256".into());
+                };
+                if observer_path.is_some() || observer_sha256.is_some() {
+                    return Err("duplicate --observer / --observer-sha256 option".into());
+                }
+                observer_sha256 = Some((*val).to_owned());
+            }
+            "--installation-sha256" => {
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    return Err("missing hex digest after --installation-sha256".into());
+                };
+                if installation_sha256.is_some() {
+                    return Err("duplicate --installation-sha256 option".into());
+                }
+                installation_sha256 = Some((*val).to_owned());
+            }
+            "--allow-candidate-pins" => {
+                allow_candidate_pins = true;
+            }
+            other => {
+                return Err(format!(
+                    "unsupported check option {other:?}; usage: metric-state-claims check [--wheel <path>|--wheel-sha256 <hex>] [--observer <path>|--observer-sha256 <hex> --installation-sha256 <hex>] [--allow-candidate-pins]"
+                ));
+            }
+        }
+        i += 1;
+    }
+
+    if observer_path.is_some() && installation_sha256.is_some() {
+        return Err(
+            "cannot combine --observer <path> with --installation-sha256 (sibling installation.py is hashed automatically)"
+                .into(),
+        );
+    }
+
+    Ok(CheckCliOptions {
+        wheel_path,
+        wheel_sha256,
+        observer_path,
+        observer_sha256,
+        installation_sha256,
+        pin_policy: if allow_candidate_pins {
+            PinPolicy::CandidateFormat
+        } else {
+            PinPolicy::PinnedRelease
+        },
+    })
+}
+
+fn resolve_cli_provenance(opts: &CheckCliOptions) -> Result<ProvenanceInput, String> {
+    let wheel_sha256 = match (&opts.wheel_path, &opts.wheel_sha256) {
+        (Some(path), None) => Some(sha256_file(path)?),
+        (None, Some(hex)) => Some(hex.clone()),
+        (None, None) => None,
+        (Some(_), Some(_)) => {
+            return Err("duplicate --wheel / --wheel-sha256 option".into());
+        }
+    };
+
+    let (observer_sha256, installation_helper_sha256) =
+        match (&opts.observer_path, &opts.observer_sha256) {
+            (Some(path), None) => {
+                let observer_digest = sha256_file(path)?;
+                let parent = path
+                    .parent()
+                    .filter(|d| !d.as_os_str().is_empty())
+                    .unwrap_or_else(|| Path::new("."));
+                let helper_path = parent.join("installation.py");
+                let helper_digest = if helper_path.exists() {
+                    Some(sha256_file(&helper_path)?)
+                } else if opts.pin_policy == PinPolicy::PinnedRelease {
+                    return Err(format!(
+                        "missing sibling installation.py beside observer at {}",
+                        helper_path.display()
+                    ));
+                } else {
+                    None
+                };
+                (Some(observer_digest), helper_digest)
+            }
+            (None, Some(hex)) => (Some(hex.clone()), opts.installation_sha256.clone()),
+            (None, None) => (None, opts.installation_sha256.clone()),
+            (Some(_), Some(_)) => {
+                return Err("duplicate --observer / --observer-sha256 option".into());
+            }
+        };
+
+    Ok(ProvenanceInput {
+        wheel_sha256,
+        observer_sha256,
+        installation_helper_sha256,
+    })
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct F64Obs {
     value: Option<f64>,
@@ -96,7 +400,7 @@ impl F64Obs {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct ErrorObs {
     #[serde(rename = "type")]
@@ -104,7 +408,7 @@ struct ErrorObs {
     message: String,
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct StateSnapshot {
     sum_score_dtype: String,
@@ -115,7 +419,7 @@ struct StateSnapshot {
     compute: Option<F64Obs>,
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct MergeObs {
     error: Option<ErrorObs>,
@@ -126,7 +430,7 @@ struct MergeObs {
     compute: Option<F64Obs>,
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct CaseObservation {
     id: String,
@@ -138,7 +442,7 @@ struct CaseObservation {
     merge_state: Option<MergeObs>,
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct MetricStateObservation {
     schema: String,
@@ -147,6 +451,10 @@ struct MetricStateObservation {
     torch: String,
     torchmetrics: String,
     torch2fmodel_version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    wheel_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    observer_sha256: Option<String>,
     results: Vec<CaseObservation>,
 }
 
@@ -493,7 +801,12 @@ fn check_compute(label: &str, obs: &Option<F64Obs>, sum: f64, total: i64) -> Res
     Ok(())
 }
 
-fn verify_observation(obs: &MetricStateObservation, expected_recipe_sha: &str) -> Result<(), String> {
+fn verify_observation(
+    obs: &MetricStateObservation,
+    expected_recipe_sha: &str,
+    cli_prov: &ProvenanceInput,
+    pin_policy: PinPolicy,
+) -> Result<VerifiedProvenance, String> {
     if obs.schema != OBSERVATION_SCHEMA {
         return Err(format!(
             "unexpected observation schema {:?} (expected {OBSERVATION_SCHEMA:?})",
@@ -513,6 +826,13 @@ fn verify_observation(obs: &MetricStateObservation, expected_recipe_sha: &str) -
     {
         return Err("missing runtime version metadata in observation".into());
     }
+    let provenance = verify_provenance(
+        &obs.torch2fmodel_version,
+        obs.wheel_sha256.as_deref(),
+        obs.observer_sha256.as_deref(),
+        cli_prov,
+        pin_policy,
+    )?;
 
     let expected_cases = expectations();
     if obs.results.len() != expected_cases.len() {
@@ -669,7 +989,7 @@ fn verify_observation(obs: &MetricStateObservation, expected_recipe_sha: &str) -
         }
     }
 
-    Ok(())
+    Ok(provenance)
 }
 
 fn synthetic_passing_observation() -> MetricStateObservation {
@@ -741,7 +1061,9 @@ fn synthetic_passing_observation() -> MetricStateObservation {
         python: "3.12.12".into(),
         torch: "2.13.0+cpu".into(),
         torchmetrics: "1.9.0".into(),
-        torch2fmodel_version: "0.9.2".into(),
+        torch2fmodel_version: PINNED_VERSION.into(),
+        wheel_sha256: None,
+        observer_sha256: None,
         results: vec![
             valid_case("promote-float16-int32-inplace", 65504.0, 655, 65604.0, 656),
             valid_case("promote-float16-int32-assign", 65504.0, 655, 65604.0, 656),
@@ -759,10 +1081,74 @@ fn synthetic_passing_observation() -> MetricStateObservation {
     }
 }
 
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new(prefix: &str) -> Result<Self, String> {
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let pid = std::process::id();
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("{prefix}-{pid}-{nanos}-{seq}"));
+        fs::create_dir_all(&dir)
+            .map_err(|err| format!("create temp dir {}: {err}", dir.display()))?;
+        Ok(Self(dir))
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn run_check_with_options(opts: &CheckCliOptions, stdin_json: &str) -> Result<String, String> {
+    let cli_prov = resolve_cli_provenance(opts)?;
+    let obs: MetricStateObservation = serde_json::from_str(stdin_json)
+        .map_err(|err| format!("invalid observation JSON: {err}"))?;
+    let sha = canonical_recipe_sha256();
+    let prov = verify_observation(&obs, &sha, &cli_prov, opts.pin_policy)?;
+    let pin_note = if opts.pin_policy == PinPolicy::PinnedRelease {
+        format!("pinned release {PINNED_VERSION}")
+    } else {
+        "candidate pins (unpinned)".into()
+    };
+    let helper_note = match prov.installation_helper_sha256.as_deref() {
+        Some(h) => format!(", installation_sha256 {h}"),
+        None => String::new(),
+    };
+    Ok(format!(
+        "PASS metric-state-claims verified {} cases (recipe {sha}, {pin_note}, wheel_sha256 {}, observer_sha256 {}{helper_note}, torch2fmodel {}, torch {}, torchmetrics {})",
+        obs.results.len(),
+        prov.wheel_sha256.as_deref().unwrap_or("unprovided"),
+        prov.observer_sha256.as_deref().unwrap_or("unprovided"),
+        obs.torch2fmodel_version,
+        obs.torch,
+        obs.torchmetrics
+    ))
+}
+
+fn run_check_cli(args: &[&str], stdin_json: &str) -> Result<String, String> {
+    let opts = parse_check_args(args)?;
+    run_check_with_options(&opts, stdin_json)
+}
+
 fn run_planted_controls() -> Result<usize, String> {
     let sha = canonical_recipe_sha256();
     let baseline = synthetic_passing_observation();
-    verify_observation(&baseline, &sha)
+    let pinned_prov = ProvenanceInput {
+        wheel_sha256: Some(PINNED_WHEEL_SHA256.into()),
+        observer_sha256: Some(PINNED_OBSERVER_SHA256.into()),
+        installation_helper_sha256: Some(PINNED_INSTALLATION_HELPER_SHA256.into()),
+    };
+    verify_observation(&baseline, &sha, &pinned_prov, PinPolicy::PinnedRelease)
         .map_err(|e| format!("baseline passing observation failed: {e}"))?;
 
     let controls: Vec<(&str, Box<dyn Fn(&mut MetricStateObservation)>, &str)> = vec![
@@ -862,8 +1248,8 @@ fn run_planted_controls() -> Result<usize, String> {
     for (name, mutate, expected_substring) in &controls {
         let mut mutated = baseline.clone();
         mutate(&mut mutated);
-        match verify_observation(&mutated, &sha) {
-            Ok(()) => {
+        match verify_observation(&mutated, &sha, &pinned_prov, PinPolicy::PinnedRelease) {
+            Ok(_) => {
                 return Err(format!("planted control {name:?} unexpectedly passed"));
             }
             Err(reason) => {
@@ -876,12 +1262,297 @@ fn run_planted_controls() -> Result<usize, String> {
         }
     }
 
-    Ok(controls.len())
+    let mut caught = controls.len();
+
+    // Exercise the public `check` CLI entrypoint directly: default `check`
+    // enforces PinnedRelease (independently supplied CLI wheel SHA-256,
+    // observer SHA-256, installation.py SHA-256, and torch2fmodel 0.9.3;
+    // self-reported JSON digests alone are rejected) and emits verified
+    // digests in the PASS line.
+    let baseline_json = serde_json::to_string(&baseline)
+        .map_err(|err| format!("serialize baseline observation: {err}"))?;
+    let default_pass = run_check_cli(
+        &[
+            "--wheel-sha256",
+            PINNED_WHEEL_SHA256,
+            "--observer-sha256",
+            PINNED_OBSERVER_SHA256,
+            "--installation-sha256",
+            PINNED_INSTALLATION_HELPER_SHA256,
+        ],
+        &baseline_json,
+    )?;
+    for needle in [
+        "pinned release 0.9.3",
+        PINNED_WHEEL_SHA256,
+        PINNED_OBSERVER_SHA256,
+        PINNED_INSTALLATION_HELPER_SHA256,
+    ] {
+        if !default_pass.contains(needle) {
+            return Err(format!(
+                "default check PASS line missing {needle:?}: {default_pass}"
+            ));
+        }
+    }
+
+    let zero_hex = "0".repeat(64);
+    let mut self_reported = baseline.clone();
+    self_reported.wheel_sha256 = Some(PINNED_WHEEL_SHA256.into());
+    self_reported.observer_sha256 = Some(PINNED_OBSERVER_SHA256.into());
+    let self_reported_json = serde_json::to_string(&self_reported)
+        .map_err(|err| format!("serialize self-reported observation: {err}"))?;
+
+    let mut wrong_version = baseline.clone();
+    wrong_version.torch2fmodel_version = "0.9.2".into();
+    let wrong_version_json = serde_json::to_string(&wrong_version)
+        .map_err(|err| format!("serialize wrong-version observation: {err}"))?;
+
+    let mut json_wheel_mismatch = baseline.clone();
+    json_wheel_mismatch.wheel_sha256 = Some(zero_hex.clone());
+    let json_wheel_mismatch_json = serde_json::to_string(&json_wheel_mismatch)
+        .map_err(|err| format!("serialize wheel-mismatch observation: {err}"))?;
+
+    let mut json_observer_mismatch = baseline.clone();
+    json_observer_mismatch.observer_sha256 = Some(zero_hex.clone());
+    let json_observer_mismatch_json = serde_json::to_string(&json_observer_mismatch)
+        .map_err(|err| format!("serialize observer-mismatch observation: {err}"))?;
+
+    let tmp = TempDir::new("verify2fmodel-metric-state-ctrl")?;
+    let bad_wheel = tmp.path().join("bad.whl");
+    fs::write(&bad_wheel, b"tampered wheel bytes")
+        .map_err(|err| format!("write {}: {err}", bad_wheel.display()))?;
+    let bad_observer_dir = tmp.path().join("with-helper");
+    fs::create_dir_all(&bad_observer_dir)
+        .map_err(|err| format!("create {}: {err}", bad_observer_dir.display()))?;
+    let bad_observer = bad_observer_dir.join("metric_state.py");
+    fs::write(&bad_observer, b"# tampered observer\n")
+        .map_err(|err| format!("write {}: {err}", bad_observer.display()))?;
+    fs::write(bad_observer_dir.join("installation.py"), b"# helper\n")
+        .map_err(|err| format!("write helper: {err}"))?;
+    let solo_observer_dir = tmp.path().join("no-helper");
+    fs::create_dir_all(&solo_observer_dir)
+        .map_err(|err| format!("create {}: {err}", solo_observer_dir.display()))?;
+    let solo_observer = solo_observer_dir.join("metric_state.py");
+    fs::write(&solo_observer, b"# observer without installation.py\n")
+        .map_err(|err| format!("write {}: {err}", solo_observer.display()))?;
+
+    let bad_wheel_str = bad_wheel.to_string_lossy().into_owned();
+    let bad_observer_str = bad_observer.to_string_lossy().into_owned();
+    let solo_observer_str = solo_observer.to_string_lossy().into_owned();
+
+    let cli_controls: Vec<(&str, Vec<&str>, &str, &str)> = vec![
+        (
+            "cli-missing-wheel-and-observer",
+            vec![],
+            baseline_json.as_str(),
+            "missing CLI wheel_sha256 provenance",
+        ),
+        (
+            "cli-json-only-provenance-rejected",
+            vec![],
+            self_reported_json.as_str(),
+            "self-reported JSON wheel_sha256 alone is rejected",
+        ),
+        (
+            "cli-missing-wheel-individually",
+            vec![
+                "--observer-sha256",
+                PINNED_OBSERVER_SHA256,
+                "--installation-sha256",
+                PINNED_INSTALLATION_HELPER_SHA256,
+            ],
+            self_reported_json.as_str(),
+            "missing CLI wheel_sha256 provenance",
+        ),
+        (
+            "cli-missing-observer-individually",
+            vec![
+                "--wheel-sha256",
+                PINNED_WHEEL_SHA256,
+                "--installation-sha256",
+                PINNED_INSTALLATION_HELPER_SHA256,
+            ],
+            self_reported_json.as_str(),
+            "missing CLI observer_sha256 provenance",
+        ),
+        (
+            "cli-missing-installation-helper-individually",
+            vec![
+                "--wheel-sha256",
+                PINNED_WHEEL_SHA256,
+                "--observer-sha256",
+                PINNED_OBSERVER_SHA256,
+            ],
+            baseline_json.as_str(),
+            "missing CLI installation.py sha256 provenance",
+        ),
+        (
+            "cli-wrong-wheel-sha256",
+            vec![
+                "--wheel-sha256",
+                zero_hex.as_str(),
+                "--observer-sha256",
+                PINNED_OBSERVER_SHA256,
+                "--installation-sha256",
+                PINNED_INSTALLATION_HELPER_SHA256,
+            ],
+            baseline_json.as_str(),
+            "wheel_sha256 mismatch",
+        ),
+        (
+            "cli-wrong-observer-sha256",
+            vec![
+                "--wheel-sha256",
+                PINNED_WHEEL_SHA256,
+                "--observer-sha256",
+                zero_hex.as_str(),
+                "--installation-sha256",
+                PINNED_INSTALLATION_HELPER_SHA256,
+            ],
+            baseline_json.as_str(),
+            "observer_sha256 mismatch",
+        ),
+        (
+            "cli-wrong-installation-sha256",
+            vec![
+                "--wheel-sha256",
+                PINNED_WHEEL_SHA256,
+                "--observer-sha256",
+                PINNED_OBSERVER_SHA256,
+                "--installation-sha256",
+                zero_hex.as_str(),
+            ],
+            baseline_json.as_str(),
+            "installation.py sha256 mismatch",
+        ),
+        (
+            "cli-wrong-torch2fmodel-version",
+            vec![
+                "--wheel-sha256",
+                PINNED_WHEEL_SHA256,
+                "--observer-sha256",
+                PINNED_OBSERVER_SHA256,
+                "--installation-sha256",
+                PINNED_INSTALLATION_HELPER_SHA256,
+            ],
+            wrong_version_json.as_str(),
+            "torch2fmodel_version mismatch",
+        ),
+        (
+            "cli-vs-json-wheel-sha256-mismatch",
+            vec![
+                "--wheel-sha256",
+                PINNED_WHEEL_SHA256,
+                "--observer-sha256",
+                PINNED_OBSERVER_SHA256,
+                "--installation-sha256",
+                PINNED_INSTALLATION_HELPER_SHA256,
+            ],
+            json_wheel_mismatch_json.as_str(),
+            "wheel_sha256 mismatch between CLI",
+        ),
+        (
+            "cli-vs-json-observer-sha256-mismatch",
+            vec![
+                "--wheel-sha256",
+                PINNED_WHEEL_SHA256,
+                "--observer-sha256",
+                PINNED_OBSERVER_SHA256,
+                "--installation-sha256",
+                PINNED_INSTALLATION_HELPER_SHA256,
+            ],
+            json_observer_mismatch_json.as_str(),
+            "observer_sha256 mismatch between CLI",
+        ),
+        (
+            "cli-tampered-wheel-file",
+            vec![
+                "--wheel",
+                bad_wheel_str.as_str(),
+                "--observer-sha256",
+                PINNED_OBSERVER_SHA256,
+                "--installation-sha256",
+                PINNED_INSTALLATION_HELPER_SHA256,
+            ],
+            baseline_json.as_str(),
+            "wheel_sha256 mismatch",
+        ),
+        (
+            "cli-tampered-observer-file",
+            vec![
+                "--wheel-sha256",
+                PINNED_WHEEL_SHA256,
+                "--observer",
+                bad_observer_str.as_str(),
+            ],
+            baseline_json.as_str(),
+            "observer_sha256 mismatch",
+        ),
+        (
+            "cli-missing-sibling-installation-helper",
+            vec![
+                "--wheel-sha256",
+                PINNED_WHEEL_SHA256,
+                "--observer",
+                solo_observer_str.as_str(),
+            ],
+            baseline_json.as_str(),
+            "missing sibling installation.py",
+        ),
+        (
+            "cli-malformed-wheel-sha256-even-with-candidate-pins",
+            vec!["--allow-candidate-pins", "--wheel-sha256", "not-a-sha256"],
+            baseline_json.as_str(),
+            "invalid wheel_sha256",
+        ),
+    ];
+
+    for (name, flags, input_json, expected_substring) in &cli_controls {
+        match run_check_cli(flags, input_json) {
+            Ok(msg) => {
+                return Err(format!(
+                    "planted CLI control {name:?} unexpectedly passed: {msg}"
+                ));
+            }
+            Err(reason) => {
+                if !reason.contains(expected_substring) {
+                    return Err(format!(
+                        "planted CLI control {name:?} failed with unexpected reason {reason:?} (expected substring {expected_substring:?})"
+                    ));
+                }
+            }
+        }
+    }
+    caught += cli_controls.len();
+
+    // Explicit --allow-candidate-pins opt-in passes unpinned candidates and discloses them.
+    let opt_in = run_check_cli(
+        &[
+            "--allow-candidate-pins",
+            "--wheel",
+            bad_wheel_str.as_str(),
+            "--observer",
+            solo_observer_str.as_str(),
+        ],
+        &wrong_version_json,
+    )?;
+    if !opt_in.contains("candidate pins (unpinned)") {
+        return Err(format!(
+            "opt-in candidate check must disclose unpinned pins: {opt_in}"
+        ));
+    }
+
+    Ok(caught)
 }
 
 fn main() -> ExitCode {
-    match std::env::args().nth(1).as_deref() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.first().map(String::as_str) {
         Some("inputs") => {
+            if args.len() != 1 {
+                eprintln!("Usage: metric-state-claims inputs");
+                return ExitCode::FAILURE;
+            }
             let bytes = canonical_recipe_bytes();
             let stdout = io::stdout();
             let mut lock = stdout.lock();
@@ -892,28 +1563,39 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Some("check") => {
+            let flags: Vec<&str> = args[1..].iter().map(String::as_str).collect();
+            let opts = match parse_check_args(&flags) {
+                Ok(parsed) => parsed,
+                Err(reason) => {
+                    eprintln!("FAIL {reason}");
+                    return ExitCode::FAILURE;
+                }
+            };
             let mut buf = String::new();
             if let Err(err) = io::stdin().read_to_string(&mut buf) {
                 eprintln!("FAIL read stdin: {err}");
                 return ExitCode::FAILURE;
             }
-            let obs: MetricStateObservation = match serde_json::from_str(&buf) {
-                Ok(parsed) => parsed,
-                Err(err) => {
-                    eprintln!("FAIL invalid observation JSON: {err}");
-                    return ExitCode::FAILURE;
+            match run_check_with_options(&opts, &buf) {
+                Ok(msg) => {
+                    println!("{msg}");
+                    ExitCode::SUCCESS
                 }
-            };
-            let sha = canonical_recipe_sha256();
-            match verify_observation(&obs, &sha) {
-                Ok(()) => {
+                Err(reason) => {
+                    eprintln!("FAIL {reason}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        Some("--controls") => {
+            if args.len() != 1 {
+                eprintln!("Usage: metric-state-claims --controls");
+                return ExitCode::FAILURE;
+            }
+            match run_planted_controls() {
+                Ok(count) => {
                     println!(
-                        "PASS metric-state-claims verified {} cases (recipe {}, torch2fmodel {}, torch {}, torchmetrics {})",
-                        obs.results.len(),
-                        sha,
-                        obs.torch2fmodel_version,
-                        obs.torch,
-                        obs.torchmetrics
+                        "PASS metric-state-claims baseline and {count} planted negative controls passed"
                     );
                     ExitCode::SUCCESS
                 }
@@ -923,20 +1605,10 @@ fn main() -> ExitCode {
                 }
             }
         }
-        Some("--controls") => match run_planted_controls() {
-            Ok(count) => {
-                println!(
-                    "PASS metric-state-claims baseline and {count} planted negative controls passed"
-                );
-                ExitCode::SUCCESS
-            }
-            Err(reason) => {
-                eprintln!("FAIL {reason}");
-                ExitCode::FAILURE
-            }
-        },
         _ => {
-            eprintln!("Usage: metric-state-claims <inputs|check|--controls>");
+            eprintln!(
+                "Usage: metric-state-claims <inputs|check [--wheel <path>|--wheel-sha256 <hex>] [--observer <path>|--observer-sha256 <hex> --installation-sha256 <hex>] [--allow-candidate-pins]|--controls>"
+            );
             ExitCode::FAILURE
         }
     }
@@ -962,7 +1634,7 @@ mod tests {
     #[test]
     fn planted_controls_all_fail_verifier() {
         let count = run_planted_controls().expect("controls should pass");
-        assert!(count >= 12);
+        assert!(count >= 27);
     }
 
     #[test]

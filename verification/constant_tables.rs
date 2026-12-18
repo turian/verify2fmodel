@@ -26,7 +26,7 @@
 //! - For the 11 transcendental tables, PyTorch CPU AVX-512 SLEEF (`cos`/`exp`/
 //!   `pow`) and Rust scalar `libm` can differ by at most `1 ULP` on individual
 //!   transcendental calls; we independently verify every recorded witness index
-//!   (39 total witness entries across all 16 tables) within `<= 1 ULP` of Rust
+//!   (49 total witness entries across all 16 tables) within `<= 1 ULP` of Rust
 //!   `libm` AND enforce exact `0 ULP` SHA-256 bit-for-bit equality against the
 //!   pinned host `binary64` digests and between CPU and CUDA.
 
@@ -1193,7 +1193,7 @@ fn run_planted_controls() -> Result<usize, String> {
             "drift 1 ULP",
         ),
         (
-            "pre429-cuda-46ulp-window-drift-witness".into(),
+            "pre429-cuda-23ulp-window-drift-witness".into(),
             Box::new(|o| {
                 o.tables[1].witnesses[1].bits = Some("3f0b28f2a3bc50a8".into());
             }),
@@ -1201,7 +1201,7 @@ fn run_planted_controls() -> Result<usize, String> {
             "drift 23 ULP",
         ),
         (
-            "pre429-cuda-35ulp-gain-drift-witness".into(),
+            "pre429-cuda-12ulp-gain-drift-witness".into(),
             Box::new(|o| {
                 o.tables[3].witnesses[1].bits = Some("3f04fc3737ea9639".into());
             }),
