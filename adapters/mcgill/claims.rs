@@ -18,10 +18,20 @@ const NEGATIVE_ONE_ULP_BITS: u64 = 0xbcb0_0000_0000_0000;
 /// Number of Basic critical bands in McGill PQevalAudio Basic v1r0.
 const BASIC_BANDS: usize = 109;
 
-/// Measured Octave 8.4.0 value of McGill `PQmovPD` sensitivity `s(1e-6)`
-/// (`2723422434147.2407`, bits `0x4283d0c5039b19ed`, Modal `ap-zMriJs1iGCpbLznztnI1ui`).
+/// Measured GNU Octave 8.4.0 evaluation of McGill's `PQmovPD` sensitivity
+/// formula `s(1e-6)` (`2723422434147.2407`, bits `0x4283d0c5039b19ed`, Modal
+/// `ap-zMriJs1iGCpbLznztnI1ui`; formula evaluated directly in Octave rather
+/// than as an end-to-end `PQmovPD` call).
 const MEASURED_SENSITIVITY_1E_6: f64 = 2_723_422_434_147.2407;
 const MEASURED_SENSITIVITY_1E_6_BITS: &str = "4283d0c5039b19ed";
+
+const PINNED_ODAQ_MANIFEST_SHA256: &str =
+    "42ad571d4e6d04da2bc067e900d860efbe989fd999d06a306703d695ffc5ab6d";
+const PINNED_SASSEC_ZIP_SHA256: &str =
+    "775de730c19f325043748a87db518d4385433238a5d5a9fd3b017efbc957d865";
+const PINNED_PQMOVPD_SHA256: &str =
+    "df2ffcbe8d5b489408aaba9ad0f233a794c47143456098afef6a98a0ce383bb9";
+const TWO_POW_NEG_53_BITS: &str = "3ca0000000000000";
 
 const PINS_BYTES: &[u8] = include_bytes!("pins.json");
 const SUMMARY_BYTES: &[u8] = include_bytes!("characterization-summary.json");
@@ -138,6 +148,32 @@ struct OctavePairMeasurement {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+struct DefaultFftwThreads3Witness {
+    witness_8192_4096_odg_bits: String,
+    witness_4096_8192_adbb_bits: String,
+    witness_4096_8192_odg_bits: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OctaveRuntimePin {
+    bisect_modal_app_id: String,
+    bisect_record_url: String,
+    omp_num_threads: usize,
+    openblas_num_threads: usize,
+    mkl_num_threads: usize,
+    openblas_coretype: String,
+    fftw_threads: usize,
+    fftw_planner: String,
+    requires_fma_libm: bool,
+    cross_host_sandboxes_verified: usize,
+    cross_host_max_ulp: u64,
+    default_fftw_threads_3_witness: DefaultFftwThreads3Witness,
+    non_fma_libm_witness_4096_8192_adbb_bits: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct UnequalLengthLane {
     status: String,
     modal_app_id: String,
@@ -153,6 +189,83 @@ struct UnequalLengthLane {
     data_bounds_zero_undefined_symbol: String,
     data_bounds_zero_octave_error: String,
     source_locations: Vec<String>,
+    runtime_pin: OctaveRuntimePin,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CorpusBandProbabilityReceipt {
+    corpus_digest_sha256: String,
+    trials: usize,
+    distinct_pairs: usize,
+    retained_frames: usize,
+    total_band_evaluations: usize,
+    min_raw_p: f64,
+    min_raw_p_bits: String,
+    min_positive_p: f64,
+    min_positive_p_bits: String,
+    zero_count: usize,
+    negative_zero_count: usize,
+    negative_count: usize,
+    guard_triggered_count: usize,
+    gt_one_count: usize,
+    one_count: usize,
+    nonfinite_count: usize,
+    p0_1_all: f64,
+    p1_all: f64,
+    p0_1_positive: f64,
+    p1_positive: f64,
+    min_one_minus_p: f64,
+    min_one_minus_p_bits: String,
+    below_1e_6_positive_count: usize,
+    expm1_cancellation_count: usize,
+    max_cancelled_expm1_p: f64,
+    mcgill_preroll_frames: usize,
+    mcgill_preroll_negative_count: usize,
+    mcgill_preroll_nonfinite_count: usize,
+    max_abs_diff_all: f64,
+    max_abs_diff_below_1e_6: f64,
+    max_abs_log10_diff_below_1e_6: f64,
+    max_rel_diff_below_1e_6: f64,
+    one_zero_mismatch_count: usize,
+    first_min_positive_trial: String,
+    first_min_positive_frame: usize,
+    first_min_positive_channel: usize,
+    first_min_positive_band: usize,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CombinedQualificationReceipt {
+    trials: usize,
+    distinct_pairs: usize,
+    retained_frames: usize,
+    total_band_evaluations: usize,
+    zero_count: usize,
+    negative_count: usize,
+    guard_triggered_count: usize,
+    nonfinite_count: usize,
+    one_count: usize,
+    expm1_cancellation_count: usize,
+    max_abs_diff_all: f64,
+    max_abs_diff_below_1e_6: f64,
+    max_abs_log10_diff_below_1e_6: f64,
+    max_rel_diff_below_1e_6: f64,
+    one_zero_mismatch_count: usize,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct QualificationCorporaReceipts {
+    modal_app_id: String,
+    measurement_record_url: String,
+    torch2fmodel_main_commit: String,
+    torch2fmodel_run_commit: String,
+    pqmovpd_sha256: String,
+    observer_sanity_0ulp: bool,
+    odaq: CorpusBandProbabilityReceipt,
+    sassec: CorpusBandProbabilityReceipt,
+    combined: CombinedQualificationReceipt,
 }
 
 #[derive(Debug, Deserialize)]
@@ -160,6 +273,7 @@ struct UnequalLengthLane {
 struct ProbabilityLane {
     status: String,
     observed_qualification_corpus_band_probabilities: String,
+    qualification_corpora: QualificationCorporaReceipts,
     rne_sweep_band_count: usize,
     rne_negative_probability_count: usize,
     rne_nan_count: usize,
@@ -337,6 +451,74 @@ fn load_newest_odaq_record(results_dir: &Path) -> Result<(SemVer, QualificationR
         }
     }
     newest.ok_or("no results/torch2fmodel/*/odaq.json release record found")
+}
+
+fn check_corpus_band_receipt(
+    corpus: &CorpusBandProbabilityReceipt,
+    expected_digest: &str,
+    expected_trials: usize,
+    expected_distinct_pairs: usize,
+) -> Result<(), &'static str> {
+    if corpus.corpus_digest_sha256 != expected_digest
+        || corpus.trials != expected_trials
+        || corpus.distinct_pairs != expected_distinct_pairs
+        || corpus.retained_frames == 0
+        || corpus.total_band_evaluations != corpus.retained_frames * 2 * BASIC_BANDS
+        || format!("{:016x}", corpus.min_raw_p.to_bits()) != corpus.min_raw_p_bits
+        || corpus.min_raw_p_bits != "0000000000000000"
+        || format!("{:016x}", corpus.min_positive_p.to_bits()) != corpus.min_positive_p_bits
+        || corpus.min_positive_p_bits != TWO_POW_NEG_53_BITS
+        || corpus.zero_count == 0
+        || corpus.zero_count > corpus.total_band_evaluations
+        || corpus.negative_zero_count != 0
+        || corpus.negative_count != 0
+        || corpus.guard_triggered_count != 0
+        || corpus.gt_one_count != 0
+        || corpus.one_count == 0
+        || corpus.one_count > corpus.total_band_evaluations
+        || corpus.nonfinite_count != 0
+        || format!("{:016x}", corpus.min_one_minus_p.to_bits()) != corpus.min_one_minus_p_bits
+        || corpus.min_one_minus_p_bits != "0000000000000000"
+        || corpus.below_1e_6_positive_count == 0
+        || corpus.expm1_cancellation_count == 0
+        || corpus.expm1_cancellation_count > corpus.zero_count
+        || !corpus.max_cancelled_expm1_p.is_finite()
+        || corpus.max_cancelled_expm1_p <= 0.0
+        || corpus.max_cancelled_expm1_p >= corpus.min_positive_p
+        || corpus.mcgill_preroll_frames == 0
+        || corpus.mcgill_preroll_negative_count != 0
+        || corpus.mcgill_preroll_nonfinite_count != 0
+        || !corpus.max_abs_diff_all.is_finite()
+        || corpus.max_abs_diff_all < 0.0
+        || corpus.max_abs_diff_all > 1.0e-11
+        || !corpus.max_abs_diff_below_1e_6.is_finite()
+        || corpus.max_abs_diff_below_1e_6 < 0.0
+        || corpus.max_abs_diff_below_1e_6 > corpus.min_positive_p
+        || !corpus.max_abs_log10_diff_below_1e_6.is_finite()
+        || corpus.max_abs_log10_diff_below_1e_6 < 0.0
+        || corpus.max_abs_log10_diff_below_1e_6 > 1.0e-4
+        || !corpus.max_rel_diff_below_1e_6.is_finite()
+        || corpus.max_rel_diff_below_1e_6 < 0.0
+        || corpus.max_rel_diff_below_1e_6 > 1.0e-4
+        || corpus.one_zero_mismatch_count != 0
+        || corpus.first_min_positive_trial.is_empty()
+        || corpus.first_min_positive_frame >= corpus.retained_frames
+        || corpus.first_min_positive_channel >= 2
+        || corpus.first_min_positive_band >= BASIC_BANDS
+    {
+        return Err("qualification corpus band-probability receipt failed invariants");
+    }
+    let observed_boundaries = [
+        corpus.min_raw_p,
+        corpus.min_positive_p,
+        corpus.p0_1_all,
+        corpus.p1_all,
+        corpus.p0_1_positive,
+        corpus.p1_positive,
+        1.0 - corpus.min_one_minus_p,
+    ];
+    validate_band_probabilities(&observed_boundaries)?;
+    Ok(())
 }
 
 fn check_octave_measurement(
@@ -570,14 +752,51 @@ fn check_pin_summary(
         || !unequal.source_locations.iter().any(|s| s == "PQevalAudio.m:27")
         || !unequal.source_locations.iter().any(|s| s == "PQevalAudio.m:140")
         || !unequal.source_locations.iter().any(|s| s == "PQevalAudio.m:148")
+        || !is_modal_app_id(&unequal.runtime_pin.bisect_modal_app_id)
+        || !is_github_issue_comment_url(
+            &unequal.runtime_pin.bisect_record_url,
+            "turian/verify2fmodel",
+            268,
+        )
+        || unequal.runtime_pin.omp_num_threads != 1
+        || unequal.runtime_pin.openblas_num_threads != 1
+        || unequal.runtime_pin.mkl_num_threads != 1
+        || unequal.runtime_pin.openblas_coretype != "Haswell"
+        || unequal.runtime_pin.fftw_threads != 1
+        || unequal.runtime_pin.fftw_planner != "estimate"
+        || !unequal.runtime_pin.requires_fma_libm
+        || unequal.runtime_pin.cross_host_sandboxes_verified < 6
+        || unequal.runtime_pin.cross_host_max_ulp != 0
+        || unequal
+            .runtime_pin
+            .default_fftw_threads_3_witness
+            .witness_8192_4096_odg_bits
+            != "bff2c460665e731a"
+        || unequal
+            .runtime_pin
+            .default_fftw_threads_3_witness
+            .witness_4096_8192_adbb_bits
+            != "400aae987e7f7a25"
+        || unequal
+            .runtime_pin
+            .default_fftw_threads_3_witness
+            .witness_4096_8192_odg_bits
+            != "bfe78a95292777d8"
+        || unequal.runtime_pin.non_fma_libm_witness_4096_8192_adbb_bits != "400aae987e7f7a23"
     {
         return Err("unequal-length / DataBounds characterization lane did not pass");
     }
 
     let prob = &summary.lanes.probability_range_and_interval;
+    let qc = &prob.qualification_corpora;
     if prob.status != "passed"
-        || prob.observed_qualification_corpus_band_probabilities
-            != "missing_pending_torch2fmodel_409"
+        || prob.observed_qualification_corpus_band_probabilities != "measured"
+        || !is_modal_app_id(&qc.modal_app_id)
+        || !is_github_issue_comment_url(&qc.measurement_record_url, "turian/verify2fmodel", 259)
+        || !is_nonzero_lower_hex(&qc.torch2fmodel_main_commit, 40)
+        || !is_nonzero_lower_hex(&qc.torch2fmodel_run_commit, 40)
+        || qc.pqmovpd_sha256 != PINNED_PQMOVPD_SHA256
+        || !qc.observer_sanity_0ulp
         || prob.rne_sweep_band_count == 0
         || prob.rne_negative_probability_count != 0
         || prob.rne_nan_count != 0
@@ -593,6 +812,41 @@ fn check_pin_summary(
         || prob.sensitivity_at_1e_6_bits != MEASURED_SENSITIVITY_1E_6_BITS
     {
         return Err("probability range / interval characterization lane did not pass");
+    }
+    check_corpus_band_receipt(&qc.odaq, PINNED_ODAQ_MANIFEST_SHA256, 210, 194)?;
+    check_corpus_band_receipt(&qc.sassec, PINNED_SASSEC_ZIP_SHA256, 182, 182)?;
+    if qc.combined.trials != qc.odaq.trials + qc.sassec.trials
+        || qc.combined.distinct_pairs != qc.odaq.distinct_pairs + qc.sassec.distinct_pairs
+        || qc.combined.retained_frames != qc.odaq.retained_frames + qc.sassec.retained_frames
+        || qc.combined.total_band_evaluations
+            != qc.odaq.total_band_evaluations + qc.sassec.total_band_evaluations
+        || qc.combined.zero_count != qc.odaq.zero_count + qc.sassec.zero_count
+        || qc.combined.negative_count != 0
+        || qc.combined.guard_triggered_count != 0
+        || qc.combined.nonfinite_count != 0
+        || qc.combined.one_count != qc.odaq.one_count + qc.sassec.one_count
+        || qc.combined.expm1_cancellation_count
+            != qc.odaq.expm1_cancellation_count + qc.sassec.expm1_cancellation_count
+        || qc.combined.max_abs_diff_all
+            != qc.odaq.max_abs_diff_all.max(qc.sassec.max_abs_diff_all)
+        || qc.combined.max_abs_diff_below_1e_6
+            != qc
+                .odaq
+                .max_abs_diff_below_1e_6
+                .max(qc.sassec.max_abs_diff_below_1e_6)
+        || qc.combined.max_abs_log10_diff_below_1e_6
+            != qc
+                .odaq
+                .max_abs_log10_diff_below_1e_6
+                .max(qc.sassec.max_abs_log10_diff_below_1e_6)
+        || qc.combined.max_rel_diff_below_1e_6
+            != qc
+                .odaq
+                .max_rel_diff_below_1e_6
+                .max(qc.sassec.max_rel_diff_below_1e_6)
+        || qc.combined.one_zero_mismatch_count != 0
+    {
+        return Err("combined qualification band-probability summary disagrees with corpora");
     }
 
     let mirror = &summary.lanes.bidirectional_torch_mirror;
@@ -680,9 +934,11 @@ fn equal_length_pair_contract_model(
 /// clamp in `torch2fmodel#408`; neither unmodified McGill nor `torch2fmodel`
 /// `pool_detection` at `ef6edea8` rejects `-0.0`).
 ///
-/// Missing observation: no qualification-corpus band probabilities reach this
-/// guard yet; feeding observed corpus outputs is tracked under
-/// `torch2fmodel#409` / `verify2fmodel#259`.
+/// Checked against synthetic `-1 ULP` boundary arrays and the seven transcribed
+/// summary boundary values (`min_raw_p`, `min_positive_p`, `p0_1_all`, `p1_all`,
+/// `p0_1_positive`, `p1_positive`, `1.0 - min_one_minus_p`) from each committed
+/// ODAQ (`210` stereo trials, `26,419,638` bands) and SASSEC (`182` stereo
+/// pairs, `17,678,492` bands) qualification receipt (`verify2fmodel#259`).
 fn validate_band_probabilities(probabilities: &[f64]) -> Result<f64, &'static str> {
     if probabilities.is_empty() {
         return Err("empty band probability slice");
@@ -994,6 +1250,69 @@ mod tests {
             )
             .unwrap_err(),
             "bidirectional torch2fmodel mirror lane did not pass"
+        );
+
+        // Negative control 6: forging FFTW threads != 1 in runtime_pin fails.
+        let mut bad_fftw: Value = serde_json::from_slice(SUMMARY_BYTES).unwrap();
+        bad_fftw["lanes"]["unequal_length_and_data_bounds"]["runtime_pin"]["fftw_threads"] =
+            json!(3);
+        assert_eq!(
+            check_pin_summary(
+                PINS_BYTES,
+                &serde_json::to_vec(&bad_fftw).unwrap(),
+                ODAQ_RECEIPT_RS,
+                ODAQ_REPLAY_RS,
+                &results_dir,
+            )
+            .unwrap_err(),
+            "unequal-length / DataBounds characterization lane did not pass"
+        );
+
+        // Negative control 7: forging negative_count > 0 or one_zero_mismatch > 0 in ODAQ/SASSEC receipts fails.
+        let mut bad_odaq: Value = serde_json::from_slice(SUMMARY_BYTES).unwrap();
+        bad_odaq["lanes"]["probability_range_and_interval"]["qualification_corpora"]["odaq"]
+            ["negative_count"] = json!(1);
+        assert_eq!(
+            check_pin_summary(
+                PINS_BYTES,
+                &serde_json::to_vec(&bad_odaq).unwrap(),
+                ODAQ_RECEIPT_RS,
+                ODAQ_REPLAY_RS,
+                &results_dir,
+            )
+            .unwrap_err(),
+            "qualification corpus band-probability receipt failed invariants"
+        );
+
+        let mut bad_sassec: Value = serde_json::from_slice(SUMMARY_BYTES).unwrap();
+        bad_sassec["lanes"]["probability_range_and_interval"]["qualification_corpora"]["sassec"]
+            ["one_zero_mismatch_count"] = json!(1);
+        assert_eq!(
+            check_pin_summary(
+                PINS_BYTES,
+                &serde_json::to_vec(&bad_sassec).unwrap(),
+                ODAQ_RECEIPT_RS,
+                ODAQ_REPLAY_RS,
+                &results_dir,
+            )
+            .unwrap_err(),
+            "qualification corpus band-probability receipt failed invariants"
+        );
+
+        // Negative control 8: mismatching combined qualification totals fails.
+        let mut bad_combined: Value = serde_json::from_slice(SUMMARY_BYTES).unwrap();
+        bad_combined["lanes"]["probability_range_and_interval"]["qualification_corpora"]
+            ["combined"]["zero_count"] = json!(1);
+        assert_eq!(
+            check_pin_summary(
+                PINS_BYTES,
+                &serde_json::to_vec(&bad_combined).unwrap(),
+                ODAQ_RECEIPT_RS,
+                ODAQ_REPLAY_RS,
+                &results_dir,
+            )
+            .unwrap_err(),
+            "combined qualification band-probability summary disagrees with corpora"
         );
     }
 

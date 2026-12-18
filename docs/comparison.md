@@ -28,8 +28,11 @@ comparison [after it passed those six](https://github.com/turian/torch2fmodel/bl
 The original implementation also shows small differences between runs.
 With [OMP and OpenBLAS each limited to one thread](https://github.com/turian/torch2fmodel/blob/db8aaf3b7fcc9f891ed99d7ac1905360dbef516f/experiments/original-mcgill-182/README.md#L17),
 the two Algo7 features differed from their archived values by one and ten
-binary64 steps. The rounded score agreed. The runs differed in several
-settings, so we cannot isolate a cause.
+binary64 steps. The rounded score agreed. Our 6-sandbox GNU Octave 8.4.0
+bisect ([verify2fmodel#268#issuecomment-7823611582](https://github.com/turian/verify2fmodel/issues/268#issuecomment-7823611582))
+explains the one-step `AvgModDiff1B` shift (`fftw("threads") = min(nproc, 3)`
+with `OMP_NUM_THREADS` unset vs `1` with `OMP_NUM_THREADS=1`), while the
+ten-step shift remains unexplained (`cause UNMEASURED, not reproduced by the bisect`).
 
 ### What failed on our wheel
 
