@@ -1,7 +1,9 @@
 //! Read a verifier revision's hosted proof checks or full development-wheel ODAQ study.
 use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
-use serde_json::{Map, Number, Value};
+use serde_json::{Map, Number, Value, json};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::fs;
 use std::io::Read;
 use std::process::{Command, ExitCode, Stdio};
 use std::thread;
@@ -675,8 +677,642 @@ fn parse<'a>(args: impl IntoIterator<Item = &'a str>) -> Result<Option<Options<'
     }))
 }
 
+const FROZEN_CHALLENGE_CASES: [(&str, u64); 5] = [
+    ("A", 173),
+    ("B", 173),
+    ("C", 173),
+    ("D", 173),
+    ("E", 71),
+];
+const BILATERAL_REL_TOL: f64 = 2.0e-4;
+const BILATERAL_ABS_TOL: f64 = 1.0e-8;
+
+fn expected_frozen_frames(case: &str) -> Option<u64> {
+    FROZEN_CHALLENGE_CASES
+        .iter()
+        .find_map(|&(name, frames)| (name == case).then_some(frames))
+}
+
+fn bilateral_step_agrees(centered: f64, autograd: f64) -> bool {
+    let scale = centered.abs().max(autograd.abs());
+    (centered - autograd).abs() <= (BILATERAL_REL_TOL * scale).max(BILATERAL_ABS_TOL)
+}
+
+fn bilateral_rel_err(centered: f64, autograd: f64) -> f64 {
+    let scale = centered.abs().max(autograd.abs());
+    if scale == 0.0 {
+        0.0
+    } else {
+        (centered - autograd).abs() / scale
+    }
+}
+
+fn validate_gradient_component(
+    label: &str,
+    value: &Value,
+    require_zero_failed: bool,
+) -> Result<(), String> {
+    const KEYS: [&str; 5] = ["failed", "max_abs", "index", "scalar", "batch"];
+    let obj = value
+        .as_object()
+        .ok_or_else(|| format!("{label}: expected JSON object"))?;
+    if obj.len() != KEYS.len() || !KEYS.iter().all(|k| obj.contains_key(*k)) {
+        return Err(format!("{label}: expected exact keys {KEYS:?}"));
+    }
+    let failed = obj["failed"]
+        .as_u64()
+        .ok_or_else(|| format!("{label}.failed: expected non-negative integer"))?;
+    if require_zero_failed && failed != 0 {
+        return Err(format!(
+            "{label}.failed: expected 0 failed coordinates, observed {failed}"
+        ));
+    }
+    let max_abs = obj["max_abs"]
+        .as_f64()
+        .filter(|v| v.is_finite() && *v >= 0.0)
+        .ok_or_else(|| format!("{label}.max_abs: expected finite non-negative number"))?;
+    let _ = max_abs;
+    for key in ["scalar", "batch"] {
+        if obj[key].as_f64().is_none_or(|v| !v.is_finite()) {
+            return Err(format!("{label}.{key}: expected finite number"));
+        }
+    }
+    let index = obj["index"]
+        .as_array()
+        .ok_or_else(|| format!("{label}.index: expected 2-element coordinate array"))?;
+    if index.len() != 2 || index.iter().any(|v| v.as_u64().is_none()) {
+        return Err(format!(
+            "{label}.index: expected 2 non-negative integer coordinates"
+        ));
+    }
+    Ok(())
+}
+
+fn validate_bilateral_finite_differences(value: &Value) -> Result<(), String> {
+    const KEYS: [&str; 6] = [
+        "fixture",
+        "autograd",
+        "steps",
+        "fixed_steps",
+        "max_rel_err",
+        "status",
+    ];
+    let obj = value
+        .as_object()
+        .ok_or("bilateral_finite_differences: expected JSON object")?;
+    if obj.len() != KEYS.len() || !KEYS.iter().all(|k| obj.contains_key(*k)) {
+        return Err(format!(
+            "bilateral_finite_differences: expected exact keys {KEYS:?}"
+        ));
+    }
+    if obj["fixture"].as_str() != Some("sustained") {
+        return Err("bilateral_finite_differences.fixture: expected \"sustained\"".into());
+    }
+    let autograd = obj["autograd"]
+        .as_f64()
+        .filter(|v| v.is_finite())
+        .ok_or("bilateral_finite_differences.autograd: expected finite number")?;
+    let steps = obj["steps"]
+        .as_array()
+        .filter(|s| !s.is_empty())
+        .ok_or("bilateral_finite_differences.steps: expected non-empty list")?;
+
+    let mut fixed_count = 0_u64;
+    let mut expected_max_rel_err = 0.0_f64;
+    for (i, step) in steps.iter().enumerate() {
+        const STEP_KEYS: [&str; 3] = ["h", "centered", "fixed"];
+        let s = step
+            .as_object()
+            .ok_or_else(|| format!("bilateral_finite_differences.steps[{i}]: expected object"))?;
+        if s.len() != STEP_KEYS.len() || !STEP_KEYS.iter().all(|k| s.contains_key(*k)) {
+            return Err(format!(
+                "bilateral_finite_differences.steps[{i}]: expected exact keys {STEP_KEYS:?}"
+            ));
+        }
+        let h = s["h"]
+            .as_f64()
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .ok_or_else(|| {
+                format!("bilateral_finite_differences.steps[{i}].h: expected positive finite number")
+            })?;
+        let _ = h;
+        let centered = s["centered"]
+            .as_f64()
+            .filter(|v| v.is_finite())
+            .ok_or_else(|| {
+                format!("bilateral_finite_differences.steps[{i}].centered: expected finite number")
+            })?;
+        let fixed = s["fixed"].as_bool().ok_or_else(|| {
+            format!("bilateral_finite_differences.steps[{i}].fixed: expected boolean")
+        })?;
+        if fixed {
+            fixed_count += 1;
+            if !bilateral_step_agrees(centered, autograd) {
+                return Err(format!(
+                    "bilateral_finite_differences.steps[{i}]: fixed step centered {centered} disagrees with autograd {autograd}"
+                ));
+            }
+            expected_max_rel_err = expected_max_rel_err.max(bilateral_rel_err(centered, autograd));
+        }
+    }
+
+    let declared_fixed = obj["fixed_steps"]
+        .as_u64()
+        .ok_or("bilateral_finite_differences.fixed_steps: expected integer")?;
+    if declared_fixed != fixed_count || fixed_count < 2 {
+        return Err(format!(
+            "bilateral_finite_differences.fixed_steps: expected >= 2 matching fixed steps (declared {declared_fixed}, observed {fixed_count})"
+        ));
+    }
+    let observed_max_rel_err = obj["max_rel_err"]
+        .as_f64()
+        .filter(|v| v.is_finite() && *v >= 0.0 && *v <= BILATERAL_REL_TOL)
+        .ok_or("bilateral_finite_differences.max_rel_err: expected finite value within tolerance")?;
+    if (observed_max_rel_err - expected_max_rel_err).abs() > 1.0e-12 {
+        return Err(format!(
+            "bilateral_finite_differences.max_rel_err: observed {observed_max_rel_err:e}, expected {expected_max_rel_err:e}"
+        ));
+    }
+    if obj["status"].as_str() != Some("PASS") {
+        return Err(format!(
+            "bilateral_finite_differences.status: expected \"PASS\", observed {:?}",
+            obj["status"]
+        ));
+    }
+    Ok(())
+}
+
+fn validate_frozen_challenge(value: &Value, entry: &Value) -> Result<(), String> {
+    const KEYS: [&str; 3] = ["cases_passed", "cases_failed", "retained_frames_passed"];
+    let obj = value
+        .as_object()
+        .ok_or("frozen_challenge: expected JSON object")?;
+    if obj.len() != KEYS.len() || !KEYS.iter().all(|k| obj.contains_key(*k)) {
+        return Err(format!("frozen_challenge: expected exact keys {KEYS:?}"));
+    }
+
+    let parse_case_set = |field_name: &str| -> Result<BTreeSet<String>, String> {
+        let arr = obj[field_name]
+            .as_array()
+            .ok_or_else(|| format!("frozen_challenge.{field_name}: expected list"))?;
+        let mut set = BTreeSet::new();
+        for item in arr {
+            let case = item
+                .as_str()
+                .ok_or_else(|| format!("frozen_challenge.{field_name}: expected case string"))?;
+            if expected_frozen_frames(case).is_none() {
+                return Err(format!(
+                    "frozen_challenge.{field_name}: unknown frozen challenge case {case:?}"
+                ));
+            }
+            if !set.insert(case.to_owned()) {
+                return Err(format!(
+                    "frozen_challenge.{field_name}: duplicate case {case:?}"
+                ));
+            }
+        }
+        Ok(set)
+    };
+
+    let passed = parse_case_set("cases_passed")?;
+    let failed = parse_case_set("cases_failed")?;
+    if !passed.is_disjoint(&failed) {
+        return Err("frozen_challenge: cases_passed and cases_failed overlap".into());
+    }
+    if passed.len() + failed.len() != FROZEN_CHALLENGE_CASES.len() {
+        return Err(format!(
+            "frozen_challenge: expected all {} cases partitioned across passed/failed, observed {}",
+            FROZEN_CHALLENGE_CASES.len(),
+            passed.len() + failed.len()
+        ));
+    }
+
+    let retained = obj["retained_frames_passed"]
+        .as_object()
+        .ok_or("frozen_challenge.retained_frames_passed: expected object")?;
+    if retained.len() != passed.len() {
+        return Err(
+            "frozen_challenge.retained_frames_passed: keys must match cases_passed".into(),
+        );
+    }
+    for case in &passed {
+        let Some(frames) = retained.get(case).and_then(Value::as_u64) else {
+            return Err(format!(
+                "frozen_challenge.retained_frames_passed: missing integer frame count for passed case {case:?}"
+            ));
+        };
+        let expected = expected_frozen_frames(case).unwrap();
+        if frames != expected {
+            return Err(format!(
+                "frozen_challenge.retained_frames_passed[{case}]: expected {expected}, observed {frames}"
+            ));
+        }
+    }
+
+    if entry.get("verdict").and_then(Value::as_str) == Some("PASS") && !failed.is_empty() {
+        return Err("frozen_challenge: PASS verdict cannot list failed cases".into());
+    }
+    if let Some(div_cases) = entry
+        .get("first_divergence")
+        .and_then(|d| d.get("cases"))
+        .and_then(Value::as_array)
+    {
+        let mut expected_failed = BTreeSet::new();
+        for item in div_cases {
+            let case = item
+                .as_str()
+                .ok_or("first_divergence.cases: expected case string")?;
+            expected_failed.insert(case.to_owned());
+        }
+        if failed != expected_failed {
+            return Err(format!(
+                "frozen_challenge.cases_failed {failed:?} disagrees with first_divergence.cases {expected_failed:?}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn validate_cuda_entry_structured_fields(
+    entry: &Value,
+    require_structured: bool,
+) -> Result<(), String> {
+    let obj = entry
+        .as_object()
+        .ok_or("CUDA entry must be a JSON object")?;
+    match obj.get("gradients") {
+        Some(grads_val) => {
+            let grads = grads_val
+                .as_array()
+                .filter(|g| !g.is_empty())
+                .ok_or("gradients must be a non-empty list")?;
+            for (i, grad) in grads.iter().enumerate() {
+                let g = grad
+                    .as_object()
+                    .ok_or_else(|| format!("gradients[{i}]: expected JSON object"))?;
+                if let Some(adbb) = g.get("adbb") {
+                    validate_gradient_component(&format!("gradients[{i}].adbb"), adbb, true)?;
+                } else if require_structured {
+                    return Err(format!("gradients[{i}]: missing structured adbb field"));
+                }
+            }
+        }
+        None if require_structured => return Err("missing gradients array".into()),
+        None => {}
+    }
+
+    if let Some(bfd) = obj.get("bilateral_finite_differences") {
+        validate_bilateral_finite_differences(bfd)?;
+    } else if require_structured {
+        return Err("missing bilateral_finite_differences".into());
+    }
+
+    if let Some(fc) = obj.get("frozen_challenge") {
+        validate_frozen_challenge(fc, entry)?;
+    } else if require_structured {
+        return Err("missing frozen_challenge".into());
+    }
+    Ok(())
+}
+
+fn validate_cuda_receipt(gpu: &Value, require_structured: bool) -> Result<(), String> {
+    let obj = gpu.as_object().ok_or("cuda.json must be a JSON object")?;
+    let qual = obj
+        .get("qualification")
+        .ok_or("cuda.json missing qualification")?;
+    validate_cuda_entry_structured_fields(qual, require_structured)
+        .map_err(|e| format!("qualification: {e}"))?;
+    if let Some(sweep) = obj.get("modal_sweep") {
+        let entries = sweep
+            .as_array()
+            .ok_or("cuda.json modal_sweep must be a list")?;
+        for (i, entry) in entries.iter().enumerate() {
+            let sku = entry
+                .get("sku")
+                .and_then(Value::as_str)
+                .unwrap_or("unknown");
+            validate_cuda_entry_structured_fields(entry, require_structured)
+                .map_err(|e| format!("modal_sweep[{i}] ({sku}): {e}"))?;
+        }
+    }
+    if let Some(hf) = obj.get("hugging_face") {
+        validate_cuda_entry_structured_fields(hf, require_structured)
+            .map_err(|e| format!("hugging_face: {e}"))?;
+    }
+    Ok(())
+}
+
+struct CudaStructuredEvidence {
+    adbb_by_fixture: BTreeMap<(String, u64), Value>,
+    bilateral_finite_differences: Value,
+    frozen_challenge: Value,
+}
+
+impl CudaStructuredEvidence {
+    fn to_value(&self) -> Value {
+        let adbb: Vec<Value> = self
+            .adbb_by_fixture
+            .iter()
+            .map(|((fixture, active), metrics)| {
+                json!({
+                    "fixture": fixture,
+                    "active": active,
+                    "adbb": metrics,
+                })
+            })
+            .collect();
+        json!({
+            "adbb_gradients": adbb,
+            "bilateral_finite_differences": self.bilateral_finite_differences,
+            "frozen_challenge": self.frozen_challenge,
+        })
+    }
+}
+
+fn extract_cuda_structured_evidence(log: &str) -> Result<CudaStructuredEvidence, String> {
+    let mut adbb_by_fixture: BTreeMap<(String, u64), Value> = BTreeMap::new();
+    let mut bilateral: Option<Value> = None;
+    let mut cases_passed: BTreeSet<String> = BTreeSet::new();
+    let mut cases_failed: BTreeSet<String> = BTreeSet::new();
+    let mut retained_frames_passed: Map<String, Value> = Map::new();
+
+    for (line_no, raw_line) in log.lines().enumerate() {
+        let line = raw_line.trim();
+        if line.starts_with('{') {
+            let parsed = json(line).map_err(|err| {
+                format!("line {}: invalid JSON object ({err})", line_no + 1)
+            })?;
+            let Some(obj) = parsed.as_object() else {
+                continue;
+            };
+            if let (Some(fixture), Some(active), Some(gradients)) = (
+                obj.get("fixture").and_then(Value::as_str),
+                obj.get("active").and_then(Value::as_u64),
+                obj.get("gradients").and_then(Value::as_object),
+            ) && let Some(adbb) = gradients.get("ADBB")
+            {
+                validate_gradient_component("log gradients.ADBB", adbb, false)?;
+                let key = (fixture.to_owned(), active);
+                if adbb_by_fixture.insert(key.clone(), adbb.clone()).is_some() {
+                    return Err(format!(
+                        "line {}: duplicate gradient report for fixture {:?} active {}",
+                        line_no + 1,
+                        key.0,
+                        key.1
+                    ));
+                }
+            } else if obj.get("fixture").and_then(Value::as_str) == Some("sustained")
+                && let (Some(autograd), Some(raw_steps)) = (
+                    obj.get("autograd").and_then(Value::as_f64),
+                    obj.get("bilateral_steps").and_then(Value::as_array),
+                )
+            {
+                if !autograd.is_finite() {
+                    return Err(format!("line {}: non-finite autograd slope", line_no + 1));
+                }
+                if bilateral.is_some() {
+                    return Err(format!(
+                        "line {}: duplicate bilateral_steps record",
+                        line_no + 1
+                    ));
+                }
+                let mut steps = Vec::with_capacity(raw_steps.len());
+                let mut fixed_steps = 0_u64;
+                let mut max_rel_err = 0.0_f64;
+                let mut all_fixed_agree = true;
+                for step in raw_steps {
+                    let s = step
+                        .as_object()
+                        .ok_or("bilateral_steps entry must be an object")?;
+                    let h = s
+                        .get("h")
+                        .and_then(Value::as_f64)
+                        .filter(|v| v.is_finite() && *v > 0.0)
+                        .ok_or("bilateral_steps entry missing positive finite h")?;
+                    let centered = s
+                        .get("centered")
+                        .and_then(Value::as_f64)
+                        .filter(|v| v.is_finite())
+                        .ok_or("bilateral_steps entry missing finite centered")?;
+                    let fixed = s
+                        .get("fixed")
+                        .and_then(Value::as_bool)
+                        .ok_or("bilateral_steps entry missing boolean fixed")?;
+                    if fixed {
+                        fixed_steps += 1;
+                        if !bilateral_step_agrees(centered, autograd) {
+                            all_fixed_agree = false;
+                        }
+                        max_rel_err = max_rel_err.max(bilateral_rel_err(centered, autograd));
+                    }
+                    steps.push(json!({
+                        "h": h,
+                        "centered": centered,
+                        "fixed": fixed,
+                    }));
+                }
+                let status = if fixed_steps >= 2 && all_fixed_agree {
+                    "PASS"
+                } else {
+                    "FAIL"
+                };
+                bilateral = Some(json!({
+                    "fixture": "sustained",
+                    "autograd": autograd,
+                    "steps": steps,
+                    "fixed_steps": fixed_steps,
+                    "max_rel_err": max_rel_err,
+                    "status": status,
+                }));
+            }
+        } else if let Some(rest) = line.strip_prefix("FROZEN_BATCH_SCALAR_BRANCHES ") {
+            let (case, payload_text) = rest.split_once(' ').ok_or_else(|| {
+                format!(
+                    "line {}: malformed FROZEN_BATCH_SCALAR_BRANCHES record",
+                    line_no + 1
+                )
+            })?;
+            if expected_frozen_frames(case).is_none() {
+                return Err(format!(
+                    "line {}: unknown frozen challenge case {case:?}",
+                    line_no + 1
+                ));
+            }
+            if cases_passed.contains(case) || cases_failed.contains(case) {
+                return Err(format!(
+                    "line {}: conflicting or duplicate frozen challenge case {case:?}",
+                    line_no + 1
+                ));
+            }
+            let payload = json(payload_text).map_err(|err| {
+                format!(
+                    "line {}: invalid FROZEN_BATCH_SCALAR_BRANCHES JSON ({err})",
+                    line_no + 1
+                )
+            })?;
+            let frames = payload
+                .get("frames")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| {
+                    format!(
+                        "line {}: FROZEN_BATCH_SCALAR_BRANCHES missing integer frames",
+                        line_no + 1
+                    )
+                })?;
+            cases_passed.insert(case.to_owned());
+            retained_frames_passed.insert(case.to_owned(), json!(frames));
+        } else if let Some(rest) = line.strip_prefix("TORCH_CHALLENGE_MISMATCH ") {
+            let case = rest.split_whitespace().next().ok_or_else(|| {
+                format!("line {}: malformed TORCH_CHALLENGE_MISMATCH record", line_no + 1)
+            })?;
+            if expected_frozen_frames(case).is_none() {
+                return Err(format!(
+                    "line {}: unknown frozen challenge case {case:?}",
+                    line_no + 1
+                ));
+            }
+            if cases_passed.contains(case) || cases_failed.contains(case) {
+                return Err(format!(
+                    "line {}: conflicting or duplicate frozen challenge case {case:?}",
+                    line_no + 1
+                ));
+            }
+            cases_failed.insert(case.to_owned());
+        }
+    }
+
+    if adbb_by_fixture.is_empty() {
+        return Err("CUDA log missing structured gradients.ADBB records".into());
+    }
+    let bilateral_finite_differences =
+        bilateral.ok_or("CUDA log missing sustained bilateral_steps record")?;
+    if cases_passed.len() + cases_failed.len() != FROZEN_CHALLENGE_CASES.len() {
+        return Err(format!(
+            "CUDA log missing complete 5-case frozen challenge coverage (passed {cases_passed:?}, failed {cases_failed:?})"
+        ));
+    }
+    let frozen_challenge = json!({
+        "cases_passed": cases_passed.into_iter().collect::<Vec<_>>(),
+        "cases_failed": cases_failed.into_iter().collect::<Vec<_>>(),
+        "retained_frames_passed": Value::Object(retained_frames_passed),
+    });
+
+    Ok(CudaStructuredEvidence {
+        adbb_by_fixture,
+        bilateral_finite_differences,
+        frozen_challenge,
+    })
+}
+
+fn apply_cuda_structured_evidence(
+    entry: &mut Value,
+    evidence: &CudaStructuredEvidence,
+) -> Result<(), String> {
+    let obj = entry
+        .as_object_mut()
+        .ok_or("CUDA entry must be a JSON object")?;
+    let grads = obj
+        .get_mut("gradients")
+        .and_then(Value::as_array_mut)
+        .ok_or("CUDA entry missing gradients array")?;
+    for (i, grad) in grads.iter_mut().enumerate() {
+        let g = grad
+            .as_object_mut()
+            .ok_or_else(|| format!("gradients[{i}]: expected JSON object"))?;
+        let fixture = g
+            .get("fixture")
+            .and_then(Value::as_str)
+            .ok_or_else(|| format!("gradients[{i}]: missing fixture"))?
+            .to_owned();
+        let active = g
+            .get("active")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| format!("gradients[{i}]: missing active index"))?;
+        let adbb = evidence
+            .adbb_by_fixture
+            .get(&(fixture.clone(), active))
+            .ok_or_else(|| {
+                format!("missing ADBB gradient record for fixture {fixture:?} active {active}")
+            })?;
+        g.insert("adbb".into(), adbb.clone());
+    }
+    obj.insert(
+        "bilateral_finite_differences".into(),
+        evidence.bilateral_finite_differences.clone(),
+    );
+    obj.insert("frozen_challenge".into(), evidence.frozen_challenge.clone());
+    Ok(())
+}
+
+fn run_cuda_cli(args: &[String]) -> Option<ExitCode> {
+    let flag = args.first().map(String::as_str)?;
+    if !matches!(flag, "--cuda-extract" | "--cuda-apply" | "--cuda-check") {
+        return None;
+    }
+    let result: Result<String, String> = match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+        ["--cuda-extract", log_path] => fs::read_to_string(log_path)
+            .map_err(|e| format!("read {log_path}: {e}"))
+            .and_then(|log| extract_cuda_structured_evidence(&log))
+            .and_then(|ev| {
+                serde_json::to_string_pretty(&ev.to_value())
+                    .map_err(|e| format!("serialize structured CUDA evidence: {e}"))
+            }),
+        ["--cuda-apply", entry_path, log_path] => {
+            let entry_text = match fs::read_to_string(entry_path) {
+                Ok(t) => t,
+                Err(e) => {
+                    eprintln!("FAIL read {entry_path}: {e}");
+                    return Some(ExitCode::FAILURE);
+                }
+            };
+            let log_text = match fs::read_to_string(log_path) {
+                Ok(t) => t,
+                Err(e) => {
+                    eprintln!("FAIL read {log_path}: {e}");
+                    return Some(ExitCode::FAILURE);
+                }
+            };
+            json(&entry_text)
+                .map_err(|e| format!("parse {entry_path}: {e}"))
+                .and_then(|mut entry| {
+                    let ev = extract_cuda_structured_evidence(&log_text)?;
+                    apply_cuda_structured_evidence(&mut entry, &ev)?;
+                    validate_cuda_entry_structured_fields(&entry, true)?;
+                    serde_json::to_string_pretty(&entry)
+                        .map_err(|e| format!("serialize updated CUDA entry: {e}"))
+                })
+        }
+        ["--cuda-check", cuda_path] => fs::read_to_string(cuda_path)
+            .map_err(|e| format!("read {cuda_path}: {e}"))
+            .and_then(|text| json(&text).map_err(|e| format!("parse {cuda_path}: {e}")))
+            .and_then(|gpu| validate_cuda_receipt(&gpu, false))
+            .map(|()| format!("PASS cuda receipt schema valid (backward-compatible): {cuda_path}")),
+        ["--cuda-check", cuda_path, "--require-structured"] => fs::read_to_string(cuda_path)
+            .map_err(|e| format!("read {cuda_path}: {e}"))
+            .and_then(|text| json(&text).map_err(|e| format!("parse {cuda_path}: {e}")))
+            .and_then(|gpu| validate_cuda_receipt(&gpu, true))
+            .map(|()| format!("PASS cuda receipt schema valid (strict structured): {cuda_path}")),
+        _ => Err(
+            "usage: release --cuda-extract <LOG> | --cuda-apply <ENTRY_JSON> <LOG> | --cuda-check <CUDA_JSON> [--require-structured]".into(),
+        ),
+    };
+    match result {
+        Ok(out) => {
+            println!("{out}");
+            Some(ExitCode::SUCCESS)
+        }
+        Err(err) => {
+            eprintln!("FAIL {err}");
+            Some(ExitCode::FAILURE)
+        }
+    }
+}
+
 fn main() -> ExitCode {
     let args: Vec<_> = std::env::args().skip(1).collect();
+    if let Some(code) = run_cuda_cli(&args) {
+        return code;
+    }
     let options = match parse(args.iter().map(String::as_str)) {
         Ok(Some(options)) => options,
         Ok(None) => {
@@ -707,10 +1343,8 @@ mod odaq {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
     use sha2::{Digest, Sha256};
     use std::collections::HashSet;
-    use std::fs;
     use std::path::Path;
 
     #[test]
@@ -975,6 +1609,7 @@ mod tests {
         assert_eq!(gpu["runtime"]["wheel"], wheel);
         assert_eq!(gpu["runtime"]["sha256"], hashes[wheel]);
         assert_eq!(gpu["qualification"]["verdict"], "FAIL");
+        validate_cuda_receipt(&gpu, false).unwrap();
 
         let matrix = record("matrix.json");
         assert_eq!(matrix["wheel_sha256"], hashes[wheel]);
@@ -1590,5 +2225,176 @@ mod tests {
             check(&options, |_, _| Ok(r#"{"id":7,"id":7}"#.into())),
             Err("JSONDecodeError")
         );
+    }
+
+    #[test]
+    fn cuda_structured_fields_round_trip_backward_compat_and_negative_controls() {
+        // 1. Historical 0.9.4 cuda.json passes backward-compatible validation,
+        //    and fails closed when strict structured fields are required.
+        let raw_094 = fs::read_to_string("results/torch2fmodel/0.9.4/cuda.json").unwrap();
+        let hist_094 = json(&raw_094).unwrap();
+        validate_cuda_receipt(&hist_094, false).unwrap();
+        let err = validate_cuda_receipt(&hist_094, true).unwrap_err();
+        assert!(err.contains("missing structured adbb field"), "{err}");
+
+        // 2. Producer extracts ADBB gradients, bilateral finite differences, and
+        //    frozen-challenge per-case pass/fail coverage from a modal_wheel.py log.
+        let sample_log = r#"app=ap-example sandbox=sb-example gpu=A100-40GB
+{"fixture": "sustained", "active": 0, "device": "cuda:0", "gradients": {"AvgModDiff1B": {"failed": 41954, "max_abs": 2.2e-6, "index": [0, 55962], "scalar": -6.2e-7, "batch": 1.59e-6}, "ADBB": {"failed": 0, "max_abs": 0.0, "index": [0, 0], "scalar": 0.0, "batch": 0.0}, "raw": {"failed": 41954, "max_abs": 2.213158261231997e-6, "index": [0, 55962], "scalar": -6.210686253566651e-7, "batch": 1.592089635875332e-6}}, "full_gradient_trial": "FAIL"}
+{"fixture": "sustained", "device": "cuda:0", "autograd": -2.804049438720881, "bilateral_steps": [{"h": 0.0001, "centered": -107.93076951522096, "changes": {"minus": {"truncated dB": {"count": 1}}, "plus": {}}, "fixed": false}, {"h": 1e-05, "centered": -2.8040494385095367, "changes": {"minus": {}, "plus": {}}, "fixed": true}, {"h": 1e-06, "centered": -2.804049444193879, "changes": {"minus": {}, "plus": {}}, "fixed": true}]}
+{"fixture": "asymmetric", "active": 0, "device": "cuda:0", "gradients": {"AvgModDiff1B": {"failed": 0, "max_abs": 1e-20, "index": [0, 1], "scalar": 1e-5, "batch": 1e-5}, "ADBB": {"failed": 0, "max_abs": 1.2e-20, "index": [0, 1024], "scalar": 2.5e-6, "batch": 2.5e-6}, "raw": {"failed": 0, "max_abs": 4.0657581468206416e-20, "index": [0, 28627], "scalar": 3.906440464267135e-5, "batch": 3.906440464267139e-5}}, "full_gradient_trial": "PASS"}
+{"fixture": "asymmetric", "active": 1, "device": "cuda:0", "gradients": {"AvgModDiff1B": {"failed": 0, "max_abs": 1e-20, "index": [0, 1], "scalar": 1e-5, "batch": 1e-5}, "ADBB": {"failed": 0, "max_abs": 1.2e-20, "index": [0, 1024], "scalar": 2.5e-6, "batch": 2.5e-6}, "raw": {"failed": 0, "max_abs": 4.0657581468206416e-20, "index": [0, 28627], "scalar": 3.906440464267135e-5, "batch": 3.906440464267139e-5}}, "full_gradient_trial": "PASS"}
+TORCH_CHALLENGE_MISMATCH A A signed_dB frame 85, coordinates (0, 101): 1 vs 0
+TORCH_CHALLENGE_MISMATCH B B signed_dB frame 85, coordinates (1, 101): 1 vs 0
+TORCH_CHALLENGE_MISMATCH C C signed_dB frame 85, coordinates (0, 101): 1 vs 0
+FROZEN_BATCH_SCALAR_BRANCHES D {"frames": 173, "fields": ["level_branch", "probability_winners", "signed_dB", "step_winners", "truncated_dB"]}
+FROZEN_BATCH_SCALAR_BRANCHES E {"frames": 71, "fields": ["level_branch", "probability_winners", "signed_dB", "step_winners", "truncated_dB"]}
+"#;
+        let extracted = extract_cuda_structured_evidence(sample_log).unwrap();
+        assert_eq!(extracted.frozen_challenge["cases_passed"], json!(["D", "E"]));
+        assert_eq!(
+            extracted.frozen_challenge["cases_failed"],
+            json!(["A", "B", "C"])
+        );
+        assert_eq!(
+            extracted.frozen_challenge["retained_frames_passed"],
+            json!({"D": 173, "E": 71})
+        );
+        assert_eq!(
+            extracted.bilateral_finite_differences["status"],
+            json!("PASS")
+        );
+        assert_eq!(
+            extracted.bilateral_finite_differences["fixed_steps"],
+            json!(2)
+        );
+
+        let mut augmented = hist_094.clone();
+        apply_cuda_structured_evidence(&mut augmented["qualification"], &extracted).unwrap();
+        for entry in augmented["modal_sweep"].as_array_mut().unwrap() {
+            apply_cuda_structured_evidence(entry, &extracted).unwrap();
+        }
+        validate_cuda_receipt(&augmented, true).unwrap();
+        validate_cuda_receipt(&augmented, false).unwrap();
+
+        // 3. Planted negative controls on the structured receipt validator (both strict and
+        //    backward-compatible modes must reject malformed present structured fields).
+        let controls: Vec<(&str, Box<dyn Fn(&mut Value)>, &str)> = vec![
+            (
+                "nonzero-adbb-failed",
+                Box::new(|v| {
+                    v["qualification"]["gradients"][0]["adbb"]["failed"] = json!(1);
+                }),
+                "expected 0 failed coordinates",
+            ),
+            (
+                "bilateral-fail-status",
+                Box::new(|v| {
+                    v["qualification"]["bilateral_finite_differences"]["status"] = json!("FAIL");
+                }),
+                "bilateral_finite_differences.status",
+            ),
+            (
+                "bilateral-only-one-fixed-step",
+                Box::new(|v| {
+                    v["qualification"]["bilateral_finite_differences"]["steps"][2]["fixed"] =
+                        json!(false);
+                    v["qualification"]["bilateral_finite_differences"]["fixed_steps"] = json!(1);
+                }),
+                "expected >= 2 matching fixed steps",
+            ),
+            (
+                "bilateral-divergent-fixed-step",
+                Box::new(|v| {
+                    v["qualification"]["bilateral_finite_differences"]["steps"][1]["centered"] =
+                        json!(-2.5);
+                }),
+                "disagrees with autograd",
+            ),
+            (
+                "bilateral-mismatched-max-rel-err",
+                Box::new(|v| {
+                    v["qualification"]["bilateral_finite_differences"]["max_rel_err"] =
+                        json!(1.0e-5);
+                }),
+                "bilateral_finite_differences.max_rel_err",
+            ),
+            (
+                "frozen-missing-case-e",
+                Box::new(|v| {
+                    v["qualification"]["frozen_challenge"]["cases_passed"] = json!(["D"]);
+                    v["qualification"]["frozen_challenge"]["retained_frames_passed"] =
+                        json!({"D": 173});
+                }),
+                "expected all 5 cases partitioned",
+            ),
+            (
+                "frozen-case-d-failed-mismatch",
+                Box::new(|v| {
+                    v["qualification"]["frozen_challenge"]["cases_passed"] = json!(["E"]);
+                    v["qualification"]["frozen_challenge"]["cases_failed"] =
+                        json!(["A", "B", "C", "D"]);
+                    v["qualification"]["frozen_challenge"]["retained_frames_passed"] =
+                        json!({"E": 71});
+                }),
+                "disagrees with first_divergence.cases",
+            ),
+            (
+                "frozen-wrong-retained-frames-e",
+                Box::new(|v| {
+                    v["qualification"]["frozen_challenge"]["retained_frames_passed"]["E"] =
+                        json!(70);
+                }),
+                "expected 71, observed 70",
+            ),
+            (
+                "modal-sweep-nonzero-adbb-failed",
+                Box::new(|v| {
+                    v["modal_sweep"][7]["gradients"][1]["adbb"]["failed"] = json!(2);
+                }),
+                "modal_sweep[7]",
+            ),
+        ];
+
+        for (label, mutate, expected_err) in controls {
+            let mut bad = augmented.clone();
+            mutate(&mut bad);
+            for strict in [false, true] {
+                let err = validate_cuda_receipt(&bad, strict).unwrap_err();
+                assert!(
+                    err.contains(expected_err),
+                    "control {label} (strict={strict}) failed with unexpected error: {err}"
+                );
+            }
+        }
+
+        // 4. Planted negative controls on the raw log producer.
+        let dup_key_log = sample_log.replacen(
+            r#""failed": 0"#,
+            r#""failed": 99, "failed": 0"#,
+            1,
+        );
+        let err = extract_cuda_structured_evidence(&dup_key_log)
+            .err()
+            .expect("duplicate JSON key in CUDA log must fail");
+        assert!(err.contains("JSONDecodeError"), "{err}");
+
+        let conflicting_case_log = format!(
+            "{sample_log}TORCH_CHALLENGE_MISMATCH D D signed_dB frame 85\n"
+        );
+        let err = extract_cuda_structured_evidence(&conflicting_case_log)
+            .err()
+            .expect("case appearing as both passed and failed must fail");
+        assert!(err.contains("conflicting or duplicate"), "{err}");
+
+        let incomplete_cases_log = sample_log
+            .lines()
+            .filter(|l| !l.starts_with("FROZEN_BATCH_SCALAR_BRANCHES E "))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let err = extract_cuda_structured_evidence(&incomplete_cases_log)
+            .err()
+            .expect("omitting case E from CUDA log must fail");
+        assert!(err.contains("missing complete 5-case"), "{err}");
     }
 }

@@ -11,7 +11,7 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 type Package = (&'static str, String, String);
 type Coverage = BTreeSet<(String, String)>;
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 struct Inventory {
     packages: BTreeSet<Package>,
     actions: BTreeMap<String, String>,
@@ -92,6 +92,168 @@ fn public_version(version: &str) -> Result<&str> {
         return Err("missing public package version".into());
     }
     Ok(public)
+}
+
+fn is_lower_hex64(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn parse_matrix_key(expr: &str) -> Option<&str> {
+    let inner = expr.strip_prefix("${{")?.strip_suffix("}}")?.trim();
+    let key = inner.strip_prefix("matrix.")?;
+    let mut bytes = key.bytes();
+    let first = bytes.next()?;
+    if !(first.is_ascii_alphabetic() || first == b'_') {
+        return None;
+    }
+    if !bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')) {
+        return None;
+    }
+    Some(key)
+}
+
+fn resolve_matrix_rows<'a>(
+    job: &'a Value,
+) -> Result<(
+    Vec<BTreeMap<String, Value>>,
+    Vec<&'a serde_json::Map<String, Value>>,
+)> {
+    let strategy = job
+        .get("strategy")
+        .and_then(Value::as_object)
+        .ok_or("expected a strategy matrix for setup-uv checksum")?;
+    let matrix = strategy
+        .get("matrix")
+        .and_then(Value::as_object)
+        .filter(|m| !m.is_empty())
+        .ok_or("expected a static matrix mapping for setup-uv checksum")?;
+
+    let mut include = Vec::new();
+    if let Some(raw_include) = matrix.get("include") {
+        let items = raw_include
+            .as_array()
+            .ok_or("expected a list of mappings in matrix.include")?;
+        for item in items {
+            include.push(
+                item.as_object()
+                    .ok_or("expected a list of mappings in matrix.include")?,
+            );
+        }
+    }
+
+    let mut exclude = Vec::new();
+    if let Some(raw_exclude) = matrix.get("exclude") {
+        let items = raw_exclude
+            .as_array()
+            .ok_or("expected a list of non-empty mappings in matrix.exclude")?;
+        for item in items {
+            let map = item
+                .as_object()
+                .filter(|m| !m.is_empty())
+                .ok_or("expected a list of non-empty mappings in matrix.exclude")?;
+            exclude.push(map);
+        }
+    }
+
+    let mut axis_keys: Vec<(&String, &[Value])> = Vec::new();
+    for (axis, values) in matrix {
+        if axis == "include" || axis == "exclude" {
+            continue;
+        }
+        let items = values
+            .as_array()
+            .filter(|a| !a.is_empty())
+            .ok_or_else(|| format!("expected a non-empty list for matrix.{axis}"))?;
+        axis_keys.push((axis, items.as_slice()));
+    }
+
+    let mut rows: Vec<BTreeMap<String, Value>> = Vec::new();
+    if !axis_keys.is_empty() {
+        rows.push(BTreeMap::new());
+        for &(axis, values) in &axis_keys {
+            let mut next = Vec::with_capacity(rows.len() * values.len());
+            for row in &rows {
+                for value in values {
+                    let mut combo = row.clone();
+                    combo.insert(axis.clone(), value.clone());
+                    next.push(combo);
+                }
+            }
+            rows = next;
+        }
+        rows.retain(|combo| {
+            !exclude
+                .iter()
+                .any(|exc| exc.iter().all(|(k, v)| combo.get(k) == Some(v)))
+        });
+    }
+
+    let mut extra_rows: Vec<BTreeMap<String, Value>> = Vec::new();
+    for &inc in &include {
+        let mut matched = false;
+        if !axis_keys.is_empty() {
+            for row in &mut rows {
+                if axis_keys.iter().all(|(k, _)| {
+                    inc.get(k.as_str())
+                        .is_none_or(|v| row.get(k.as_str()) == Some(v))
+                }) {
+                    for (k, v) in inc {
+                        row.insert(k.clone(), v.clone());
+                    }
+                    matched = true;
+                }
+            }
+        }
+        if !matched {
+            extra_rows.push(inc.iter().map(|(k, v)| (k.clone(), v.clone())).collect());
+        }
+    }
+
+    rows.extend(extra_rows);
+    if rows.is_empty() {
+        return Err("empty strategy matrix for setup-uv checksum".into());
+    }
+    Ok((rows, include))
+}
+
+fn check_setup_uv_checksum(
+    inputs: &serde_json::Map<String, Value>,
+    job: &Value,
+) -> Result<()> {
+    let checksum = inputs
+        .get("checksum")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .ok_or("expected a 64-lowercase-hex setup-uv checksum")?;
+    if is_lower_hex64(checksum) {
+        return Ok(());
+    }
+    let key = parse_matrix_key(checksum).ok_or_else(|| {
+        format!("expected a 64-lowercase-hex setup-uv checksum, found {checksum:?}")
+    })?;
+    let (rows, include) = resolve_matrix_rows(job)?;
+    for inc in include {
+        if let Some(inc_val) = inc.get(key)
+            && !inc_val.as_str().is_some_and(is_lower_hex64)
+        {
+            return Err(
+                format!("expected a 64-lowercase-hex matrix.{key} value in matrix.include").into(),
+            );
+        }
+    }
+    for row in rows {
+        if !row
+            .get(key)
+            .and_then(Value::as_str)
+            .is_some_and(is_lower_hex64)
+        {
+            return Err(format!(
+                "expected a 64-lowercase-hex matrix.{key} value for every matrix row"
+            )
+            .into());
+        }
+    }
+    Ok(())
 }
 
 impl Inventory {
@@ -194,7 +356,7 @@ impl Inventory {
         Ok(())
     }
 
-    fn action(&mut self, step: &Value) -> Result<()> {
+    fn action(&mut self, step: &Value, job: &Value) -> Result<()> {
         let step = step.as_object().ok_or("invalid job or step")?;
         let Some(uses) = step.get("uses") else {
             return Ok(());
@@ -223,9 +385,14 @@ impl Inventory {
         {
             return Err(format!("conflicting pins for {repo}: {previous} and {sha}").into());
         }
-        if repo == "astral-sh/setup-uv" {
-            let inputs = step.get("with").ok_or("missing setup-uv inputs")?;
-            self.pypi("uv", string(&inputs["version"])?)?;
+        if repo.eq_ignore_ascii_case("astral-sh/setup-uv") {
+            let inputs = step
+                .get("with")
+                .and_then(Value::as_object)
+                .ok_or("missing setup-uv inputs")?;
+            check_setup_uv_checksum(inputs, job)?;
+            let version = inputs.get("version").ok_or("missing setup-uv version")?;
+            self.pypi("uv", string(version)?)?;
         }
         Ok(())
     }
@@ -271,10 +438,10 @@ impl Inventory {
             return Err("missing jobs or runs".into());
         }
         for job in jobs {
-            self.action(job)?;
+            self.action(job, job)?;
             if let Some(steps) = job.get("steps") {
                 for step in array(steps)? {
-                    self.action(step)?;
+                    self.action(step, job)?;
                     if let Some(script) = step.get("run") {
                         self.run_pins(string(script)?)?;
                     }
@@ -462,9 +629,7 @@ fn command(cmd: &mut Command) -> Result<String> {
     Ok(String::from_utf8(output.stdout)?)
 }
 
-fn inventory() -> Result<Inventory> {
-    let top = command(Command::new("git").args(["rev-parse", "--show-toplevel"]))?;
-    let root = Path::new(top.trim_end());
+fn inventory_at(root: &Path, expected_uv: Option<&str>) -> Result<Inventory> {
     let files = command(
         Command::new("git")
             .current_dir(root)
@@ -515,8 +680,9 @@ fn inventory() -> Result<Inventory> {
         };
         result.map_err(|e| format!("{}: {e}", path.display()))?;
     }
-    let uv = command(Command::new("uv").arg("--version"))?;
-    inv.check_uv(uv.split_whitespace().nth(1).ok_or("missing uv version")?)?;
+    if let Some(uv_version) = expected_uv {
+        inv.check_uv(uv_version)?;
+    }
     check_policy(
         &fs::read_to_string(root.join(".github/dependabot.yml"))?,
         &inv.expected,
@@ -525,6 +691,14 @@ fn inventory() -> Result<Inventory> {
         return Err("empty dependency inventory".into());
     }
     Ok(inv)
+}
+
+fn inventory() -> Result<Inventory> {
+    let top = command(Command::new("git").args(["rev-parse", "--show-toplevel"]))?;
+    let root = Path::new(top.trim_end());
+    let uv = command(Command::new("uv").arg("--version"))?;
+    let uv_version = uv.split_whitespace().nth(1).ok_or("missing uv version")?;
+    inventory_at(root, Some(uv_version))
 }
 
 fn release(tags: &Value, sha: &str) -> Result<String> {
@@ -792,6 +966,10 @@ mod tests {
     use super::*;
 
     const SHA: &str = "3d3c42e5aac5ba805825da76410c181273ba90b1";
+    const UV_CHECKSUM_A: &str =
+        "bf65ac1a0af10f92c522d91ac096c7c0a39657647b155577e7836c2cbbb4526c";
+    const UV_CHECKSUM_B: &str =
+        "e419bf07533bdbf48795fc793601c834dd79db57a8c49ce8e25cfe3a8639958d";
 
     #[test]
     fn require_complete_unique_weekly_coverage() {
@@ -911,7 +1089,7 @@ mod tests {
     steps:
       - uses: ./local
       - uses: astral-sh/setup-uv@{SHA}
-        with: {{version: '0.13.10'}}
+        with: {{version: '0.13.10', checksum: '{UV_CHECKSUM_A}'}}
       - run: |
           uv run --with Example==2.0 --with=Inline==1.5 -w 'Short==3.0+cpu' tool
           uvx -w=Tool==4.0 check -- -w ignored
@@ -1071,5 +1249,309 @@ mod tests {
         ] {
             assert!(report(&rows, &json!({"results":results})).is_err());
         }
+    }
+
+    #[test]
+    fn enforce_setup_uv_64_hex_checksum_case_insensitively_and_across_matrices() {
+        // Direct valid literal checksum passes, including mixed-case action name.
+        for action_ref in [
+            format!("astral-sh/setup-uv@{SHA}"),
+            format!("Astral-Sh/Setup-UV@{SHA}"),
+        ] {
+            let ok = format!(
+                "jobs:\n  build:\n    runs-on: ubuntu-24.04\n    steps:\n      - uses: {action_ref}\n        with:\n          version: '0.13.10'\n          checksum: '{UV_CHECKSUM_A}'\n"
+            );
+            let mut inv = Inventory::default();
+            inv.workflow(&ok).unwrap();
+            assert!(
+                inv.packages
+                    .contains(&("PyPI", "uv".into(), "0.13.10".into()))
+            );
+        }
+
+        // Planted negative controls: missing checksum, missing with, malformed/short/long/
+        // uppercase/non-hex/whitespace/non-string/non-matrix expression, and uppercase action.
+        let missing_with = format!(
+            "jobs:\n  build:\n    steps:\n      - uses: astral-sh/setup-uv@{SHA}\n"
+        );
+        assert!(Inventory::default().workflow(&missing_with).is_err());
+
+        for action_ref in [
+            format!("astral-sh/setup-uv@{SHA}"),
+            format!("Astral-Sh/Setup-UV@{SHA}"),
+        ] {
+            let missing_checksum = format!(
+                "jobs:\n  build:\n    steps:\n      - uses: {action_ref}\n        with:\n          version: '0.13.10'\n"
+            );
+            let err = Inventory::default()
+                .workflow(&missing_checksum)
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("checksum"), "{action_ref}: {err}");
+        }
+
+        let short = &UV_CHECKSUM_A[..63];
+        let long = format!("{UV_CHECKSUM_A}0");
+        let upper = UV_CHECKSUM_A.to_uppercase();
+        let non_hex = "g".repeat(64);
+        let padded = format!(" {UV_CHECKSUM_A} ");
+        for bad_yaml in [
+            "''".to_owned(),
+            "null".to_owned(),
+            "12345".to_owned(),
+            format!("'{short}'"),
+            format!("'{long}'"),
+            format!("'{upper}'"),
+            format!("'{non_hex}'"),
+            format!("'{padded}'"),
+            "'${{ env.UV_CHECKSUM }}'".to_owned(),
+            "'${{ matrix.uv_checksum }}'".to_owned(),
+        ] {
+            let wf = format!(
+                "jobs:\n  build:\n    steps:\n      - uses: astral-sh/setup-uv@{SHA}\n        with:\n          version: '0.13.10'\n          checksum: {bad_yaml}\n"
+            );
+            let err = Inventory::default().workflow(&wf).unwrap_err().to_string();
+            assert!(
+                err.contains("checksum"),
+                "bad checksum {bad_yaml} gave unexpected error: {err}"
+            );
+        }
+
+        // Matrix include-only rows: valid passes, omitted or malformed row fails.
+        let matrix_ok = format!(
+            r#"jobs:
+  smoke:
+    strategy:
+      matrix:
+        include:
+          - os: ubuntu-latest
+            uv_checksum: '{UV_CHECKSUM_A}'
+          - os: macos-latest
+            uv_checksum: '{UV_CHECKSUM_B}'
+    steps:
+      - uses: astral-sh/setup-uv@{SHA}
+        with:
+          version: '0.13.10'
+          checksum: ${{{{ matrix.uv_checksum }}}}
+"#
+        );
+        Inventory::default().workflow(&matrix_ok).unwrap();
+
+        let matrix_missing_row = format!(
+            r#"jobs:
+  smoke:
+    strategy:
+      matrix:
+        include:
+          - os: ubuntu-latest
+            uv_checksum: '{UV_CHECKSUM_A}'
+          - os: macos-latest
+    steps:
+      - uses: astral-sh/setup-uv@{SHA}
+        with:
+          version: '0.13.10'
+          checksum: ${{{{ matrix.uv_checksum }}}}
+"#
+        );
+        let err = Inventory::default()
+            .workflow(&matrix_missing_row)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("matrix.uv_checksum"), "{err}");
+
+        // Planted negative control: top-level uv_checksum axis defined, but an `include`
+        // entry adds a new combination without `uv_checksum` -> MUST FAIL.
+        let top_level_with_uncovered_include = format!(
+            r#"jobs:
+  smoke:
+    strategy:
+      matrix:
+        os: [ubuntu-latest]
+        uv_checksum: ['{UV_CHECKSUM_A}']
+        include:
+          - os: macos-latest
+    steps:
+      - uses: astral-sh/setup-uv@{SHA}
+        with:
+          version: '0.13.10'
+          checksum: ${{{{ matrix.uv_checksum }}}}
+"#
+        );
+        let err = Inventory::default()
+            .workflow(&top_level_with_uncovered_include)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("matrix.uv_checksum"), "{err}");
+
+        // Axis matrix covered via include (or exclude) passes; uncovered fails.
+        let axis_covered = format!(
+            r#"jobs:
+  smoke:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        include:
+          - os: ubuntu-latest
+            uv_checksum: '{UV_CHECKSUM_A}'
+          - os: macos-latest
+            uv_checksum: '{UV_CHECKSUM_B}'
+    steps:
+      - uses: Astral-Sh/Setup-UV@{SHA}
+        with:
+          version: '0.13.10'
+          checksum: ${{{{ matrix.uv_checksum }}}}
+"#
+        );
+        Inventory::default().workflow(&axis_covered).unwrap();
+
+        let axis_excluded = format!(
+            r#"jobs:
+  smoke:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        exclude:
+          - os: macos-latest
+        include:
+          - os: ubuntu-latest
+            uv_checksum: '{UV_CHECKSUM_A}'
+    steps:
+      - uses: astral-sh/setup-uv@{SHA}
+        with:
+          version: '0.13.10'
+          checksum: ${{{{ matrix.uv_checksum }}}}
+"#
+        );
+        Inventory::default().workflow(&axis_excluded).unwrap();
+
+        // Invalid checksum in matrix.include fails even if overridden later.
+        let bad_include_override = format!(
+            r#"jobs:
+  smoke:
+    strategy:
+      matrix:
+        os: [ubuntu-latest]
+        include:
+          - os: ubuntu-latest
+            uv_checksum: '{upper}'
+          - os: ubuntu-latest
+            uv_checksum: '{UV_CHECKSUM_A}'
+    steps:
+      - uses: astral-sh/setup-uv@{SHA}
+        with:
+          version: '0.13.10'
+          checksum: ${{{{ matrix.uv_checksum }}}}
+"#
+        );
+        let err = Inventory::default()
+            .workflow(&bad_include_override)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("matrix.uv_checksum"), "{err}");
+    }
+
+    #[test]
+    fn top_level_inventory_enforces_setup_uv_checksum_wiring() {
+        use std::path::PathBuf;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct TempDir(PathBuf);
+        impl TempDir {
+            fn new(label: &str) -> Self {
+                static NEXT: AtomicUsize = AtomicUsize::new(0);
+                let path = std::env::temp_dir().join(format!(
+                    "deps-setup-uv-{label}-{}-{}",
+                    std::process::id(),
+                    NEXT.fetch_add(1, Ordering::Relaxed)
+                ));
+                fs::create_dir(&path).unwrap();
+                Self(path)
+            }
+        }
+        impl Drop for TempDir {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+
+        // 1. Live repository must pass through the top-level entrypoint and contain setup-uv.
+        let repo_inv = inventory_at(Path::new(env!("CARGO_MANIFEST_DIR")), None).unwrap();
+        assert!(
+            repo_inv
+                .actions
+                .keys()
+                .any(|k| k.eq_ignore_ascii_case("astral-sh/setup-uv")),
+            "expected astral-sh/setup-uv in live repository inventory"
+        );
+
+        // 2. Temporary git repository exercises top-level `inventory_at` wiring end-to-end
+        //    so deleting the workflow/checksum wiring fails CI.
+        let dependabot = "updates:\n  - package-ecosystem: github-actions\n    directory: /\n    schedule: {interval: weekly}\n    cooldown: {default-days: 14}\n";
+        let valid_wf = format!(
+            "jobs:\n  ci:\n    runs-on: ubuntu-24.04\n    steps:\n      - uses: astral-sh/setup-uv@{SHA}\n        with:\n          version: '0.13.10'\n          checksum: '{UV_CHECKSUM_A}'\n"
+        );
+        let missing_checksum_wf = format!(
+            "jobs:\n  ci:\n    runs-on: ubuntu-24.04\n    steps:\n      - uses: astral-sh/setup-uv@{SHA}\n        with:\n          version: '0.13.10'\n"
+        );
+        let uppercase_action_missing_checksum = format!(
+            "runs:\n  using: composite\n  steps:\n    - uses: Astral-Sh/Setup-UV@{SHA}\n      with:\n        version: '0.13.10'\n"
+        );
+
+        let dir = TempDir::new("repo");
+        assert!(
+            Command::new("git")
+                .current_dir(&dir.0)
+                .args(["init", "-q"])
+                .status()
+                .unwrap()
+                .success()
+        );
+        fs::create_dir_all(dir.0.join(".github/workflows")).unwrap();
+        fs::create_dir_all(dir.0.join(".github/actions/setup")).unwrap();
+        fs::write(dir.0.join(".github/dependabot.yml"), dependabot).unwrap();
+        fs::write(dir.0.join(".github/workflows/ci.yml"), &valid_wf).unwrap();
+        assert!(
+            Command::new("git")
+                .current_dir(&dir.0)
+                .args(["add", "."])
+                .status()
+                .unwrap()
+                .success()
+        );
+        let ok_inv = inventory_at(&dir.0, Some("0.13.10")).unwrap();
+        assert!(ok_inv.actions.contains_key("astral-sh/setup-uv"));
+
+        // Planted failure via workflow file through top-level entrypoint.
+        fs::write(dir.0.join(".github/workflows/ci.yml"), &missing_checksum_wf).unwrap();
+        let err = inventory_at(&dir.0, Some("0.13.10"))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains(".github/workflows/ci.yml") && err.contains("checksum"),
+            "unexpected workflow error: {err}"
+        );
+
+        // Restore valid workflow and plant failure in composite action with uppercase name.
+        fs::write(dir.0.join(".github/workflows/ci.yml"), &valid_wf).unwrap();
+        fs::write(
+            dir.0.join(".github/actions/setup/action.yml"),
+            &uppercase_action_missing_checksum,
+        )
+        .unwrap();
+        assert!(
+            Command::new("git")
+                .current_dir(&dir.0)
+                .args(["add", ".github/actions/setup/action.yml"])
+                .status()
+                .unwrap()
+                .success()
+        );
+        let err = inventory_at(&dir.0, Some("0.13.10"))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains(".github/actions/setup/action.yml") && err.contains("checksum"),
+            "unexpected composite action error: {err}"
+        );
     }
 }

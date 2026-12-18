@@ -783,10 +783,87 @@ mod tests {
         );
     }
 
+    fn verify_observers_checkout_pin(
+        workflow_name: &str,
+        workflow_yaml: &str,
+        expected_sha: &str,
+    ) -> std::result::Result<(), String> {
+        let mut doc: serde_yaml_ng::Value = serde_yaml_ng::from_str(workflow_yaml)
+            .map_err(|err| format!("{workflow_name}: invalid workflow YAML: {err}"))?;
+        doc.apply_merge()
+            .map_err(|err| format!("{workflow_name}: failed to apply YAML merges: {err}"))?;
+        let json_doc: Value = serde_json::to_value(doc)
+            .map_err(|err| format!("{workflow_name}: failed to convert workflow YAML: {err}"))?;
+        let jobs = json_doc
+            .get("jobs")
+            .and_then(Value::as_object)
+            .ok_or_else(|| format!("{workflow_name}: missing jobs mapping"))?;
+
+        let mut observer_refs = Vec::new();
+        for (job_name, job) in jobs {
+            let Some(steps) = job.get("steps").and_then(Value::as_array) else {
+                continue;
+            };
+            for step in steps {
+                let Some(uses) = step.get("uses").and_then(Value::as_str) else {
+                    continue;
+                };
+                if !uses.to_ascii_lowercase().starts_with("actions/checkout@") {
+                    continue;
+                }
+                let Some(with) = step.get("with").and_then(Value::as_object) else {
+                    continue;
+                };
+                if with.get("path").and_then(Value::as_str) != Some("observers") {
+                    continue;
+                }
+                let repo = with
+                    .get("repository")
+                    .and_then(Value::as_str)
+                    .unwrap_or("<missing>");
+                if repo != REPOSITORY {
+                    return Err(format!(
+                        "{workflow_name} (job {job_name}): observers checkout repository {repo:?} != {REPOSITORY:?}"
+                    ));
+                }
+                let ref_val = with
+                    .get("ref")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| {
+                        format!(
+                            "{workflow_name} (job {job_name}): observers checkout step missing string ref"
+                        )
+                    })?;
+                observer_refs.push((job_name.clone(), ref_val.to_owned()));
+            }
+        }
+
+        if observer_refs.is_empty() {
+            return Err(format!(
+                "{workflow_name}: missing actions/checkout step with path: observers"
+            ));
+        }
+        if observer_refs.len() != 1 {
+            return Err(format!(
+                "{workflow_name}: expected exactly one path: observers checkout step, found {}",
+                observer_refs.len()
+            ));
+        }
+        let (job_name, observed_ref) = &observer_refs[0];
+        if observed_ref != expected_sha {
+            return Err(format!(
+                "{workflow_name} (job {job_name}): observers checkout ref {observed_ref:?} != expected {expected_sha:?}"
+            ));
+        }
+        Ok(())
+    }
+
     #[test]
     fn pinned_observer_sha_matches_workflows() {
-        let expected = format!("ref: {PINNED_OBSERVER_SHA}");
-        for (name, workflow) in [
+        const SUPERSEDED_OBSERVER_SHA: &str = "9d1aa538863a90aaac8ad196da80fe7e1642a872";
+        assert_ne!(PINNED_OBSERVER_SHA, SUPERSEDED_OBSERVER_SHA);
+
+        let workflows = [
             (
                 ".github/workflows/odaq.yml",
                 include_str!("../../.github/workflows/odaq.yml"),
@@ -795,12 +872,73 @@ mod tests {
                 ".github/workflows/verify-candidate.yml",
                 include_str!("../../.github/workflows/verify-candidate.yml"),
             ),
-        ] {
-            assert!(
-                workflow.contains(&expected),
-                "PINNED_OBSERVER_SHA ({PINNED_OBSERVER_SHA}) out of sync with {name}"
-            );
+        ];
+
+        for (name, workflow) in workflows {
+            verify_observers_checkout_pin(name, workflow, PINNED_OBSERVER_SHA)
+                .unwrap_or_else(|err| panic!("PINNED_OBSERVER_SHA out of sync: {err}"));
+
+            // Planted negative control 1: superseded 9d1aa538 SHA must fail both as expected SHA
+            // and when substituted into the workflow's observers checkout step.
+            let err = verify_observers_checkout_pin(name, workflow, SUPERSEDED_OBSERVER_SHA)
+                .expect_err("superseded observer SHA must fail against live workflow");
+            assert!(err.contains("observers checkout ref"), "{name}: {err}");
+
+            let downgraded = workflow.replace(PINNED_OBSERVER_SHA, SUPERSEDED_OBSERVER_SHA);
+            let err = verify_observers_checkout_pin(name, &downgraded, PINNED_OBSERVER_SHA)
+                .expect_err("downgraded workflow observers step must fail");
+            assert!(err.contains("observers checkout ref"), "{name}: {err}");
         }
+
+        // Planted negative control 2: placing PINNED_OBSERVER_SHA on a non-observers step
+        // while leaving `path: observers` on superseded 9d1aa538 would fool a naive substring
+        // check, yet must fail step-scoped YAML verification.
+        let odaq_misplaced = workflows[0]
+            .1
+            .replace(PINNED_OBSERVER_SHA, SUPERSEDED_OBSERVER_SHA)
+            .replace(PINNED_HISTORICAL_PRODUCT_SHA, PINNED_OBSERVER_SHA);
+        assert!(
+            odaq_misplaced.contains(&format!("ref: {PINNED_OBSERVER_SHA}")),
+            "control fixture must contain ref: PINNED_OBSERVER_SHA on a non-observers step"
+        );
+        let err = verify_observers_checkout_pin(
+            ".github/workflows/odaq.yml (misplaced ref)",
+            &odaq_misplaced,
+            PINNED_OBSERVER_SHA,
+        )
+        .expect_err("misplaced PINNED_OBSERVER_SHA on non-observers step must fail");
+        assert!(err.contains("observers checkout ref"), "{err}");
+
+        let verify_misplaced = workflows[1]
+            .1
+            .replace(PINNED_OBSERVER_SHA, SUPERSEDED_OBSERVER_SHA)
+            .replace(
+                "e3187fa9f2718fb8022e86cc23fbe33b5d8e22b7",
+                PINNED_OBSERVER_SHA,
+            );
+        assert!(
+            verify_misplaced.contains(&format!("ref: {PINNED_OBSERVER_SHA}")),
+            "verify-candidate control fixture must contain ref: PINNED_OBSERVER_SHA on a non-observers step"
+        );
+        let err = verify_observers_checkout_pin(
+            ".github/workflows/verify-candidate.yml (misplaced ref)",
+            &verify_misplaced,
+            PINNED_OBSERVER_SHA,
+        )
+        .expect_err("misplaced PINNED_OBSERVER_SHA on non-observers step in verify-candidate.yml must fail");
+        assert!(err.contains("observers checkout ref"), "{err}");
+
+        // Planted negative control 3: missing `path: observers` checkout step must fail even when
+        // PINNED_OBSERVER_SHA appears on another checkout step.
+        let missing_observers = format!(
+            "jobs:\n  verify:\n    steps:\n      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1\n        with:\n          repository: {REPOSITORY}\n          ref: {PINNED_OBSERVER_SHA}\n          path: other\n"
+        );
+        let err = verify_observers_checkout_pin("synthetic", &missing_observers, PINNED_OBSERVER_SHA)
+            .expect_err("missing path: observers step must fail");
+        assert!(
+            err.contains("missing actions/checkout step with path: observers"),
+            "{err}"
+        );
     }
 
     #[test]
