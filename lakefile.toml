@@ -24,6 +24,10 @@ name = "EndpointBridge"
 srcDir = "formal/lean"
 
 [[lean_lib]]
+name = "PcmSaturation"
+srcDir = "formal/lean"
+
+[[lean_lib]]
 name = "Model"
 srcDir = "formal/lean"
 

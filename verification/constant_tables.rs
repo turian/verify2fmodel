@@ -1364,23 +1364,117 @@ fn run_planted_controls() -> Result<usize, String> {
     }
     caught += controls.len();
 
-    // 6. Explicit CPU-only mode passes strictly CPU-only observation (with no CUDA fields).
-    let mut cpu_only = receipt;
-    cpu_only.cuda_device = None;
-    for row in &mut cpu_only.tables {
-        row.cuda_sha256 = None;
-        row.cuda_mismatches = None;
-        row.cuda_max_ulp = None;
+    // 6. Exercise the public `check` CLI entrypoint directly: default `check`
+    //    enforces PinnedRelease (rejecting zeroed wheel SHA-256 and 40-'a' commit)
+    //    and RequireCuda (rejecting CPU-only receipts unless --cpu-only is passed).
+    let raw_receipt = std::str::from_utf8(EMBEDDED_RECEIPT_BYTES)
+        .map_err(|err| format!("UTF-8 embedded receipt: {err}"))?;
+    let default_pass = run_check_cli(&[], raw_receipt)?;
+    if !default_pass.contains("0 ULP CPU-vs-CUDA") || !default_pass.contains("pinned release 0.9.3") {
+        return Err(format!("unexpected default check message: {default_pass}"));
     }
-    verify_observation_against_specs(
-        &cpu_only,
-        &specs,
-        &sha,
-        ParityMode::CpuOnly,
-        PinPolicy::PinnedRelease,
-    )?;
+
+    let zero_wheel_json = raw_receipt.replacen(PINNED_WHEEL_SHA256, &"0".repeat(64), 1);
+    let err = run_check_cli(&[], &zero_wheel_json)
+        .expect_err("public check must reject zeroed wheel_sha256 by default");
+    if !err.contains("wheel_sha256 mismatch") {
+        return Err(format!("unexpected public check wheel error: {err}"));
+    }
+    caught += 1;
+
+    let bogus_commit_json = raw_receipt.replacen(PINNED_COMMIT, &"a".repeat(40), 1);
+    let err = run_check_cli(&[], &bogus_commit_json)
+        .expect_err("public check must reject bogus commit by default");
+    if !err.contains("torch2fmodel_commit mismatch") {
+        return Err(format!("unexpected public check commit error: {err}"));
+    }
+    caught += 1;
+
+    let opt_in = run_check_cli(&["--allow-candidate-pins"], &zero_wheel_json)?;
+    if !opt_in.contains("candidate pins") {
+        return Err(format!("opt-in candidate check must disclose unpinned pins: {opt_in}"));
+    }
+
+    // Explicit CPU-only mode passes strictly CPU-only observation (with no CUDA fields)
+    // and reports CPU-ONLY explicitly, while default `check` rejects it.
+    let mut cpu_only_val: Value =
+        serde_json::from_str(raw_receipt).map_err(|err| format!("parse receipt value: {err}"))?;
+    cpu_only_val.as_object_mut().unwrap().remove("cuda_device");
+    for tbl in cpu_only_val["tables"].as_array_mut().unwrap() {
+        let obj = tbl.as_object_mut().unwrap();
+        obj.remove("cuda_sha256");
+        obj.remove("cuda_mismatches");
+        obj.remove("cuda_max_ulp");
+    }
+    let cpu_only_json =
+        serde_json::to_string(&cpu_only_val).map_err(|err| format!("serialize cpu-only: {err}"))?;
+    let err = run_check_cli(&[], &cpu_only_json)
+        .expect_err("public check must reject CPU-only receipt without --cpu-only");
+    if !err.contains("incomplete CUDA coverage") {
+        return Err(format!("unexpected public check cpu-only error: {err}"));
+    }
+    caught += 1;
+    let cpu_only_msg = run_check_cli(&["--cpu-only"], &cpu_only_json)?;
+    if !cpu_only_msg.contains("CPU-ONLY; CUDA parity NOT MEASURED") {
+        return Err(format!("unexpected cpu-only check message: {cpu_only_msg}"));
+    }
 
     Ok(caught)
+}
+
+fn run_check_cli(args: &[&str], stdin_json: &str) -> Result<String, String> {
+    let mut cpu_only = false;
+    let mut allow_candidate_pins = false;
+    for &arg in args {
+        match arg {
+            "--cpu-only" => cpu_only = true,
+            "--allow-candidate-pins" => allow_candidate_pins = true,
+            other => {
+                return Err(format!(
+                    "unsupported check option {other:?}; usage: constant-table-claims check [--cpu-only] [--allow-candidate-pins]"
+                ));
+            }
+        }
+    }
+    let mode = if cpu_only {
+        ParityMode::CpuOnly
+    } else {
+        ParityMode::RequireCuda
+    };
+    let pin_policy = if allow_candidate_pins {
+        PinPolicy::CandidateFormat
+    } else {
+        PinPolicy::PinnedRelease
+    };
+    let obs: ConstantTablesObservation =
+        serde_json::from_str(stdin_json).map_err(|err| format!("invalid observation JSON: {err}"))?;
+    let sha = canonical_recipe_sha256();
+    let specs = pinned_table_specs();
+    verify_observation_against_specs(&obs, &specs, &sha, mode, pin_policy)?;
+
+    let pin_note = if pin_policy == PinPolicy::CandidateFormat {
+        "; candidate pins (unpinned wheel/commit)"
+    } else {
+        "; pinned release 0.9.3"
+    };
+    if mode == ParityMode::CpuOnly {
+        Ok(format!(
+            "PASS constant-table-claims verified {} tables (CPU-ONLY; CUDA parity NOT MEASURED{pin_note}; recipe {}, torch2fmodel {}, torch {})",
+            obs.tables.len(),
+            sha,
+            obs.torch2fmodel_version,
+            obs.torch
+        ))
+    } else {
+        Ok(format!(
+            "PASS constant-table-claims verified {} tables at 0 ULP CPU-vs-CUDA (recipe {}{pin_note}, torch2fmodel {}, torch {}, cuda {})",
+            obs.tables.len(),
+            sha,
+            obs.torch2fmodel_version,
+            obs.torch,
+            obs.cuda_device.as_deref().unwrap_or("unknown")
+        ))
+    }
 }
 
 fn main() -> ExitCode {
@@ -1397,56 +1491,15 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Some("check") => {
-            let cpu_only = args.get(1).map(String::as_str) == Some("--cpu-only");
-            if args.len() > 2 || (args.len() == 2 && !cpu_only) {
-                eprintln!("Usage: constant-table-claims check [--cpu-only]");
-                return ExitCode::from(2);
-            }
-            let mode = if cpu_only {
-                ParityMode::CpuOnly
-            } else {
-                ParityMode::RequireCuda
-            };
+            let flags: Vec<&str> = args[1..].iter().map(String::as_str).collect();
             let mut buf = String::new();
             if let Err(err) = io::stdin().read_to_string(&mut buf) {
                 eprintln!("FAIL read stdin: {err}");
                 return ExitCode::FAILURE;
             }
-            let obs: ConstantTablesObservation = match serde_json::from_str(&buf) {
-                Ok(parsed) => parsed,
-                Err(err) => {
-                    eprintln!("FAIL invalid observation JSON: {err}");
-                    return ExitCode::FAILURE;
-                }
-            };
-            let sha = canonical_recipe_sha256();
-            let specs = pinned_table_specs();
-            match verify_observation_against_specs(
-                &obs,
-                &specs,
-                &sha,
-                mode,
-                PinPolicy::CandidateFormat,
-            ) {
-                Ok(()) => {
-                    if mode == ParityMode::CpuOnly {
-                        println!(
-                            "PASS constant-table-claims verified {} tables (CPU-ONLY; CUDA parity NOT MEASURED; recipe {}, torch2fmodel {}, torch {})",
-                            obs.tables.len(),
-                            sha,
-                            obs.torch2fmodel_version,
-                            obs.torch
-                        );
-                    } else {
-                        println!(
-                            "PASS constant-table-claims verified {} tables at 0 ULP CPU-vs-CUDA (recipe {}, torch2fmodel {}, torch {}, cuda {})",
-                            obs.tables.len(),
-                            sha,
-                            obs.torch2fmodel_version,
-                            obs.torch,
-                            obs.cuda_device.as_deref().unwrap_or("unknown")
-                        );
-                    }
+            match run_check_cli(&flags, &buf) {
+                Ok(msg) => {
+                    println!("{msg}");
                     ExitCode::SUCCESS
                 }
                 Err(reason) => {
@@ -1468,7 +1521,9 @@ fn main() -> ExitCode {
             }
         },
         _ => {
-            eprintln!("Usage: constant-table-claims [inputs|check [--cpu-only]|--controls]");
+            eprintln!(
+                "Usage: constant-table-claims [inputs|check [--cpu-only] [--allow-candidate-pins]|--controls]"
+            );
             ExitCode::from(2)
         }
     }
