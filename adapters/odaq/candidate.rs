@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 // The reviewed verifier pins the candidate release version and observer revisions.
-pub const CANDIDATE_VERSION: &str = "0.9.3";
+pub const CANDIDATE_VERSION: &str = "0.9.4";
 pub const PINNED_OBSERVER_SHA: &str = "9d1aa538863a90aaac8ad196da80fe7e1642a872";
 pub const PINNED_HISTORICAL_PRODUCT_SHA: &str = "491f4d35d0210c5cdd0daead2003980547bd8a46";
 pub const REPOSITORY: &str = "turian/torch2fmodel";
@@ -621,7 +621,7 @@ mod tests {
         // Wrong version in qualification.json.
         {
             let dir = TempDir::new("wrong-version");
-            write_qualified_dist(&dir.0, "0.9.2", "public", true);
+            write_qualified_dist(&dir.0, "0.9.3", "public", true);
             assert_eq!(
                 load_candidate_dir(&dir.0, CANDIDATE_VERSION)
                     .unwrap_err()
@@ -635,10 +635,10 @@ mod tests {
             ("qualification.json", "missing candidate metadata"),
             ("checksums.sha256", "missing candidate checksums.sha256"),
             (
-                "torch2fmodel-0.9.3-py3-none-any.whl",
+                "torch2fmodel-0.9.4-py3-none-any.whl",
                 "missing candidate wheel",
             ),
-            ("torch2fmodel-0.9.3.tar.gz", "missing candidate sdist"),
+            ("torch2fmodel-0.9.4.tar.gz", "missing candidate sdist"),
         ] {
             let dir = TempDir::new("missing");
             write_qualified_dist(&dir.0, CANDIDATE_VERSION, "public", false);
@@ -701,7 +701,7 @@ mod tests {
         {
             let dir = TempDir::new("extra-wheel");
             write_qualified_dist(&dir.0, CANDIDATE_VERSION, "public", false);
-            fs::write(dir.0.join("torch2fmodel-0.9.2-py3-none-any.whl"), b"other").unwrap();
+            fs::write(dir.0.join("torch2fmodel-0.9.3-py3-none-any.whl"), b"other").unwrap();
             assert_eq!(
                 load_candidate_dir(&dir.0, CANDIDATE_VERSION)
                     .unwrap_err()
@@ -790,7 +790,7 @@ mod tests {
             expected_version_from_env(Some(CANDIDATE_VERSION)).unwrap(),
             CANDIDATE_VERSION
         );
-        for wrong in ["0.9.0", "0.9.1", "0.9.2", "0.9.4", "", "0.9.3 "] {
+        for wrong in ["0.9.0", "0.9.1", "0.9.2", "0.9.3", "0.9.5", "", "0.9.4 "] {
             assert_eq!(
                 expected_version_from_env(Some(wrong))
                     .unwrap_err()
