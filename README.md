@@ -10,7 +10,8 @@ between the 2f-model specification, McGill’s reference code,
 
 The [2f-model](https://www.audiolabs-erlangen.de/resources/2019-WASPAA-SEBASS)
 ([Kastner & Herre, 2019](https://doi.org/10.1109/WASPAA.2019.8937179))
-estimates perceptual audio quality relative to an aligned reference recording.
+defines a directional 0–100 subjective perceptual quality estimator relative to
+an aligned reference recording, rather than a mathematical distance.
 Activity in the reference determines which frames count toward the 0–100 score.
 
 ## Key Findings
@@ -23,14 +24,21 @@ rules each implementation is meant to follow.
 
 ### Mathematical expectations
 
-We test whether $d(x,y) = 100 - S(x,y)$ behaves like a distance. Here $S$ is
-the clipped quality score and $x$ is the reference. We distinguish normalized
-floating-point inputs from samples on the PCM16 grid.
+Kastner & Herre define a directional 0–100 perceptual quality estimator and do
+not claim to define a mathematical metric or distance; we check these
+properties as practitioner guardrails because machine-learning and audio
+engineers routinely plug perceptual scores (or `100 - score`) into
+training losses, nearest-neighbor retrieval, or symmetry-assuming benchmarks
+where non-symmetry, ranking cycles, or non-monotonic error scaling silently
+break downstream assumptions. Below we test our explicit inverted-score
+transform $d(x,y) = 100 - S(x,y)$—where $S$ is the clipped 0–100 quality score
+and $x$ is the reference—distinguishing normalized floating-point inputs from
+samples on the PCM16 grid.
 
 | Property | [torch2fmodel 0.9.0 on CPU](https://github.com/turian/verify2fmodel/issues/162) · 48 kHz mono waveforms |
 | --- | --- |
 | Nonnegativity $d(x,y) \ge 0$ | 🟢 Clipping bounds every finite score between 0 and 100. |
-| Zero self-distance $d(x,x) = 0$ | 🔴 [Identical normalized inputs scored 96.84](#identical-normalized-inputs-can-score-below-100). PCM16 is a separate domain. |
+| Reflexivity $d(x,x) = 0$ | 🔴 [Identical normalized inputs scored 96.84](#identical-normalized-inputs-can-score-below-100). PCM16 is a separate domain. |
 | Separation $d(x,y) = 0 \Rightarrow x = y$ | 🔴 [Distinct clips scored 100 both ways](#perfect-scores-can-hide-differences) after clipping. |
 | Substitution | 🔴 [Two references scored 100 against each other](#perfect-scores-can-hide-differences) yet ranked two predictions in opposite orders. |
 | Symmetry $d(x,y) = d(y,x)$ | 🔴 [Swapping two clips](#no-symmetric-score-preserves-all-three-rankings) changed $d$ from 35.83 to 17.27. |
@@ -39,8 +47,8 @@ floating-point inputs from samples on the PCM16 grid.
 | Metric or pseudometric | 🔴 Neither. Both require symmetry and the triangle inequality. |
 | Does halving every sample error improve the score? | 🔴 [Quality fell from 52.66 to 43.46](#halving-every-sample-error-can-worsen-the-score) on a one-second example. |
 
-🟡 Zero self-distance on the PCM16 grid remains open. The normalized interface
-has a separate rounding rule.
+🟡 Reflexivity ($d(x,x) = 0$, i.e. $S(x,x) = 100$) on the PCM16 grid remains
+open. The normalized interface has a separate rounding rule.
 
 Violations of the triangle inequality rule out a directed metric.
 A strict divergence need not satisfy that inequality, but it must be zero
@@ -119,7 +127,7 @@ An early error that scored 100 against the first scored 39.43 against the second
 
 For [three 5,120-sample generated clips](https://github.com/turian/verify2fmodel/issues/165),
 the model ranked B above C with A as reference, C above A with B as reference
-and A above B with C as reference. A symmetric distance would have to satisfy
+and A above B with C as reference. A symmetric score would have to satisfy
 $d(A,B) < d(A,C) < d(B,C) < d(A,B)$. All six cross-scores fell strictly between
 0 and 100, and independent replay through McGill PQevalAudio v1r0 reproduced
 the raw-score cycle with a minimum margin of 4.85 points.
@@ -130,12 +138,12 @@ torch2fmodel produced 322 cycles among 32,509 unordered triples of PCM16 clips.
 In 312 cycles, all six scores lay strictly between 0 and 100. These counts
 describe one speaker.
 
-The triangle violation also rules out a directed metric. Distinct clips at
-zero distance rule out a strict divergence, which vanishes only on identical
+The triangle violation also rules out a directed metric. Distinct clips with
+$d = 0$ (score 100) rule out a strict divergence, which vanishes only on identical
 inputs.
 
 We [checked two implications in Lean](https://github.com/turian/verifyzimtohrli/blob/8dfa7eeef616025d033af3d5f5e14b42cdeb5bb1/VerifyZimtohrli.lean#L10-L39).
-The directed triangle inequality makes clips at zero distance in both directions
+The directed triangle inequality makes clips with $d = 0$ in both directions
 interchangeable in either argument. A strict ranking cycle rules out every
 symmetric score that preserves those rankings. These proofs concern abstract
 functions. The waveform results are empirical. [Lean Comparator and independent
@@ -144,8 +152,8 @@ kernels accepted both proofs](https://github.com/turian/verifyzimtohrli/actions/
 ### Averaging directions still violates the triangle inequality
 
 On [three generated clips](https://github.com/turian/verify2fmodel/issues/162),
-all 64 frames counted. The smaller of the two direct distances (14.54)
-exceeded the sum of the larger distances on each leg (4.95 and 4.07).
+all 64 frames counted. The smaller of the two direct inverted scores $d$ (14.54)
+exceeded the sum of the larger values on each leg (4.95 and 4.07).
 Even choosing any value between the two directions for each pair cannot
 restore the triangle inequality here.
 
