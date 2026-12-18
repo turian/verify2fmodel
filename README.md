@@ -279,12 +279,23 @@ Across five synthetic pairs, torch2fmodel 0.9.0 on CPU and an NVIDIA A100
 At every affected position, both devices assigned zero detection probability and
 zero disturbance steps.
 
-### Three frequency boundaries differ from the standard
+### Four Table 6 frequencies differ from the standard
 
-Three of McGill’s frequency band edges differ from
-[ITU-R BS.1387-1, Table 6](https://www.itu.int/dms_pubrec/itu-r/rec/bs/R-REC-BS.1387-1-200111-S%21%21PDF-E.pdf#page=37).
-[Replacing all three together](https://github.com/turian/torch2fmodel/tree/main/experiments/band-edge-impact)
-changed five of six calibration scores by up to 0.0804 points.
+Four entries in McGill’s `PQCB.m` (and `AFsp-v9r0` `CB/PQCB.h`) differ from
+[ITU-R BS.1387-1, Table 6](https://www.itu.int/dms_pubrec/itu-r/rec/bs/R-REC-BS.1387-1-200111-S%21%21PDF-E.pdf#page=37)
+and [ITU-R BS.1387-2, Table 6](https://www.itu.int/dms_pubrec/itu-r/rec/bs/R-REC-BS.1387-2-202305-I%21%21PDF-E.pdf#page=38)
+(zero differences between `-1` and `-2`): three band edges (`fu[28]`, `fl[66]`,
+`fu[70]`) and band 100’s center frequency (`fc[100]`: `13294.850` vs
+`13296.850 Hz`). Fixing the three band edges jointly shifts 168 of 182 SASSEC
+scores by up to 0.080375 points with zero within-reference (`0/1,092`) or global
+(`0/16,471`) rank flips, and shifts 2f scores on the 16 official ITU conformance
+pairs by up to 0.3327 clipped / 0.9016 raw points, while fixing `fc[100]` alone
+shifts 2f by at most `2.947 × 10⁻⁷`
+([details](docs/reference-bugs.md#four-mcgill-pqcbm-table-6-frequencies-differ-from-itu-r-bs1387-1-and-bs1387-2)).
+Pinned McGill `PQevalAudio-v1r0` itself passes only `1/16` official ITU-R BS.1387
+Basic conformance items (`0/16` after patching Table 6), corroborating AudioLabs’
+April 2020 recalibration to McGill features
+([details](docs/reference-bugs.md#mcgill-pqevalaudio-v1r0-and-afsp-v9r0-pass-only-116-official-itu-r-bs1387-basic-conformance-items)).
 
 ## What we have tested
 
@@ -327,7 +338,7 @@ and averaging eligibility.
 
 | Source | What we check |
 | --- | --- |
-| [Kastner & Herre (WASPAA 2019)](https://doi.org/10.1109/WASPAA.2019.8937179) and [ITU-R BS.1387-1](https://www.itu.int/dms_pubrec/itu-r/rec/bs/R-REC-BS.1387-1-200111-S%21%21PDF-E.pdf#page=37) (Table 6, §5.2.4.4; audit against superseding ITU-R BS.1387-2 (2023) tracked in [#294](https://github.com/turian/verify2fmodel/issues/294)) | Published framing, activity-boundary rules, critical-band edges, and our [publications-only reading](https://github.com/turian/torch2fmodel/blob/main/research/publications-only/spec.md#reference-samples-and-frame-coordinates). |
+| [Kastner & Herre (WASPAA 2019)](https://doi.org/10.1109/WASPAA.2019.8937179) and [ITU-R BS.1387-1](https://www.itu.int/dms_pubrec/itu-r/rec/bs/R-REC-BS.1387-1-200111-S%21%21PDF-E.pdf#page=37) / [BS.1387-2 (2023)](https://www.itu.int/dms_pubrec/itu-r/rec/bs/R-REC-BS.1387-2-202305-I%21%21PDF-E.pdf#page=38) (Table 6, §5.2.4.4, 16 conformance pairs; [audit](docs/reference-bugs.md#mcgill-pqevalaudio-v1r0-and-afsp-v9r0-pass-only-116-official-itu-r-bs1387-basic-conformance-items)) | Published framing, activity-boundary rules, critical-band frequencies (`0/109` differences between `-1` and `-2`), official conformance vectors, and our [publications-only reading](https://github.com/turian/torch2fmodel/blob/main/research/publications-only/spec.md#reference-samples-and-frame-coordinates). |
 | [April 2020 AudioLabs supplement](https://www.audiolabs-erlangen.de/resources/2019-WASPAA-SEBASS#NewModelParams) and [Kabal (2002)](https://www.mmsp.ece.mcgill.ca/Documents/Reports/2002/KabalR2002v2.pdf) (`PQevalAudio` Basic v1r0) | Recalibration of the 2f regression for McGill `PQevalAudio` Basic v1r0 features, activity bounds, and the published [182 SASSEC targets](docs/comparison.md#what-the-182-comparisons-measure) (verifying numerical parity against the published calibration table rather than unseen generalization; Kastner 2024 primary-text audit tracked in [#294](https://github.com/turian/verify2fmodel/issues/294)). |
 | [Torcoli et al. (WASPAA 2021, §2.1)](https://arxiv.org/abs/2110.11438v1) | Silent-reference 2f failure mode and boundary-disabled variant. |
 | Independent ports ([audioeval-rs](https://github.com/valadaptive/audioeval-rs), [Seabass](https://github.com/kwatcharasupat/2f-model), [PyEvalAudio](https://github.com/turian/torch2fmodel/tree/main/experiments/upstream-paper#results-on-four-pinned-implementations)) | Start-rule, frame-count, and [published score differences](docs/comparison.md). |

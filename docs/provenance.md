@@ -57,6 +57,40 @@ comparison **unmeasured**. We label installation, pilot and timing results
 separately. We apply the same rule to benchmark tables, retaining measured
 coverage, configuration and digests and withholding raw rows and logs.
 
+### ITU-R BS.1387-1 and BS.1387-2 conformance archives
+
+The 16 official ITU-R BS.1387 PEAQ conformance pairs (`32` stereo 48 kHz 16-bit
+PCM RIFF/WAVE files) and primary standard texts are publicly accessible from ITU
+without an access gate (`OBSERVED`,
+[verify2fmodel#294#issuecomment-7837554029](https://github.com/turian/verify2fmodel/issues/294#issuecomment-7837554029)).
+The BS.1387-1 component URL (`R-REC-BS.1387-1-200111-S!!ZIP-E.zip`) has a
+container quirk: despite its `.zip` extension, the file is a RAR archive
+(`Rar!`), whereas the BS.1387-2 component URL is a standard ZIP repackaging the
+exact same `32` WAV files (`32/32` `SHA-256` byte-identical via `bsdtar`, zero
+diffs).
+
+| Artifact | Public URL (`HTTP 200 OK`) | Size (bytes) | `SHA-256` |
+| --- | --- | ---: | --- |
+| ITU-R BS.1387-2 (05/2023) components ZIP | `https://www.itu.int/dms_pubrec/itu-r/rec/bs/R-REC-BS.1387-2-202305-I!!ZIP-E.zip` | `65,169,089` | `91c756b61393686b057d579b501d454fe9b8a50f041b5a2bc4225a72b0fbd43a` |
+| ITU-R BS.1387-1 (11/2001) components (RAR misnamed `.zip`) | `https://www.itu.int/dms_pubrec/itu-r/rec/bs/R-REC-BS.1387-1-200111-S!!ZIP-E.zip` | `43,427,474` | `402b81ab1f31e84955130ede0a44a6971acc93cd9b76331c6b8a4696a10900c3` |
+| ITU-R BS.1387-1 (11/2001) PDF | `https://www.itu.int/dms_pubrec/itu-r/rec/bs/R-REC-BS.1387-1-200111-S!!PDF-E.pdf` | `775,770` | `1a5da5f3cf550ff01438530145ef1988c2fc01463f66d9355e868b35213655b1` |
+| ITU-R BS.1387-2 (05/2023; 2026 editorial amendment) PDF | `https://www.itu.int/dms_pubrec/itu-r/rec/bs/R-REC-BS.1387-2-202305-I!!PDF-E.pdf` | `2,244,530` | `a6ab29c0ad2cc2f87eec416df4bbc30479eda109d050266b17c28e7510dabb58` |
+| McGill MATLAB `PQevalAudio-v1r0` | `https://www.mmsp.ece.mcgill.ca/Documents/Downloads/PQevalAudio/PQevalAudio-v1r0.tar.gz` | `16,827` | `3ea1d0d6edc72ca5a13566369e011c35a485c81d72b0d4812e6025252a175b7a` |
+| McGill C `AFsp-v9r0` | `https://www.mmsp.ece.mcgill.ca/Documents/Downloads/AFsp/AFsp-v9r0.tar.gz` | `1,548,031` | `5e9c257e301b34e1fef3130046dcf9df100ac2dcf42db138aba6d6dad619b36a` |
+| Kabal Technical Report (`Version 2: 2003-12-08`) | `https://www.mmsp.ece.mcgill.ca/Documents/Reports/2002/KabalR2002v2.pdf` | `497,055` | `ec66459e9d49450420bb3624e073cb52939362b0a59cc6cd53f9465e9d23d722` |
+
+**Non-redistribution terms (`COPYRIGHT_1.RTF`).** Both ITU component archives
+include `COPYRIGHT_1.RTF`, acknowledging EBU (for selected EBU SQAM tracks) and
+Dolby Laboratories (for the Pitch Pipe recording) and stating that the test
+items *"can only be used for the purposes of testing and evaluating of
+measurement systems according to the PEAQ standard as part of the Recommendation
+ITU-R BS.1387"* and that *"Any other use is not permitted and will be considered
+as copyright infringement."* **Disposition:** we **exclude** all 32 WAV files
+from Git repositories, releases, and public exports; we permit ephemeral
+download-and-verify conformance runs only, retaining only the archive/file
+digests and aggregate summaries (recorded in
+[docs/reference-bugs.md](reference-bugs.md#mcgill-pqevalaudio-v1r0-and-afsp-v9r0-pass-only-116-official-itu-r-bs1387-basic-conformance-items)).
+
 ## Before we publish
 
 We use the [export review](https://github.com/turian/verify2fmodel/issues/3)

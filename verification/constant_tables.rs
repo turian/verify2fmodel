@@ -29,6 +29,13 @@
 //!   (49 total witness entries across all 16 tables) within `<= 1 ULP` of Rust
 //!   `libm` AND enforce exact `0 ULP` SHA-256 bit-for-bit equality against the
 //!   pinned host `binary64` digests and between CPU and CUDA.
+//! - Directly linked to the SHA-256-verified `_basic_bands.BANDS_HZ` table, we
+//!   also verify all four transcription discrepancies between pinned McGill
+//!   `PQCB.m` / `AFsp-v9r0` `CB/PQCB.h` and ITU-R BS.1387-1/2 Table 6
+//!   (`fu[28]`, `fl[66]`, `fu[70]`, and `fc[100]`), cross-checked against
+//!   analytical `650 * sinh(z / 7)`, FFT bin `198` overlap / interior
+//!   partition-of-unity, and center-derived table sensitivity, with 10 planted
+//!   negative controls (<https://github.com/turian/verify2fmodel/issues/294#issuecomment-7837554029>).
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -163,6 +170,104 @@ const BANDS_HZ: [[f64; 3]; BASIC_BANDS] = [
     [16775.035, 17077.504, 17385.420],
     [17385.420, 17690.045, 18000.000],
 ];
+
+const BARK_FREQ_SCALE_HZ: f64 = 650.0;
+const BARK_DIVISOR: f64 = 7.0;
+const BASIC_LOWER_HZ: f64 = 80.0;
+const BASIC_UPPER_HZ: f64 = 18_000.0;
+const BASIC_BARK_STEP: f64 = 0.25;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BandColumn {
+    Lower = 0,
+    Center = 1,
+    Upper = 2,
+}
+
+impl BandColumn {
+    fn label(self) -> &'static str {
+        match self {
+            BandColumn::Lower => "lower",
+            BandColumn::Center => "center",
+            BandColumn::Upper => "upper",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Table6Discrepancy {
+    band: usize,
+    column: BandColumn,
+    mcgill_hz: f64,
+    itu_table6_hz: f64,
+}
+
+/// All four transcription discrepancies between pinned McGill `PQCB.m` /
+/// `AFsp-v9r0` `CB/PQCB.h` (mirrored in `torch2fmodel/_basic_bands.py`) and
+/// ITU-R BS.1387-1 / BS.1387-2 Table 6 (0/109 differences between -1 and -2;
+/// <https://github.com/turian/verify2fmodel/issues/294#issuecomment-7837554029>).
+const BS1387_TABLE6_DISCREPANCIES: [Table6Discrepancy; 4] = [
+    Table6Discrepancy {
+        band: 28,
+        column: BandColumn::Upper,
+        mcgill_hz: 933.113,
+        itu_table6_hz: 933.119,
+    },
+    Table6Discrepancy {
+        band: 66,
+        column: BandColumn::Lower,
+        mcgill_hz: 3853.817,
+        itu_table6_hz: 3853.348,
+    },
+    Table6Discrepancy {
+        band: 70,
+        column: BandColumn::Upper,
+        mcgill_hz: 4643.482,
+        itu_table6_hz: 4616.482,
+    },
+    Table6Discrepancy {
+        band: 100,
+        column: BandColumn::Center,
+        mcgill_hz: 13294.850,
+        itu_table6_hz: 13296.850,
+    },
+];
+
+/// Analytical ITU-R BS.1387-1/2 §2.1.5 Bark-scale frequencies:
+/// `z(f) = bark_divisor * asinh(f / bark_scale_hz)` and
+/// `f(z) = bark_scale_hz * sinh(z / bark_divisor)` (`650 Hz`, divisor `7`).
+fn analytical_bs1387_basic_bands(
+    bark_scale_hz: f64,
+    bark_divisor: f64,
+) -> [[f64; 3]; BASIC_BANDS] {
+    let z_low_min = bark_divisor * (BASIC_LOWER_HZ / bark_scale_hz).asinh();
+    let z_high_max = bark_divisor * (BASIC_UPPER_HZ / bark_scale_hz).asinh();
+    let mut out = [[0.0_f64; 3]; BASIC_BANDS];
+    for (b, row) in out.iter_mut().enumerate() {
+        let zl = z_low_min + (b as f64) * BASIC_BARK_STEP;
+        let zu = (z_low_min + ((b + 1) as f64) * BASIC_BARK_STEP).min(z_high_max);
+        let zc = 0.5_f64 * (zl + zu);
+        row[0] = bark_scale_hz * (zl / bark_divisor).sinh();
+        row[1] = bark_scale_hz * (zc / bark_divisor).sinh();
+        row[2] = bark_scale_hz * (zu / bark_divisor).sinh();
+    }
+    out
+}
+
+fn bs1387_table6_analytical_tolerance_hz(analytical_hz: f64) -> f64 {
+    0.001_f64 + 5.0e-7_f64 * analytical_hz
+}
+
+fn apply_table6_discrepancies(
+    base: &[[f64; 3]; BASIC_BANDS],
+    discrepancies: &[Table6Discrepancy],
+) -> [[f64; 3]; BASIC_BANDS] {
+    let mut patched = *base;
+    for d in discrepancies {
+        patched[d.band][d.column as usize] = d.itu_table6_hz;
+    }
+    patched
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum OracleKind {
@@ -466,58 +571,29 @@ struct ComputedTables {
     lower_transfer: Vec<f64>,
 }
 
-/// Independently reconstruct all 16 `torch2fmodel` constant tables in host
-/// IEEE-754 `binary64` directly from the McGill Basic `v1r0` formulas.
-fn compute_independent_tables() -> ComputedTables {
-    let mut bands_hz = Vec::with_capacity(BASIC_BANDS * 3);
-    let mut low = Vec::with_capacity(BASIC_BANDS);
-    let mut center = Vec::with_capacity(BASIC_BANDS);
-    let mut high = Vec::with_capacity(BASIC_BANDS);
-    for &[l, c, h] in &BANDS_HZ {
-        bands_hz.push(l);
-        bands_hz.push(c);
-        bands_hz.push(h);
-        low.push(l);
-        center.push(c);
-        high.push(h);
-    }
+struct CenterDerivedTables {
+    internal_noise: Vec<f64>,
+    upper_base: Vec<f64>,
+    retention_030: Vec<f64>,
+    retention_050: Vec<f64>,
+    noise_weight: Vec<f64>,
+}
 
-    let cal_gain = calibration_gain();
-    let width = (FFT_SIZE - 1) as f64;
-    let mut calibrated_window = Vec::with_capacity(FFT_SIZE);
-    for i in 0..FFT_SIZE {
-        let hann = 0.5_f64 - 0.5_f64 * (2.0_f64 * PI * (i as f64) / width).cos();
-        calibrated_window.push(hann * cal_gain);
-    }
-
+fn compute_band_overlap(bands_hz: &[[f64; 3]; BASIC_BANDS]) -> (Vec<Vec<f64>>, Vec<i64>, Vec<f64>) {
     let bin_width = 48_000.0_f64 / (FFT_SIZE as f64);
-    let mut hz = Vec::with_capacity(SPECTRUM_BINS);
-    let mut gain = Vec::with_capacity(SPECTRUM_BINS);
-    for k in 0..SPECTRUM_BINS {
-        let f = (k as f64) * bin_width;
-        hz.push(f);
-        if k == 0 {
-            gain.push(0.0_f64);
-        } else {
-            let khz = f / 1000.0_f64;
-            let diff = khz - 3.3_f64;
-            let gain_db = -2.184_f64 * khz.powf(-0.8_f64)
-                + 6.5_f64 * (-0.6_f64 * diff * diff).exp()
-                - 0.001_f64 * khz.powf(3.6_f64);
-            gain.push(10.0_f64.powf(gain_db / 10.0_f64));
-        }
-    }
-
+    let hz: Vec<f64> = (0..SPECTRUM_BINS).map(|k| (k as f64) * bin_width).collect();
     let mut overlap = vec![vec![0.0_f64; SPECTRUM_BINS]; BASIC_BANDS];
     let mut counts = vec![0usize; BASIC_BANDS];
     let mut firsts = vec![0usize; BASIC_BANDS];
     let mut max_width = 0usize;
     for b in 0..BASIC_BANDS {
+        let low_b = bands_hz[b][0];
+        let high_b = bands_hz[b][2];
         let mut first = None;
         let mut count = 0usize;
         for k in 0..SPECTRUM_BINS {
-            let upper = high[b].min(hz[k] + bin_width / 2.0_f64);
-            let lower_edge = low[b].max(hz[k] - bin_width / 2.0_f64);
+            let upper = high_b.min(hz[k] + bin_width / 2.0_f64);
+            let lower_edge = low_b.max(hz[k] - bin_width / 2.0_f64);
             let w = (upper - lower_edge).max(0.0_f64) / bin_width;
             overlap[b][k] = w;
             if w > 0.0_f64 {
@@ -548,11 +624,86 @@ fn compute_independent_tables() -> ComputedTables {
             }
         }
     }
+    (overlap, band_bins, band_weights)
+}
 
+fn compute_center_derived_tables(center: &[f64]) -> CenterDerivedTables {
     let internal_noise: Vec<f64> = center
         .iter()
         .map(|&c| 10.0_f64.powf(0.1456_f64 * (c / 1000.0_f64).powf(-0.8_f64)))
         .collect();
+    let upper_base: Vec<f64> = center
+        .iter()
+        .map(|&c| 10.0_f64.powf((-2.4_f64 - 23.0_f64 / c) / 4.0_f64))
+        .collect();
+    let retention = |tau_100: f64| -> Vec<f64> {
+        center
+            .iter()
+            .map(|&c| {
+                let tau = 0.008_f64 + (100.0_f64 / c) * (tau_100 - 0.008_f64);
+                (-1.0_f64 / ((48_000.0_f64 / 1024.0_f64) * tau)).exp()
+            })
+            .collect()
+    };
+    let retention_030 = retention(0.030_f64);
+    let retention_050 = retention(0.050_f64);
+    let noise_weight: Vec<f64> = internal_noise
+        .iter()
+        .map(|&n| 100.0_f64 * n.powf(0.3_f64))
+        .collect();
+    CenterDerivedTables {
+        internal_noise,
+        upper_base,
+        retention_030,
+        retention_050,
+        noise_weight,
+    }
+}
+
+/// Independently reconstruct all 16 `torch2fmodel` constant tables in host
+/// IEEE-754 `binary64` directly from the McGill Basic `v1r0` formulas.
+fn compute_independent_tables() -> ComputedTables {
+    let mut bands_hz = Vec::with_capacity(BASIC_BANDS * 3);
+    let mut center = Vec::with_capacity(BASIC_BANDS);
+    for &[l, c, h] in &BANDS_HZ {
+        bands_hz.push(l);
+        bands_hz.push(c);
+        bands_hz.push(h);
+        center.push(c);
+    }
+
+    let cal_gain = calibration_gain();
+    let width = (FFT_SIZE - 1) as f64;
+    let mut calibrated_window = Vec::with_capacity(FFT_SIZE);
+    for i in 0..FFT_SIZE {
+        let hann = 0.5_f64 - 0.5_f64 * (2.0_f64 * PI * (i as f64) / width).cos();
+        calibrated_window.push(hann * cal_gain);
+    }
+
+    let bin_width = 48_000.0_f64 / (FFT_SIZE as f64);
+    let mut gain = Vec::with_capacity(SPECTRUM_BINS);
+    for k in 0..SPECTRUM_BINS {
+        let f = (k as f64) * bin_width;
+        if k == 0 {
+            gain.push(0.0_f64);
+        } else {
+            let khz = f / 1000.0_f64;
+            let diff = khz - 3.3_f64;
+            let gain_db = -2.184_f64 * khz.powf(-0.8_f64)
+                + 6.5_f64 * (-0.6_f64 * diff * diff).exp()
+                - 0.001_f64 * khz.powf(3.6_f64);
+            gain.push(10.0_f64.powf(gain_db / 10.0_f64));
+        }
+    }
+
+    let (_, band_bins, band_weights) = compute_band_overlap(&BANDS_HZ);
+    let CenterDerivedTables {
+        internal_noise,
+        upper_base,
+        retention_030,
+        retention_050,
+        noise_weight,
+    } = compute_center_derived_tables(&center);
 
     let lower = 10.0_f64.powf(-2.7_f64 / 4.0_f64);
     let lower_sum: Vec<f64> = (0..BASIC_BANDS)
@@ -566,11 +717,6 @@ fn compute_independent_tables() -> ComputedTables {
             lower_transfer.push(lower.powf(d));
         }
     }
-
-    let upper_base: Vec<f64> = center
-        .iter()
-        .map(|&c| 10.0_f64.powf((-2.4_f64 - 23.0_f64 / c) / 4.0_f64))
-        .collect();
 
     let mut normalized_unit = Vec::with_capacity(BASIC_BANDS);
     for src in 0..BASIC_BANDS {
@@ -593,23 +739,6 @@ fn compute_independent_tables() -> ComputedTables {
         normalization.push(acc.powf(1.0_f64 / 0.4_f64));
     }
 
-    let retention = |tau_100: f64| -> Vec<f64> {
-        center
-            .iter()
-            .map(|&c| {
-                let tau = 0.008_f64 + (100.0_f64 / c) * (tau_100 - 0.008_f64);
-                (-1.0_f64 / ((48_000.0_f64 / 1024.0_f64) * tau)).exp()
-            })
-            .collect()
-    };
-    let retention_030 = retention(0.030_f64);
-    let retention_050 = retention(0.050_f64);
-
-    let noise_weight: Vec<f64> = internal_noise
-        .iter()
-        .map(|&n| 100.0_f64 * n.powf(0.3_f64))
-        .collect();
-
     ComputedTables {
         bands_hz,
         calibrated_window,
@@ -626,6 +755,296 @@ fn compute_independent_tables() -> ComputedTables {
         lower_sum,
         lower_transfer,
     }
+}
+
+fn verify_bs1387_table6_claim(
+    mcgill_bands: &[[f64; 3]; BASIC_BANDS],
+    discrepancies: &[Table6Discrepancy],
+    analytical: &[[f64; 3]; BASIC_BANDS],
+) -> Result<(), String> {
+    if discrepancies.is_empty() {
+        return Err("BS.1387 Table 6 discrepancy list must be non-empty".into());
+    }
+
+    // 1. Bind every listed discrepancy to the pinned McGill BANDS_HZ table and
+    //    reject duplicate or no-op entries.
+    let mut seen = std::collections::BTreeSet::new();
+    for d in discrepancies {
+        if d.band >= BASIC_BANDS {
+            return Err(format!("discrepancy band {} out of range", d.band));
+        }
+        let col = d.column as usize;
+        if !seen.insert((d.band, col)) {
+            return Err(format!(
+                "duplicate discrepancy entry for band {} {}",
+                d.band,
+                d.column.label()
+            ));
+        }
+        let pinned_val = mcgill_bands[d.band][col];
+        if pinned_val.to_bits() != d.mcgill_hz.to_bits() {
+            return Err(format!(
+                "band {} {} McGill value mismatch against pinned BANDS_HZ: listed {}, pinned {}",
+                d.band,
+                d.column.label(),
+                d.mcgill_hz,
+                pinned_val
+            ));
+        }
+        if d.mcgill_hz.to_bits() == d.itu_table6_hz.to_bits() {
+            return Err(format!(
+                "band {} {} lists identical McGill and ITU values ({})",
+                d.band,
+                d.column.label(),
+                d.mcgill_hz
+            ));
+        }
+        let ref_hz = analytical[d.band][col];
+        let tol = bs1387_table6_analytical_tolerance_hz(ref_hz);
+        let mcgill_err = (d.mcgill_hz - ref_hz).abs();
+        if mcgill_err <= tol {
+            return Err(format!(
+                "band {} {} McGill value {} already matches analytical {:.6} Hz within {:.6} Hz",
+                d.band,
+                d.column.label(),
+                d.mcgill_hz,
+                ref_hz,
+                tol
+            ));
+        }
+    }
+
+    // 2. Confirm exact contiguity breaks on pinned McGill BANDS_HZ:
+    //    only the three band-edge typos break fu[b] == fl[b+1]; fc[100] is
+    //    invisible to contiguity-only checks.
+    let mcgill_breaks: Vec<usize> = (0..(BASIC_BANDS - 1))
+        .filter(|&b| mcgill_bands[b][2].to_bits() != mcgill_bands[b + 1][0].to_bits())
+        .collect();
+    if mcgill_breaks != vec![28, 65, 70] {
+        return Err(format!(
+            "pinned McGill contiguity breaks mismatch: expected [28, 65, 70], observed {:?}",
+            mcgill_breaks
+        ));
+    }
+
+    // 3. Apply all listed discrepancies and verify that all 109x3 entries of
+    //    ITU-R BS.1387-1/2 Table 6 agree with analytical 650*sinh(z/7) within
+    //    the quantization + origin tolerance, restore exact contiguity, and
+    //    satisfy fl < fc < fu in every band.
+    let itu_bands = apply_table6_discrepancies(mcgill_bands, discrepancies);
+    for b in 0..BASIC_BANDS {
+        let [fl, fc, fu] = itu_bands[b];
+        if !(fl < fc && fc < fu) {
+            return Err(format!(
+                "ITU Table 6 band {b} violates fl < fc < fu: [{fl}, {fc}, {fu}]"
+            ));
+        }
+        for (col_idx, col) in [BandColumn::Lower, BandColumn::Center, BandColumn::Upper]
+            .into_iter()
+            .enumerate()
+        {
+            let val = itu_bands[b][col_idx];
+            let ref_hz = analytical[b][col_idx];
+            let tol = bs1387_table6_analytical_tolerance_hz(ref_hz);
+            let err = (val - ref_hz).abs();
+            if err > tol {
+                return Err(format!(
+                    "band {b} {} value {val:.3} Hz deviates by {err:.6} Hz (> {tol:.6} Hz) from analytical {ref_hz:.6} Hz",
+                    col.label()
+                ));
+            }
+        }
+    }
+    for b in 0..(BASIC_BANDS - 1) {
+        if itu_bands[b][2].to_bits() != itu_bands[b + 1][0].to_bits() {
+            return Err(format!(
+                "ITU Table 6 contiguity break between band {b} upper {} and band {} lower {}",
+                itu_bands[b][2],
+                b + 1,
+                itu_bands[b + 1][0]
+            ));
+        }
+    }
+
+    // 4. Single-bin overlap and partition-of-unity mechanistic witnesses using
+    //    the same `compute_band_overlap` builder verified against `torch2fmodel 0.9.3`.
+    let (mcgill_overlap, mcgill_bins, mcgill_weights) = compute_band_overlap(mcgill_bands);
+    let (itu_overlap, _, _) = compute_band_overlap(&itu_bands);
+
+    let expected_bin198_b70 = (4643.482_f64 - 4628.90625_f64) / 23.4375_f64;
+    if (mcgill_overlap[70][198] - expected_bin198_b70).abs() > 1.0e-15 {
+        return Err(format!(
+            "McGill bin 198 -> band 70 overlap mismatch: expected {expected_bin198_b70:.15}, observed {:.15}",
+            mcgill_overlap[70][198]
+        ));
+    }
+    if itu_overlap[70][198] != 0.0_f64 {
+        return Err(format!(
+            "ITU Table 6 bin 198 -> band 70 overlap must be 0.0, observed {}",
+            itu_overlap[70][198]
+        ));
+    }
+    if (mcgill_overlap[71][198] - 1.0_f64).abs() > 1.0e-15
+        || (itu_overlap[71][198] - 1.0_f64).abs() > 1.0e-15
+    {
+        return Err("bin 198 must lie strictly inside band 71 with weight 1.0".into());
+    }
+
+    // Interior FFT bins k = 4..=767 lie strictly inside [80 Hz, 18000 Hz].
+    let mut mcgill_pou_breaks = Vec::new();
+    for k in 4..=767 {
+        let mcgill_sum: f64 = (0..BASIC_BANDS).map(|b| mcgill_overlap[b][k]).sum();
+        if (mcgill_sum - 1.0_f64).abs() > 1.0e-14 {
+            mcgill_pou_breaks.push(k);
+        }
+        let itu_sum: f64 = (0..BASIC_BANDS).map(|b| itu_overlap[b][k]).sum();
+        if (itu_sum - 1.0_f64).abs() > 1.0e-14 {
+            return Err(format!(
+                "ITU Table 6 partition-of-unity violation at interior FFT bin {k}: sum = {itu_sum:.15}"
+            ));
+        }
+    }
+    if mcgill_pou_breaks != vec![40, 164, 197, 198] {
+        return Err(format!(
+            "McGill partition-of-unity violations mismatch: expected [40, 164, 197, 198], observed {:?}",
+            mcgill_pou_breaks
+        ));
+    }
+
+    // 5. Center-frequency mechanistic witness for fc[100]: patching fc[100] alone
+    //    leaves band_bins and band_weights bit-identical (0 ULP), while shifting
+    //    every center-frequency-derived constant table at band 100.
+    let fc100_entry = discrepancies
+        .iter()
+        .copied()
+        .find(|d| d.band == 100 && d.column == BandColumn::Center)
+        .ok_or_else(|| "missing band 100 center discrepancy".to_owned())?;
+    let fc100_only = apply_table6_discrepancies(mcgill_bands, &[fc100_entry]);
+    let (_, fc100_bins, fc100_weights) = compute_band_overlap(&fc100_only);
+    if sha256_i64_le(&fc100_bins) != sha256_i64_le(&mcgill_bins)
+        || sha256_f64_le(&fc100_weights) != sha256_f64_le(&mcgill_weights)
+    {
+        return Err("fc[100]-only patch unexpectedly altered band_bins or band_weights".into());
+    }
+    let mcgill_centers: Vec<f64> = mcgill_bands.iter().map(|r| r[1]).collect();
+    let fc100_centers: Vec<f64> = fc100_only.iter().map(|r| r[1]).collect();
+    let mcgill_derived = compute_center_derived_tables(&mcgill_centers);
+    let fc100_derived = compute_center_derived_tables(&fc100_centers);
+    if mcgill_derived.internal_noise[100].to_bits() == fc100_derived.internal_noise[100].to_bits()
+        || mcgill_derived.upper_base[100].to_bits() == fc100_derived.upper_base[100].to_bits()
+        || mcgill_derived.retention_030[100].to_bits() == fc100_derived.retention_030[100].to_bits()
+        || mcgill_derived.retention_050[100].to_bits() == fc100_derived.retention_050[100].to_bits()
+        || mcgill_derived.noise_weight[100].to_bits() == fc100_derived.noise_weight[100].to_bits()
+    {
+        return Err("fc[100]-only patch failed to shift center-derived band 100 tables".into());
+    }
+
+    Ok(())
+}
+
+fn run_bs1387_table6_controls() -> Result<usize, String> {
+    let analytical = analytical_bs1387_basic_bands(BARK_FREQ_SCALE_HZ, BARK_DIVISOR);
+    verify_bs1387_table6_claim(&BANDS_HZ, &BS1387_TABLE6_DISCREPANCIES, &analytical)?;
+
+    let mut caught = 0usize;
+
+    // 1. Omitting any single discrepancy (including the newly discovered fc[100]
+    //    4th typo, leaving only the 3 band-edge typos) must fail verification.
+    for omit_idx in 0..BS1387_TABLE6_DISCREPANCIES.len() {
+        let omitted = BS1387_TABLE6_DISCREPANCIES[omit_idx];
+        let subset: Vec<Table6Discrepancy> = BS1387_TABLE6_DISCREPANCIES
+            .iter()
+            .enumerate()
+            .filter(|&(i, _)| i != omit_idx)
+            .map(|(_, &d)| d)
+            .collect();
+        let err = verify_bs1387_table6_claim(&BANDS_HZ, &subset, &analytical)
+            .expect_err("omitting a BS.1387 Table 6 discrepancy must fail verification");
+        let expected_tag = format!("band {} {}", omitted.band, omitted.column.label());
+        if !err.contains(&expected_tag) {
+            return Err(format!(
+                "omit-discrepancy control[{omit_idx}] failed with unexpected reason {err:?} (expected {expected_tag:?})"
+            ));
+        }
+        caught += 1;
+    }
+
+    // 2. Swapping McGill vs ITU values on fu[70] and fc[100] must fail against
+    //    the pinned BANDS_HZ table.
+    for swap_idx in [2usize, 3usize] {
+        let mut swapped = BS1387_TABLE6_DISCREPANCIES;
+        std::mem::swap(
+            &mut swapped[swap_idx].mcgill_hz,
+            &mut swapped[swap_idx].itu_table6_hz,
+        );
+        let err = verify_bs1387_table6_claim(&BANDS_HZ, &swapped, &analytical)
+            .expect_err("swapped McGill/ITU entry must fail against pinned BANDS_HZ");
+        if !err.contains("McGill value mismatch against pinned BANDS_HZ") {
+            return Err(format!(
+                "swap control[{swap_idx}] failed with unexpected reason {err:?}"
+            ));
+        }
+        caught += 1;
+    }
+
+    // 3. Swapping the table direction (passing ITU Table 6 as McGill with
+    //    reversed discrepancies) must fail because ITU already matches analytical.
+    let itu_bands = apply_table6_discrepancies(&BANDS_HZ, &BS1387_TABLE6_DISCREPANCIES);
+    let mut reversed = BS1387_TABLE6_DISCREPANCIES;
+    for d in &mut reversed {
+        std::mem::swap(&mut d.mcgill_hz, &mut d.itu_table6_hz);
+    }
+    let err = verify_bs1387_table6_claim(&itu_bands, &reversed, &analytical)
+        .expect_err("passing ITU Table 6 as McGill must fail");
+    if !err.contains("already matches analytical") {
+        return Err(format!(
+            "reversed-table control failed with unexpected reason {err:?}"
+        ));
+    }
+    caught += 1;
+
+    // 4. Miscomputing analytical `650 * sinh(z / 7)` (wrong frequency scale
+    //    651 Hz or wrong Bark divisor 6.99) must fail.
+    let wrong_scale = analytical_bs1387_basic_bands(651.0_f64, BARK_DIVISOR);
+    let err = verify_bs1387_table6_claim(&BANDS_HZ, &BS1387_TABLE6_DISCREPANCIES, &wrong_scale)
+        .expect_err("miscomputed Bark scale (651 Hz) must fail");
+    if !err.contains("deviates by") {
+        return Err(format!(
+            "wrong-bark-scale control failed with unexpected reason {err:?}"
+        ));
+    }
+    caught += 1;
+
+    let wrong_divisor = analytical_bs1387_basic_bands(BARK_FREQ_SCALE_HZ, 6.99_f64);
+    let err =
+        verify_bs1387_table6_claim(&BANDS_HZ, &BS1387_TABLE6_DISCREPANCIES, &wrong_divisor)
+            .expect_err("miscomputed Bark divisor (6.99) must fail");
+    if !err.contains("deviates by") {
+        return Err(format!(
+            "wrong-bark-divisor control failed with unexpected reason {err:?}"
+        ));
+    }
+    caught += 1;
+
+    // 5. Mutating pinned BANDS_HZ[100][1] to the ITU value breaks both the
+    //    pinned `_basic_bands.BANDS_HZ` SHA-256 digest and the Table 6 claim.
+    let mut mutated_bands = BANDS_HZ;
+    mutated_bands[100][1] = 13296.850_f64;
+    let mutated_flat: Vec<f64> = mutated_bands.iter().flatten().copied().collect();
+    let pinned_bands_sha = pinned_table_specs()[0].pinned_sha256.clone();
+    if sha256_f64_le(&mutated_flat) == pinned_bands_sha {
+        return Err("mutating fc[100] did not change BANDS_HZ SHA-256".into());
+    }
+    let err = verify_bs1387_table6_claim(&mutated_bands, &BS1387_TABLE6_DISCREPANCIES, &analytical)
+        .expect_err("mutating pinned BANDS_HZ[100][1] must fail Table 6 claim");
+    if !err.contains("band 100 center McGill value mismatch") {
+        return Err(format!(
+            "mutated-fc100 control failed with unexpected reason {err:?}"
+        ));
+    }
+    caught += 1;
+
+    Ok(caught)
 }
 
 impl ComputedTables {
@@ -1124,6 +1543,11 @@ fn run_planted_controls() -> Result<usize, String> {
 
     let mut caught = 0usize;
 
+    // 2b. Verify all four ITU-R BS.1387-1/2 Table 6 transcription discrepancies
+    //     (fu[28], fl[66], fu[70], fc[100]) directly against pinned BANDS_HZ,
+    //     analytical 650*sinh(z/7), single-bin overlap, and planted controls.
+    caught += run_bs1387_table6_controls()?;
+
     // 3. Non-circularity control: replacing ANY single pinned digest in `specs`
     //    with 64 zeros MUST fail verification against the recorded receipt.
     for table_idx in 0..specs.len() {
@@ -1574,7 +1998,13 @@ mod tests {
     #[test]
     fn planted_controls_including_non_circularity_all_fail_verifier() {
         let count = run_planted_controls().expect("planted controls must pass");
-        assert!(count >= 41);
+        assert!(count >= 51);
+    }
+
+    #[test]
+    fn bs1387_table6_four_discrepancies_and_planted_controls_pass() {
+        let count = run_bs1387_table6_controls().expect("BS.1387 Table 6 claim and controls must pass");
+        assert_eq!(count, 10);
     }
 
     #[test]
