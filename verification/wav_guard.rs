@@ -246,12 +246,14 @@ mod tests {
     #[test]
     fn synthetic_controls_entry_point_passes() {
         let (pos, neg) = run_synthetic_controls().expect("synthetic controls must pass");
-        assert!(pos >= 7, "expected >= 7 positive controls, got {pos}");
-        assert!(neg >= 19, "expected >= 19 negative controls, got {neg}");
+        assert_eq!(pos, 8, "expected 8 positive controls, got {pos}");
+        assert_eq!(neg, 20, "expected 20 negative controls, got {neg}");
 
         let (code, stdout, stderr) = run_cli(&[OsString::from("--controls")]);
         assert_eq!(code, 0, "stderr={stderr}");
-        assert!(stdout.contains("WAV ingestion guard controls passed"));
+        assert!(stdout.contains(
+            "WAV ingestion guard controls passed: 8 positive round-trip controls, 20 negative corrupt-WAV controls."
+        ));
         assert!(stderr.is_empty());
     }
 
@@ -1469,6 +1471,11 @@ mod tests {
                     dir_name.starts_with(".wav-guard-ffmpeg-"),
                     "unexpected staging dir prefix: {dir_name}"
                 );
+                assert_eq!(
+                    staging_parent.parent(),
+                    Some(fs::canonicalize(&tmp.0).unwrap().as_path()),
+                    "staging dir must be created inside output's canonical parent"
+                );
                 observed_staging_dir = Some(staging_parent);
                 fs::write(staged_out, &quantized_wav).unwrap();
                 Ok(FfmpegCommandOutput {
@@ -1539,6 +1546,21 @@ mod tests {
         let os = |items: &[&str]| -> Vec<OsString> { items.iter().map(OsString::from).collect() };
         let mono_s = mono_path.to_str().unwrap();
         let stereo_s = stereo_path.to_str().unwrap();
+
+        // Help flags and top-level usage handling (`-h`, `--help`, empty, unknown, extra `--controls` arg).
+        for help_flag in ["-h", "--help"] {
+            let (st, out, err) = run_cli(&os(&[help_flag]));
+            assert_eq!(st, 0, "help flag {help_flag} must exit 0");
+            assert_eq!(out, USAGE);
+            assert!(err.is_empty());
+        }
+        assert_eq!(run_cli(&[]).0, 2);
+        assert_eq!(run_cli(&os(&["unknown-cmd"])).0, 2);
+        assert_eq!(run_cli(&os(&["--controls", "extra"])).0, 2);
+        assert_eq!(run_cli(&os(&["validate"])).0, 2);
+        assert_eq!(run_cli(&os(&["stage-dir"])).0, 2);
+        assert_eq!(run_cli(&os(&["decode-strict", "--codec"])).0, 2);
+        assert_eq!(run_cli(&os(&["decode-strict", "--ffmpeg"])).0, 2);
 
         // `policy_for(true)` rejects mono WAVs; `policy_for(false)` accepts them.
         assert_eq!(run_cli(&os(&["validate", mono_s])).0, 0);
@@ -1756,5 +1778,96 @@ mod tests {
             assert_eq!(receipt.output.file_sha256, sha256_hex(&valid_wav));
             assert_eq!(fs::read(&out_ok).unwrap(), valid_wav);
         }
+    }
+
+    #[test]
+    fn hardening_kills_staging_io_channel_mask_and_control_guard_mutants() {
+        let tmp = TempDir::new("wav_staging_and_controls");
+        let policy = WavPolicy::strict_48k();
+        let valid_wav = pcm16_stereo(4);
+
+        // 1. `ensure_output_writable_regular`: non-`NotFound` I/O error (`ENOTDIR` when parent is
+        //    a regular file) must fail output validation BEFORE input WAV validation runs.
+        //    (Kills `e.kind() == ErrorKind::NotFound` -> `true` in `ensure_output_writable_regular`.)
+        let blocker_file = tmp.0.join("regular_file_not_a_dir");
+        fs::write(&blocker_file, b"not a directory").unwrap();
+        let corrupt_input = tmp.0.join("corrupt.wav");
+        fs::write(&corrupt_input, b"NOT_A_RIFF_FILE").unwrap();
+        let blocked_out = blocker_file.join("out.wav");
+        let enotdir_err = strict_ffmpeg_decode_with(
+            &corrupt_input,
+            &blocked_out,
+            &policy,
+            48_000,
+            Some(2),
+            FfmpegOutputCodec::PcmS16Le,
+            true,
+            |_args, _stdin, _staged| panic!("ffmpeg must not run when output parent is not a dir"),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(enotdir_err, StrictFfmpegError::OutputValidation(WavError::Io(_))),
+            "expected OutputValidation(Io) before InputValidation, got {enotdir_err:?}"
+        );
+
+        // 2. `output_parent_dir`: bare filename resolves to `.`, nested path keeps its parent.
+        //    (Kills all three `!p.as_os_str().is_empty()` guard mutants.)
+        assert_eq!(output_parent_dir(Path::new("decoded.wav")), Path::new("."));
+        assert_eq!(
+            output_parent_dir(Path::new("/tmp/stage/decoded.wav")),
+            Path::new("/tmp/stage")
+        );
+        assert_eq!(output_parent_dir(Path::new("/")), Path::new("."));
+
+        // 3. `StagedFfmpegDir::create_in_parent_with_counter`:
+        //    (a) retries past an `AlreadyExists` collision instead of aborting;
+        //    (b) fails immediately with `WavError::Io` (not `InvalidStage`) on a non-`AlreadyExists`
+        //        creation error (`ENOTDIR` against a regular file, deterministic even as uid 0).
+        let canon_tmp = fs::canonicalize(&tmp.0).unwrap();
+        let colliding_name = format!(".wav-guard-ffmpeg-{}-0", std::process::id());
+        let colliding_dir = canon_tmp.join(&colliding_name);
+        fs::create_dir(&colliding_dir).unwrap();
+        let counter = AtomicUsize::new(0);
+        let staged = StagedFfmpegDir::create_in_parent_with_counter(&canon_tmp, &counter)
+            .expect("AlreadyExists collision must retry with the next counter value");
+        let staged_dir = staged.output_path().parent().unwrap().to_path_buf();
+        assert_eq!(
+            staged_dir.file_name().and_then(|n| n.to_str()),
+            Some(format!(".wav-guard-ffmpeg-{}-1", std::process::id()).as_str())
+        );
+        drop(staged);
+        assert!(!staged_dir.exists(), "created staging dir must be removed on Drop");
+        assert!(colliding_dir.exists(), "pre-existing colliding dir must not be deleted");
+
+        let canon_blocker = fs::canonicalize(&blocker_file).unwrap();
+        let non_dir_err = StagedFfmpegDir::create_in_parent_with_counter(
+            &canon_blocker,
+            &AtomicUsize::new(0),
+        )
+        .err()
+        .expect("creating staging dir inside a regular file must fail");
+        assert!(
+            matches!(non_dir_err, WavError::Io(_)),
+            "expected immediate WavError::Io on ENOTDIR (not 64-retry InvalidStage), got {non_dir_err:?}"
+        );
+
+        // 4. `build_extensible_wav_bytes` channel_mask: 0x4 (front center) for mono vs 0x3 (L+R) for stereo.
+        let ext_mono = build_extensible_wav_bytes(SampleFormat::Pcm16, 1, 48_000, &[0_u8; 4]);
+        let ext_stereo = build_extensible_wav_bytes(SampleFormat::Pcm16, 2, 48_000, &[0_u8; 8]);
+        assert_eq!(&ext_mono[40..44], &0x0000_0004_u32.to_le_bytes());
+        assert_eq!(&ext_stereo[40..44], &0x0000_0003_u32.to_le_bytes());
+
+        // 5. `check_negative_control` planted-mistake negative controls:
+        //    must pass only on the exact expected error class and fail on wrong class or valid input.
+        assert!(check_negative_control("empty_ok", &[], &policy, "empty_file").is_ok());
+        assert!(
+            check_negative_control("empty_wrong_class", &[], &policy, "invalid_riff_magic")
+                .is_err(),
+            "negative control must reject mismatched error class"
+        );
+        assert!(
+            check_negative_control("valid_rejected", &valid_wav, &policy, "empty_file").is_err(),
+            "negative control must reject valid WAV bytes"
+        );
     }
 }
