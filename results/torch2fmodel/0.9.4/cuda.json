@@ -1,0 +1,1697 @@
+{
+  "runtime": {
+    "commit": "4d454a62b067c794394d7c64a21aed7b0e818cf7",
+    "version": "0.9.4",
+    "wheel": "torch2fmodel-0.9.4-py3-none-any.whl",
+    "sha256": "f018d40a87f03df919d33bddb0cec54a3fdb2ea3399ac9ef06c9a7a0d6193d6c",
+    "python": "3.12.3",
+    "platform": "Linux-4.19.0-gvisor-x86_64-with-glibc2.39",
+    "image_profile": "cu126",
+    "torch": "2.13.0+cu126",
+    "cuda": "12.6",
+    "gpu": "NVIDIA A100-SXM4-40GB",
+    "gpu_bytes": 42434232320,
+    "compute_capability": "8.0",
+    "expected_cc": "8.0",
+    "sm_count": 108,
+    "arch_list": [
+      "sm_50",
+      "sm_60",
+      "sm_70",
+      "sm_75",
+      "sm_80",
+      "sm_86",
+      "sm_90"
+    ],
+    "driver": "620.70.10",
+    "threads": 1
+  },
+  "qualification": {
+    "app_id": "ap-6luWJ1ArbFAV0BTeeCcJ6z",
+    "sandbox_id": "sb-3p56764d2Ba2rESTqp1pEq",
+    "image": "pytorch/pytorch@sha256:6acf597eeb8e376a96580dde4952f37cc017fef732bb40bfc73f28f25e3f64b4",
+    "stdout_stderr_sha256": "47da2621a1c40db2eaf28560da0de19827c89691b7c3c7d34779eb6fab016d70",
+    "exit_status": 1,
+    "verdict": "FAIL",
+    "first_divergence": {
+      "cases": [
+        "A",
+        "B",
+        "C"
+      ],
+      "frame": 85,
+      "channels": {
+        "A": 0,
+        "B": 1,
+        "C": 0
+      },
+      "band": 101,
+      "field": "signed_dB",
+      "cuda_batch": 1,
+      "cpu_scalar": 0
+    },
+    "sassec": {
+      "device": "cuda",
+      "pairs": 182,
+      "identities": 14,
+      "references": 14,
+      "corpus_sha256": "775de730c19f325043748a87db518d4385433238a5d5a9fd3b017efbc957d865",
+      "original_max_abs": {
+        "avg_mod_diff1": 3.694822225952521e-13,
+        "adb": 8.881784197001252e-16,
+        "raw": 2.842170943040401e-14,
+        "clipped": 2.842170943040401e-14
+      }
+    },
+    "traces": {
+      "device": "cuda",
+      "native_traces": 6,
+      "retained_rows": 2748
+    },
+    "backward": {
+      "device": "cuda",
+      "retained": [
+        [
+          1,
+          64
+        ],
+        [
+          30,
+          54
+        ],
+        [
+          0,
+          0
+        ]
+      ],
+      "directional_derivatives": [
+        -2.804049438720881,
+        -2.804049438720881
+      ],
+      "cross_item_nonzero": 0
+    },
+    "gradients": [
+      {
+        "fixture": "sustained",
+        "active": 0,
+        "full_gradient_trial": "FAIL",
+        "branch_changes": {
+          "envelope change": {
+            "count": 338,
+            "first": [
+              18,
+              0,
+              0,
+              2
+            ],
+            "baseline": 0.0,
+            "other": -2.220446049250313e-16
+          },
+          "modulation difference": {
+            "count": 64,
+            "first": [
+              21,
+              0,
+              84
+            ],
+            "baseline": 6.776263578034403e-21,
+            "other": 0.0
+          }
+        },
+        "raw": {
+          "failed": 41954,
+          "max_abs": 2.213158261231997e-06,
+          "index": [
+            0,
+            55962
+          ],
+          "scalar": -6.210686253566651e-07,
+          "batch": 1.592089635875332e-06
+        }
+      },
+      {
+        "fixture": "asymmetric",
+        "active": 0,
+        "full_gradient_trial": "PASS",
+        "raw": {
+          "failed": 0,
+          "max_abs": 4.0657581468206416e-20,
+          "index": [
+            0,
+            28627
+          ],
+          "scalar": 3.906440464267135e-05,
+          "batch": 3.906440464267139e-05
+        }
+      },
+      {
+        "fixture": "asymmetric",
+        "active": 1,
+        "full_gradient_trial": "PASS",
+        "raw": {
+          "failed": 0,
+          "max_abs": 4.0657581468206416e-20,
+          "index": [
+            0,
+            28627
+          ],
+          "scalar": 3.906440464267135e-05,
+          "batch": 3.906440464267139e-05
+        }
+      }
+    ],
+    "cross_chunk": [
+      {
+        "mode": "connected",
+        "slope": 46338071.16612248,
+        "neighbor_nonzero": 0
+      },
+      {
+        "mode": "detached",
+        "slope": 0.0,
+        "neighbor_nonzero": 0
+      },
+      {
+        "mode": "restored",
+        "slope": 46338071.16612248,
+        "neighbor_nonzero": 0
+      }
+    ]
+  },
+  "modal_sweep": [
+    {
+      "sku": "T4",
+      "advisory": false,
+      "app_id": "ap-Yeh4IqcG9P6Gy3rKN1F8L1",
+      "sandbox_id": "sb-LvmydwyM21uHOlThM4yQtN",
+      "image": "pytorch/pytorch@sha256:6acf597eeb8e376a96580dde4952f37cc017fef732bb40bfc73f28f25e3f64b4",
+      "stdout_stderr_sha256": "39477db40a85a1f8ab6b2f8f25687e36d7824207bfa1370bc81fb92b86c280ad",
+      "start_utc": "2026-12-18T14:31:00Z",
+      "end_utc": "2026-12-18T14:31:58Z",
+      "elapsed_s": 58,
+      "runtime": {
+        "commit": "4d454a62b067c794394d7c64a21aed7b0e818cf7",
+        "version": "0.9.4",
+        "wheel": "torch2fmodel-0.9.4-py3-none-any.whl",
+        "sha256": "f018d40a87f03df919d33bddb0cec54a3fdb2ea3399ac9ef06c9a7a0d6193d6c",
+        "python": "3.12.3",
+        "platform": "Linux-4.19.0-gvisor-x86_64-with-glibc2.39",
+        "image_profile": "cu126",
+        "torch": "2.13.0+cu126",
+        "cuda": "12.6",
+        "gpu": "Tesla T4",
+        "gpu_bytes": 15651373056,
+        "compute_capability": "7.5",
+        "expected_cc": "7.5",
+        "sm_count": 40,
+        "arch_list": [
+          "sm_50",
+          "sm_60",
+          "sm_70",
+          "sm_75",
+          "sm_80",
+          "sm_86",
+          "sm_90"
+        ],
+        "driver": "620.70.10",
+        "threads": 1
+      },
+      "exit_status": 1,
+      "verdict": "FAIL",
+      "first_divergence": {
+        "cases": [
+          "A",
+          "B",
+          "C"
+        ],
+        "frame": 85,
+        "channels": {
+          "A": 0,
+          "B": 1,
+          "C": 0
+        },
+        "band": 101,
+        "field": "signed_dB",
+        "cuda_batch": 1,
+        "cpu_scalar": 0
+      },
+      "sassec": {
+        "device": "cuda",
+        "pairs": 182,
+        "identities": 14,
+        "references": 14,
+        "corpus_sha256": "775de730c19f325043748a87db518d4385433238a5d5a9fd3b017efbc957d865",
+        "original_max_abs": {
+          "avg_mod_diff1": 3.694822225952521e-13,
+          "adb": 8.881784197001252e-16,
+          "raw": 2.842170943040401e-14,
+          "clipped": 2.842170943040401e-14
+        }
+      },
+      "traces": {
+        "device": "cuda",
+        "native_traces": 6,
+        "retained_rows": 2748
+      },
+      "backward": {
+        "device": "cuda",
+        "retained": [
+          [
+            1,
+            64
+          ],
+          [
+            30,
+            54
+          ],
+          [
+            0,
+            0
+          ]
+        ],
+        "directional_derivatives": [
+          -2.804049438720881,
+          -2.804049438720881
+        ],
+        "cross_item_nonzero": 0
+      },
+      "gradients": [
+        {
+          "fixture": "sustained",
+          "active": 0,
+          "full_gradient_trial": "FAIL",
+          "branch_changes": {
+            "envelope change": {
+              "count": 338,
+              "first": [
+                18,
+                0,
+                0,
+                2
+              ],
+              "baseline": 0.0,
+              "other": -2.220446049250313e-16
+            },
+            "modulation difference": {
+              "count": 64,
+              "first": [
+                21,
+                0,
+                84
+              ],
+              "baseline": 6.776263578034403e-21,
+              "other": 0.0
+            }
+          },
+          "raw": {
+            "failed": 41954,
+            "max_abs": 2.213158261231997e-06,
+            "index": [
+              0,
+              55962
+            ],
+            "scalar": -6.210686253566651e-07,
+            "batch": 1.592089635875332e-06
+          }
+        },
+        {
+          "fixture": "asymmetric",
+          "active": 0,
+          "full_gradient_trial": "PASS",
+          "raw": {
+            "failed": 0,
+            "max_abs": 4.0657581468206416e-20,
+            "index": [
+              0,
+              28627
+            ],
+            "scalar": 3.906440464267135e-05,
+            "batch": 3.906440464267139e-05
+          }
+        },
+        {
+          "fixture": "asymmetric",
+          "active": 1,
+          "full_gradient_trial": "PASS",
+          "raw": {
+            "failed": 0,
+            "max_abs": 4.0657581468206416e-20,
+            "index": [
+              0,
+              28627
+            ],
+            "scalar": 3.906440464267135e-05,
+            "batch": 3.906440464267139e-05
+          }
+        }
+      ],
+      "cross_chunk": [
+        {
+          "mode": "connected",
+          "slope": 46338071.16612248,
+          "neighbor_nonzero": 0
+        },
+        {
+          "mode": "detached",
+          "slope": 0.0,
+          "neighbor_nonzero": 0
+        },
+        {
+          "mode": "restored",
+          "slope": 46338071.16612248,
+          "neighbor_nonzero": 0
+        }
+      ]
+    },
+    {
+      "sku": "A10",
+      "advisory": false,
+      "app_id": "ap-gacBaUF2Ib20kJIv32RZCh",
+      "sandbox_id": "sb-rtI6cR4G7FbcUIyCqfvB0L",
+      "image": "pytorch/pytorch@sha256:6acf597eeb8e376a96580dde4952f37cc017fef732bb40bfc73f28f25e3f64b4",
+      "stdout_stderr_sha256": "3db5975d53d4d22dc6f642033b60f3e17f672a021ade41410f14c5a0f5cdf11a",
+      "start_utc": "2026-12-18T14:31:00Z",
+      "end_utc": "2026-12-18T14:31:59Z",
+      "elapsed_s": 59,
+      "runtime": {
+        "commit": "4d454a62b067c794394d7c64a21aed7b0e818cf7",
+        "version": "0.9.4",
+        "wheel": "torch2fmodel-0.9.4-py3-none-any.whl",
+        "sha256": "f018d40a87f03df919d33bddb0cec54a3fdb2ea3399ac9ef06c9a7a0d6193d6c",
+        "python": "3.12.3",
+        "platform": "Linux-4.19.0-gvisor-x86_64-with-glibc2.39",
+        "image_profile": "cu126",
+        "torch": "2.13.0+cu126",
+        "cuda": "12.6",
+        "gpu": "NVIDIA A10G",
+        "gpu_bytes": 23707451392,
+        "compute_capability": "8.6",
+        "expected_cc": "8.6",
+        "sm_count": 80,
+        "arch_list": [
+          "sm_50",
+          "sm_60",
+          "sm_70",
+          "sm_75",
+          "sm_80",
+          "sm_86",
+          "sm_90"
+        ],
+        "driver": "620.70.10",
+        "threads": 1
+      },
+      "exit_status": 1,
+      "verdict": "FAIL",
+      "first_divergence": {
+        "cases": [
+          "A",
+          "B",
+          "C"
+        ],
+        "frame": 85,
+        "channels": {
+          "A": 0,
+          "B": 1,
+          "C": 0
+        },
+        "band": 101,
+        "field": "signed_dB",
+        "cuda_batch": 1,
+        "cpu_scalar": 0
+      },
+      "sassec": {
+        "device": "cuda",
+        "pairs": 182,
+        "identities": 14,
+        "references": 14,
+        "corpus_sha256": "775de730c19f325043748a87db518d4385433238a5d5a9fd3b017efbc957d865",
+        "original_max_abs": {
+          "avg_mod_diff1": 3.694822225952521e-13,
+          "adb": 8.881784197001252e-16,
+          "raw": 2.842170943040401e-14,
+          "clipped": 2.842170943040401e-14
+        }
+      },
+      "traces": {
+        "device": "cuda",
+        "native_traces": 6,
+        "retained_rows": 2748
+      },
+      "backward": {
+        "device": "cuda",
+        "retained": [
+          [
+            1,
+            64
+          ],
+          [
+            30,
+            54
+          ],
+          [
+            0,
+            0
+          ]
+        ],
+        "directional_derivatives": [
+          -2.804049438720881,
+          -2.804049438720881
+        ],
+        "cross_item_nonzero": 0
+      },
+      "gradients": [
+        {
+          "fixture": "sustained",
+          "active": 0,
+          "full_gradient_trial": "FAIL",
+          "branch_changes": {
+            "envelope change": {
+              "count": 376,
+              "first": [
+                18,
+                0,
+                0,
+                0
+              ],
+              "baseline": -2.220446049250313e-16,
+              "other": 0.0
+            },
+            "modulation difference": {
+              "count": 64,
+              "first": [
+                21,
+                0,
+                86
+              ],
+              "baseline": 0.0,
+              "other": 6.776263578034403e-21
+            }
+          },
+          "raw": {
+            "failed": 46720,
+            "max_abs": 2.6247223192914363e-06,
+            "index": [
+              0,
+              55682
+            ],
+            "scalar": 9.63856857585381e-07,
+            "batch": -1.6608654617060553e-06
+          }
+        },
+        {
+          "fixture": "asymmetric",
+          "active": 0,
+          "full_gradient_trial": "PASS",
+          "raw": {
+            "failed": 0,
+            "max_abs": 3.3881317890172014e-20,
+            "index": [
+              0,
+              28649
+            ],
+            "scalar": 1.2119147460627648e-05,
+            "batch": 1.2119147460627681e-05
+          }
+        },
+        {
+          "fixture": "asymmetric",
+          "active": 1,
+          "full_gradient_trial": "PASS",
+          "raw": {
+            "failed": 0,
+            "max_abs": 3.3881317890172014e-20,
+            "index": [
+              0,
+              28649
+            ],
+            "scalar": 1.2119147460627648e-05,
+            "batch": 1.2119147460627681e-05
+          }
+        }
+      ],
+      "cross_chunk": [
+        {
+          "mode": "connected",
+          "slope": 46338071.16612248,
+          "neighbor_nonzero": 0
+        },
+        {
+          "mode": "detached",
+          "slope": 0.0,
+          "neighbor_nonzero": 0
+        },
+        {
+          "mode": "restored",
+          "slope": 46338071.16612248,
+          "neighbor_nonzero": 0
+        }
+      ]
+    },
+    {
+      "sku": "A100-40GB",
+      "advisory": false,
+      "app_id": "ap-6luWJ1ArbFAV0BTeeCcJ6z",
+      "sandbox_id": "sb-3p56764d2Ba2rESTqp1pEq",
+      "image": "pytorch/pytorch@sha256:6acf597eeb8e376a96580dde4952f37cc017fef732bb40bfc73f28f25e3f64b4",
+      "stdout_stderr_sha256": "47da2621a1c40db2eaf28560da0de19827c89691b7c3c7d34779eb6fab016d70",
+      "start_utc": "2026-12-18T14:31:00Z",
+      "end_utc": "2026-12-18T14:32:29Z",
+      "elapsed_s": 89,
+      "runtime": {
+        "commit": "4d454a62b067c794394d7c64a21aed7b0e818cf7",
+        "version": "0.9.4",
+        "wheel": "torch2fmodel-0.9.4-py3-none-any.whl",
+        "sha256": "f018d40a87f03df919d33bddb0cec54a3fdb2ea3399ac9ef06c9a7a0d6193d6c",
+        "python": "3.12.3",
+        "platform": "Linux-4.19.0-gvisor-x86_64-with-glibc2.39",
+        "image_profile": "cu126",
+        "torch": "2.13.0+cu126",
+        "cuda": "12.6",
+        "gpu": "NVIDIA A100-SXM4-40GB",
+        "gpu_bytes": 42434232320,
+        "compute_capability": "8.0",
+        "expected_cc": "8.0",
+        "sm_count": 108,
+        "arch_list": [
+          "sm_50",
+          "sm_60",
+          "sm_70",
+          "sm_75",
+          "sm_80",
+          "sm_86",
+          "sm_90"
+        ],
+        "driver": "620.70.10",
+        "threads": 1
+      },
+      "exit_status": 1,
+      "verdict": "FAIL",
+      "first_divergence": {
+        "cases": [
+          "A",
+          "B",
+          "C"
+        ],
+        "frame": 85,
+        "channels": {
+          "A": 0,
+          "B": 1,
+          "C": 0
+        },
+        "band": 101,
+        "field": "signed_dB",
+        "cuda_batch": 1,
+        "cpu_scalar": 0
+      },
+      "sassec": {
+        "device": "cuda",
+        "pairs": 182,
+        "identities": 14,
+        "references": 14,
+        "corpus_sha256": "775de730c19f325043748a87db518d4385433238a5d5a9fd3b017efbc957d865",
+        "original_max_abs": {
+          "avg_mod_diff1": 3.694822225952521e-13,
+          "adb": 8.881784197001252e-16,
+          "raw": 2.842170943040401e-14,
+          "clipped": 2.842170943040401e-14
+        }
+      },
+      "traces": {
+        "device": "cuda",
+        "native_traces": 6,
+        "retained_rows": 2748
+      },
+      "backward": {
+        "device": "cuda",
+        "retained": [
+          [
+            1,
+            64
+          ],
+          [
+            30,
+            54
+          ],
+          [
+            0,
+            0
+          ]
+        ],
+        "directional_derivatives": [
+          -2.804049438720881,
+          -2.804049438720881
+        ],
+        "cross_item_nonzero": 0
+      },
+      "gradients": [
+        {
+          "fixture": "sustained",
+          "active": 0,
+          "full_gradient_trial": "FAIL",
+          "branch_changes": {
+            "envelope change": {
+              "count": 338,
+              "first": [
+                18,
+                0,
+                0,
+                2
+              ],
+              "baseline": 0.0,
+              "other": -2.220446049250313e-16
+            },
+            "modulation difference": {
+              "count": 64,
+              "first": [
+                21,
+                0,
+                84
+              ],
+              "baseline": 6.776263578034403e-21,
+              "other": 0.0
+            }
+          },
+          "raw": {
+            "failed": 41954,
+            "max_abs": 2.213158261231997e-06,
+            "index": [
+              0,
+              55962
+            ],
+            "scalar": -6.210686253566651e-07,
+            "batch": 1.592089635875332e-06
+          }
+        },
+        {
+          "fixture": "asymmetric",
+          "active": 0,
+          "full_gradient_trial": "PASS",
+          "raw": {
+            "failed": 0,
+            "max_abs": 4.0657581468206416e-20,
+            "index": [
+              0,
+              28627
+            ],
+            "scalar": 3.906440464267135e-05,
+            "batch": 3.906440464267139e-05
+          }
+        },
+        {
+          "fixture": "asymmetric",
+          "active": 1,
+          "full_gradient_trial": "PASS",
+          "raw": {
+            "failed": 0,
+            "max_abs": 4.0657581468206416e-20,
+            "index": [
+              0,
+              28627
+            ],
+            "scalar": 3.906440464267135e-05,
+            "batch": 3.906440464267139e-05
+          }
+        }
+      ],
+      "cross_chunk": [
+        {
+          "mode": "connected",
+          "slope": 46338071.16612248,
+          "neighbor_nonzero": 0
+        },
+        {
+          "mode": "detached",
+          "slope": 0.0,
+          "neighbor_nonzero": 0
+        },
+        {
+          "mode": "restored",
+          "slope": 46338071.16612248,
+          "neighbor_nonzero": 0
+        }
+      ]
+    },
+    {
+      "sku": "L40S",
+      "advisory": false,
+      "app_id": "ap-fiX5cD4UlNOF8uM7fggbmu",
+      "sandbox_id": "sb-DaOLNCrF53ei9usQkQ7vmx",
+      "image": "pytorch/pytorch@sha256:6acf597eeb8e376a96580dde4952f37cc017fef732bb40bfc73f28f25e3f64b4",
+      "stdout_stderr_sha256": "1e3324dc612d6848d28d4c6c680d756fb18f24899e61b0d12c87b9a29822b241",
+      "start_utc": "2026-12-18T14:31:00Z",
+      "end_utc": "2026-12-18T14:31:49Z",
+      "elapsed_s": 49,
+      "runtime": {
+        "commit": "4d454a62b067c794394d7c64a21aed7b0e818cf7",
+        "version": "0.9.4",
+        "wheel": "torch2fmodel-0.9.4-py3-none-any.whl",
+        "sha256": "f018d40a87f03df919d33bddb0cec54a3fdb2ea3399ac9ef06c9a7a0d6193d6c",
+        "python": "3.12.3",
+        "platform": "Linux-4.19.0-gvisor-x86_64-with-glibc2.39",
+        "image_profile": "cu126",
+        "torch": "2.13.0+cu126",
+        "cuda": "12.6",
+        "gpu": "NVIDIA L40S",
+        "gpu_bytes": 47719186432,
+        "compute_capability": "8.9",
+        "expected_cc": "8.9",
+        "sm_count": 142,
+        "arch_list": [
+          "sm_50",
+          "sm_60",
+          "sm_70",
+          "sm_75",
+          "sm_80",
+          "sm_86",
+          "sm_90"
+        ],
+        "driver": "620.70.10",
+        "threads": 1
+      },
+      "exit_status": 1,
+      "verdict": "FAIL",
+      "first_divergence": {
+        "cases": [
+          "A",
+          "B",
+          "C"
+        ],
+        "frame": 85,
+        "channels": {
+          "A": 0,
+          "B": 1,
+          "C": 0
+        },
+        "band": 101,
+        "field": "signed_dB",
+        "cuda_batch": 1,
+        "cpu_scalar": 0
+      },
+      "sassec": {
+        "device": "cuda",
+        "pairs": 182,
+        "identities": 14,
+        "references": 14,
+        "corpus_sha256": "775de730c19f325043748a87db518d4385433238a5d5a9fd3b017efbc957d865",
+        "original_max_abs": {
+          "avg_mod_diff1": 3.694822225952521e-13,
+          "adb": 8.881784197001252e-16,
+          "raw": 2.842170943040401e-14,
+          "clipped": 2.842170943040401e-14
+        }
+      },
+      "traces": {
+        "device": "cuda",
+        "native_traces": 6,
+        "retained_rows": 2748
+      },
+      "backward": {
+        "device": "cuda",
+        "retained": [
+          [
+            1,
+            64
+          ],
+          [
+            30,
+            54
+          ],
+          [
+            0,
+            0
+          ]
+        ],
+        "directional_derivatives": [
+          -2.804049438720881,
+          -2.804049438720881
+        ],
+        "cross_item_nonzero": 0
+      },
+      "gradients": [
+        {
+          "fixture": "sustained",
+          "active": 0,
+          "full_gradient_trial": "FAIL",
+          "branch_changes": {
+            "envelope change": {
+              "count": 338,
+              "first": [
+                18,
+                0,
+                0,
+                2
+              ],
+              "baseline": 0.0,
+              "other": -2.220446049250313e-16
+            },
+            "modulation difference": {
+              "count": 64,
+              "first": [
+                21,
+                0,
+                84
+              ],
+              "baseline": 6.776263578034403e-21,
+              "other": 0.0
+            }
+          },
+          "raw": {
+            "failed": 41954,
+            "max_abs": 2.213158261231997e-06,
+            "index": [
+              0,
+              55962
+            ],
+            "scalar": -6.210686253566651e-07,
+            "batch": 1.592089635875332e-06
+          }
+        },
+        {
+          "fixture": "asymmetric",
+          "active": 0,
+          "full_gradient_trial": "PASS",
+          "raw": {
+            "failed": 0,
+            "max_abs": 4.0657581468206416e-20,
+            "index": [
+              0,
+              28627
+            ],
+            "scalar": 3.906440464267135e-05,
+            "batch": 3.906440464267139e-05
+          }
+        },
+        {
+          "fixture": "asymmetric",
+          "active": 1,
+          "full_gradient_trial": "PASS",
+          "raw": {
+            "failed": 0,
+            "max_abs": 4.0657581468206416e-20,
+            "index": [
+              0,
+              28627
+            ],
+            "scalar": 3.906440464267135e-05,
+            "batch": 3.906440464267139e-05
+          }
+        }
+      ],
+      "cross_chunk": [
+        {
+          "mode": "connected",
+          "slope": 46338071.16612248,
+          "neighbor_nonzero": 0
+        },
+        {
+          "mode": "detached",
+          "slope": 0.0,
+          "neighbor_nonzero": 0
+        },
+        {
+          "mode": "restored",
+          "slope": 46338071.16612248,
+          "neighbor_nonzero": 0
+        }
+      ]
+    },
+    {
+      "sku": "H200",
+      "advisory": false,
+      "app_id": "ap-nAP2gLuAq8XDnp40tZZMGP",
+      "sandbox_id": "sb-4Uc0oGQlqQbmYvYmHgWZrU",
+      "image": "pytorch/pytorch@sha256:6acf597eeb8e376a96580dde4952f37cc017fef732bb40bfc73f28f25e3f64b4",
+      "stdout_stderr_sha256": "6f9f462383b1ee31441c9a0465872c7386aa3f07a3abdce580b5df9e96347e42",
+      "start_utc": "2026-12-18T14:32:29Z",
+      "end_utc": "2026-12-18T14:33:23Z",
+      "elapsed_s": 54,
+      "runtime": {
+        "commit": "4d454a62b067c794394d7c64a21aed7b0e818cf7",
+        "version": "0.9.4",
+        "wheel": "torch2fmodel-0.9.4-py3-none-any.whl",
+        "sha256": "f018d40a87f03df919d33bddb0cec54a3fdb2ea3399ac9ef06c9a7a0d6193d6c",
+        "python": "3.12.3",
+        "platform": "Linux-4.19.0-gvisor-x86_64-with-glibc2.39",
+        "image_profile": "cu126",
+        "torch": "2.13.0+cu126",
+        "cuda": "12.6",
+        "gpu": "NVIDIA H200",
+        "gpu_bytes": 150123511808,
+        "compute_capability": "9.0",
+        "expected_cc": "9.0",
+        "sm_count": 132,
+        "arch_list": [
+          "sm_50",
+          "sm_60",
+          "sm_70",
+          "sm_75",
+          "sm_80",
+          "sm_86",
+          "sm_90"
+        ],
+        "driver": "620.70.10",
+        "threads": 1
+      },
+      "exit_status": 1,
+      "verdict": "FAIL",
+      "first_divergence": {
+        "cases": [
+          "A",
+          "B",
+          "C"
+        ],
+        "frame": 85,
+        "channels": {
+          "A": 0,
+          "B": 1,
+          "C": 0
+        },
+        "band": 101,
+        "field": "signed_dB",
+        "cuda_batch": 1,
+        "cpu_scalar": 0
+      },
+      "sassec": {
+        "device": "cuda",
+        "pairs": 182,
+        "identities": 14,
+        "references": 14,
+        "corpus_sha256": "775de730c19f325043748a87db518d4385433238a5d5a9fd3b017efbc957d865",
+        "original_max_abs": {
+          "avg_mod_diff1": 3.694822225952521e-13,
+          "adb": 8.881784197001252e-16,
+          "raw": 2.842170943040401e-14,
+          "clipped": 2.842170943040401e-14
+        }
+      },
+      "traces": {
+        "device": "cuda",
+        "native_traces": 6,
+        "retained_rows": 2748
+      },
+      "backward": {
+        "device": "cuda",
+        "retained": [
+          [
+            1,
+            64
+          ],
+          [
+            30,
+            54
+          ],
+          [
+            0,
+            0
+          ]
+        ],
+        "directional_derivatives": [
+          -2.804049438720881,
+          -2.804049438720881
+        ],
+        "cross_item_nonzero": 0
+      },
+      "gradients": [
+        {
+          "fixture": "sustained",
+          "active": 0,
+          "full_gradient_trial": "FAIL",
+          "branch_changes": {
+            "envelope change": {
+              "count": 338,
+              "first": [
+                18,
+                0,
+                0,
+                2
+              ],
+              "baseline": 0.0,
+              "other": -2.220446049250313e-16
+            },
+            "modulation difference": {
+              "count": 64,
+              "first": [
+                21,
+                0,
+                84
+              ],
+              "baseline": 6.776263578034403e-21,
+              "other": 0.0
+            }
+          },
+          "raw": {
+            "failed": 41954,
+            "max_abs": 2.213158261231997e-06,
+            "index": [
+              0,
+              55962
+            ],
+            "scalar": -6.210686253566651e-07,
+            "batch": 1.592089635875332e-06
+          }
+        },
+        {
+          "fixture": "asymmetric",
+          "active": 0,
+          "full_gradient_trial": "PASS",
+          "raw": {
+            "failed": 0,
+            "max_abs": 4.0657581468206416e-20,
+            "index": [
+              0,
+              28627
+            ],
+            "scalar": 3.906440464267135e-05,
+            "batch": 3.906440464267139e-05
+          }
+        },
+        {
+          "fixture": "asymmetric",
+          "active": 1,
+          "full_gradient_trial": "PASS",
+          "raw": {
+            "failed": 0,
+            "max_abs": 4.0657581468206416e-20,
+            "index": [
+              0,
+              28627
+            ],
+            "scalar": 3.906440464267135e-05,
+            "batch": 3.906440464267139e-05
+          }
+        }
+      ],
+      "cross_chunk": [
+        {
+          "mode": "connected",
+          "slope": 46338071.16612248,
+          "neighbor_nonzero": 0
+        },
+        {
+          "mode": "detached",
+          "slope": 0.0,
+          "neighbor_nonzero": 0
+        },
+        {
+          "mode": "restored",
+          "slope": 46338071.16612248,
+          "neighbor_nonzero": 0
+        }
+      ]
+    },
+    {
+      "sku": "B200",
+      "advisory": false,
+      "app_id": "ap-HMTZbJETkI39vzCxh0DUgq",
+      "sandbox_id": "sb-SELDub352FQ91TtdLa5sT5",
+      "image": "pytorch/pytorch@sha256:3c0b174a1339193a5bcc4b37d737c9f5ca3c4782a2293d3888e4271367eddf44",
+      "stdout_stderr_sha256": "398f1f60847cf3a9efef0cf7f85c9c6339c13be8986aba6154dac617b6f4433c",
+      "start_utc": "2026-12-18T14:32:29Z",
+      "end_utc": "2026-12-18T14:33:25Z",
+      "elapsed_s": 57,
+      "runtime": {
+        "commit": "4d454a62b067c794394d7c64a21aed7b0e818cf7",
+        "version": "0.9.4",
+        "wheel": "torch2fmodel-0.9.4-py3-none-any.whl",
+        "sha256": "f018d40a87f03df919d33bddb0cec54a3fdb2ea3399ac9ef06c9a7a0d6193d6c",
+        "python": "3.12.3",
+        "platform": "Linux-4.19.0-gvisor-x86_64-with-glibc2.39",
+        "image_profile": "cu130",
+        "torch": "2.14.1+cu130",
+        "cuda": "13.0",
+        "gpu": "NVIDIA B200",
+        "gpu_bytes": 191512838144,
+        "compute_capability": "10.0",
+        "expected_cc": "10.0",
+        "sm_count": 148,
+        "arch_list": [
+          "sm_75",
+          "sm_80",
+          "sm_86",
+          "sm_90",
+          "sm_100",
+          "sm_120"
+        ],
+        "driver": "620.70.10",
+        "threads": 1
+      },
+      "exit_status": 1,
+      "verdict": "FAIL",
+      "first_divergence": {
+        "cases": [
+          "A",
+          "B",
+          "C"
+        ],
+        "frame": 85,
+        "channels": {
+          "A": 0,
+          "B": 1,
+          "C": 0
+        },
+        "band": 101,
+        "field": "signed_dB",
+        "cuda_batch": 1,
+        "cpu_scalar": 0
+      },
+      "sassec": {
+        "device": "cuda",
+        "pairs": 182,
+        "identities": 14,
+        "references": 14,
+        "corpus_sha256": "775de730c19f325043748a87db518d4385433238a5d5a9fd3b017efbc957d865",
+        "original_max_abs": {
+          "avg_mod_diff1": 3.694822225952521e-13,
+          "adb": 8.881784197001252e-16,
+          "raw": 2.842170943040401e-14,
+          "clipped": 2.842170943040401e-14
+        }
+      },
+      "traces": {
+        "device": "cuda",
+        "native_traces": 6,
+        "retained_rows": 2748
+      },
+      "backward": {
+        "device": "cuda",
+        "retained": [
+          [
+            1,
+            64
+          ],
+          [
+            30,
+            54
+          ],
+          [
+            0,
+            0
+          ]
+        ],
+        "directional_derivatives": [
+          -2.80404943872088,
+          -2.80404943872088
+        ],
+        "cross_item_nonzero": 0
+      },
+      "gradients": [
+        {
+          "fixture": "sustained",
+          "active": 0,
+          "full_gradient_trial": "FAIL",
+          "branch_changes": {
+            "envelope change": {
+              "count": 338,
+              "first": [
+                18,
+                0,
+                0,
+                2
+              ],
+              "baseline": 0.0,
+              "other": -2.220446049250313e-16
+            },
+            "modulation difference": {
+              "count": 64,
+              "first": [
+                21,
+                0,
+                84
+              ],
+              "baseline": 6.776263578034403e-21,
+              "other": 0.0
+            }
+          },
+          "raw": {
+            "failed": 41954,
+            "max_abs": 2.213158261231997e-06,
+            "index": [
+              0,
+              55962
+            ],
+            "scalar": -6.210686253566651e-07,
+            "batch": 1.592089635875332e-06
+          }
+        },
+        {
+          "fixture": "asymmetric",
+          "active": 0,
+          "full_gradient_trial": "PASS",
+          "raw": {
+            "failed": 0,
+            "max_abs": 4.0657581468206416e-20,
+            "index": [
+              0,
+              28627
+            ],
+            "scalar": 3.906440464267135e-05,
+            "batch": 3.906440464267139e-05
+          }
+        },
+        {
+          "fixture": "asymmetric",
+          "active": 1,
+          "full_gradient_trial": "PASS",
+          "raw": {
+            "failed": 0,
+            "max_abs": 4.0657581468206416e-20,
+            "index": [
+              0,
+              28627
+            ],
+            "scalar": 3.906440464267135e-05,
+            "batch": 3.906440464267139e-05
+          }
+        }
+      ],
+      "cross_chunk": [
+        {
+          "mode": "connected",
+          "slope": 46338071.16612248,
+          "neighbor_nonzero": 0
+        },
+        {
+          "mode": "detached",
+          "slope": 0.0,
+          "neighbor_nonzero": 0
+        },
+        {
+          "mode": "restored",
+          "slope": 46338071.16612248,
+          "neighbor_nonzero": 0
+        }
+      ]
+    },
+    {
+      "sku": "RTX-PRO-6000",
+      "advisory": false,
+      "app_id": "ap-ZDE9m6EQbKOlP4IyoVXFwx",
+      "sandbox_id": "sb-fxAJB3EqHqf2nDDT9uXRnS",
+      "image": "pytorch/pytorch@sha256:3c0b174a1339193a5bcc4b37d737c9f5ca3c4782a2293d3888e4271367eddf44",
+      "stdout_stderr_sha256": "052fe157598b97c2c21410f4d34260c7c71d5b6fbfcf395b4a59fc4fecdb4b82",
+      "start_utc": "2026-12-18T14:32:29Z",
+      "end_utc": "2026-12-18T14:33:21Z",
+      "elapsed_s": 52,
+      "runtime": {
+        "commit": "4d454a62b067c794394d7c64a21aed7b0e818cf7",
+        "version": "0.9.4",
+        "wheel": "torch2fmodel-0.9.4-py3-none-any.whl",
+        "sha256": "f018d40a87f03df919d33bddb0cec54a3fdb2ea3399ac9ef06c9a7a0d6193d6c",
+        "python": "3.12.3",
+        "platform": "Linux-4.19.0-gvisor-x86_64-with-glibc2.39",
+        "image_profile": "cu130",
+        "torch": "2.14.1+cu130",
+        "cuda": "13.0",
+        "gpu": "NVIDIA RTX PRO 6000 Blackwell Server Edition",
+        "gpu_bytes": 102038896640,
+        "compute_capability": "12.0",
+        "expected_cc": "12.0",
+        "sm_count": 188,
+        "arch_list": [
+          "sm_75",
+          "sm_80",
+          "sm_86",
+          "sm_90",
+          "sm_100",
+          "sm_120"
+        ],
+        "driver": "620.70.10",
+        "threads": 1
+      },
+      "exit_status": 1,
+      "verdict": "FAIL",
+      "first_divergence": {
+        "cases": [
+          "A",
+          "B",
+          "C"
+        ],
+        "frame": 85,
+        "channels": {
+          "A": 0,
+          "B": 1,
+          "C": 0
+        },
+        "band": 101,
+        "field": "signed_dB",
+        "cuda_batch": 1,
+        "cpu_scalar": 0
+      },
+      "sassec": {
+        "device": "cuda",
+        "pairs": 182,
+        "identities": 14,
+        "references": 14,
+        "corpus_sha256": "775de730c19f325043748a87db518d4385433238a5d5a9fd3b017efbc957d865",
+        "original_max_abs": {
+          "avg_mod_diff1": 3.694822225952521e-13,
+          "adb": 8.881784197001252e-16,
+          "raw": 2.842170943040401e-14,
+          "clipped": 2.842170943040401e-14
+        }
+      },
+      "traces": {
+        "device": "cuda",
+        "native_traces": 6,
+        "retained_rows": 2748
+      },
+      "backward": {
+        "device": "cuda",
+        "retained": [
+          [
+            1,
+            64
+          ],
+          [
+            30,
+            54
+          ],
+          [
+            0,
+            0
+          ]
+        ],
+        "directional_derivatives": [
+          -2.80404943872088,
+          -2.80404943872088
+        ],
+        "cross_item_nonzero": 0
+      },
+      "gradients": [
+        {
+          "fixture": "sustained",
+          "active": 0,
+          "full_gradient_trial": "FAIL",
+          "branch_changes": {
+            "envelope change": {
+              "count": 376,
+              "first": [
+                18,
+                0,
+                0,
+                0
+              ],
+              "baseline": -2.220446049250313e-16,
+              "other": 0.0
+            },
+            "modulation difference": {
+              "count": 64,
+              "first": [
+                21,
+                0,
+                86
+              ],
+              "baseline": 0.0,
+              "other": 6.776263578034403e-21
+            }
+          },
+          "raw": {
+            "failed": 46720,
+            "max_abs": 2.6247223192914363e-06,
+            "index": [
+              0,
+              55682
+            ],
+            "scalar": 9.63856857585381e-07,
+            "batch": -1.6608654617060553e-06
+          }
+        },
+        {
+          "fixture": "asymmetric",
+          "active": 0,
+          "full_gradient_trial": "PASS",
+          "raw": {
+            "failed": 0,
+            "max_abs": 3.049318610115481e-20,
+            "index": [
+              0,
+              28649
+            ],
+            "scalar": 1.2119147460627651e-05,
+            "batch": 1.2119147460627681e-05
+          }
+        },
+        {
+          "fixture": "asymmetric",
+          "active": 1,
+          "full_gradient_trial": "PASS",
+          "raw": {
+            "failed": 0,
+            "max_abs": 3.049318610115481e-20,
+            "index": [
+              0,
+              28649
+            ],
+            "scalar": 1.2119147460627651e-05,
+            "batch": 1.2119147460627681e-05
+          }
+        }
+      ],
+      "cross_chunk": [
+        {
+          "mode": "connected",
+          "slope": 46338071.16612248,
+          "neighbor_nonzero": 0
+        },
+        {
+          "mode": "detached",
+          "slope": 0.0,
+          "neighbor_nonzero": 0
+        },
+        {
+          "mode": "restored",
+          "slope": 46338071.16612248,
+          "neighbor_nonzero": 0
+        }
+      ]
+    },
+    {
+      "sku": "B300",
+      "advisory": true,
+      "app_id": "ap-HlM4K0YnHtr7lIJxN4AMg5",
+      "sandbox_id": "sb-ysbMpX1lpn8e1Gmo8SKoNU",
+      "image": "pytorch/pytorch@sha256:3c0b174a1339193a5bcc4b37d737c9f5ca3c4782a2293d3888e4271367eddf44",
+      "stdout_stderr_sha256": "bea560fdf81495dd0d2a055fc9b75b79c224b6379233bb9590801b40f84972a3",
+      "start_utc": "2026-12-18T14:32:29Z",
+      "end_utc": "2026-12-18T14:33:08Z",
+      "elapsed_s": 39,
+      "runtime": {
+        "commit": "4d454a62b067c794394d7c64a21aed7b0e818cf7",
+        "version": "0.9.4",
+        "wheel": "torch2fmodel-0.9.4-py3-none-any.whl",
+        "sha256": "f018d40a87f03df919d33bddb0cec54a3fdb2ea3399ac9ef06c9a7a0d6193d6c",
+        "python": "3.12.3",
+        "platform": "Linux-4.19.0-gvisor-x86_64-with-glibc2.39",
+        "image_profile": "cu130",
+        "torch": "2.14.1+cu130",
+        "cuda": "13.0",
+        "gpu": "NVIDIA B300 SXM6 AC",
+        "gpu_bytes": 287438405632,
+        "compute_capability": "10.3",
+        "expected_cc": "10.3",
+        "sm_count": 148,
+        "arch_list": [
+          "sm_75",
+          "sm_80",
+          "sm_86",
+          "sm_90",
+          "sm_100",
+          "sm_120"
+        ],
+        "driver": "620.70.10",
+        "threads": 1
+      },
+      "exit_status": 1,
+      "verdict": "FAIL",
+      "first_divergence": {
+        "cases": [
+          "A",
+          "B",
+          "C"
+        ],
+        "frame": 85,
+        "channels": {
+          "A": 0,
+          "B": 1,
+          "C": 0
+        },
+        "band": 101,
+        "field": "signed_dB",
+        "cuda_batch": 1,
+        "cpu_scalar": 0
+      },
+      "sassec": {
+        "device": "cuda",
+        "pairs": 182,
+        "identities": 14,
+        "references": 14,
+        "corpus_sha256": "775de730c19f325043748a87db518d4385433238a5d5a9fd3b017efbc957d865",
+        "original_max_abs": {
+          "avg_mod_diff1": 3.694822225952521e-13,
+          "adb": 8.881784197001252e-16,
+          "raw": 2.842170943040401e-14,
+          "clipped": 2.842170943040401e-14
+        }
+      },
+      "traces": {
+        "device": "cuda",
+        "native_traces": 6,
+        "retained_rows": 2748
+      },
+      "backward": {
+        "device": "cuda",
+        "retained": [
+          [
+            1,
+            64
+          ],
+          [
+            30,
+            54
+          ],
+          [
+            0,
+            0
+          ]
+        ],
+        "directional_derivatives": [
+          -2.80404943872088,
+          -2.80404943872088
+        ],
+        "cross_item_nonzero": 0
+      },
+      "gradients": [
+        {
+          "fixture": "sustained",
+          "active": 0,
+          "full_gradient_trial": "FAIL",
+          "branch_changes": {
+            "envelope change": {
+              "count": 338,
+              "first": [
+                18,
+                0,
+                0,
+                2
+              ],
+              "baseline": 0.0,
+              "other": -2.220446049250313e-16
+            },
+            "modulation difference": {
+              "count": 64,
+              "first": [
+                21,
+                0,
+                84
+              ],
+              "baseline": 6.776263578034403e-21,
+              "other": 0.0
+            }
+          },
+          "raw": {
+            "failed": 41954,
+            "max_abs": 2.213158261231997e-06,
+            "index": [
+              0,
+              55962
+            ],
+            "scalar": -6.210686253566651e-07,
+            "batch": 1.592089635875332e-06
+          }
+        },
+        {
+          "fixture": "asymmetric",
+          "active": 0,
+          "full_gradient_trial": "PASS",
+          "raw": {
+            "failed": 0,
+            "max_abs": 4.0657581468206416e-20,
+            "index": [
+              0,
+              28627
+            ],
+            "scalar": 3.906440464267135e-05,
+            "batch": 3.906440464267139e-05
+          }
+        },
+        {
+          "fixture": "asymmetric",
+          "active": 1,
+          "full_gradient_trial": "PASS",
+          "raw": {
+            "failed": 0,
+            "max_abs": 4.0657581468206416e-20,
+            "index": [
+              0,
+              28627
+            ],
+            "scalar": 3.906440464267135e-05,
+            "batch": 3.906440464267139e-05
+          }
+        }
+      ],
+      "cross_chunk": [
+        {
+          "mode": "connected",
+          "slope": 46338071.16612248,
+          "neighbor_nonzero": 0
+        },
+        {
+          "mode": "detached",
+          "slope": 0.0,
+          "neighbor_nonzero": 0
+        },
+        {
+          "mode": "restored",
+          "slope": 46338071.16612248,
+          "neighbor_nonzero": 0
+        }
+      ]
+    }
+  ],
+  "multi_gpu_smoke": {
+    "checks": {
+      "base_metrics_guard": "TwoFModel requires the optional 'metrics' extra: pip install 'torch2fmodel[metrics]'",
+      "non_current_cuda1_adb_max_abs_vs_cuda0": 0.0,
+      "non_current_cuda1_grad_max_abs_vs_cuda0": 0.0,
+      "non_current_cuda1_metric_exact": true,
+      "non_current_cuda1_mod_max_abs_vs_cuda0": 0.0,
+      "non_current_cuda1_score_from_features_max_abs": 0.0,
+      "non_current_cuda1_score_max_abs_vs_cuda0": 0.0,
+      "score_from_features_cross_device_error": "AvgModDiff1B and ADBB must share a device",
+      "warm_cuda_graph_weight_max_abs": 0.0
+    },
+    "commit": "4d454a62b067c794394d7c64a21aed7b0e818cf7",
+    "cuda": "13.0",
+    "device_count": 2,
+    "devices": [
+      {
+        "bytes": 23712694272,
+        "cc": "8.9",
+        "index": 0,
+        "name": "NVIDIA L4"
+      },
+      {
+        "bytes": 23712694272,
+        "cc": "8.9",
+        "index": 1,
+        "name": "NVIDIA L4"
+      }
+    ],
+    "driver": "620.70.10",
+    "platform": "Linux-4.19.0-gvisor-x86_64-with-glibc2.39",
+    "python": "3.12.3",
+    "torch": "2.14.1+cu130",
+    "verdict": "PASS",
+    "wheel": "torch2fmodel-0.9.4-py3-none-any.whl",
+    "wheel_sha256": "f018d40a87f03df919d33bddb0cec54a3fdb2ea3399ac9ef06c9a7a0d6193d6c",
+    "sku": "L4:2",
+    "app_id": "ap-khSavi37lO7QXF0DEHJEHX",
+    "sandbox_id": "sb-XBDBMBAKwFXrJrKi0UG0Jc",
+    "image": "pytorch/pytorch@sha256:3c0b174a1339193a5bcc4b37d737c9f5ca3c4782a2293d3888e4271367eddf44",
+    "start_utc": "2026-12-18T14:33:57Z",
+    "end_utc": "2026-12-18T14:34:17Z",
+    "elapsed_s": 20.06,
+    "stdout_stderr_sha256": "ff3874c3b4d7f26f34f438cf3d7c1099c9ee745f17636ea055c4b855a9bc7723"
+  }
+}
