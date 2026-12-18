@@ -102,8 +102,17 @@ characterizations and concrete boundary witnesses),
 correctness and stereo channel-exchange symmetry) and
 [`EndpointBridge.lean`](../formal/lean/EndpointBridge.lean) (last-window and
 `bounds` characterizations, interval validity and equivalence of the forward
-and reverse upper endpoints) against separately written statements in
-[`Challenge.lean`](../Challenge.lean). The two private-helper examples
+and reverse upper endpoints), [`PcmSaturation.lean`](../formal/lean/PcmSaturation.lean)
+(PCM16 clamping and two's-complement wrapping `abs` bounds),
+[`McGillBlock.lean`](../formal/lean/McGillBlock.lean) and
+[`McGillWinning.lean`](../formal/lean/McGillWinning.lean) (2,044-stride block
+ownership, winning-block equivalence and the 2,043-sample maximum onset lag),
+[`BandGeometry.lean`](../formal/lean/BandGeometry.lean) (exact critical-band and
+FFT-bin overlap bounds, disjointness, shared-edge additivity and native-replay
+numerator witnesses against [`band-edges.tsv`](../formal/lean/band-edges.tsv)),
+and [`BoundsSpec.lean`](../formal/lean/BoundsSpec.lean) (block-candidate list
+stability and delayed right-channel preservation) against separately written
+statements in [`Challenge.lean`](../Challenge.lean). The two private-helper examples
 (`five201At1024` and `single201At1028`) remain outside Comparator because their
 statements name module-private definitions; we still verify their `#print axioms`
 reports in [`check-boundaries.rs`](../.github/check-boundaries.rs).
@@ -166,12 +175,19 @@ no current statement header contains an overloaded name.
 
 ### Boundary sweeps and evidence independence
 
-In [`profiles.rs`](../formal/rust/tests/profiles.rs), we sweep both boundary
+In [`profiles.rs`](../formal/rust/tests/profiles.rs) and
+[`differential.rs`](../formal/rust/tests/differential.rs), we sweep both boundary
 scanners in [`formal/rust/src/lib.rs`](../formal/rust/src/lib.rs) against
 naive references across block edges, block-end lengths, short inputs and
-threshold values, and we check that three block-rule mutants of `src/lib.rs`
-fail. We distinguish which evidence is independent of our owned Rust code
-and which shares its structure:
+threshold values, and we check that eight targeted source mutants of `src/lib.rs`
+(three block-rule mutants plus frame-hop alignment, narrow wrapping `abs`,
+skipped-window stride, ignored right channel, and inclusive threshold with
+explicit restoration) fail. We also replay 32 sparse stereo PCM16 pilot fixtures
+and three channel controls from [`formal/replay/fixtures.json`](../formal/replay/fixtures.json)
+across compiled Rust ([`replay.rs`](../formal/rust/examples/replay.rs)) and
+executable Lean ([`Replay.lean`](../formal/replay/Replay.lean)) against an
+independent running-sum oracle. We distinguish which evidence is independent of
+our owned Rust code and which shares its structure:
 
 - **Independent of our owned Rust.** The Lean publication model
   ([`PcmBounds.lean`](../formal/lean/PcmBounds.lean),

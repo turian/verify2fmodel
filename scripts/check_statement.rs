@@ -154,6 +154,11 @@ const PCM: &str = "formal/lean/PcmBounds.lean";
 const REVERSE: &str = "formal/lean/ReverseEndpoint.lean";
 const BRIDGE: &str = "formal/lean/EndpointBridge.lean";
 const SATURATION: &str = "formal/lean/PcmSaturation.lean";
+const MCGILL_BLOCK: &str = "formal/lean/McGillBlock.lean";
+const MCGILL_WINNING: &str = "formal/lean/McGillWinning.lean";
+const BAND_GEOMETRY: &str = "formal/lean/BandGeometry.lean";
+const BAND_EDGES: &str = "formal/lean/band-edges.tsv";
+const BOUNDS_SPEC: &str = "formal/lean/BoundsSpec.lean";
 
 fn weaker_pcm(source: &str) -> Result<String> {
     let theorem = "\ntheorem fiveMagnitudeSum_le (a b c d e : Int)";
@@ -198,6 +203,34 @@ fn weaker_saturation(source: &str) -> Result<String> {
     )
 }
 
+fn weaker_mcgill_block(source: &str) -> Result<String> {
+    let theorem = "\ntheorem onset_delay (left right : Option Nat) (historical paper : Nat)";
+    replace_once(
+        source,
+        theorem,
+        "\ntheorem onset_delay (left right : Option Nat) (_same : left = right) (historical paper : Nat)",
+    )
+}
+
+fn weaker_mcgill_winning(source: &str) -> Result<String> {
+    let theorem = "\ntheorem onset_of_winning (L R : Nat → Prop)";
+    replace_once(source, theorem, &format!("{theorem} (_mono : L = R)"))
+}
+
+fn weaker_band_geometry(source: &str) -> Result<String> {
+    let theorem = "\ntheorem shared_edge (l r a cut b : Int)";
+    replace_once(source, theorem, &format!("{theorem} (_ordered : l ≤ r)"))
+}
+
+fn weaker_bounds_spec(source: &str) -> Result<String> {
+    let theorem = "\ntheorem laterBlocksPreserveStart (pre rest : List (Option Nat)) (s : Nat)";
+    replace_once(
+        source,
+        theorem,
+        "\ntheorem laterBlocksPreserveStart (pre rest : List (Option Nat)) (_nonempty : pre ≠ []) (s : Nat)",
+    )
+}
+
 // Assume only the helper bound. Keep the target theorem and its proof intact.
 fn extra_axiom(source: &str) -> Result<String> {
     let changed = replace_once(
@@ -225,15 +258,35 @@ fn check(work: &Path) -> Result {
         REVERSE,
         BRIDGE,
         SATURATION,
+        MCGILL_BLOCK,
+        MCGILL_WINNING,
+        BAND_GEOMETRY,
+        BAND_EDGES,
+        BOUNDS_SPEC,
         "formal/lean/Model.lean",
     ] {
         fs::copy(file, work.join(file))?;
     }
-    run(Command::new("sha256sum").args(["Challenge.lean", "comparator.json", REVERSE, BRIDGE, SATURATION]))?;
+    run(Command::new("sha256sum").args([
+        "Challenge.lean",
+        "comparator.json",
+        REVERSE,
+        BRIDGE,
+        SATURATION,
+        MCGILL_BLOCK,
+        MCGILL_WINNING,
+        BAND_GEOMETRY,
+        BAND_EDGES,
+        BOUNDS_SPEC,
+    ]))?;
     let pcm = fs::read_to_string(work.join(PCM))?;
     let reverse = fs::read_to_string(work.join(REVERSE))?;
     let bridge = fs::read_to_string(work.join(BRIDGE))?;
     let saturation = fs::read_to_string(work.join(SATURATION))?;
+    let mcgill_block = fs::read_to_string(work.join(MCGILL_BLOCK))?;
+    let mcgill_winning = fs::read_to_string(work.join(MCGILL_WINNING))?;
+    let band_geometry = fs::read_to_string(work.join(BAND_GEOMETRY))?;
+    let bounds_spec = fs::read_to_string(work.join(BOUNDS_SPEC))?;
 
     // Only two phases run lake check. Estimate each repeated operation separately.
     let started = Instant::now();
@@ -241,7 +294,7 @@ fn check(work: &Path) -> Result {
         let elapsed = started.elapsed().as_secs();
         let _ = writeln!(
             io::stderr(),
-            "Lean {done}/8 complete | {phase} | elapsed {elapsed}s | ETA {eta}"
+            "Lean {done}/12 complete | {phase} | elapsed {elapsed}s | ETA {eta}"
         );
     };
     progress(0, "original statements", "unavailable");
@@ -251,7 +304,7 @@ fn check(work: &Path) -> Result {
     let kernels = replay_start.elapsed();
 
     let repeat = started.elapsed().as_secs();
-    let eta = format!("~{repeat}s plus build and six rejections");
+    let eta = format!("~{repeat}s plus build and ten rejections");
     progress(1, "weaker magnitude bound", &eta);
     fs::write(work.join(PCM), weaker_pcm(&pcm)?)?;
     run(Command::new("lake").current_dir(work).arg("check"))?;
@@ -263,14 +316,14 @@ fn check(work: &Path) -> Result {
     let rejection = rejection_start.elapsed();
 
     let remaining = |n: u32| format!("~{}s plus build", (kernels + rejection * n).as_secs());
-    progress(2, "extra axiom", &remaining(5));
+    progress(2, "extra axiom", &remaining(9));
     fs::write(work.join(PCM), extra_axiom(&pcm)?)?;
     reject(
         work,
         "Illegal axiom detected: 'FirstSlice.PcmBounds.pcm16MagnitudeBound'",
     )?;
 
-    progress(3, "weaker bounds exchange", &remaining(4));
+    progress(3, "weaker bounds exchange", &remaining(8));
     fs::write(work.join(PCM), weaker_bounds_exchange(&pcm)?)?;
     run(Command::new("lake")
         .current_dir(work)
@@ -281,7 +334,7 @@ fn check(work: &Path) -> Result {
     )?;
     fs::write(work.join(PCM), pcm)?;
 
-    progress(4, "weaker reverse endpoint", &remaining(3));
+    progress(4, "weaker reverse endpoint", &remaining(7));
     fs::write(work.join(REVERSE), weaker_reverse(&reverse)?)?;
     run(Command::new("lake")
         .current_dir(work)
@@ -292,7 +345,7 @@ fn check(work: &Path) -> Result {
     )?;
     fs::write(work.join(REVERSE), reverse)?;
 
-    progress(5, "weaker endpoint bridge", &remaining(2));
+    progress(5, "weaker endpoint bridge", &remaining(6));
     fs::write(work.join(BRIDGE), weaker_bridge(&bridge)?)?;
     run(Command::new("lake")
         .current_dir(work)
@@ -303,7 +356,7 @@ fn check(work: &Path) -> Result {
     )?;
     fs::write(work.join(BRIDGE), bridge)?;
 
-    progress(6, "weaker saturation wrapping", &remaining(1));
+    progress(6, "weaker saturation wrapping", &remaining(5));
     fs::write(work.join(SATURATION), weaker_saturation(&saturation)?)?;
     run(Command::new("lake")
         .current_dir(work)
@@ -314,12 +367,62 @@ fn check(work: &Path) -> Result {
     )?;
     fs::write(work.join(SATURATION), saturation)?;
 
+    progress(7, "weaker McGill block delay", &remaining(4));
+    fs::write(work.join(MCGILL_BLOCK), weaker_mcgill_block(&mcgill_block)?)?;
+    run(Command::new("lake")
+        .current_dir(work)
+        .args(["build", "Model"]))?;
+    reject(
+        work,
+        "Challenge and solution theorem statement do not match: 'McGillBlock.onset_delay'",
+    )?;
+    fs::write(work.join(MCGILL_BLOCK), mcgill_block)?;
+
+    progress(8, "weaker McGill winning block", &remaining(3));
+    fs::write(
+        work.join(MCGILL_WINNING),
+        weaker_mcgill_winning(&mcgill_winning)?,
+    )?;
+    run(Command::new("lake")
+        .current_dir(work)
+        .args(["build", "Model"]))?;
+    reject(
+        work,
+        "Challenge and solution theorem statement do not match: 'McGillBlock.onset_of_winning'",
+    )?;
+    fs::write(work.join(MCGILL_WINNING), mcgill_winning)?;
+
+    progress(9, "weaker critical-band shared edge", &remaining(2));
+    fs::write(
+        work.join(BAND_GEOMETRY),
+        weaker_band_geometry(&band_geometry)?,
+    )?;
+    run(Command::new("lake")
+        .current_dir(work)
+        .args(["build", "Model"]))?;
+    reject(
+        work,
+        "Challenge and solution theorem statement do not match: 'BandGeometry.shared_edge'",
+    )?;
+    fs::write(work.join(BAND_GEOMETRY), band_geometry)?;
+
+    progress(10, "weaker block-list start preservation", &remaining(1));
+    fs::write(work.join(BOUNDS_SPEC), weaker_bounds_spec(&bounds_spec)?)?;
+    run(Command::new("lake")
+        .current_dir(work)
+        .args(["build", "Model"]))?;
+    reject(
+        work,
+        "Challenge and solution theorem statement do not match: 'TwoF.Bounds.laterBlocksPreserveStart'",
+    )?;
+    fs::write(work.join(BOUNDS_SPEC), bounds_spec)?;
+
     let eta = format!("~{}s", kernels.as_secs());
-    progress(7, "restored statements", &eta);
+    progress(11, "restored statements", &eta);
     replay(work, "restored")?;
-    progress(8, "verified", "0s");
+    progress(12, "verified", "0s");
     println!(
-        "We rejected five weaker statements and the unapproved axiom, then rechecked the originals."
+        "We rejected nine weaker statements and the unapproved axiom, then rechecked the originals."
     );
     Ok(())
 }
@@ -330,6 +433,10 @@ fn independent_mutations() {
     let reverse = include_str!("../formal/lean/ReverseEndpoint.lean");
     let bridge = include_str!("../formal/lean/EndpointBridge.lean");
     let saturation = include_str!("../formal/lean/PcmSaturation.lean");
+    let mcgill_block = include_str!("../formal/lean/McGillBlock.lean");
+    let mcgill_winning = include_str!("../formal/lean/McGillWinning.lean");
+    let band_geometry = include_str!("../formal/lean/BandGeometry.lean");
+    let bounds_spec = include_str!("../formal/lean/BoundsSpec.lean");
     assert_eq!(
         weaker_pcm(pcm).unwrap().replace(" (_same : a = b)", ""),
         pcm
@@ -355,6 +462,30 @@ fn independent_mutations() {
     let weak_sat = weaker_saturation(saturation).unwrap();
     assert!(weak_sat.contains("\ntheorem wrapping_i16_abs_of_min_fails_activity : True := trivial\n"));
     assert_ne!(weak_sat, saturation);
+    assert_eq!(
+        weaker_mcgill_block(mcgill_block)
+            .unwrap()
+            .replace(" (_same : left = right)", ""),
+        mcgill_block
+    );
+    assert_eq!(
+        weaker_mcgill_winning(mcgill_winning)
+            .unwrap()
+            .replace(" (_mono : L = R)", ""),
+        mcgill_winning
+    );
+    assert_eq!(
+        weaker_band_geometry(band_geometry)
+            .unwrap()
+            .replace(" (_ordered : l ≤ r)", ""),
+        band_geometry
+    );
+    assert_eq!(
+        weaker_bounds_spec(bounds_spec)
+            .unwrap()
+            .replace(" (_nonempty : pre ≠ [])", ""),
+        bounds_spec
+    );
     let mutated = extra_axiom(pcm).unwrap();
     assert!(mutated.contains("axiom pcm16MagnitudeBound (x : Int)"));
     assert!(mutated.contains("x.natAbs ≤ 32768\n\n/-- Even five copies"));
