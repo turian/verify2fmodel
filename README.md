@@ -46,17 +46,17 @@ samples on the PCM16 grid.
 🟡 Reflexivity ($d(x,x) = 0$, i.e. $S(x,x) = 100$) on the PCM16 grid remains
 open. The normalized interface has a separate rounding rule.
 
-#### Expected psychoacoustic non-metricity (practitioner guardrails)
+#### Expected non-metricity for directional quality models (practitioner guardrails)
 
 | Property | [torch2fmodel 0.9.0 on CPU](https://github.com/turian/verify2fmodel/issues/162) · 48 kHz mono waveforms |
 | --- | --- |
-| Separation $d(x,y) = 0 \Rightarrow x = y$ | ℹ️ Not satisfied — expected for PEAQ/psychoacoustic models; downstream guardrail. [Distinct clips differing by 1 PCM16 LSB (−90 dBFS, sub-JND) scored 100 both ways](#perfect-scores-can-hide-differences) after clipping. |
-| Substitution | ℹ️ Not satisfied — expected for PEAQ/psychoacoustic models; downstream guardrail. [Two references scoring 100 against each other](#perfect-scores-can-hide-differences) ranked two predictions in opposite orders. |
-| Symmetry $d(x,y) = d(y,x)$ | ℹ️ Not satisfied — expected for PEAQ/psychoacoustic models; downstream guardrail. Directional masking is inherently asymmetric (`ADB` literally stands for *Asymmetric* Disturbance Blocks); [swapping two clips](#no-symmetric-score-preserves-all-three-rankings) changed $d$ from 35.83 to 17.27. |
-| Can a symmetric score preserve all rankings? | ℹ️ Not satisfied — expected for PEAQ/psychoacoustic models; downstream guardrail. [Ranking cycles occurred in 322 of 32,509 speech triples](#no-symmetric-score-preserves-all-three-rankings) (non-independent overlapping triples from 59 clips of one speaker). |
-| Triangle inequality $d(x,z) \le d(x,y) + d(y,z)$ | ℹ️ Not satisfied — expected for PEAQ/psychoacoustic models; downstream guardrail. JND stacking and nonlinear perceptual scaling violate subadditivity: [on three active clips](#averaging-directions-still-violates-the-triangle-inequality), $16.73 > 4.95 + 4.07$. |
-| Metric or pseudometric | ℹ️ Neither — expected for PEAQ/psychoacoustic models; downstream guardrail. Both require symmetry and the triangle inequality. |
-| Does halving every sample error improve the score? | ℹ️ Not satisfied — expected for PEAQ/psychoacoustic models; downstream guardrail. Time-domain MSE error-halving does not guarantee perceptual improvement: [quality fell from 52.66 to 43.46](#halving-every-sample-error-can-worsen-the-score) on a one-second example. |
+| Separation $d(x,y) = 0 \Rightarrow x = y$ | ℹ️ Not satisfied — expected for directional quality models; downstream guardrail. [Distinct clips differing by 1 PCM16 count (≈ −90.31 dBFS peak) scored 100 both ways](#perfect-scores-can-hide-differences) after clipping (that amplitude difference alone does not establish a human just-noticeable difference). |
+| Substitution | ℹ️ Not satisfied — expected for directional quality models; downstream guardrail. [Two references scoring 100 against each other](#perfect-scores-can-hide-differences) ranked two predictions in opposite orders. |
+| Symmetry $d(x,y) = d(y,x)$ | ℹ️ Not satisfied — expected for PEAQ/psychoacoustic models; downstream guardrail. PEAQ anchors excitation, masking, and disturbance weighting to the reference channel, so reference-vs-test scores are directional by design; [swapping two clips](#no-symmetric-score-preserves-all-three-rankings) changed $d$ from 35.83 to 17.27. |
+| Can a symmetric score preserve all rankings? | ℹ️ Not satisfied — expected for directional quality models; downstream guardrail. [Ranking cycles occurred in 322 of 32,509 speech triples](#no-symmetric-score-preserves-all-three-rankings) (non-independent overlapping triples from 59 clips of one speaker). |
+| Triangle inequality $d(x,z) \le d(x,y) + d(y,z)$ | ℹ️ Not satisfied — expected for directional quality models; downstream guardrail. [On three active clips](#averaging-directions-still-violates-the-triangle-inequality), $16.73 > 4.95 + 4.07$; this counterexample establishes non-subadditivity without isolating a single perceptual cause. |
+| Metric or pseudometric | ℹ️ Neither — expected for directional quality models; downstream guardrail. Both require symmetry and the triangle inequality. |
+| Does halving every sample error improve the score? | ℹ️ Not satisfied — expected for directional quality models; downstream guardrail. Halving every time-domain sample error lowered the predicted quality score [from 52.66 to 43.46](#halving-every-sample-error-can-worsen-the-score) on a one-second example; listener preference remains unmeasured. |
 
 For downstream pipelines that assume distance geometry, violations of the
 triangle inequality rule out a directed metric, and a score of 100 ($d = 0$)
@@ -68,10 +68,12 @@ To explain differences in final scores, we trace which frames each
 implementation selects and how it processes them.
 
 - **Silent-reference boundary edge case.** [ITU-R BS.1387-1 §5.2.4.4](https://www.itu.int/dms_pubrec/itu-r/rec/bs/R-REC-BS.1387-1-200111-S%21%21PDF-E.pdf)
-  permits excluding inactive reference frames, and we found
+  defines reference-activity boundary exclusion, McGill `PQevalAudio` Basic v1r0
+  implements it with a block-stride scanner (`PQdataBoundary.m`), and we found
   [no general rule](https://github.com/turian/torch2fmodel/blob/main/research/publications-only/spec.md#initialization-and-temporal-averaging)
-  for scoring a clip when zero frames qualify. With a silent reference,
-  [a loud square wave scored 100](#silence-can-yield-a-perfect-score);
+  for scoring a clip when zero frames qualify. Because the historical reducer
+  leaves both features at zero when zero frames are retained, with a silent
+  reference [a loud square wave scored 100](#silence-can-yield-a-perfect-score);
   [Torcoli et al. (WASPAA 2021, §2.1)](https://arxiv.org/abs/2110.11438v1)
   identified this silent-reference failure and proposed a boundary-disabled variant.
 - **Implementation differences.** McGill’s PQevalAudio and audioeval-rs matched
@@ -201,9 +203,10 @@ We did not test listener preferences.
 With a silent reference, the
 [historical scorer](https://github.com/turian/verify2fmodel/issues/99#issuecomment-7743702110)
 gave both silence and a loud square wave 100. [ITU-R BS.1387-1 §5.2.4.4](https://www.itu.int/dms_pubrec/itu-r/rec/bs/R-REC-BS.1387-1-200111-S%21%21PDF-E.pdf)
-permits excluding inactive reference frames; when no frames qualify for
-comparison, both features are zero and the raw score of 118.53 clips to
-100. [Torcoli et al. (WASPAA 2021, §2.1)](https://arxiv.org/abs/2110.11438v1)
+defines reference-activity boundary exclusion (which McGill implements via
+`PQdataBoundary.m`); when zero frames qualify, the historical reducer defaults
+both features to zero and the raw score of 118.53 clips to 100.
+[Torcoli et al. (WASPAA 2021, §2.1)](https://arxiv.org/abs/2110.11438v1)
 documented this failure mode and described a boundary-disabled variant. For
 evaluation, we recommend
 [excluding pairs with no retained frames](https://github.com/turian/torch2fmodel#check-coverage-before-averaging)
@@ -324,8 +327,8 @@ and averaging eligibility.
 
 | Source | What we check |
 | --- | --- |
-| [Kastner & Herre (WASPAA 2019)](https://doi.org/10.1109/WASPAA.2019.8937179), [ITU-R BS.1387-1](https://www.itu.int/dms_pubrec/itu-r/rec/bs/R-REC-BS.1387-1-200111-S%21%21PDF-E.pdf#page=37) (§5.2.4.4, Table 6), and ITU-R BS.1387-2 (2023) | Published framing, inactive-frame exclusion rules (§5.2.4.4 vs BS.1387-2), critical-band edges, and our [publications-only reading](https://github.com/turian/torch2fmodel/blob/main/research/publications-only/spec.md#reference-samples-and-frame-coordinates). |
-| [April 2020 AudioLabs supplement](https://www.audiolabs-erlangen.de/resources/2019-WASPAA-SEBASS#NewModelParams), Kastner (2024 PhD thesis, §§7.8.1–7.8.3), and [Kabal (2002)](https://www.mmsp.ece.mcgill.ca/Documents/Reports/2002/KabalR2002v2.pdf) (`PQevalAudio` Basic v1r0) | Recalibration of the 2f regression for McGill `PQevalAudio` Basic v1r0 features, activity bounds, and the [182 SASSEC targets](docs/comparison.md#what-the-182-comparisons-measure) (SASSEC is the exposed calibration corpus—verifying numerical parity, not unseen generalization). |
+| [Kastner & Herre (WASPAA 2019)](https://doi.org/10.1109/WASPAA.2019.8937179) and [ITU-R BS.1387-1](https://www.itu.int/dms_pubrec/itu-r/rec/bs/R-REC-BS.1387-1-200111-S%21%21PDF-E.pdf#page=37) (Table 6, §5.2.4.4; audit against superseding ITU-R BS.1387-2 (2023) tracked in [#294](https://github.com/turian/verify2fmodel/issues/294)) | Published framing, activity-boundary rules, critical-band edges, and our [publications-only reading](https://github.com/turian/torch2fmodel/blob/main/research/publications-only/spec.md#reference-samples-and-frame-coordinates). |
+| [April 2020 AudioLabs supplement](https://www.audiolabs-erlangen.de/resources/2019-WASPAA-SEBASS#NewModelParams) and [Kabal (2002)](https://www.mmsp.ece.mcgill.ca/Documents/Reports/2002/KabalR2002v2.pdf) (`PQevalAudio` Basic v1r0) | Recalibration of the 2f regression for McGill `PQevalAudio` Basic v1r0 features, activity bounds, and the published [182 SASSEC targets](docs/comparison.md#what-the-182-comparisons-measure) (verifying numerical parity against the published calibration table rather than unseen generalization; Kastner 2024 primary-text audit tracked in [#294](https://github.com/turian/verify2fmodel/issues/294)). |
 | [Torcoli et al. (WASPAA 2021, §2.1)](https://arxiv.org/abs/2110.11438v1) | Silent-reference 2f failure mode and boundary-disabled variant. |
 | Independent ports ([audioeval-rs](https://github.com/valadaptive/audioeval-rs), [Seabass](https://github.com/kwatcharasupat/2f-model), [PyEvalAudio](https://github.com/turian/torch2fmodel/tree/main/experiments/upstream-paper#results-on-four-pinned-implementations)) | Start-rule, frame-count, and [published score differences](docs/comparison.md). |
 | [torch2fmodel 0.9.3](https://github.com/turian/torch2fmodel) (and historical [0.9.0](results/torch2fmodel/0.9.0/README.md)) | SASSEC scores on CPU and eight CUDA GPUs, [ODAQ scores on CPU](results/torch2fmodel/0.9.3/odaq.json), detector decisions, and waveform gradients ([0.9.3 CPU](results/torch2fmodel/0.9.3/evidence.json) and [CUDA](results/torch2fmodel/0.9.3/cuda.json)). |
