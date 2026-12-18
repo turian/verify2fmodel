@@ -427,7 +427,8 @@ fn check_axiom_report(
     permitted_axioms: &BTreeSet<String>,
 ) -> Result<()> {
     let mut seen = BTreeSet::new();
-    for line in output.lines() {
+    let mut lines = output.lines();
+    while let Some(line) = lines.next() {
         if let Some((prefix, _)) = line.split_once("' does not depend on any axioms") {
             let name = prefix
                 .rsplit('\'')
@@ -443,7 +444,20 @@ fn check_axiom_report(
                 .next()
                 .filter(|s| !s.is_empty())
                 .ok_or_else(|| format!("malformed axiom line: {line}"))?;
-            let body = rest
+            let mut joined = rest.to_owned();
+            while !joined.ends_with(']') {
+                let Some(next) = lines.next() else {
+                    return Err(format!("unclosed axiom list: {line}").into());
+                };
+                if next.contains("' depends on axioms: [")
+                    || next.contains("' does not depend on any axioms")
+                {
+                    return Err(format!("unclosed axiom list: {line}").into());
+                }
+                joined.push(' ');
+                joined.push_str(next.trim());
+            }
+            let body = joined
                 .strip_suffix(']')
                 .ok_or_else(|| format!("unclosed axiom list: {line}"))?;
             for raw in body.split(',') {
@@ -1186,6 +1200,26 @@ fn statement_check_axioms_are_listed_and_enforced() {
         .collect::<Vec<_>>()
         .join("\n");
     assert!(check_axiom_report(&missing_last, &STATEMENT_CHECK_AXIOM_THEOREMS, &permitted).is_err());
+
+    // Lean wraps long #print axioms lists across lines; permitted wrapped lists pass,
+    // wrapped disallowed axioms fail, and unclosed lists before the next theorem fail.
+    let wrapped_ok = good_log.replacen(
+        "[propext]",
+        "[propext,\n Classical.choice,\n Quot.sound]",
+        1,
+    );
+    check_axiom_report(&wrapped_ok, &STATEMENT_CHECK_AXIOM_THEOREMS, &permitted).unwrap();
+    let wrapped_sorry = good_log.replacen(
+        "[propext]",
+        "[propext,\n sorryAx]",
+        1,
+    );
+    assert!(check_axiom_report(&wrapped_sorry, &STATEMENT_CHECK_AXIOM_THEOREMS, &permitted).is_err());
+    let unclosed_before_next = good_log.replacen("[propext]", "[propext,", 1);
+    assert!(
+        check_axiom_report(&unclosed_before_next, &STATEMENT_CHECK_AXIOM_THEOREMS, &permitted)
+            .is_err()
+    );
 }
 
 #[cfg(test)]
