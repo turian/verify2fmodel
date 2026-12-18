@@ -1519,6 +1519,23 @@ where
     })
 }
 
+/// Classify the result of streaming all input bytes to FFmpeg's stdin against the child exit status.
+/// A `BrokenPipe` is ignored only when the child exited non-zero (so the caller receives the child's
+/// `NonZeroExit` status and stderr diagnostics); exiting 0 before consuming all stdin bytes fails closed.
+pub fn check_stdin_write_result(
+    write_res: std::io::Result<()>,
+    status_success: bool,
+) -> Result<(), String> {
+    match write_res {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe && !status_success => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => Err(
+            "strict ffmpeg exited 0 before reading all input bytes from stdin".to_owned(),
+        ),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
 /// Run real `ffmpeg` with strict fail-closed flags, stdin byte streaming, staged output validation,
 /// non-empty stderr/stdout rejection, and optional Rust equivalence.
 pub fn strict_ffmpeg_decode(
@@ -1590,17 +1607,7 @@ pub fn strict_ffmpeg_decode(
             let stdout = stdout_res.map_err(|e| e.to_string())?;
             let stderr = stderr_res.map_err(|e| e.to_string())?;
 
-            match write_res {
-                Ok(()) => {}
-                Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe && !status.success() => {}
-                Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => {
-                    return Err(
-                        "strict ffmpeg exited 0 before reading all input bytes from stdin"
-                            .to_owned(),
-                    );
-                }
-                Err(e) => return Err(e.to_string()),
-            }
+            check_stdin_write_result(write_res, status.success())?;
 
             Ok(FfmpegCommandOutput {
                 status_code: status.code(),

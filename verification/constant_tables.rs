@@ -34,8 +34,9 @@
 //!   `PQCB.m` / `AFsp-v9r0` `CB/PQCB.h` and ITU-R BS.1387-1/2 Table 6
 //!   (`fu[28]`, `fl[66]`, `fu[70]`, and `fc[100]`), cross-checked against
 //!   analytical `650 * sinh(z / 7)`, FFT bin `198` overlap / interior
-//!   partition-of-unity, and center-derived table sensitivity, with 10 planted
-//!   negative controls (<https://github.com/turian/verify2fmodel/issues/294#issuecomment-7837554029>).
+//!   partition-of-unity, and center-derived table sensitivity (including
+//!   spreading `normalization`), with 16 planted negative controls
+//!   (<https://github.com/turian/verify2fmodel/issues/294#issuecomment-7837554029>).
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -254,6 +255,13 @@ fn analytical_bs1387_basic_bands(
     out
 }
 
+/// Analytical-to-Table-6 tolerance (`0.001 + 5e-7 * f` Hz): ITU-R BS.1387-1/2
+/// Table 6 rounds frequencies to 3 decimal places, and across all 327 entries
+/// about 100 upper-band entries deviate from `650 * sinh(z / 7)` by more than
+/// `0.0005 Hz`, growing with frequency to a maximum of `0.002505 Hz` at
+/// `fu[107]` / `fl[108]` (`17385.420 Hz` vs `17385.417495 Hz`, `≈ 1.4e-7 * f`),
+/// where `0.001 + 5e-7 * f ≈ 0.00969 Hz` gives `~3.9x` headroom (while
+/// `fc[100]` sits `0.0016 Hz` from `13296.848 Hz`).
 fn bs1387_table6_analytical_tolerance_hz(analytical_hz: f64) -> f64 {
     0.001_f64 + 5.0e-7_f64 * analytical_hz
 }
@@ -574,9 +582,54 @@ struct ComputedTables {
 struct CenterDerivedTables {
     internal_noise: Vec<f64>,
     upper_base: Vec<f64>,
+    normalization: Vec<f64>,
     retention_030: Vec<f64>,
     retention_050: Vec<f64>,
     noise_weight: Vec<f64>,
+}
+
+fn compute_lower_spreading_tables() -> (Vec<f64>, Vec<f64>) {
+    let lower = 10.0_f64.powf(-2.7_f64 / 4.0_f64);
+    let lower_sum: Vec<f64> = (0..BASIC_BANDS)
+        .map(|b| (1.0_f64 - lower.powf((1 + b) as f64)) / (1.0_f64 - lower))
+        .collect();
+
+    let mut lower_transfer = Vec::with_capacity(BASIC_BANDS * BASIC_BANDS);
+    for src in 0..BASIC_BANDS {
+        for dst in 0..BASIC_BANDS {
+            let d = (src as isize - dst as isize).max(0) as f64;
+            lower_transfer.push(lower.powf(d));
+        }
+    }
+    (lower_sum, lower_transfer)
+}
+
+fn compute_spreading_normalization(
+    upper_base: &[f64],
+    lower_sum: &[f64],
+    lower_transfer: &[f64],
+) -> Vec<f64> {
+    let mut normalized_unit = Vec::with_capacity(BASIC_BANDS);
+    for src in 0..BASIC_BANDS {
+        let u = upper_base[src];
+        let upper_sum = (1.0_f64 - u.powf((BASIC_BANDS - src) as f64)) / (1.0_f64 - u);
+        normalized_unit.push(1.0_f64 / (lower_sum[src] + upper_sum - 1.0_f64));
+    }
+
+    let mut normalization = Vec::with_capacity(BASIC_BANDS);
+    for dst in 0..BASIC_BANDS {
+        let mut acc = 0.0_f64;
+        for src in 0..BASIC_BANDS {
+            let transfer = if dst > src {
+                upper_base[src].powf((dst - src) as f64)
+            } else {
+                lower_transfer[src * BASIC_BANDS + dst]
+            };
+            acc += (normalized_unit[src] * transfer).powf(0.4_f64);
+        }
+        normalization.push(acc.powf(1.0_f64 / 0.4_f64));
+    }
+    normalization
 }
 
 fn compute_band_overlap(bands_hz: &[[f64; 3]; BASIC_BANDS]) -> (Vec<Vec<f64>>, Vec<i64>, Vec<f64>) {
@@ -627,7 +680,11 @@ fn compute_band_overlap(bands_hz: &[[f64; 3]; BASIC_BANDS]) -> (Vec<Vec<f64>>, V
     (overlap, band_bins, band_weights)
 }
 
-fn compute_center_derived_tables(center: &[f64]) -> CenterDerivedTables {
+fn compute_center_derived_tables(
+    center: &[f64],
+    lower_sum: &[f64],
+    lower_transfer: &[f64],
+) -> CenterDerivedTables {
     let internal_noise: Vec<f64> = center
         .iter()
         .map(|&c| 10.0_f64.powf(0.1456_f64 * (c / 1000.0_f64).powf(-0.8_f64)))
@@ -636,6 +693,7 @@ fn compute_center_derived_tables(center: &[f64]) -> CenterDerivedTables {
         .iter()
         .map(|&c| 10.0_f64.powf((-2.4_f64 - 23.0_f64 / c) / 4.0_f64))
         .collect();
+    let normalization = compute_spreading_normalization(&upper_base, lower_sum, lower_transfer);
     let retention = |tau_100: f64| -> Vec<f64> {
         center
             .iter()
@@ -654,6 +712,7 @@ fn compute_center_derived_tables(center: &[f64]) -> CenterDerivedTables {
     CenterDerivedTables {
         internal_noise,
         upper_base,
+        normalization,
         retention_030,
         retention_050,
         noise_weight,
@@ -697,47 +756,15 @@ fn compute_independent_tables() -> ComputedTables {
     }
 
     let (_, band_bins, band_weights) = compute_band_overlap(&BANDS_HZ);
+    let (lower_sum, lower_transfer) = compute_lower_spreading_tables();
     let CenterDerivedTables {
         internal_noise,
         upper_base,
+        normalization,
         retention_030,
         retention_050,
         noise_weight,
-    } = compute_center_derived_tables(&center);
-
-    let lower = 10.0_f64.powf(-2.7_f64 / 4.0_f64);
-    let lower_sum: Vec<f64> = (0..BASIC_BANDS)
-        .map(|b| (1.0_f64 - lower.powf((1 + b) as f64)) / (1.0_f64 - lower))
-        .collect();
-
-    let mut lower_transfer = Vec::with_capacity(BASIC_BANDS * BASIC_BANDS);
-    for src in 0..BASIC_BANDS {
-        for dst in 0..BASIC_BANDS {
-            let d = (src as isize - dst as isize).max(0) as f64;
-            lower_transfer.push(lower.powf(d));
-        }
-    }
-
-    let mut normalized_unit = Vec::with_capacity(BASIC_BANDS);
-    for src in 0..BASIC_BANDS {
-        let u = upper_base[src];
-        let upper_sum = (1.0_f64 - u.powf((BASIC_BANDS - src) as f64)) / (1.0_f64 - u);
-        normalized_unit.push(1.0_f64 / (lower_sum[src] + upper_sum - 1.0_f64));
-    }
-
-    let mut normalization = Vec::with_capacity(BASIC_BANDS);
-    for dst in 0..BASIC_BANDS {
-        let mut acc = 0.0_f64;
-        for src in 0..BASIC_BANDS {
-            let transfer = if dst > src {
-                upper_base[src].powf((dst - src) as f64)
-            } else {
-                lower_transfer[src * BASIC_BANDS + dst]
-            };
-            acc += (normalized_unit[src] * transfer).powf(0.4_f64);
-        }
-        normalization.push(acc.powf(1.0_f64 / 0.4_f64));
-    }
+    } = compute_center_derived_tables(&center, &lower_sum, &lower_transfer);
 
     ComputedTables {
         bands_hz,
@@ -868,8 +895,35 @@ fn verify_bs1387_table6_claim(
 
     // 4. Single-bin overlap and partition-of-unity mechanistic witnesses using
     //    the same `compute_band_overlap` builder verified against `torch2fmodel 0.9.3`.
+    let (mcgill_bins, mcgill_weights) =
+        verify_bs1387_table6_overlap_witnesses(mcgill_bands, &itu_bands)?;
+
+    // 5. Center-frequency mechanistic witness for fc[100]: patching fc[100] alone
+    //    leaves band_bins and band_weights bit-identical (0 ULP), while shifting
+    //    every center-frequency-derived constant table at band 100 (including
+    //    spreading `normalization`).
+    let fc100_entry = discrepancies
+        .iter()
+        .copied()
+        .find(|d| d.band == 100 && d.column == BandColumn::Center)
+        .ok_or_else(|| "missing band 100 center discrepancy".to_owned())?;
+    let fc100_only = apply_table6_discrepancies(mcgill_bands, &[fc100_entry]);
+    verify_bs1387_table6_fc100_sensitivity(
+        mcgill_bands,
+        &fc100_only,
+        &mcgill_bins,
+        &mcgill_weights,
+    )?;
+
+    Ok(())
+}
+
+fn verify_bs1387_table6_overlap_witnesses(
+    mcgill_bands: &[[f64; 3]; BASIC_BANDS],
+    itu_bands: &[[f64; 3]; BASIC_BANDS],
+) -> Result<(Vec<i64>, Vec<f64>), String> {
     let (mcgill_overlap, mcgill_bins, mcgill_weights) = compute_band_overlap(mcgill_bands);
-    let (itu_overlap, _, _) = compute_band_overlap(&itu_bands);
+    let (itu_overlap, _, _) = compute_band_overlap(itu_bands);
 
     let expected_bin198_b70 = (4643.482_f64 - 4628.90625_f64) / 23.4375_f64;
     if (mcgill_overlap[70][198] - expected_bin198_b70).abs() > 1.0e-15 {
@@ -911,34 +965,67 @@ fn verify_bs1387_table6_claim(
         ));
     }
 
-    // 5. Center-frequency mechanistic witness for fc[100]: patching fc[100] alone
-    //    leaves band_bins and band_weights bit-identical (0 ULP), while shifting
-    //    every center-frequency-derived constant table at band 100.
-    let fc100_entry = discrepancies
-        .iter()
-        .copied()
-        .find(|d| d.band == 100 && d.column == BandColumn::Center)
-        .ok_or_else(|| "missing band 100 center discrepancy".to_owned())?;
-    let fc100_only = apply_table6_discrepancies(mcgill_bands, &[fc100_entry]);
-    let (_, fc100_bins, fc100_weights) = compute_band_overlap(&fc100_only);
-    if sha256_i64_le(&fc100_bins) != sha256_i64_le(&mcgill_bins)
-        || sha256_f64_le(&fc100_weights) != sha256_f64_le(&mcgill_weights)
+    Ok((mcgill_bins, mcgill_weights))
+}
+
+fn verify_bs1387_table6_fc100_sensitivity(
+    mcgill_bands: &[[f64; 3]; BASIC_BANDS],
+    fc100_only: &[[f64; 3]; BASIC_BANDS],
+    mcgill_bins: &[i64],
+    mcgill_weights: &[f64],
+) -> Result<(), String> {
+    let (_, fc100_bins, fc100_weights) = compute_band_overlap(fc100_only);
+    if sha256_i64_le(&fc100_bins) != sha256_i64_le(mcgill_bins)
+        || sha256_f64_le(&fc100_weights) != sha256_f64_le(mcgill_weights)
     {
         return Err("fc[100]-only patch unexpectedly altered band_bins or band_weights".into());
     }
     let mcgill_centers: Vec<f64> = mcgill_bands.iter().map(|r| r[1]).collect();
     let fc100_centers: Vec<f64> = fc100_only.iter().map(|r| r[1]).collect();
-    let mcgill_derived = compute_center_derived_tables(&mcgill_centers);
-    let fc100_derived = compute_center_derived_tables(&fc100_centers);
-    if mcgill_derived.internal_noise[100].to_bits() == fc100_derived.internal_noise[100].to_bits()
-        || mcgill_derived.upper_base[100].to_bits() == fc100_derived.upper_base[100].to_bits()
-        || mcgill_derived.retention_030[100].to_bits() == fc100_derived.retention_030[100].to_bits()
-        || mcgill_derived.retention_050[100].to_bits() == fc100_derived.retention_050[100].to_bits()
-        || mcgill_derived.noise_weight[100].to_bits() == fc100_derived.noise_weight[100].to_bits()
-    {
-        return Err("fc[100]-only patch failed to shift center-derived band 100 tables".into());
+    let (lower_sum, lower_transfer) = compute_lower_spreading_tables();
+    let mcgill_derived =
+        compute_center_derived_tables(&mcgill_centers, &lower_sum, &lower_transfer);
+    let fc100_derived =
+        compute_center_derived_tables(&fc100_centers, &lower_sum, &lower_transfer);
+    let checks: [(&str, f64, f64); 6] = [
+        (
+            "internal_noise",
+            mcgill_derived.internal_noise[100],
+            fc100_derived.internal_noise[100],
+        ),
+        (
+            "upper_base",
+            mcgill_derived.upper_base[100],
+            fc100_derived.upper_base[100],
+        ),
+        (
+            "normalization",
+            mcgill_derived.normalization[100],
+            fc100_derived.normalization[100],
+        ),
+        (
+            "retention_030",
+            mcgill_derived.retention_030[100],
+            fc100_derived.retention_030[100],
+        ),
+        (
+            "retention_050",
+            mcgill_derived.retention_050[100],
+            fc100_derived.retention_050[100],
+        ),
+        (
+            "noise_weight",
+            mcgill_derived.noise_weight[100],
+            fc100_derived.noise_weight[100],
+        ),
+    ];
+    for (table_name, mcgill_val, patched_val) in checks {
+        if mcgill_val.to_bits() == patched_val.to_bits() {
+            return Err(format!(
+                "fc[100]-only patch failed to shift center-derived band 100 table {table_name}"
+            ));
+        }
     }
-
     Ok(())
 }
 
@@ -948,8 +1035,8 @@ fn run_bs1387_table6_controls() -> Result<usize, String> {
 
     let mut caught = 0usize;
 
-    // 1. Omitting any single discrepancy (including the newly discovered fc[100]
-    //    4th typo, leaving only the 3 band-edge typos) must fail verification.
+    // 1. Omitting any single discrepancy (including the band 100 center-frequency
+    //    entry fc[100], leaving only the 3 band-edge discrepancies) must fail verification.
     for omit_idx in 0..BS1387_TABLE6_DISCREPANCIES.len() {
         let omitted = BS1387_TABLE6_DISCREPANCIES[omit_idx];
         let subset: Vec<Table6Discrepancy> = BS1387_TABLE6_DISCREPANCIES
@@ -1040,6 +1127,93 @@ fn run_bs1387_table6_controls() -> Result<usize, String> {
     if !err.contains("band 100 center McGill value mismatch") {
         return Err(format!(
             "mutated-fc100 control failed with unexpected reason {err:?}"
+        ));
+    }
+    caught += 1;
+
+    // 6. Dedicated planted negative controls bypassing step 3 so the bin-198
+    //    overlap, interior partition-of-unity, and fc[100] center-sensitivity
+    //    assertions in steps 4 and 5 are individually shown to fail.
+    let (_, mcgill_bins, mcgill_weights) = compute_band_overlap(&BANDS_HZ);
+
+    // 6a. ITU Table 6 bin-198 overlap check fails when fu[70] retains McGill's 4643.482 Hz.
+    let mut bad_itu_bin198 = itu_bands;
+    bad_itu_bin198[70][2] = 4643.482_f64;
+    let err = verify_bs1387_table6_overlap_witnesses(&BANDS_HZ, &bad_itu_bin198)
+        .expect_err("reverted fu[70] must fail ITU bin-198 overlap check");
+    if !err.contains("ITU Table 6 bin 198 -> band 70 overlap must be 0.0") {
+        return Err(format!(
+            "step4-itu-bin198 control failed with unexpected reason {err:?}"
+        ));
+    }
+    caught += 1;
+
+    // 6b. McGill bin-198 overlap check fails when McGill fu[70] is replaced by 4616.482 Hz.
+    let mut bad_mcgill_bin198 = BANDS_HZ;
+    bad_mcgill_bin198[70][2] = 4616.482_f64;
+    let err = verify_bs1387_table6_overlap_witnesses(&bad_mcgill_bin198, &itu_bands)
+        .expect_err("patched McGill fu[70] must fail McGill bin-198 overlap check");
+    if !err.contains("McGill bin 198 -> band 70 overlap mismatch") {
+        return Err(format!(
+            "step4-mcgill-bin198 control failed with unexpected reason {err:?}"
+        ));
+    }
+    caught += 1;
+
+    // 6c. ITU interior partition-of-unity check fails at bin 40 while bin-198 checks pass.
+    let mut bad_itu_pou = itu_bands;
+    bad_itu_pou[28][2] = 933.113_f64;
+    let err = verify_bs1387_table6_overlap_witnesses(&BANDS_HZ, &bad_itu_pou)
+        .expect_err("band-28 gap in ITU table must fail interior partition-of-unity check");
+    if !err.contains("ITU Table 6 partition-of-unity violation at interior FFT bin 40") {
+        return Err(format!(
+            "step4-itu-pou control failed with unexpected reason {err:?}"
+        ));
+    }
+    caught += 1;
+
+    // 6d. McGill interior partition-of-unity break set check fails when band-28 gap is closed
+    //     while bin-198 checks pass.
+    let mut bad_mcgill_pou = BANDS_HZ;
+    bad_mcgill_pou[28][2] = 933.119_f64;
+    let err = verify_bs1387_table6_overlap_witnesses(&bad_mcgill_pou, &itu_bands)
+        .expect_err("closing McGill band-28 gap must fail McGill partition-of-unity break set");
+    if !err.contains("McGill partition-of-unity violations mismatch") {
+        return Err(format!(
+            "step4-mcgill-pou control failed with unexpected reason {err:?}"
+        ));
+    }
+    caught += 1;
+
+    // 6e. fc[100] overlap-invariance check fails when an edge is also mutated.
+    let mut edge_mutated = BANDS_HZ;
+    edge_mutated[70][2] = 4616.482_f64;
+    edge_mutated[100][1] = 13296.850_f64;
+    let err = verify_bs1387_table6_fc100_sensitivity(
+        &BANDS_HZ,
+        &edge_mutated,
+        &mcgill_bins,
+        &mcgill_weights,
+    )
+    .expect_err("mutating band edge must fail fc[100] overlap-invariance check");
+    if !err.contains("fc[100]-only patch unexpectedly altered band_bins or band_weights") {
+        return Err(format!(
+            "step5-overlap-invariance control failed with unexpected reason {err:?}"
+        ));
+    }
+    caught += 1;
+
+    // 6f. fc[100] center-sensitivity check fails when fc[100] is unchanged (overlap passes).
+    let err = verify_bs1387_table6_fc100_sensitivity(
+        &BANDS_HZ,
+        &BANDS_HZ,
+        &mcgill_bins,
+        &mcgill_weights,
+    )
+    .expect_err("no-op fc[100] patch must fail center-derived table sensitivity check");
+    if !err.contains("fc[100]-only patch failed to shift center-derived band 100 table") {
+        return Err(format!(
+            "step5-center-sensitivity control failed with unexpected reason {err:?}"
         ));
     }
     caught += 1;
@@ -1998,13 +2172,13 @@ mod tests {
     #[test]
     fn planted_controls_including_non_circularity_all_fail_verifier() {
         let count = run_planted_controls().expect("planted controls must pass");
-        assert!(count >= 51);
+        assert!(count >= 57);
     }
 
     #[test]
     fn bs1387_table6_four_discrepancies_and_planted_controls_pass() {
         let count = run_bs1387_table6_controls().expect("BS.1387 Table 6 claim and controls must pass");
-        assert_eq!(count, 10);
+        assert_eq!(count, 16);
     }
 
     #[test]
