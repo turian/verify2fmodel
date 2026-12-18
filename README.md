@@ -99,9 +99,9 @@ implementation selects and how it processes them.
   [batched gradients exceeded tolerance](https://github.com/turian/verify2fmodel/blob/main/docs/comparison.md#what-failed-on-our-wheel)
   at 29,165 of 131,072 samples on CPU and 59,804 on an A100 compared with
   [individual CPU gradients](https://github.com/turian/torch2fmodel/issues/250).
-  In [torch2fmodel 0.9.3](results/torch2fmodel/0.9.3/evidence.json), sustained
+  In [torch2fmodel 0.9.4](results/torch2fmodel/0.9.4/evidence.json), sustained
   and asymmetric CPU gradients passed with 0 failed coordinates, while
-  [sustained samplewise CUDA gradients](results/torch2fmodel/0.9.3/cuda.json)
+  [sustained samplewise CUDA gradients](results/torch2fmodel/0.9.4/cuda.json)
   still differed at 41,954–46,720 of 131,072 coordinates across eight GPUs.
 - **Batching can slow CPU scoring.** In a [single-thread benchmark](https://github.com/turian/torch2fmodel/blob/main/docs/performance.md),
   we scored eight 1.37-second stereo pairs. Throughput fell from 28.1 pairs
@@ -110,7 +110,7 @@ implementation selects and how it processes them.
 **Open work.** We are tracing
 [CPU and GPU detector differences](#cpu-and-gpu-can-make-different-detector-decisions)
 and [sustained CUDA gradient differences](#individual-and-batched-gradients-can-disagree)
-(resolved on CPU in 0.9.3; still open on CUDA). An independent McGill replay of the
+(resolved on CPU since 0.9.3, verified in 0.9.4; still open on CUDA). An independent McGill replay of the
 [halved-error example](https://github.com/turian/verify2fmodel/issues/166) remains open.
 
 [Evidence](#evidence) · [Scientific findings & benchmarks](docs/scientific-findings.md) · [What we have tested](#what-we-have-tested) · [Use the verifier](#use-the-verifier)
