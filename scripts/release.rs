@@ -718,6 +718,7 @@ mod tests {
         check_candidate("0.9.0");
         check_candidate("0.9.1");
         check_candidate("0.9.2");
+        check_candidate("0.9.3");
     }
 
     fn check_candidate(version: &str) {
@@ -730,7 +731,7 @@ mod tests {
                 .map(|b| format!("{b:02x}"))
                 .collect::<String>()
         };
-        let names: &[&str] = if version == "0.9.2" {
+        let names: &[&str] = if matches!(version, "0.9.2" | "0.9.3") {
             &[
                 "checksums.sha256",
                 "cuda.json",
@@ -882,6 +883,49 @@ mod tests {
                 }
                 (179, 37)
             }
+            "0.9.3" => {
+                assert_eq!(
+                    manifest["evidence_sha256"],
+                    "9f8135f2e0a4f457448bf3932ab7a498c1c5a1ae5fa4527a707b40e541a2a68f"
+                );
+                assert_eq!(
+                    digest("independent.json"),
+                    "c581d302636da513292e54361d475c5020d93284f8fd5d3dfc507e483f1d10f5"
+                );
+                assert_eq!(
+                    digest("odaq.json"),
+                    "3249fe0073ff5785e24be35a318384061918df3417460e919dfb733d8c2b9d39"
+                );
+                assert_eq!(
+                    read("odaq.sha256"),
+                    format!("{}  odaq.json\n", digest("odaq.json")).as_bytes()
+                );
+                assert_eq!(
+                    manifest["verifier"]["revision"],
+                    "9fcf88afb2f29c078e3ee48acfb4229c23eed460"
+                );
+                assert_eq!(replay["schema_version"], 2);
+                assert_eq!(
+                    replay["observer_sha"],
+                    "9d1aa538863a90aaac8ad196da80fe7e1642a872"
+                );
+                assert_eq!(
+                    replay["gate_sha256"],
+                    "9caa0919bc7d7013ff59a7ac87e4dacf4745425ae1a80beed78f9d18bf04fb27"
+                );
+                assert_eq!(gpu["runtime"]["commit"], manifest["source_sha"]);
+                let sweep = rows(&gpu, "modal_sweep").unwrap();
+                assert_eq!(sweep.len(), 8);
+                for entry in sweep {
+                    assert_eq!(entry["runtime"]["commit"], manifest["source_sha"]);
+                    assert_eq!(entry["runtime"]["wheel"], wheel);
+                    assert_eq!(entry["runtime"]["sha256"], hashes[wheel]);
+                    assert_eq!(entry["verdict"], "FAIL");
+                }
+                assert_eq!(gpu["multi_gpu_smoke"]["verdict"], "PASS");
+                assert_eq!(gpu["multi_gpu_smoke"]["wheel_sha256"], hashes[wheel]);
+                (226, 37)
+            }
             _ => panic!("unexpected candidate version {version}"),
         };
         assert_eq!(gpu["runtime"]["wheel"], wheel);
@@ -917,6 +961,13 @@ mod tests {
                 assert_eq!(row["total_tests"], 198);
                 assert_eq!(row["skipped"], expected_skipped);
                 assert_eq!(row["expected_failures"], 3);
+            } else if version == "0.9.3" {
+                let expected_tests = if py == "3.15.0" { 226 } else { 230 };
+                let expected_skipped = if py == "3.15.0" { 41 } else { 37 };
+                assert_eq!(row["tests"], expected_tests);
+                assert_eq!(row["total_tests"], 270);
+                assert_eq!(row["skipped"], expected_skipped);
+                assert_eq!(row["expected_failures"], 3);
             } else {
                 assert_eq!(row["tests"], tests.len());
             }
@@ -949,7 +1000,7 @@ mod tests {
         maxima("CPU", &study["maximum_absolute_error_between_cpu_modes"]).unwrap();
         maxima("McGill", &study["maximum_absolute_error_from_original"]).unwrap();
         let mut identity = replay["candidate"].clone();
-        let include_odaq = version != "0.9.2";
+        let include_odaq = !matches!(version, "0.9.2" | "0.9.3");
         assert_eq!(
             identity.as_object_mut().unwrap().remove("include_odaq"),
             Some(json!(include_odaq))
@@ -962,7 +1013,7 @@ mod tests {
         for key in ["run_id", "run_attempt"] {
             assert_eq!(identity[key], manifest[key].to_string());
         }
-        if version == "0.9.2" {
+        if matches!(version, "0.9.2" | "0.9.3") {
             assert_eq!(study["schema_version"], 2);
             assert_eq!(study["verdict"], "PASS");
             assert_eq!(study["verifier_sha"], manifest["verifier"]["revision"]);
