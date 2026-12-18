@@ -1273,4 +1273,323 @@ mod tests {
             assert_eq!(fs::read(&target).unwrap(), stale_wav);
         }
     }
+
+    #[test]
+    fn hardening_kills_wav_parser_boundary_and_ffmpeg_mutants() {
+        let tmp = TempDir::new("wav_hardening_boundaries");
+        let policy = WavPolicy::strict_48k();
+
+        // Constants, format labels, and Display implementations.
+        assert_eq!(DEFAULT_MAX_FILE_BYTES, 512 * 1024 * 1024);
+        assert_eq!(SampleFormat::Pcm16.as_str(), "pcm16");
+        assert_eq!(SampleFormat::Pcm24.as_str(), "pcm24");
+        assert_eq!(SampleFormat::Pcm32.as_str(), "pcm32");
+        assert_eq!(SampleFormat::IeeeFloat32.as_str(), "ieee_float32");
+        assert_eq!(SampleFormat::IeeeFloat64.as_str(), "ieee_float64");
+        assert!(!WavError::EmptyFile.to_string().is_empty());
+        assert!(!StrictFfmpegError::Spawn("boom".into()).to_string().is_empty());
+
+        // Exact 12-byte RIFF/WAVE header must pass the < 12 check and fail with MissingChunk("fmt ").
+        let header_only = b"RIFF\x04\x00\x00\x00WAVE";
+        assert_eq!(
+            validate_wav_bytes(header_only, &policy).unwrap_err(),
+            WavError::MissingChunk { chunk: "fmt " }
+        );
+
+        // Truncated chunk whose declared size is just 1 byte past `bytes.len() - payload_start`
+        // (matching outer RIFF length so the inner `available = bytes.len() - payload_start` check is load-bearing).
+        let mut inner_trunc = Vec::new();
+        inner_trunc.extend_from_slice(b"RIFF");
+        inner_trunc.extend_from_slice(&28_u32.to_le_bytes()); // total file = 36 bytes
+        inner_trunc.extend_from_slice(b"WAVE");
+        inner_trunc.extend_from_slice(b"JUNK");
+        inner_trunc.extend_from_slice(&17_u32.to_le_bytes()); // available = 36 - 20 = 16; 17 == available + 1
+        inner_trunc.extend_from_slice(&[0_u8; 16]);
+        assert_eq!(
+            validate_wav_bytes(&inner_trunc, &policy).unwrap_err(),
+            WavError::TruncatedChunk {
+                chunk: "JUNK".to_owned(),
+                declared: 17,
+                available: 16,
+            }
+        );
+
+        // Truncated (< 4 bytes) and extended (> 4 bytes) `fact` chunks.
+        let pcm16_raw: Vec<u8> = [0_i16, 1000, -1000, 32767]
+            .iter()
+            .flat_map(|s| s.to_le_bytes())
+            .collect();
+        let trunc_fact = build_wav_bytes(
+            SampleFormat::Pcm16,
+            2,
+            48_000,
+            &pcm16_raw,
+            &[(*b"fact", &[0_u8, 0_u8])],
+            &[],
+            false,
+        );
+        assert_eq!(
+            validate_wav_bytes(&trunc_fact, &policy).unwrap_err(),
+            WavError::TruncatedChunk {
+                chunk: "fact".to_owned(),
+                declared: 4,
+                available: 2,
+            }
+        );
+        let mut ext_fact_payload = Vec::new();
+        ext_fact_payload.extend_from_slice(&2_u32.to_le_bytes());
+        ext_fact_payload.extend_from_slice(&0_u32.to_le_bytes());
+        let ext_fact = build_wav_bytes(
+            SampleFormat::Pcm16,
+            2,
+            48_000,
+            &pcm16_raw,
+            &[(*b"fact", &ext_fact_payload)],
+            &[],
+            false,
+        );
+        assert_eq!(validate_wav_bytes(&ext_fact, &policy).unwrap().samples_per_channel, 2);
+
+        // `max_file_bytes` exact boundary on both bytes and file APIs (kills `>` -> `>=` and `>` -> `==`).
+        let valid_wav = build_wav_bytes(SampleFormat::Pcm16, 2, 48_000, &pcm16_raw, &[], &[], false);
+        let valid_path = tmp.0.join("exact_limit.wav");
+        fs::write(&valid_path, &valid_wav).unwrap();
+        let exact_policy = WavPolicy {
+            max_file_bytes: valid_wav.len() as u64,
+            ..WavPolicy::strict_48k()
+        };
+        assert!(validate_wav_bytes(&valid_wav, &exact_policy).is_ok());
+        assert!(validate_wav_file(&valid_path, &exact_policy).is_ok());
+        for under in [1_u64, 2_u64] {
+            let tight_policy = WavPolicy {
+                max_file_bytes: valid_wav.len() as u64 - under,
+                ..WavPolicy::strict_48k()
+            };
+            assert!(matches!(
+                validate_wav_bytes(&valid_wav, &tight_policy),
+                Err(WavError::FileTooLarge { .. })
+            ));
+            assert!(matches!(
+                validate_wav_file(&valid_path, &tight_policy),
+                Err(WavError::FileTooLarge { .. })
+            ));
+        }
+
+        // `validate_f32le_pcm_bytes` rejects channels==0 or expected==0 independently (kills `||` -> `&&`).
+        assert!(matches!(
+            validate_f32le_pcm_bytes(&[], 0, 1),
+            Err(WavError::InvalidF32LePayload { .. })
+        ));
+        assert!(matches!(
+            validate_f32le_pcm_bytes(&[], 1, 0),
+            Err(WavError::InvalidF32LePayload { .. })
+        ));
+
+        // `validate_wav_stage_dir` ignores non-WAV files in the stage directory (kills `&&` -> `||`).
+        let stage_dir = tmp.0.join("stage_with_txt");
+        fs::create_dir_all(&stage_dir).unwrap();
+        fs::write(stage_dir.join("ref.wav"), &valid_wav).unwrap();
+        fs::write(stage_dir.join("notes.txt"), b"not a wav").unwrap();
+        let stage_receipt = validate_wav_stage_dir(&stage_dir, &policy, false).unwrap();
+        assert_eq!(stage_receipt.file_count, 1);
+        assert!(stage_receipt.files.as_ref().unwrap().contains_key("ref.wav"));
+
+        // `equivalence_tolerance` & peak `max_abs_diff` tracking on float32 -> pcm16 quantization,
+        // plus RIFF-magic non-.wav input detection (`is_wav_input`), directory output rejection,
+        // and `StagedFfmpegDir::drop` cleanup verification.
+        assert_eq!(
+            FfmpegOutputCodec::PcmS16Le.equivalence_tolerance(SampleFormat::IeeeFloat32),
+            1.0 / 32_768.0
+        );
+        assert_eq!(
+            FfmpegOutputCodec::PcmS16Le.equivalence_tolerance(SampleFormat::Pcm16),
+            0.0
+        );
+        assert_eq!(
+            FfmpegOutputCodec::PcmF64Le.equivalence_tolerance(SampleFormat::IeeeFloat32),
+            0.0
+        );
+
+        let f32_samples: [f32; 4] = [0.250015_f32, 0.0_f32, -0.5_f32, 0.0_f32];
+        let f32_raw: Vec<u8> = f32_samples.iter().flat_map(|s| s.to_le_bytes()).collect();
+        let f32_wav = build_wav_bytes(SampleFormat::IeeeFloat32, 2, 48_000, &f32_raw, &[], &[], false);
+        let riff_no_ext = tmp.0.join("input_riff.bin");
+        fs::write(&riff_no_ext, &f32_wav).unwrap();
+
+        let quantized_pcm16: Vec<u8> = f32_samples
+            .iter()
+            .map(|&s| (f64::from(s) * 32_768.0).round() as i16)
+            .flat_map(|s| s.to_le_bytes())
+            .collect();
+        let quantized_wav =
+            build_wav_bytes(SampleFormat::Pcm16, 2, 48_000, &quantized_pcm16, &[], &[], false);
+        let expected_peak = (f64::from(0.250015_f32) - (8192.0_f64 / 32_768.0)).abs();
+        assert!(expected_peak > 0.0 && expected_peak < 1.0 / 32_768.0);
+
+        let out_wav = tmp.0.join("quantized_out.wav");
+        let mut observed_staging_dir: Option<PathBuf> = None;
+        let q_receipt = strict_ffmpeg_decode_with(
+            &riff_no_ext,
+            &out_wav,
+            &policy,
+            48_000,
+            Some(2),
+            FfmpegOutputCodec::PcmS16Le,
+            false, // `is_wav_input` must still enable Rust equivalence via RIFF magic despite .bin extension
+            |_args, _stdin, staged_out| {
+                let staging_parent = staged_out
+                    .parent()
+                    .expect("staged output must reside inside staging dir")
+                    .to_path_buf();
+                assert!(
+                    staging_parent.is_dir(),
+                    "staging dir must exist while ffmpeg runs: {}",
+                    staging_parent.display()
+                );
+                let dir_name = staging_parent
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .expect("staging dir name must be valid UTF-8");
+                assert!(
+                    dir_name.starts_with(".wav-guard-ffmpeg-"),
+                    "unexpected staging dir prefix: {dir_name}"
+                );
+                observed_staging_dir = Some(staging_parent);
+                fs::write(staged_out, &quantized_wav).unwrap();
+                Ok(FfmpegCommandOutput {
+                    status_code: Some(0),
+                    success: true,
+                    stdout: Vec::new(),
+                    stderr: String::new(),
+                })
+            },
+        )
+        .unwrap();
+        assert!(q_receipt.rust_equivalence_checked);
+        assert!((q_receipt.max_abs_diff.unwrap() - expected_peak).abs() < 1e-12);
+
+        // Verify temporary `.wav-guard-ffmpeg-*` staging directory was removed by `StagedFfmpegDir::drop`.
+        let staged_dir = observed_staging_dir.expect("fake ffmpeg closure must have observed staging dir");
+        assert!(
+            !staged_dir.exists(),
+            "staging dir leaked after strict_ffmpeg_decode_with returned: {}",
+            staged_dir.display()
+        );
+        let leftover_staging: Vec<_> = fs::read_dir(&tmp.0)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().starts_with(".wav-guard-ffmpeg-"))
+            .collect();
+        assert!(leftover_staging.is_empty(), "staging dir leaked: {leftover_staging:?}");
+
+        // Reject an existing directory as `strict_ffmpeg_decode_with` output.
+        let out_dir_path = tmp.0.join("existing_dir_out");
+        fs::create_dir_all(&out_dir_path).unwrap();
+        let dir_err = strict_ffmpeg_decode_with(
+            &riff_no_ext,
+            &out_dir_path,
+            &policy,
+            48_000,
+            Some(2),
+            FfmpegOutputCodec::PcmS16Le,
+            true,
+            |_args, _stdin, _staged| panic!("ffmpeg must not run when output is a directory"),
+        )
+        .unwrap_err();
+        assert_eq!(
+            dir_err,
+            StrictFfmpegError::OutputValidation(WavError::NotRegularFile)
+        );
+    }
+
+    #[test]
+    fn hardening_kills_wav_guard_cli_mutants() {
+        let tmp = TempDir::new("wav_guard_cli_hardening");
+        let mono_raw = [0_i16; 4]
+            .iter()
+            .flat_map(|s| s.to_le_bytes())
+            .collect::<Vec<_>>();
+        let stereo_raw = [0_i16; 8]
+            .iter()
+            .flat_map(|s| s.to_le_bytes())
+            .collect::<Vec<_>>();
+        let mono_wav = build_wav_bytes(SampleFormat::Pcm16, 1, 48_000, &mono_raw, &[], &[], false);
+        let stereo_wav =
+            build_wav_bytes(SampleFormat::Pcm16, 2, 48_000, &stereo_raw, &[], &[], false);
+        let mono_path = tmp.0.join("mono.wav");
+        let stereo_path = tmp.0.join("stereo.wav");
+        fs::write(&mono_path, &mono_wav).unwrap();
+        fs::write(&stereo_path, &stereo_wav).unwrap();
+
+        let os = |items: &[&str]| -> Vec<OsString> { items.iter().map(OsString::from).collect() };
+        let mono_s = mono_path.to_str().unwrap();
+        let stereo_s = stereo_path.to_str().unwrap();
+
+        // `policy_for(true)` rejects mono WAVs; `policy_for(false)` accepts them.
+        assert_eq!(run_cli(&os(&["validate", mono_s])).0, 0);
+        assert_eq!(run_cli(&os(&["validate", "--odaq", mono_s])).0, 1);
+        assert_eq!(run_cli(&os(&["validate", "--odaq", stereo_s])).0, 0);
+        assert_eq!(run_cli(&os(&["validate", "--unknown", stereo_s])).0, 2);
+        assert_eq!(run_cli(&os(&["validate", stereo_s, mono_s])).0, 2);
+
+        // `pair` subcommand (with and without `--odaq`, plus usage errors).
+        let (st, out, _) = run_cli(&os(&["pair", mono_s, mono_s]));
+        assert_eq!(st, 0);
+        assert!(out.contains("\"channels\":1"));
+        assert_eq!(run_cli(&os(&["pair", "--odaq", mono_s, mono_s])).0, 1);
+        assert_eq!(run_cli(&os(&["pair", "--odaq", stereo_s, stereo_s])).0, 0);
+        assert_eq!(run_cli(&os(&["pair", stereo_s])).0, 2);
+        assert_eq!(run_cli(&os(&["pair", "--unknown", stereo_s, stereo_s])).0, 2);
+
+        // `stage-dir` subcommand: non-redacted error vs redacted error + extra arg rejection.
+        let bad_stage = tmp.0.join("bad_stage");
+        fs::create_dir_all(&bad_stage).unwrap();
+        fs::write(bad_stage.join("corrupt.wav"), b"NOTRIFF").unwrap();
+        let bad_stage_s = bad_stage.to_str().unwrap();
+        let (st_plain, _, err_plain) = run_cli(&os(&["stage-dir", bad_stage_s]));
+        assert_eq!(st_plain, 1);
+        assert!(!err_plain.starts_with("WAV ingestion guard failed:"));
+        let (st_red, _, err_red) = run_cli(&os(&["stage-dir", "--redact", bad_stage_s]));
+        assert_eq!(st_red, 1);
+        assert!(err_red.starts_with("WAV ingestion guard failed:"));
+        assert_eq!(run_cli(&os(&["stage-dir", "--unknown", bad_stage_s])).0, 2);
+        assert_eq!(run_cli(&os(&["stage-dir", bad_stage_s, bad_stage_s])).0, 2);
+
+        // `decode-strict` subcommand: flags, codecs, `--odaq` policy, and usage errors.
+        let out_p = tmp.0.join("cli_decoded.wav");
+        let out_s = out_p.to_str().unwrap();
+        assert_eq!(run_cli(&os(&["decode-strict", stereo_s])).0, 2);
+        assert_eq!(
+            run_cli(&os(&["decode-strict", "--codec", "mp3", stereo_s, out_s])).0,
+            2
+        );
+        assert_eq!(
+            run_cli(&os(&["decode-strict", "--unknown", stereo_s, out_s])).0,
+            2
+        );
+        let (st_odaq, _, err_odaq) = run_cli(&os(&[
+            "decode-strict",
+            "--odaq",
+            "--codec",
+            "pcm16",
+            "--rust-equivalence",
+            "--ffmpeg",
+            "/nonexistent-wav-guard-ffmpeg",
+            mono_s,
+            out_s,
+        ]));
+        assert_eq!(st_odaq, 1);
+        assert!(err_odaq.contains("input WAV failed pure-Rust guard"));
+        let (st_f64, _, err_f64) = run_cli(&os(&[
+            "decode-strict",
+            "--codec",
+            "f64",
+            "--ffmpeg",
+            "/nonexistent-wav-guard-ffmpeg",
+            stereo_s,
+            out_s,
+        ]));
+        assert_eq!(st_f64, 1);
+        assert!(err_f64.contains("failed to run strict ffmpeg"));
+    }
 }
