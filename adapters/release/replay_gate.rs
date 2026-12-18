@@ -10,9 +10,9 @@ use bundle::{Replay, sha256};
 use serde_json::{Value, json};
 use std::env;
 use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::io::{self, Write};
 use std::path::Path;
-use std::process::{Command, Output, Stdio};
+use std::process::{Command, ExitStatus, Output, Stdio};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -39,11 +39,25 @@ fn run(cmd: &mut Command) -> Result<()> {
     Ok(())
 }
 
+fn check_stdin_write(written: io::Result<()>, status: ExitStatus) -> Result<()> {
+    match written {
+        Ok(()) => Ok(()),
+        // A child that rejects early with a non-zero exit status may close stdin
+        // before write_all completes; let the caller's stderr and exit-status
+        // checks decide. Exiting 0 before reading all of stdin is always a fault.
+        Err(err) if err.kind() == io::ErrorKind::BrokenPipe && !status.success() => Ok(()),
+        Err(err) if err.kind() == io::ErrorKind::BrokenPipe => {
+            Err("gate exited 0 before reading all of stdin".into())
+        }
+        Err(err) => Err(err.into()),
+    }
+}
+
 fn feed(cmd: &mut Command, bytes: &[u8]) -> Result<Output> {
     let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
     let written = child.stdin.take().unwrap().write_all(bytes);
     let output = child.wait_with_output()?;
-    written?;
+    check_stdin_write(written, output.status)?;
     Ok(output)
 }
 
@@ -363,7 +377,7 @@ mod tests {
 
     #[test]
     fn reject_stale_operands_before_gate_comparison() -> Result<()> {
-        let gate = ["true"];
+        let gate = ["sh", "-c", "cat >/dev/null"];
         let hashes = ["a", "b", "c", "d"].map(str::to_owned);
         let rows: Vec<_> = hashes
             .iter()
@@ -459,7 +473,7 @@ mod tests {
         ];
         verdict(&["sh", "-c", "test \"$(cat)\" = \"[[0,0],[]]\n[[0,0],[]]\n[[0,4],[]]\n[[0,4],[]]\""], &values, "")?;
         assert!(
-            verdict(&["sh", "-c", "printf 'boom\\n' >&2"], &values, "")
+            verdict(&["sh", "-c", "cat >/dev/null; printf 'boom\\n' >&2"], &values, "")
                 .unwrap_err()
                 .to_string()
                 .starts_with("gate differences:")
@@ -472,10 +486,74 @@ mod tests {
         );
         verdict(&["sh", "-c", "printf 'boom\\n' >&2; exit 1"], &values, "boom\n")?;
         assert!(
-            verdict(&["sh", "-c", "printf 'boom\\n' >&2; exit 0"], &values, "boom\n")
+            verdict(&["sh", "-c", "cat >/dev/null; printf 'boom\\n' >&2; exit 0"], &values, "boom\n")
                 .unwrap_err()
                 .to_string()
                 .starts_with("gate status:")
+        );
+
+        // Planted BrokenPipe controls on a >1 MiB payload (well above the OS pipe buffer):
+        // - Non-zero early exit is judged by its stderr and exit status, not a pipe error.
+        // - Exiting 0 before reading all of stdin (nothing or only a prefix) is rejected.
+        // - Draining all of stdin and exiting 0 passes.
+        // - Non-BrokenPipe I/O errors are propagated even on non-zero exit.
+        let large_values = vec!["x".repeat(4096); 256];
+        assert!(
+            verdict(
+                &["sh", "-c", "printf 'boom\\n' >&2; exit 1"],
+                &large_values,
+                "",
+            )
+            .unwrap_err()
+            .to_string()
+            .starts_with("gate differences:")
+        );
+        verdict(
+            &["sh", "-c", "printf 'boom\\n' >&2; exit 1"],
+            &large_values,
+            "boom\n",
+        )?;
+        assert!(
+            verdict(&["sh", "-c", "exit 1"], &large_values, "")
+                .unwrap_err()
+                .to_string()
+                .starts_with("gate status:")
+        );
+        assert_eq!(
+            verdict(&["sh", "-c", "exit 0"], &large_values, "")
+                .unwrap_err()
+                .to_string(),
+            "gate exited 0 before reading all of stdin"
+        );
+        assert_eq!(
+            verdict(&["sh", "-c", "head -c 1000 >/dev/null"], &large_values, "")
+                .unwrap_err()
+                .to_string(),
+            "gate exited 0 before reading all of stdin"
+        );
+        verdict(&["sh", "-c", "cat >/dev/null"], &large_values, "")?;
+
+        let status_ok = Command::new("true").status()?;
+        let status_fail = Command::new("false").status()?;
+        check_stdin_write(Ok(()), status_ok)?;
+        check_stdin_write(Err(io::Error::from(io::ErrorKind::BrokenPipe)), status_fail)?;
+        assert_eq!(
+            check_stdin_write(Err(io::Error::from(io::ErrorKind::BrokenPipe)), status_ok)
+                .unwrap_err()
+                .to_string(),
+            "gate exited 0 before reading all of stdin"
+        );
+        let non_pipe = check_stdin_write(
+            Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "injected write failure",
+            )),
+            status_fail,
+        )
+        .unwrap_err();
+        assert_eq!(
+            non_pipe.downcast_ref::<io::Error>().unwrap().kind(),
+            io::ErrorKind::PermissionDenied
         );
 
         // reject_wrong_row_counts() passes only when gate rejects 3-row and 5-row inputs.
@@ -485,7 +563,7 @@ mod tests {
             "n=$(wc -l); if [ \"$n\" -eq 3 ]; then printf 'sum=32768: expected [[0,4],[]], observed <missing>\\n' >&2; exit 1; elif [ \"$n\" -eq 5 ]; then printf 'unexpected trailing observation [[0,0],[]]\\n' >&2; exit 1; fi",
         ];
         reject_wrong_row_counts(&strict_gate, values.clone())?;
-        assert!(reject_wrong_row_counts(&["true"], values.clone()).is_err());
+        assert!(reject_wrong_row_counts(&["sh", "-c", "cat >/dev/null"], values.clone()).is_err());
         let accept_trailing_only = [
             "sh",
             "-c",
