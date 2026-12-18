@@ -36,7 +36,7 @@
 //!   at exactly four transcription typos (`fu[28]`, `fl[66]`, `fu[70]`, and
 //!   `fc[100]`), cross-checked against analytical `650 * sinh(z / 7)`, FFT bin
 //!   `198` overlap / interior partition-of-unity, and center-derived table
-//!   sensitivity (including spreading `normalization`), with 18 planted
+//!   sensitivity (including spreading `normalization`), with 19 planted
 //!   negative controls
 //!   (<https://github.com/turian/verify2fmodel/issues/294#issuecomment-7837554029>).
 
@@ -174,9 +174,9 @@ const BANDS_HZ: [[f64; 3]; BASIC_BANDS] = [
     [17385.420, 17690.045, 18000.000],
 ];
 
-/// Full 109 x 3 = 327-entry ITU-R BS.1387-1 (PDF pp. 37-39) / BS.1387-2
-/// (PDF pp. 38-40) Table 6 Basic Version frequency bands in Hz (`0/109` row
-/// differences between BS.1387-1 and BS.1387-2).
+/// Full 109 x 3 = 327-entry ITU-R BS.1387-1 (PDF pp. 37-39; printed pp. 37-39) /
+/// BS.1387-2 (PDF pp. 38-40; printed pp. 36-38) Table 6 Basic Version frequency
+/// bands in Hz (`0/109` row differences between BS.1387-1 and BS.1387-2).
 const BS1387_TABLE6_HZ: [[f64; 3]; BASIC_BANDS] = [
     [80.000, 91.708, 103.445],
     [103.445, 115.216, 127.023],
@@ -1298,9 +1298,9 @@ fn run_bs1387_table6_controls() -> Result<usize, String> {
     caught += 1;
 
     // 5b. Full 327-entry table controls:
-    //     - A sub-tolerance 0.001 Hz fifth difference at fc[50] (still strictly
-    //       inside the analytical tolerance 0.002092 Hz) must fail bit-for-bit
-    //       matching against BS1387_TABLE6_HZ.
+    //     - A sub-tolerance +0.001 Hz fifth difference at fc[50] (still strictly
+    //       inside the analytical tolerance 0.002092 Hz) on either the ITU Table 6
+    //       side OR the McGill BANDS_HZ side must fail bit-for-bit matching.
     //     - Mutating BS1387_TABLE6_HZ[100][1] to McGill's value must fail
     //       against the listed ITU discrepancy value.
     let mut sub_tol_table6 = BS1387_TABLE6_HZ;
@@ -1319,6 +1319,29 @@ fn run_bs1387_table6_controls() -> Result<usize, String> {
     if !err.contains("band 50 center patched McGill value") {
         return Err(format!(
             "sub-tolerance-fifth-discrepancy control failed with unexpected reason {err:?}"
+        ));
+    }
+    caught += 1;
+
+    let mut sub_tol_mcgill = BANDS_HZ;
+    sub_tol_mcgill[50][1] = 2183.565_f64;
+    if (sub_tol_mcgill[50][1] - fc50_ref).abs() >= bs1387_table6_analytical_tolerance_hz(fc50_ref) {
+        return Err("McGill fc[50] +0.001 Hz control must lie inside analytical tolerance".into());
+    }
+    let err = verify_bs1387_table6_claim(
+        &sub_tol_mcgill,
+        &BS1387_TABLE6_HZ,
+        &BS1387_TABLE6_DISCREPANCIES,
+        &analytical,
+    )
+    .expect_err(
+        "McGill-side sub-tolerance 0.001 Hz fifth discrepancy must fail full 327-entry Table 6 check",
+    );
+    if !err.contains(
+        "band 50 center patched McGill value 2183.565 Hz does not match ITU Table 6 value 2183.564 Hz",
+    ) {
+        return Err(format!(
+            "mcgill-side-sub-tolerance-fifth-discrepancy control failed with unexpected reason {err:?}"
         ));
     }
     caught += 1;
@@ -2380,13 +2403,13 @@ mod tests {
     #[test]
     fn planted_controls_including_non_circularity_all_fail_verifier() {
         let count = run_planted_controls().expect("planted controls must pass");
-        assert!(count >= 62);
+        assert!(count >= 63);
     }
 
     #[test]
     fn bs1387_table6_four_discrepancies_and_planted_controls_pass() {
         let count = run_bs1387_table6_controls().expect("BS.1387 Table 6 claim and controls must pass");
-        assert_eq!(count, 18);
+        assert_eq!(count, 19);
     }
 
     #[test]
