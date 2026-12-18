@@ -1427,6 +1427,7 @@ mod tests {
         assert!(expected_peak > 0.0 && expected_peak < 1.0 / 32_768.0);
 
         let out_wav = tmp.0.join("quantized_out.wav");
+        let mut observed_staging_dir: Option<PathBuf> = None;
         let q_receipt = strict_ffmpeg_decode_with(
             &riff_no_ext,
             &out_wav,
@@ -1436,6 +1437,24 @@ mod tests {
             FfmpegOutputCodec::PcmS16Le,
             false, // `is_wav_input` must still enable Rust equivalence via RIFF magic despite .bin extension
             |_args, _stdin, staged_out| {
+                let staging_parent = staged_out
+                    .parent()
+                    .expect("staged output must reside inside staging dir")
+                    .to_path_buf();
+                assert!(
+                    staging_parent.is_dir(),
+                    "staging dir must exist while ffmpeg runs: {}",
+                    staging_parent.display()
+                );
+                let dir_name = staging_parent
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .expect("staging dir name must be valid UTF-8");
+                assert!(
+                    dir_name.starts_with(".wav-guard-ffmpeg-"),
+                    "unexpected staging dir prefix: {dir_name}"
+                );
+                observed_staging_dir = Some(staging_parent);
                 fs::write(staged_out, &quantized_wav).unwrap();
                 Ok(FfmpegCommandOutput {
                     status_code: Some(0),
@@ -1449,11 +1468,17 @@ mod tests {
         assert!(q_receipt.rust_equivalence_checked);
         assert!((q_receipt.max_abs_diff.unwrap() - expected_peak).abs() < 1e-12);
 
-        // Verify temporary staging directory was removed by `StagedFfmpegDir::drop`.
+        // Verify temporary `.wav-guard-ffmpeg-*` staging directory was removed by `StagedFfmpegDir::drop`.
+        let staged_dir = observed_staging_dir.expect("fake ffmpeg closure must have observed staging dir");
+        assert!(
+            !staged_dir.exists(),
+            "staging dir leaked after strict_ffmpeg_decode_with returned: {}",
+            staged_dir.display()
+        );
         let leftover_staging: Vec<_> = fs::read_dir(&tmp.0)
             .unwrap()
             .filter_map(|e| e.ok())
-            .filter(|e| e.file_name().to_string_lossy().contains("wav-guard-stage"))
+            .filter(|e| e.file_name().to_string_lossy().starts_with(".wav-guard-ffmpeg-"))
             .collect();
         assert!(leftover_staging.is_empty(), "staging dir leaked: {leftover_staging:?}");
 
