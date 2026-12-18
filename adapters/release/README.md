@@ -28,14 +28,15 @@ We hash that UTF-8 line including its final LF to obtain `receipt_sha256`.
 | `private` | The product can rehearse on a branch. We check the caller's exact qualification bundle and use the candidate's own locked configuration. |
 | `public` | We require the same handoff on `main` with public metadata. A change of archive bytes or verifier revision requires a separate receipt. |
 
-For the next qualification we require **0.9.2** in the source archive,
+For the next qualification we require **0.9.3** in the source archive,
 wheel metadata and CPU evidence. The two historical controls still require
 **0.9.0**. We select the version from the caller before reading the archives.
 We use the same version when observing the original, altered and restored
-installations. The public 0.9.0 and 0.9.1 qualifications remain reproducible at
-their respective verifier commits
-([0.9.0](https://github.com/turian/verify2fmodel/tree/ad8246a21c2c8f405012b760e1a99446313bfd60)
-and [0.9.1](https://github.com/turian/verify2fmodel/tree/a2efe7f6944db7355dfbcae6abcd4850d427b6fb)).
+installations. The public 0.9.0, 0.9.1 and 0.9.2 qualifications remain
+reproducible at their respective verifier commits
+([0.9.0](https://github.com/turian/verify2fmodel/tree/ad8246a21c2c8f405012b760e1a99446313bfd60),
+[0.9.1](https://github.com/turian/verify2fmodel/tree/a2efe7f6944db7355dfbcae6abcd4850d427b6fb)
+and [0.9.2](https://github.com/turian/verify2fmodel/tree/45e503bca75abf91a4b5e00f4bb18bdb5660937a)).
 
 The product pins [our workflow](../../.github/workflows/verify-candidate.yml)
 to a commit and supplies `qualified-dist` in the same manual run.

@@ -175,7 +175,7 @@ mod tests {
 
     #[test]
     fn exact_mutations_and_record_bytes() {
-        for (release, version) in [(bundle::CONTROL, "0.9.0"), (bundle::CANDIDATE, "0.9.2")] {
+        for (release, version) in [(bundle::CONTROL, "0.9.0"), (bundle::CANDIDATE, "0.9.3")] {
             let wheel = format!("torch2fmodel-{version}-py3-none-any.whl");
             let record = format!("torch2fmodel-{version}.dist-info/RECORD");
             let metadata = format!("torch2fmodel-{version}.dist-info/METADATA");
@@ -245,11 +245,11 @@ mod tests {
     fn require_one_site_and_one_record() {
         let release = bundle::CANDIDATE;
         let wheel = release.wheel();
-        let record = "torch2fmodel-0.9.2.dist-info/RECORD";
-        let metadata = "torch2fmodel-0.9.2.dist-info/METADATA";
+        let record = "torch2fmodel-0.9.3.dist-info/RECORD";
+        let metadata = "torch2fmodel-0.9.3.dist-info/METADATA";
         let headers = (
             metadata,
-            "Name: torch2fmodel\nVersion: 0.9.2\nRequires-Dist: torch>=2.13\n",
+            "Name: torch2fmodel\nVersion: 0.9.3\nRequires-Dist: torch>=2.13\n",
         );
         let site = ".sum(dim=-1) > 200";
         let twice = site.repeat(2);
@@ -271,6 +271,7 @@ mod tests {
         for wrong_wheel in [
             bundle::CONTROL.wheel(),
             "torch2fmodel-0.9.1-py3-none-any.whl".to_owned(),
+            "torch2fmodel-0.9.2-py3-none-any.whl".to_owned(),
         ] {
             assert!(rewrite(release, Path::new(&wrong_wheel), &valid, "inclusive").is_err());
         }
@@ -298,12 +299,22 @@ mod tests {
             archive(&[
                 headers,
                 (FRAMES, site),
-                (record, &rows.replace("0.9.2", "0.9.0")),
+                ("torch2fmodel-0.9.2.dist-info/RECORD", &rows),
             ]),
             archive(&[
                 headers,
                 (FRAMES, site),
-                (record, &rows.replace("0.9.2", "0.9.1")),
+                (record, &rows.replace("0.9.3", "0.9.0")),
+            ]),
+            archive(&[
+                headers,
+                (FRAMES, site),
+                (record, &rows.replace("0.9.3", "0.9.1")),
+            ]),
+            archive(&[
+                headers,
+                (FRAMES, site),
+                (record, &rows.replace("0.9.3", "0.9.2")),
             ]),
             archive(&[
                 (
@@ -321,6 +332,14 @@ mod tests {
                 manifest,
                 (FRAMES, site),
             ]),
+            archive(&[
+                (
+                    metadata,
+                    "Name: torch2fmodel\nVersion: 0.9.2\nRequires-Dist: torch>=2.13\n",
+                ),
+                manifest,
+                (FRAMES, site),
+            ]),
         ] {
             assert!(rewrite(release, Path::new(&wheel), &bytes, "inclusive").is_err());
         }
@@ -329,7 +348,7 @@ mod tests {
         // Reject top-level modules, .data entries, and mismatched local headers before rewriting.
         for stray in [
             "sitecustomize.py",
-            "torch2fmodel-0.9.2.data/purelib/extra.py",
+            "torch2fmodel-0.9.3.data/purelib/extra.py",
         ] {
             let stray_rows = format!(
                 "{}{}{}{record},,\n",
@@ -391,9 +410,9 @@ mod tests {
         // End-to-end rewrite rejects a wheel member exceeding the read limit.
         let release = bundle::CANDIDATE;
         let wheel = release.wheel();
-        let record = "torch2fmodel-0.9.2.dist-info/RECORD";
-        let metadata = "torch2fmodel-0.9.2.dist-info/METADATA";
-        let headers = "Name: torch2fmodel\nVersion: 0.9.2\nRequires-Dist: torch>=2.13\n";
+        let record = "torch2fmodel-0.9.3.dist-info/RECORD";
+        let metadata = "torch2fmodel-0.9.3.dist-info/METADATA";
+        let headers = "Name: torch2fmodel\nVersion: 0.9.3\nRequires-Dist: torch>=2.13\n";
         let oversized_body = format!("{}.sum(dim=-1) > 200", "#".repeat(256));
         let rows = format!(
             "{}{}{record},,\n",
@@ -415,8 +434,8 @@ mod tests {
     fn accepts_optional_metrics_extra_and_rejects_unconditional_torchmetrics() {
         let release = bundle::CANDIDATE;
         let wheel = release.wheel();
-        let record = "torch2fmodel-0.9.2.dist-info/RECORD";
-        let metadata = "torch2fmodel-0.9.2.dist-info/METADATA";
+        let record = "torch2fmodel-0.9.3.dist-info/RECORD";
+        let metadata = "torch2fmodel-0.9.3.dist-info/METADATA";
         let site = ".sum(dim=-1) > 200";
         let build = |headers: &str| {
             let rows = format!(
@@ -430,14 +449,14 @@ mod tests {
         for valid_headers in [
             concat!(
                 "Name: torch2fmodel\n",
-                "Version: 0.9.2\n",
+                "Version: 0.9.3\n",
                 "Provides-Extra: metrics\n",
                 "Requires-Dist: torch>=2.13\n",
                 "Requires-Dist: torchmetrics>=1.9 ; extra == 'metrics'\n",
             ),
             concat!(
                 "Name: torch2fmodel\n",
-                "Version: 0.9.2\n",
+                "Version: 0.9.3\n",
                 "Provides-Extra: metrics\n",
                 "Requires-Dist: torch>=2.13\n",
                 "Requires-Dist: torchmetrics>=1.9; extra == \"metrics\"\n",
@@ -458,7 +477,7 @@ mod tests {
             (
                 concat!(
                     "Name: torch2fmodel\n",
-                    "Version: 0.9.2\n",
+                    "Version: 0.9.3\n",
                     "Requires-Dist: torch>=2.13\n",
                     "Requires-Dist: torchmetrics>=1.9\n",
                 ),
@@ -467,7 +486,7 @@ mod tests {
             (
                 concat!(
                     "Name: torch2fmodel\n",
-                    "Version: 0.9.2\n",
+                    "Version: 0.9.3\n",
                     "Requires-Dist: torch>=2.13\n",
                     "Requires-Dist: torchmetrics>=1.9 ; extra == 'metrics'\n",
                 ),
@@ -476,7 +495,7 @@ mod tests {
             (
                 concat!(
                     "Name: torch2fmodel\n",
-                    "Version: 0.9.2\n",
+                    "Version: 0.9.3\n",
                     "Provides-Extra: dev\n",
                     "Requires-Dist: torch>=2.13\n",
                 ),
