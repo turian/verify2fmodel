@@ -1314,41 +1314,56 @@ mod tests {
             }
         );
 
-        // Truncated (< 4 bytes) and extended (> 4 bytes) `fact` chunks.
-        let pcm16_raw: Vec<u8> = [0_i16, 1000, -1000, 32767]
-            .iter()
-            .flat_map(|s| s.to_le_bytes())
-            .collect();
-        let trunc_fact = build_wav_bytes(
-            SampleFormat::Pcm16,
-            2,
-            48_000,
-            &pcm16_raw,
-            &[(*b"fact", &[0_u8, 0_u8])],
-            &[],
-            false,
-        );
+        // Hand-assembled raw-byte truncated (< 4 bytes) and extended (> 4 bytes) `fact`
+        // fixtures, independent of `build_wav_bytes` in the module under test.
+        // Layout: RIFF(12) + fmt (24) + fact(8 + payload) + data(16) for 2 stereo PCM16 frames @ 48 kHz.
+        let trunc_fact_raw: [u8; 62] = [
+            // RIFF header: size = 4 ("WAVE") + 24 (fmt) + 10 (fact) + 16 (data) = 54 (0x36)
+            b'R', b'I', b'F', b'F', 0x36, 0x00, 0x00, 0x00, b'W', b'A', b'V', b'E',
+            // fmt chunk: 16 bytes, PCM (1), 2 ch, 48000 Hz (0xBB80), byte_rate 192000 (0x02EE00), block_align 4, 16-bit
+            b'f', b'm', b't', b' ', 0x10, 0x00, 0x00, 0x00,
+            0x01, 0x00, 0x02, 0x00, 0x80, 0xBB, 0x00, 0x00,
+            0x00, 0xEE, 0x02, 0x00, 0x04, 0x00, 0x10, 0x00,
+            // fact chunk: declared 2 bytes (< 4 required)
+            b'f', b'a', b'c', b't', 0x02, 0x00, 0x00, 0x00, 0x00, 0x00,
+            // data chunk: 8 bytes = 2 stereo PCM16 frames ([0, 1000, -1000, 32767])
+            b'd', b'a', b't', b'a', 0x08, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0xE8, 0x03, 0x18, 0xFC, 0xFF, 0x7F,
+        ];
         assert_eq!(
-            validate_wav_bytes(&trunc_fact, &policy).unwrap_err(),
+            validate_wav_bytes(&trunc_fact_raw, &policy).unwrap_err(),
             WavError::TruncatedChunk {
                 chunk: "fact".to_owned(),
                 declared: 4,
                 available: 2,
             }
         );
-        let mut ext_fact_payload = Vec::new();
-        ext_fact_payload.extend_from_slice(&2_u32.to_le_bytes());
-        ext_fact_payload.extend_from_slice(&0_u32.to_le_bytes());
-        let ext_fact = build_wav_bytes(
-            SampleFormat::Pcm16,
-            2,
-            48_000,
-            &pcm16_raw,
-            &[(*b"fact", &ext_fact_payload)],
-            &[],
-            false,
+
+        let ext_fact_raw: [u8; 68] = [
+            // RIFF header: size = 4 ("WAVE") + 24 (fmt) + 16 (fact) + 16 (data) = 60 (0x3C)
+            b'R', b'I', b'F', b'F', 0x3C, 0x00, 0x00, 0x00, b'W', b'A', b'V', b'E',
+            // fmt chunk: 16 bytes, PCM (1), 2 ch, 48000 Hz, byte_rate 192000, block_align 4, 16-bit
+            b'f', b'm', b't', b' ', 0x10, 0x00, 0x00, 0x00,
+            0x01, 0x00, 0x02, 0x00, 0x80, 0xBB, 0x00, 0x00,
+            0x00, 0xEE, 0x02, 0x00, 0x04, 0x00, 0x10, 0x00,
+            // fact chunk: 8 bytes (dwSampleLength = 2 + 4 extension bytes)
+            b'f', b'a', b'c', b't', 0x08, 0x00, 0x00, 0x00,
+            0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            // data chunk: 8 bytes = 2 stereo PCM16 frames ([0, 1000, -1000, 32767])
+            b'd', b'a', b't', b'a', 0x08, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0xE8, 0x03, 0x18, 0xFC, 0xFF, 0x7F,
+        ];
+        assert_eq!(
+            validate_wav_bytes(&ext_fact_raw, &policy)
+                .unwrap()
+                .samples_per_channel,
+            2
         );
-        assert_eq!(validate_wav_bytes(&ext_fact, &policy).unwrap().samples_per_channel, 2);
+
+        let pcm16_raw: Vec<u8> = [0_i16, 1000, -1000, 32767]
+            .iter()
+            .flat_map(|s| s.to_le_bytes())
+            .collect();
 
         // `max_file_bytes` exact boundary on both bytes and file APIs (kills `>` -> `>=` and `>` -> `==`).
         let valid_wav = build_wav_bytes(SampleFormat::Pcm16, 2, 48_000, &pcm16_raw, &[], &[], false);
@@ -1591,5 +1606,155 @@ mod tests {
         ]));
         assert_eq!(st_f64, 1);
         assert!(err_f64.contains("failed to run strict ffmpeg"));
+    }
+
+    #[test]
+    fn strict_ffmpeg_decode_broken_pipe_early_exit_kills_mutants() {
+        // Direct unit checks covering all branches of `check_stdin_write_result`, including
+        // non-BrokenPipe I/O errors that a real OS pipe write rarely emits.
+        assert_eq!(check_stdin_write_result(Ok(()), true), Ok(()));
+        assert_eq!(check_stdin_write_result(Ok(()), false), Ok(()));
+        assert_eq!(
+            check_stdin_write_result(
+                Err(std::io::Error::new(std::io::ErrorKind::BrokenPipe, "pipe")),
+                false,
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            check_stdin_write_result(
+                Err(std::io::Error::new(std::io::ErrorKind::BrokenPipe, "pipe")),
+                true,
+            ),
+            Err("strict ffmpeg exited 0 before reading all input bytes from stdin".to_owned())
+        );
+        assert_eq!(
+            check_stdin_write_result(
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "synthetic stdin write failure",
+                )),
+                true,
+            ),
+            Err("synthetic stdin write failure".to_owned())
+        );
+        assert_eq!(
+            check_stdin_write_result(
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "synthetic stdin write failure",
+                )),
+                false,
+            ),
+            Err("synthetic stdin write failure".to_owned())
+        );
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+
+            let tmp = TempDir::new("ffmpeg_broken_pipe");
+            let policy = WavPolicy::odaq_stereo_48k();
+            let valid_wav = pcm16_stereo(32);
+            let valid_src = tmp.0.join("valid_template.wav");
+            fs::write(&valid_src, &valid_wav).unwrap();
+            let valid_src_str = valid_src.to_str().expect("temp dir path must be UTF-8");
+            assert!(
+                !valid_src_str.contains('\''),
+                "unexpected single quote in temp path: {valid_src_str}"
+            );
+
+            // 512 KiB non-WAV input exceeds the 64 KiB OS pipe buffer so an early-exiting child
+            // that closes stdin without reading deterministically triggers `ErrorKind::BrokenPipe`.
+            let mut large_flac = vec![0_u8; 512 * 1024];
+            large_flac[..4].copy_from_slice(b"fLaC");
+            let input_flac = tmp.0.join("large_input.flac");
+            fs::write(&input_flac, &large_flac).unwrap();
+
+            let write_script = |name: &str, body: &str| -> PathBuf {
+                let path = tmp.0.join(name);
+                fs::write(&path, body).unwrap();
+                fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+                path
+            };
+
+            // 1. Early exit 0 before reading stdin (even while writing a valid staged WAV):
+            //    must fail closed with the explicit BrokenPipe exit-0 error.
+            let early_exit_0 = write_script(
+                "fake_ffmpeg_early_exit_0.sh",
+                &format!(
+                    "#!/bin/sh\nexec <&-; for a in \"$@\"; do last=\"$a\"; done; cp '{valid_src_str}' \"${{last#file:}}\" || exit 99; exit 0\n"
+                ),
+            );
+            let out_0 = tmp.0.join("out_early_0.wav");
+            let err_0 = strict_ffmpeg_decode(
+                &early_exit_0,
+                &input_flac,
+                &out_0,
+                &policy,
+                48_000,
+                Some(2),
+                FfmpegOutputCodec::PcmS16Le,
+                false,
+            )
+            .unwrap_err();
+            assert_eq!(
+                err_0,
+                StrictFfmpegError::Spawn(
+                    "strict ffmpeg exited 0 before reading all input bytes from stdin".to_owned()
+                )
+            );
+            assert!(!out_0.exists(), "failed decode must not publish output file");
+
+            // 2. Early non-zero exit before reading stdin:
+            //    must ignore BrokenPipe and surface the child's NonZeroExit status and stderr.
+            let early_exit_nonzero = write_script(
+                "fake_ffmpeg_early_exit_183.sh",
+                "#!/bin/sh\nexec <&-; printf 'simulated early decode error\\n' >&2; exit 183\n",
+            );
+            let out_183 = tmp.0.join("out_early_183.wav");
+            let err_183 = strict_ffmpeg_decode(
+                &early_exit_nonzero,
+                &input_flac,
+                &out_183,
+                &policy,
+                48_000,
+                Some(2),
+                FfmpegOutputCodec::PcmS16Le,
+                false,
+            )
+            .unwrap_err();
+            assert_eq!(
+                err_183,
+                StrictFfmpegError::NonZeroExit {
+                    code: Some(183),
+                    stderr: "simulated early decode error\n".to_owned(),
+                }
+            );
+            assert!(!out_183.exists(), "failed decode must not publish output file");
+
+            // 3. Positive control: child consumes all stdin bytes, writes valid staged WAV, exits 0.
+            let consume_all_ok = write_script(
+                "fake_ffmpeg_consume_ok.sh",
+                &format!(
+                    "#!/bin/sh\ncat >/dev/null; for a in \"$@\"; do last=\"$a\"; done; cp '{valid_src_str}' \"${{last#file:}}\" || exit 99; exit 0\n"
+                ),
+            );
+            let out_ok = tmp.0.join("out_consume_ok.wav");
+            let receipt = strict_ffmpeg_decode(
+                &consume_all_ok,
+                &input_flac,
+                &out_ok,
+                &policy,
+                48_000,
+                Some(2),
+                FfmpegOutputCodec::PcmS16Le,
+                false,
+            )
+            .unwrap();
+            assert_eq!(receipt.input_sha256, sha256_hex(&large_flac));
+            assert_eq!(receipt.output.file_sha256, sha256_hex(&valid_wav));
+            assert_eq!(fs::read(&out_ok).unwrap(), valid_wav);
+        }
     }
 }

@@ -4,7 +4,7 @@
 between the 2f-model specification, McGill’s reference code,
 [torch2fmodel](https://github.com/turian/torch2fmodel), and downstream engineering assumptions.**
 
-[Use the verifier with Rust or Lean](#use-the-verifier)
+[Use the verifier with Rust or Lean](#use-the-verifier) · [Scientific findings & benchmarks](docs/scientific-findings.md) · [Reference bugs](docs/reference-bugs.md)
 
 ## Background
 
@@ -113,7 +113,7 @@ and [sustained CUDA gradient differences](#individual-and-batched-gradients-can-
 (resolved on CPU in 0.9.3; still open on CUDA). An independent McGill replay of the
 [halved-error example](https://github.com/turian/verify2fmodel/issues/166) remains open.
 
-[Evidence](#evidence) · [What we have tested](#what-we-have-tested) · [Use the verifier](#use-the-verifier)
+[Evidence](#evidence) · [Scientific findings & benchmarks](docs/scientific-findings.md) · [What we have tested](#what-we-have-tested) · [Use the verifier](#use-the-verifier)
 
 ## Evidence
 
@@ -444,7 +444,7 @@ SHA-256 on every read and cache downloads in `$XDG_CACHE_HOME/verify2fmodel`
 (default `~/.cache/verify2fmodel`). We keep the output local and
 respect each source’s terms.
 
-[Research guide](docs/omnibus.md) · [Reference bugs](docs/reference-bugs.md) · [All issues](https://github.com/turian/verify2fmodel/issues) · [Product evidence record](https://github.com/turian/torch2fmodel/issues/141)
+[Scientific findings](docs/scientific-findings.md) · [Research guide](docs/omnibus.md) · [Reference bugs](docs/reference-bugs.md) · [All issues](https://github.com/turian/verify2fmodel/issues) · [Product evidence record](https://github.com/turian/torch2fmodel/issues/141)
 
 ## Citation and license
 
