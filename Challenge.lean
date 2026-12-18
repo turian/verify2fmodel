@@ -1111,8 +1111,7 @@ theorem edge_witnesses_exact :
     binNumerator 197 (4 * 4452890) (4 * 4616482) = 44053 ∧
     binNumerator 198 (4 * 4452890) (4 * 4643482) = 58303 ∧
     binNumerator 198 (4 * 4452890) (4 * 4616482) = 0 := by
-  unfold binNumerator intersectionTicks binWidth
-  omega
+  decide +kernel
 
 def edgeRow (bin band : Nat) (lo hi newLo newHi : Int) : String :=
   let native := binNumerator bin (4 * lo) (4 * hi)

@@ -49,8 +49,7 @@ theorem edge_witnesses_exact :
     binNumerator 197 (4 * 4452890) (4 * 4616482) = 44053 ∧
     binNumerator 198 (4 * 4452890) (4 * 4643482) = 58303 ∧
     binNumerator 198 (4 * 4452890) (4 * 4616482) = 0 := by
-  unfold binNumerator intersectionTicks binWidth
-  omega
+  decide +kernel
 
 /-- Render exact numerators in the same order as the four native-replay rows.
 Frequencies in the historical and alternate table are integer millihertz. -/
