@@ -114,7 +114,12 @@ cross-repo prerequisites in three strict steps:
    `observers` checkout in [torch2fmodel](https://github.com/turian/torch2fmodel)
    (`experiments/verification/installation.py`, updated at
    [`9d1aa538`](https://github.com/turian/torch2fmodel/commit/9d1aa538863a90aaac8ad196da80fe7e1642a872)
-   to accept any strict `X.Y.Z` release pin from `TORCH2FMODEL_EXPECTED_VERSION`)
+   to accept any strict `X.Y.Z` release pin from `TORCH2FMODEL_EXPECTED_VERSION`,
+   and `observe.py`, `observe_gate.py`, `odaq.py`, and `test_observation.py`,
+   updated at
+   [`1be924f9`](https://github.com/turian/torch2fmodel/commit/1be924f9123d69a8c0b8a310e7c750f53eb7ef38)
+   to import internal helpers from `torch2fmodel` submodules so the same
+   observers work across both `0.9.x` and `1.0` wheels)
    works with the next candidate; if any observer change is required, we merge
    that reviewed commit to torch2fmodel `main` first.
 2. **Candidate pin in verify2fmodel.** We update `CANDIDATE` in

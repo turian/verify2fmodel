@@ -10,7 +10,7 @@ use std::process::Command;
 
 // The reviewed verifier pins the candidate release version and observer revisions.
 pub const CANDIDATE_VERSION: &str = "0.9.4";
-pub const PINNED_OBSERVER_SHA: &str = "9d1aa538863a90aaac8ad196da80fe7e1642a872";
+pub const PINNED_OBSERVER_SHA: &str = "1be924f9123d69a8c0b8a310e7c750f53eb7ef38";
 pub const PINNED_HISTORICAL_PRODUCT_SHA: &str = "491f4d35d0210c5cdd0daead2003980547bd8a46";
 pub const REPOSITORY: &str = "turian/torch2fmodel";
 pub const DISTRIBUTION: &str = "torch2fmodel";
@@ -781,6 +781,26 @@ mod tests {
             bundle_src.contains(&expected),
             "CANDIDATE_VERSION ({CANDIDATE_VERSION}) out of sync with adapters/release/bundle.rs"
         );
+    }
+
+    #[test]
+    fn pinned_observer_sha_matches_workflows() {
+        let expected = format!("ref: {PINNED_OBSERVER_SHA}");
+        for (name, workflow) in [
+            (
+                ".github/workflows/odaq.yml",
+                include_str!("../../.github/workflows/odaq.yml"),
+            ),
+            (
+                ".github/workflows/verify-candidate.yml",
+                include_str!("../../.github/workflows/verify-candidate.yml"),
+            ),
+        ] {
+            assert!(
+                workflow.contains(&expected),
+                "PINNED_OBSERVER_SHA ({PINNED_OBSERVER_SHA}) out of sync with {name}"
+            );
+        }
     }
 
     #[test]
