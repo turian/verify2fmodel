@@ -38,7 +38,7 @@ theorem shared_edge (l r a cut b : Int) (left : a ≤ cut) (right : cut ≤ b) :
   unfold intersectionTicks
   omega
 
-/-- Exact integer identities for the four native-replay witness rows comparing
+/-- Exact integer identities for the four Table 6 band-edge witness rows comparing
 the historical McGill table edges against the alternate printed ITU edges. -/
 theorem edge_witnesses_exact :
     binNumerator 40 (4 * 893091) (4 * 933113) = 29327 ∧
@@ -51,7 +51,7 @@ theorem edge_witnesses_exact :
     binNumerator 198 (4 * 4452890) (4 * 4616482) = 0 := by
   decide +kernel
 
-/-- Render exact numerators in the same order as the four native-replay rows.
+/-- Render exact numerators in the same order as the four rows in `band-edges.tsv`.
 Frequencies in the historical and alternate table are integer millihertz. -/
 def edgeRow (bin band : Nat) (lo hi newLo newHi : Int) : String :=
   let native := binNumerator bin (4 * lo) (4 * hi)
@@ -64,7 +64,8 @@ def edgeRows : String :=
   edgeRow 197 70 4452890 4643482 4452890 4616482 ++
   edgeRow 198 70 4452890 4643482 4452890 4616482
 
-/-- Closed kernel check of the exact numerators consumed by the numerical replay. -/
+/-- Closed kernel check of the exact numerators in `band-edges.tsv`, cross-checked
+against `BANDS_HZ` and `BS1387_TABLE6_HZ` in `verification/constant_tables.rs`. -/
 theorem edge_witnesses : edgeRows = (include_str "band-edges.tsv") := by
   decide +kernel
 

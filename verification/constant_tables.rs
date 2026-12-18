@@ -55,6 +55,9 @@ const PINNED_WHEEL_SHA256: &str =
     "7736d69ba44db47e79dc892a689c0ed859e793ab695ab39cba74f3a30252fc46";
 const PINNED_COMMIT: &str = "151f26571a025bab0f99623c0cbd24ce830db983";
 const EMBEDDED_RECEIPT_BYTES: &[u8] = include_bytes!("constant-tables-receipt-0.9.3.json");
+const BAND_EDGES_TSV: &str = include_str!("../formal/lean/band-edges.tsv");
+const BAND_EDGE_BIN_WIDTH_TICKS: i64 = 93_750;
+const BAND_EDGE_HALF_BIN_TICKS: i64 = 46_875;
 
 const BASIC_BANDS: usize = 109;
 const FFT_SIZE: usize = 2048;
@@ -1112,7 +1115,113 @@ fn verify_bs1387_table6_overlap_witnesses(
         ));
     }
 
+    verify_band_edges_tsv(
+        BAND_EDGES_TSV,
+        mcgill_bands,
+        itu_bands,
+        &mcgill_overlap,
+        &itu_overlap,
+    )?;
+
     Ok((mcgill_bins, mcgill_weights))
+}
+
+fn band_edge_hz_to_ticks(hz: f64) -> Result<i64, String> {
+    let mhz = (hz * 1000.0_f64).round();
+    if !mhz.is_finite() || (hz * 1000.0_f64 - mhz).abs() > 1.0e-6 {
+        return Err(format!(
+            "band edge {hz} Hz is not an exact integer millihertz value"
+        ));
+    }
+    Ok(4_i64 * (mhz as i64))
+}
+
+fn band_edge_bin_numerator_ticks(bin: usize, lo_hz: f64, hi_hz: f64) -> Result<i64, String> {
+    let lo_ticks = band_edge_hz_to_ticks(lo_hz)?;
+    let hi_ticks = band_edge_hz_to_ticks(hi_hz)?;
+    let center = (bin as i64) * BAND_EDGE_BIN_WIDTH_TICKS;
+    let bin_lo = center - BAND_EDGE_HALF_BIN_TICKS;
+    let bin_hi = center + BAND_EDGE_HALF_BIN_TICKS;
+    Ok((bin_hi.min(hi_ticks) - bin_lo.max(lo_ticks)).max(0))
+}
+
+fn verify_band_edges_tsv(
+    tsv: &str,
+    mcgill_bands: &[[f64; 3]; BASIC_BANDS],
+    itu_bands: &[[f64; 3]; BASIC_BANDS],
+    mcgill_overlap: &[Vec<f64>],
+    itu_overlap: &[Vec<f64>],
+) -> Result<(), String> {
+    let mut rows = 0usize;
+    for (line_idx, line) in tsv.lines().enumerate() {
+        let fields: Vec<&str> = line.split('\t').collect();
+        if fields.len() != 4 {
+            return Err(format!(
+                "band-edges.tsv line {} expected 4 tab-separated columns, found {}",
+                line_idx + 1,
+                fields.len()
+            ));
+        }
+        let bin: usize = fields[0]
+            .parse()
+            .map_err(|e| format!("band-edges.tsv line {} invalid bin: {e}", line_idx + 1))?;
+        let band: usize = fields[1]
+            .parse()
+            .map_err(|e| format!("band-edges.tsv line {} invalid band: {e}", line_idx + 1))?;
+        let tsv_mcgill: i64 = fields[2].parse().map_err(|e| {
+            format!(
+                "band-edges.tsv line {} invalid McGill numerator: {e}",
+                line_idx + 1
+            )
+        })?;
+        let tsv_itu: i64 = fields[3].parse().map_err(|e| {
+            format!(
+                "band-edges.tsv line {} invalid ITU numerator: {e}",
+                line_idx + 1
+            )
+        })?;
+        if band >= BASIC_BANDS || bin >= SPECTRUM_BINS {
+            return Err(format!(
+                "band-edges.tsv line {} out-of-range (bin={bin}, band={band})",
+                line_idx + 1
+            ));
+        }
+        let derived_mcgill =
+            band_edge_bin_numerator_ticks(bin, mcgill_bands[band][0], mcgill_bands[band][2])?;
+        if derived_mcgill != tsv_mcgill {
+            return Err(format!(
+                "band-edges.tsv bin {bin} band {band} McGill numerator mismatch: TSV {tsv_mcgill}, derived {derived_mcgill}"
+            ));
+        }
+        let derived_itu =
+            band_edge_bin_numerator_ticks(bin, itu_bands[band][0], itu_bands[band][2])?;
+        if derived_itu != tsv_itu {
+            return Err(format!(
+                "band-edges.tsv bin {bin} band {band} ITU numerator mismatch: TSV {tsv_itu}, derived {derived_itu}"
+            ));
+        }
+        let expected_mcgill_w = (derived_mcgill as f64) / (BAND_EDGE_BIN_WIDTH_TICKS as f64);
+        if (mcgill_overlap[band][bin] - expected_mcgill_w).abs() > 1.0e-13 {
+            return Err(format!(
+                "band-edges.tsv bin {bin} band {band} McGill overlap mismatch: expected {expected_mcgill_w:.15}, observed {:.15}",
+                mcgill_overlap[band][bin]
+            ));
+        }
+        let expected_itu_w = (derived_itu as f64) / (BAND_EDGE_BIN_WIDTH_TICKS as f64);
+        if (itu_overlap[band][bin] - expected_itu_w).abs() > 1.0e-13 {
+            return Err(format!(
+                "band-edges.tsv bin {bin} band {band} ITU overlap mismatch: expected {expected_itu_w:.15}, observed {:.15}",
+                itu_overlap[band][bin]
+            ));
+        }
+        rows += 1;
+    }
+    if rows != 4 {
+        return Err(format!(
+            "band-edges.tsv expected 4 witness rows, found {rows}"
+        ));
+    }
+    Ok(())
 }
 
 fn verify_bs1387_table6_fc100_sensitivity(
@@ -2410,6 +2519,68 @@ mod tests {
     fn bs1387_table6_four_discrepancies_and_planted_controls_pass() {
         let count = run_bs1387_table6_controls().expect("BS.1387 Table 6 claim and controls must pass");
         assert_eq!(count, 19);
+    }
+
+    #[test]
+    fn band_edges_tsv_matches_bands_hz_and_rejects_flipped_numerator() {
+        let (mcgill_overlap, _, _) = compute_band_overlap(&BANDS_HZ);
+        let (itu_overlap, _, _) = compute_band_overlap(&BS1387_TABLE6_HZ);
+        verify_band_edges_tsv(
+            BAND_EDGES_TSV,
+            &BANDS_HZ,
+            &BS1387_TABLE6_HZ,
+            &mcgill_overlap,
+            &itu_overlap,
+        )
+        .expect("formal/lean/band-edges.tsv must match BANDS_HZ and BS1387_TABLE6_HZ");
+
+        let flipped_mcgill = BAND_EDGES_TSV.replacen("\t29327\t", "\t29328\t", 1);
+        assert_ne!(flipped_mcgill, BAND_EDGES_TSV);
+        let err = verify_band_edges_tsv(
+            &flipped_mcgill,
+            &BANDS_HZ,
+            &BS1387_TABLE6_HZ,
+            &mcgill_overlap,
+            &itu_overlap,
+        )
+        .expect_err("flipping a McGill numerator in band-edges.tsv must fail");
+        assert!(
+            err.contains("McGill numerator mismatch"),
+            "unexpected error: {err}"
+        );
+
+        let flipped_itu = BAND_EDGES_TSV.replacen("\t29351\n", "\t29352\n", 1);
+        assert_ne!(flipped_itu, BAND_EDGES_TSV);
+        let err = verify_band_edges_tsv(
+            &flipped_itu,
+            &BANDS_HZ,
+            &BS1387_TABLE6_HZ,
+            &mcgill_overlap,
+            &itu_overlap,
+        )
+        .expect_err("flipping an ITU numerator in band-edges.tsv must fail");
+        assert!(
+            err.contains("ITU numerator mismatch"),
+            "unexpected error: {err}"
+        );
+
+        let truncated = BAND_EDGES_TSV
+            .lines()
+            .take(3)
+            .collect::<Vec<_>>()
+            .join("\n");
+        let err = verify_band_edges_tsv(
+            &truncated,
+            &BANDS_HZ,
+            &BS1387_TABLE6_HZ,
+            &mcgill_overlap,
+            &itu_overlap,
+        )
+        .expect_err("dropping a row from band-edges.tsv must fail");
+        assert!(
+            err.contains("expected 4 witness rows"),
+            "unexpected error: {err}"
+        );
     }
 
     #[test]
