@@ -1322,24 +1322,27 @@ fn ensure_output_writable_regular(output: &Path) -> Result<(), WavError> {
     }
 }
 
-struct StagedFfmpegDir {
+pub(crate) fn output_parent_dir(output: &Path) -> &Path {
+    match output.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    }
+}
+
+pub(crate) struct StagedFfmpegDir {
     dir: PathBuf,
 }
 
 impl StagedFfmpegDir {
-    fn create_for_output(output: &Path) -> Result<Self, WavError> {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let parent = match output.parent() {
-            Some(p) if !p.as_os_str().is_empty() => p,
-            _ => Path::new("."),
-        };
-        let canonical_parent =
-            fs::canonicalize(parent).map_err(|e| WavError::Io(e.to_string()))?;
+    pub(crate) fn create_in_parent_with_counter(
+        canonical_parent: &Path,
+        next: &AtomicUsize,
+    ) -> Result<Self, WavError> {
         for _ in 0..64 {
             let candidate = canonical_parent.join(format!(
                 ".wav-guard-ffmpeg-{}-{}",
                 std::process::id(),
-                NEXT.fetch_add(1, Ordering::Relaxed)
+                next.fetch_add(1, Ordering::Relaxed)
             ));
             let mut builder = fs::DirBuilder::new();
             #[cfg(unix)]
@@ -1357,7 +1360,15 @@ impl StagedFfmpegDir {
         })
     }
 
-    fn output_path(&self) -> PathBuf {
+    fn create_for_output(output: &Path) -> Result<Self, WavError> {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let parent = output_parent_dir(output);
+        let canonical_parent =
+            fs::canonicalize(parent).map_err(|e| WavError::Io(e.to_string()))?;
+        Self::create_in_parent_with_counter(&canonical_parent, &NEXT)
+    }
+
+    pub(crate) fn output_path(&self) -> PathBuf {
         self.dir.join("decoded.wav")
     }
 }
@@ -1724,6 +1735,22 @@ pub fn build_extensible_wav_bytes(
     wav
 }
 
+pub(crate) fn check_negative_control(
+    name: &str,
+    bytes: &[u8],
+    policy: &WavPolicy,
+    expected_class: &str,
+) -> Result<(), String> {
+    match validate_wav_bytes(bytes, policy) {
+        Ok(_) => Err(format!("negative control '{name}' unexpectedly passed")),
+        Err(err) if err.public_class() == expected_class => Ok(()),
+        Err(err) => Err(format!(
+            "negative control '{name}' expected class '{expected_class}', got '{}' ({err})",
+            err.public_class()
+        )),
+    }
+}
+
 /// Run the compact self-contained synthetic control suite (positive round-trip controls
 /// + planted-mistake corrupt-WAV negative controls). Intended to finish in well under 1 second.
 pub fn run_synthetic_controls() -> Result<(usize, usize), String> {
@@ -1825,17 +1852,9 @@ pub fn run_synthetic_controls() -> Result<(usize, usize), String> {
 
     // --- Planted-mistake negative controls (must ALL fail closed) ---
     let mut expect_err = |name: &str, bytes: &[u8], expected_class: &str| -> Result<(), String> {
-        match validate_wav_bytes(bytes, &policy) {
-            Ok(_) => Err(format!("negative control '{name}' unexpectedly passed")),
-            Err(err) if err.public_class() == expected_class => {
-                negative += 1;
-                Ok(())
-            }
-            Err(err) => Err(format!(
-                "negative control '{name}' expected class '{expected_class}', got '{}' ({err})",
-                err.public_class()
-            )),
-        }
+        check_negative_control(name, bytes, &policy, expected_class)?;
+        negative += 1;
+        Ok(())
     };
 
     // N1. 0-byte file
