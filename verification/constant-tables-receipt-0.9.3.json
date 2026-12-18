@@ -1,0 +1,236 @@
+{
+  "schema": "constant-tables-observation-v1",
+  "recipe_sha256": "1959af97e8b8c43d0d90ea550a9b54c2c9acb6777af21f20e36ae386e87b933f",
+  "torch2fmodel_version": "0.9.3",
+  "torch2fmodel_commit": "151f26571a025bab0f99623c0cbd24ce830db983",
+  "wheel_sha256": "7736d69ba44db47e79dc892a689c0ed859e793ab695ab39cba74f3a30252fc46",
+  "torch": "2.14.1+cu130",
+  "cuda_device": "NVIDIA L4 (L4:2, GPU-90b199ae-471c-60bc-62ed-3ca5ef5fc160 & GPU-255db8f9-9c4b-799a-9d8c-3432e4db4ef2, ap-zA422btUkRlu6MZzcmyiLv / sb-iTKIlJLENiWa17bFc60Dod)",
+  "tables": [
+    {
+      "name": "_basic_bands.BANDS_HZ",
+      "shape": [109, 3],
+      "dtype": "float64",
+      "cpu_sha256": "ffcd61a64c56bf8a9f8da00acb6b6a17fefac6551a3e15b2bf190050abaf6552",
+      "cuda_sha256": "ffcd61a64c56bf8a9f8da00acb6b6a17fefac6551a3e15b2bf190050abaf6552",
+      "cuda_mismatches": 0,
+      "cuda_max_ulp": 0,
+      "witnesses": [
+        { "flat_index": 0, "bits": "4054000000000000" },
+        { "flat_index": 326, "bits": "40d1940000000000" }
+      ]
+    },
+    {
+      "name": "power._calibrated_window",
+      "shape": [2048],
+      "dtype": "float64",
+      "cpu_sha256": "f176fd6a5216b9146f686dbf623b60b91d063c15a713a0fcd09b1a6d399fc2c0",
+      "cuda_sha256": "f176fd6a5216b9146f686dbf623b60b91d063c15a713a0fcd09b1a6d399fc2c0",
+      "cuda_mismatches": 0,
+      "cuda_max_ulp": 0,
+      "witnesses": [
+        { "flat_index": 0, "bits": "0000000000000000" },
+        { "flat_index": 89, "bits": "3f0b28f2a3bc50bf" },
+        { "flat_index": 1024, "bits": "3f66e351ff66505a" },
+        { "flat_index": 2047, "bits": "0000000000000000" }
+      ]
+    },
+    {
+      "name": "excitation._excitation_constants.center",
+      "shape": [109],
+      "dtype": "float64",
+      "cpu_sha256": "9f75ed34845a7f8a4aab7bb6e50fa7579d81911f421a04774d98293d54494bab",
+      "cuda_sha256": "9f75ed34845a7f8a4aab7bb6e50fa7579d81911f421a04774d98293d54494bab",
+      "cuda_mismatches": 0,
+      "cuda_max_ulp": 0,
+      "witnesses": [
+        { "flat_index": 0, "bits": "4056ed4fdf3b645a" },
+        { "flat_index": 54, "bits": "40a3c8e978d4fdf4" },
+        { "flat_index": 108, "bits": "40d14682e147ae14" }
+      ]
+    },
+    {
+      "name": "excitation._excitation_constants.gain",
+      "shape": [1025],
+      "dtype": "float64",
+      "cpu_sha256": "1788c2e1156fbc4193ba36da5fb39f6b73bf40fbb34c114eacec9a5c63be5284",
+      "cuda_sha256": "1788c2e1156fbc4193ba36da5fb39f6b73bf40fbb34c114eacec9a5c63be5284",
+      "cuda_mismatches": 0,
+      "cuda_max_ulp": 0,
+      "witnesses": [
+        { "flat_index": 0, "bits": "0000000000000000" },
+        { "flat_index": 1, "bits": "3f04fc3737ea9645" },
+        { "flat_index": 512, "bits": "3fc468ead2926275" },
+        { "flat_index": 1024, "bits": "3e0053de7175c35f" }
+      ]
+    },
+    {
+      "name": "excitation._excitation_constants.band_bins",
+      "shape": [109, 27],
+      "dtype": "int64",
+      "cpu_sha256": "3a55bf9c4bfcababa59cb68968bbb221232347ef71019d39e7cf2ef6bee24a83",
+      "cuda_sha256": "3a55bf9c4bfcababa59cb68968bbb221232347ef71019d39e7cf2ef6bee24a83",
+      "cuda_mismatches": 0,
+      "cuda_max_ulp": 0,
+      "witnesses": [
+        { "flat_index": 0, "i64": 3 },
+        { "flat_index": 1, "i64": 4 },
+        { "flat_index": 2942, "i64": 768 }
+      ]
+    },
+    {
+      "name": "excitation._excitation_constants.band_weights",
+      "shape": [109, 27],
+      "dtype": "float64",
+      "cpu_sha256": "9ac716a21148057dc3ea1f22d84af727280cbf8fafb08c6aaebbdf22365e1423",
+      "cuda_sha256": "9ac716a21148057dc3ea1f22d84af727280cbf8fafb08c6aaebbdf22365e1423",
+      "cuda_mismatches": 0,
+      "cuda_max_ulp": 0,
+      "witnesses": [
+        { "flat_index": 0, "bits": "3fb62fc962fc9630" },
+        { "flat_index": 1, "bits": "3fed3ca5ea5189a5" },
+        { "flat_index": 27, "bits": "3fb61ad0ad73b2dc" }
+      ]
+    },
+    {
+      "name": "excitation._excitation_constants.internal_noise",
+      "shape": [109],
+      "dtype": "float64",
+      "cpu_sha256": "c44ccb42ad817d13b586e9f83303e6298b8c7c621807b3851e170c9c850b7c33",
+      "cuda_sha256": "c44ccb42ad817d13b586e9f83303e6298b8c7c621807b3851e170c9c850b7c33",
+      "cuda_mismatches": 0,
+      "cuda_max_ulp": 0,
+      "witnesses": [
+        { "flat_index": 0, "bits": "40234d007c155380" },
+        { "flat_index": 2, "bits": "401458d0829eac87" },
+        { "flat_index": 108, "bits": "3ff08c3e837d1a05" }
+      ]
+    },
+    {
+      "name": "excitation._excitation_constants.normalization",
+      "shape": [109],
+      "dtype": "float64",
+      "cpu_sha256": "91e1db0389c451f1a5a358d35035042edf9866bc5399a8fe01bf05c42d7c3e3a",
+      "cuda_sha256": "91e1db0389c451f1a5a358d35035042edf9866bc5399a8fe01bf05c42d7c3e3a",
+      "cuda_mismatches": 0,
+      "cuda_max_ulp": 0,
+      "witnesses": [
+        { "flat_index": 0, "bits": "40137efbd55dd9b8" },
+        { "flat_index": 54, "bits": "402cc90d76a15437" },
+        { "flat_index": 108, "bits": "4017db7b56618fe5" }
+      ]
+    },
+    {
+      "name": "temporal.retention_030",
+      "shape": [109],
+      "dtype": "float64",
+      "cpu_sha256": "0ff4be878d4f505d15b93a678414e8bba148be1838f95c6693418845a24adda8",
+      "cuda_sha256": "0ff4be878d4f505d15b93a678414e8bba148be1838f95c6693418845a24adda8",
+      "cuda_mismatches": 0,
+      "cuda_max_ulp": 0,
+      "witnesses": [
+        { "flat_index": 0, "bits": "3fe06cf70af003c4" },
+        { "flat_index": 9, "bits": "3fcf13ede34df84a" },
+        { "flat_index": 108, "bits": "3fb28764e9eee335" }
+      ]
+    },
+    {
+      "name": "temporal.retention_050",
+      "shape": [109],
+      "dtype": "float64",
+      "cpu_sha256": "2072fd58ee91515d82bb14c2af1879a9fcb74c3d9c7adc1b3d364723fbb0d2b8",
+      "cuda_sha256": "2072fd58ee91515d82bb14c2af1879a9fcb74c3d9c7adc1b3d364723fbb0d2b8",
+      "cuda_mismatches": 0,
+      "cuda_max_ulp": 0,
+      "witnesses": [
+        { "flat_index": 0, "bits": "3fe5863f5219fe2e" },
+        { "flat_index": 12, "bits": "3fd487383f5ced5f" },
+        { "flat_index": 108, "bits": "3fb3357632833cfc" }
+      ]
+    },
+    {
+      "name": "temporal._basic_retention_030",
+      "shape": [109],
+      "dtype": "float64",
+      "cpu_sha256": "0ff4be878d4f505d15b93a678414e8bba148be1838f95c6693418845a24adda8",
+      "cuda_sha256": "0ff4be878d4f505d15b93a678414e8bba148be1838f95c6693418845a24adda8",
+      "cuda_mismatches": 0,
+      "cuda_max_ulp": 0,
+      "witnesses": [
+        { "flat_index": 0, "bits": "3fe06cf70af003c4" },
+        { "flat_index": 9, "bits": "3fcf13ede34df84a" },
+        { "flat_index": 108, "bits": "3fb28764e9eee335" }
+      ]
+    },
+    {
+      "name": "temporal._basic_retention_050",
+      "shape": [109],
+      "dtype": "float64",
+      "cpu_sha256": "2072fd58ee91515d82bb14c2af1879a9fcb74c3d9c7adc1b3d364723fbb0d2b8",
+      "cuda_sha256": "2072fd58ee91515d82bb14c2af1879a9fcb74c3d9c7adc1b3d364723fbb0d2b8",
+      "cuda_mismatches": 0,
+      "cuda_max_ulp": 0,
+      "witnesses": [
+        { "flat_index": 0, "bits": "3fe5863f5219fe2e" },
+        { "flat_index": 12, "bits": "3fd487383f5ced5f" },
+        { "flat_index": 108, "bits": "3fb3357632833cfc" }
+      ]
+    },
+    {
+      "name": "batch.noise_weight",
+      "shape": [109],
+      "dtype": "float64",
+      "cpu_sha256": "7166f3c42b9df9887c1e33d1069d689a24e6b3c0622c0385872ea00a82d738cd",
+      "cuda_sha256": "7166f3c42b9df9887c1e33d1069d689a24e6b3c0622c0385872ea00a82d738cd",
+      "cuda_mismatches": 0,
+      "cuda_max_ulp": 0,
+      "witnesses": [
+        { "flat_index": 0, "bits": "4068ad09c0c83f9c" },
+        { "flat_index": 54, "bits": "405a3986445b2ac7" },
+        { "flat_index": 108, "bits": "405940f77325fb63" }
+      ]
+    },
+    {
+      "name": "excitation._basic_upper_base",
+      "shape": [109],
+      "dtype": "float64",
+      "cpu_sha256": "e8f7750a4f36447d4cd661aaba65fdae27eca09a18d3638fff0544ded64299ff",
+      "cuda_sha256": "e8f7750a4f36447d4cd661aaba65fdae27eca09a18d3638fff0544ded64299ff",
+      "cuda_mismatches": 0,
+      "cuda_max_ulp": 0,
+      "witnesses": [
+        { "flat_index": 0, "bits": "3fcbd4717b5bf40e" },
+        { "flat_index": 54, "bits": "3fcffc079d8647f5" },
+        { "flat_index": 108, "bits": "3fd010654d6f953e" }
+      ]
+    },
+    {
+      "name": "excitation._spread_lower.lower_sum",
+      "shape": [109],
+      "dtype": "float64",
+      "cpu_sha256": "bd2af3f070ad997bd075ddb80191b4efe7994811149948c23bd52f0e998833f7",
+      "cuda_sha256": "bd2af3f070ad997bd075ddb80191b4efe7994811149948c23bd52f0e998833f7",
+      "cuda_mismatches": 0,
+      "cuda_max_ulp": 0,
+      "witnesses": [
+        { "flat_index": 0, "bits": "3ff0000000000000" },
+        { "flat_index": 54, "bits": "3ff449ad9e1e12f3" },
+        { "flat_index": 108, "bits": "3ff449ad9e1e12f3" }
+      ]
+    },
+    {
+      "name": "excitation._spread_lower.lower_transfer",
+      "shape": [109, 109],
+      "dtype": "float64",
+      "cpu_sha256": "d9350c1cd15f670f8baeb8cd28d974c80a41850b001137ea689c2b660b8ad1d8",
+      "cuda_sha256": "d9350c1cd15f670f8baeb8cd28d974c80a41850b001137ea689c2b660b8ad1d8",
+      "cuda_mismatches": 0,
+      "cuda_max_ulp": 0,
+      "witnesses": [
+        { "flat_index": 0, "bits": "3ff0000000000000" },
+        { "flat_index": 109, "bits": "3fcb0d7b1b53e057" },
+        { "flat_index": 11880, "bits": "3ff0000000000000" }
+      ]
+    }
+  ]
+}

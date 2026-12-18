@@ -10,8 +10,9 @@
 //! or `CUDAGraph` capture directly. We verify a recorded Modal `L4:2` receipt
 //! anchored to the pinned `torch2fmodel 0.9.3` wheel and fail closed on any
 //! non-current `cuda:1` vs aligned `cuda:0` divergence, silent zero feature,
-//! wrong nonzero feature, ambient device mutation, duplicate/missing GPU UUID,
-//! mixed-device CUDA op launch, or warm CUDA graph capture failure.
+//! wrong nonzero feature, calibration mismatch on any lane (including silent
+//! lane 1), shape or dtype drift, ambient device mutation, duplicate/missing
+//! GPU UUID, mixed-device CUDA op launch, or warm CUDA graph capture failure.
 
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -26,6 +27,17 @@ const PINNED_WHEEL_SHA256: &str =
 const PINNED_COMMIT: &str = "151f26571a025bab0f99623c0cbd24ce830db983";
 const UPSTREAM_PYTORCH_ISSUE: &str = "https://github.com/pytorch/pytorch/issues/210150";
 const PINNED_RECEIPT_BYTES: &[u8] = include_bytes!("multigpu-receipt-0.9.3.json");
+
+// Pinned expected deterministic fixture digests (`seed 4351`, `torch2fmodel 0.9.3`),
+// preventing an internally consistent but numerically wrong receipt from passing.
+const PINNED_FIXTURE_AVG_MOD_SHA256: &str =
+    "d97c6a0f2c118c9a6c8eabf66d28ac574d6781d22f02eb373c3e7a65550439ef";
+const PINNED_FIXTURE_ADBB_SHA256: &str =
+    "6020bdc895a74bf80750b2334fb434f7dbc6fddfa1e8c668fc70153efd8d1537";
+const PINNED_FIXTURE_RAW_SHA256: &str =
+    "9d02fa80bd690d74cfb6641178529ab6ffc717fbef94429fc29a1a763ec67a60";
+const PINNED_FIXTURE_CLIPPED_SHA256: &str =
+    "8390bc200c71660ec12efc2a81f78b91dcd9383be31f40ecce08658d3ff9018e";
 
 const REQUIRED_CAPTURE_SITES: [&str; 6] = [
     "power._calibrated_window",
@@ -178,6 +190,12 @@ struct MultiGpuReceipt {
     unguarded_ldexp_positive_control: UnguardedLdexpControl,
 }
 
+struct ExpectedRowSpec {
+    output: &'static str,
+    dtype: &'static str,
+    shape: &'static [usize],
+}
+
 fn is_lower_hex(s: &str, len: usize) -> bool {
     s.len() == len
         && s.bytes()
@@ -192,7 +210,23 @@ fn sha256_f64_le(values: &[f64]) -> String {
     format!("{:x}", hasher.finalize())
 }
 
-fn verify_f64_vec_bits(label: &str, values: &[f64], hex_bits: &[String]) -> Result<(), String> {
+fn april_2020_raw_score(avg_mod_diff_1b: f64, adb_b: f64) -> f64 {
+    let mod_term = -0.0282_f64 * avg_mod_diff_1b - 0.8628_f64;
+    56.1345_f64 / (1.0_f64 + mod_term * mod_term) - 27.1451_f64 * adb_b + 86.3515_f64
+}
+
+fn verify_f64_vec_bits(
+    label: &str,
+    expected_len: usize,
+    values: &[f64],
+    hex_bits: &[String],
+) -> Result<(), String> {
+    if values.len() != expected_len {
+        return Err(format!(
+            "{label}: expected length {expected_len}, observed {}",
+            values.len()
+        ));
+    }
     if values.len() != hex_bits.len() {
         return Err(format!(
             "{label}: length mismatch ({} values vs {} hex strings)",
@@ -220,21 +254,33 @@ fn verify_f64_vec_bits(label: &str, values: &[f64], hex_bits: &[String]) -> Resu
 fn verify_parity_group(
     group_name: &str,
     rows: &[ParityCheck],
-    required_outputs: &[&str],
+    expected_rows: &[ExpectedRowSpec],
     expected_device: &str,
 ) -> Result<(), String> {
-    if rows.len() != required_outputs.len() {
+    if rows.len() != expected_rows.len() {
         return Err(format!(
-            "{group_name}: expected {} outputs ({required_outputs:?}), observed {}",
-            required_outputs.len(),
+            "{group_name}: expected {} outputs, observed {}",
+            expected_rows.len(),
             rows.len()
         ));
     }
-    for (row, &req_name) in rows.iter().zip(required_outputs.iter()) {
-        if row.output != req_name {
+    for (row, spec) in rows.iter().zip(expected_rows.iter()) {
+        if row.output != spec.output {
             return Err(format!(
-                "{group_name}: expected output {req_name:?}, observed {:?}",
-                row.output
+                "{group_name}: expected output {:?}, observed {:?}",
+                spec.output, row.output
+            ));
+        }
+        if row.dtype != spec.dtype {
+            return Err(format!(
+                "{group_name}.{}: dtype mismatch (expected {:?}, observed {:?})",
+                row.output, spec.dtype, row.dtype
+            ));
+        }
+        if row.shape.as_slice() != spec.shape {
+            return Err(format!(
+                "{group_name}.{}: shape mismatch (expected {:?}, observed {:?})",
+                row.output, spec.shape, row.shape
             ));
         }
         if !is_lower_hex(&row.cuda0_sha256, 64) || !is_lower_hex(&row.cuda1_sha256, 64) {
@@ -255,7 +301,11 @@ fn verify_parity_group(
                 row.output, row.cuda0_sha256, row.cuda1_sha256
             ));
         }
-        if row.mismatches != 0 || row.max_ulp != 0 || row.max_abs_diff != 0.0 || !row.max_abs_diff.is_finite() {
+        if row.mismatches != 0
+            || row.max_ulp != 0
+            || row.max_abs_diff != 0.0
+            || !row.max_abs_diff.is_finite()
+        {
             return Err(format!(
                 "{group_name}.{}: nonzero parity diff (mismatches={}, max_ulp={}, max_abs_diff={})",
                 row.output, row.mismatches, row.max_ulp, row.max_abs_diff
@@ -273,7 +323,6 @@ fn verify_receipt(r: &MultiGpuReceipt) -> Result<(), String> {
         ));
     }
 
-    // Verify source issue links and upstream PyTorch bug revisit record.
     if r.source_issues.upstream_pytorch_bug != UPSTREAM_PYTORCH_ISSUE {
         return Err(format!(
             "upstream_pytorch_bug mismatch: expected {UPSTREAM_PYTORCH_ISSUE:?}, observed {:?}",
@@ -289,11 +338,14 @@ fn verify_receipt(r: &MultiGpuReceipt) -> Result<(), String> {
     if r.future_revisit_policy.affected_pytorch_versions.len() < 3 {
         return Err("future_revisit_policy must list the three reproduced PyTorch versions".into());
     }
-    if !r.future_revisit_policy.root_cause.contains("_ldexp_int_exponent") {
+    if !r
+        .future_revisit_policy
+        .root_cause
+        .contains("_ldexp_int_exponent")
+    {
         return Err("future_revisit_policy.root_cause must name _ldexp_int_exponent".into());
     }
 
-    // Verify release pins.
     if r.pins.wheel_sha256 != PINNED_WHEEL_SHA256 {
         return Err(format!(
             "wheel_sha256 mismatch: expected {PINNED_WHEEL_SHA256}, observed {}",
@@ -313,7 +365,6 @@ fn verify_receipt(r: &MultiGpuReceipt) -> Result<(), String> {
         return Err("container_image must be digest-pinned".into());
     }
 
-    // Verify >= 2 distinct physical GPUs with unique non-empty UUIDs.
     if r.gpus.len() < 2 {
         return Err(format!(
             "multi-GPU receipt requires >= 2 GPUs, observed {}",
@@ -329,7 +380,10 @@ fn verify_receipt(r: &MultiGpuReceipt) -> Result<(), String> {
             ));
         }
         if !gpu.uuid.starts_with("GPU-") || gpu.uuid.len() < 16 {
-            return Err(format!("gpu[{expected_idx}] has invalid UUID {:?}", gpu.uuid));
+            return Err(format!(
+                "gpu[{expected_idx}] has invalid UUID {:?}",
+                gpu.uuid
+            ));
         }
         if !uuids.insert(gpu.uuid.as_str()) {
             return Err(format!(
@@ -342,9 +396,10 @@ fn verify_receipt(r: &MultiGpuReceipt) -> Result<(), String> {
         }
     }
 
-    // Verify ambient current_device() is preserved across every non-current call.
     if r.ambient_device_restoration.cuda1_calls_ambient_before != 0
-        || r.ambient_device_restoration.cuda1_calls_ambient_after.is_empty()
+        || r.ambient_device_restoration
+            .cuda1_calls_ambient_after
+            .is_empty()
         || r.ambient_device_restoration
             .cuda1_calls_ambient_after
             .iter()
@@ -376,21 +431,39 @@ fn verify_receipt(r: &MultiGpuReceipt) -> Result<(), String> {
         ));
     }
 
-    // Verify non-saturated fixture witness, independent April 2020 calibration
-    // formula consistency, and SHA-256 linkage to parity_checks.
+    // Validate all fixture vector lengths BEFORE indexing.
     let w = &r.fixture_witness;
     if w.lane_roles != ["active_distorted", "silent", "active_distorted"] {
         return Err(format!("unexpected fixture lane_roles {:?}", w.lane_roles));
     }
-    verify_f64_vec_bits("avg_mod_diff_1b", &w.avg_mod_diff_1b, &w.avg_mod_diff_1b_bits)?;
-    verify_f64_vec_bits("adb_b", &w.adb_b, &w.adb_b_bits)?;
-    verify_f64_vec_bits("raw_scores", &w.raw_scores, &w.raw_bits)?;
-    verify_f64_vec_bits("clipped_scores", &w.clipped_scores, &w.clipped_bits)?;
+    verify_f64_vec_bits("avg_mod_diff_1b", 3, &w.avg_mod_diff_1b, &w.avg_mod_diff_1b_bits)?;
+    verify_f64_vec_bits("adb_b", 3, &w.adb_b, &w.adb_b_bits)?;
+    verify_f64_vec_bits("raw_scores", 3, &w.raw_scores, &w.raw_bits)?;
+    verify_f64_vec_bits("clipped_scores", 3, &w.clipped_scores, &w.clipped_bits)?;
+
+    // Independently verify April 2020 calibration & [0, 100] clipping on ALL THREE lanes
+    // (active lanes 0 and 2 AND silent lane 1).
+    for lane in 0..3 {
+        let m = w.avg_mod_diff_1b[lane];
+        let a = w.adb_b[lane];
+        let raw = w.raw_scores[lane];
+        let clipped = w.clipped_scores[lane];
+        let expected_raw = april_2020_raw_score(m, a);
+        if (raw - expected_raw).abs() > 1e-12 {
+            return Err(format!(
+                "lane {lane} raw score {raw} disagrees with April 2020 calibration {expected_raw} from features ({m}, {a})"
+            ));
+        }
+        if clipped.to_bits() != raw.clamp(0.0, 100.0).to_bits() {
+            return Err(format!(
+                "lane {lane} clipped score {clipped} != raw.clamp(0, 100)"
+            ));
+        }
+    }
 
     for active_lane in [0usize, 2usize] {
         let m = w.avg_mod_diff_1b[active_lane];
         let a = w.adb_b[active_lane];
-        let raw = w.raw_scores[active_lane];
         let clipped = w.clipped_scores[active_lane];
         if !(m > 0.0 && m.is_finite()) {
             return Err(format!(
@@ -407,22 +480,17 @@ fn verify_receipt(r: &MultiGpuReceipt) -> Result<(), String> {
                 "active lane {active_lane} clipped score {clipped} must stay strictly non-saturated in (15, 90)"
             ));
         }
-        // Independently recompute April 2020 raw score from (AvgModDiff1B, ADBB).
-        let mod_term = -0.0282_f64 * m - 0.8628_f64;
-        let expected_raw = 56.1345_f64 / (1.0_f64 + mod_term * mod_term) - 27.1451_f64 * a + 86.3515_f64;
-        if (raw - expected_raw).abs() > 1e-12 {
-            return Err(format!(
-                "active lane {active_lane} raw score {raw} disagrees with April 2020 calibration {expected_raw} from features ({m}, {a})"
-            ));
-        }
-        if (clipped - raw.clamp(0.0, 100.0)).abs() != 0.0 {
-            return Err(format!(
-                "active lane {active_lane} clipped score {clipped} != raw.clamp(0, 100)"
-            ));
-        }
     }
-    if w.avg_mod_diff_1b[1] != 0.0 || w.adb_b[1] != 0.0 || w.clipped_scores[1] != 100.0 {
-        return Err("silent lane 1 must have (AvgModDiff1B=0, ADBB=0, clipped=100.0)".into());
+    // Silent lane 1: features (0, 0) calibrate to raw ~118.53089282462454 > 100 and clip to 100.0.
+    if w.avg_mod_diff_1b[1] != 0.0
+        || w.adb_b[1] != 0.0
+        || !(w.raw_scores[1] > 100.0)
+        || w.clipped_scores[1] != 100.0
+    {
+        return Err(format!(
+            "silent lane 1 must have (AvgModDiff1B=0, ADBB=0, raw>100, clipped=100.0), observed ({}, {}, {}, {})",
+            w.avg_mod_diff_1b[1], w.adb_b[1], w.raw_scores[1], w.clipped_scores[1]
+        ));
     }
     if w.silent_lane_vjp_max_abs != 0.0 || w.silent_lane_hvp_max_abs != 0.0 {
         return Err(format!(
@@ -434,16 +502,44 @@ fn verify_receipt(r: &MultiGpuReceipt) -> Result<(), String> {
         return Err("active lane 0 must have strictly nonzero VJP and HVP gradients".into());
     }
 
-    // Cross-check fixture witness digests against parity_checks.
+    // Anchor deterministic fixture digests to the pinned torch2fmodel 0.9.3 reference
+    // so an internally consistent but numerically fabricated receipt fails closed.
     let expected_mod_sha = sha256_f64_le(&w.avg_mod_diff_1b);
     let expected_adb_sha = sha256_f64_le(&w.adb_b);
     let expected_raw_sha = sha256_f64_le(&w.raw_scores);
     let expected_clipped_sha = sha256_f64_le(&w.clipped_scores);
+    if expected_mod_sha != PINNED_FIXTURE_AVG_MOD_SHA256 {
+        return Err(format!(
+            "fixture avg_mod_diff_1b digest mismatch against pinned 0.9.3 anchor (expected {PINNED_FIXTURE_AVG_MOD_SHA256}, observed {expected_mod_sha})"
+        ));
+    }
+    if expected_adb_sha != PINNED_FIXTURE_ADBB_SHA256 {
+        return Err(format!(
+            "fixture adb_b digest mismatch against pinned 0.9.3 anchor (expected {PINNED_FIXTURE_ADBB_SHA256}, observed {expected_adb_sha})"
+        ));
+    }
+    if expected_raw_sha != PINNED_FIXTURE_RAW_SHA256 {
+        return Err(format!(
+            "fixture raw_scores digest mismatch against pinned 0.9.3 anchor (expected {PINNED_FIXTURE_RAW_SHA256}, observed {expected_raw_sha})"
+        ));
+    }
+    if expected_clipped_sha != PINNED_FIXTURE_CLIPPED_SHA256 {
+        return Err(format!(
+            "fixture clipped_scores digest mismatch against pinned 0.9.3 anchor (expected {PINNED_FIXTURE_CLIPPED_SHA256}, observed {expected_clipped_sha})"
+        ));
+    }
+
+    const SHAPE_3: &[usize] = &[3];
+    const SHAPE_BATCH_STEREO: &[usize] = &[3, 2, 32_768];
+    const SHAPE_SCALAR: &[usize] = &[];
 
     verify_parity_group(
         "features_batch",
         &r.parity_checks.features_batch,
-        &["avg_mod_diff_1b", "adb_b"],
+        &[
+            ExpectedRowSpec { output: "avg_mod_diff_1b", dtype: "float64", shape: SHAPE_3 },
+            ExpectedRowSpec { output: "adb_b", dtype: "float64", shape: SHAPE_3 },
+        ],
         "cuda:1",
     )?;
     if r.parity_checks.features_batch[0].cuda1_sha256 != expected_mod_sha {
@@ -462,7 +558,12 @@ fn verify_receipt(r: &MultiGpuReceipt) -> Result<(), String> {
     verify_parity_group(
         "score_batch",
         &r.parity_checks.score_batch,
-        &["raw", "clipped", "vjp", "hvp"],
+        &[
+            ExpectedRowSpec { output: "raw", dtype: "float64", shape: SHAPE_3 },
+            ExpectedRowSpec { output: "clipped", dtype: "float64", shape: SHAPE_3 },
+            ExpectedRowSpec { output: "vjp", dtype: "float64", shape: SHAPE_BATCH_STEREO },
+            ExpectedRowSpec { output: "hvp", dtype: "float64", shape: SHAPE_BATCH_STEREO },
+        ],
         "cuda:1",
     )?;
     if r.parity_checks.score_batch[0].cuda1_sha256 != expected_raw_sha {
@@ -476,9 +577,9 @@ fn verify_receipt(r: &MultiGpuReceipt) -> Result<(), String> {
         "bidirectional",
         &r.parity_checks.bidirectional,
         &[
-            "raw_cuda0_under_current1",
-            "vjp_cuda0_under_current1",
-            "hvp_cuda0_under_current1",
+            ExpectedRowSpec { output: "raw_cuda0_under_current1", dtype: "float64", shape: SHAPE_3 },
+            ExpectedRowSpec { output: "vjp_cuda0_under_current1", dtype: "float64", shape: SHAPE_BATCH_STEREO },
+            ExpectedRowSpec { output: "hvp_cuda0_under_current1", dtype: "float64", shape: SHAPE_BATCH_STEREO },
         ],
         "cuda:0",
     )?;
@@ -490,14 +591,14 @@ fn verify_receipt(r: &MultiGpuReceipt) -> Result<(), String> {
         "two_f_model",
         &r.parity_checks.two_f_model,
         &[
-            "float64.scores",
-            "float64.vjp",
-            "float64.hvp",
-            "float64.func_vjp",
-            "float32.scores",
-            "float32.vjp",
-            "float32.hvp",
-            "float32.func_vjp",
+            ExpectedRowSpec { output: "float64.scores", dtype: "float64", shape: SHAPE_3 },
+            ExpectedRowSpec { output: "float64.vjp", dtype: "float64", shape: SHAPE_BATCH_STEREO },
+            ExpectedRowSpec { output: "float64.hvp", dtype: "float64", shape: SHAPE_BATCH_STEREO },
+            ExpectedRowSpec { output: "float64.func_vjp", dtype: "float64", shape: SHAPE_BATCH_STEREO },
+            ExpectedRowSpec { output: "float32.scores", dtype: "float64", shape: SHAPE_3 },
+            ExpectedRowSpec { output: "float32.vjp", dtype: "float32", shape: SHAPE_BATCH_STEREO },
+            ExpectedRowSpec { output: "float32.hvp", dtype: "float32", shape: SHAPE_BATCH_STEREO },
+            ExpectedRowSpec { output: "float32.func_vjp", dtype: "float32", shape: SHAPE_BATCH_STEREO },
         ],
         "cuda:1",
     )?;
@@ -508,14 +609,32 @@ fn verify_receipt(r: &MultiGpuReceipt) -> Result<(), String> {
     verify_parity_group(
         "two_f_model_metric",
         &r.parity_checks.two_f_model_metric,
-        &["forward", "backward", "compute", "merge_state_compute"],
+        &[
+            ExpectedRowSpec { output: "forward", dtype: "float64", shape: SHAPE_SCALAR },
+            ExpectedRowSpec { output: "backward", dtype: "float64", shape: SHAPE_BATCH_STEREO },
+            ExpectedRowSpec { output: "compute", dtype: "float64", shape: SHAPE_SCALAR },
+            ExpectedRowSpec { output: "merge_state_compute", dtype: "float64", shape: SHAPE_SCALAR },
+        ],
         "cuda:1",
     )?;
+    // Independently check TwoFModel cross-GPU merge_state scalar mean against the 3 clipped lanes.
+    let expected_merge_mean =
+        (w.clipped_scores[0] + w.clipped_scores[1] + w.clipped_scores[2]) / 3.0_f64;
+    let expected_merge_sha = sha256_f64_le(&[expected_merge_mean]);
+    if r.parity_checks.two_f_model_metric[3].cuda1_sha256 != expected_merge_sha {
+        return Err(format!(
+            "two_f_model_metric.merge_state_compute digest disagrees with 3-lane mean (expected {expected_merge_sha}, observed {})",
+            r.parity_checks.two_f_model_metric[3].cuda1_sha256
+        ));
+    }
 
     verify_parity_group(
         "score_from_features",
         &r.parity_checks.score_from_features,
-        &["raw", "clipped"],
+        &[
+            ExpectedRowSpec { output: "raw", dtype: "float64", shape: SHAPE_3 },
+            ExpectedRowSpec { output: "clipped", dtype: "float64", shape: SHAPE_3 },
+        ],
         "cuda:1",
     )?;
     if r.parity_checks.score_from_features[0].cuda1_sha256 != expected_raw_sha
@@ -524,7 +643,6 @@ fn verify_receipt(r: &MultiGpuReceipt) -> Result<(), String> {
         return Err("score_from_features digests disagree with score_batch".into());
     }
 
-    // Verify mixed-device score_from_features rejects with 0 CUDA ops launched (torch2fmodel#445).
     if r.score_from_features_mixed_device.functional_cuda_ops_launched != 0 {
         return Err(format!(
             "score_from_features launched {} functional CUDA ops before rejecting mixed-device inputs",
@@ -542,7 +660,6 @@ fn verify_receipt(r: &MultiGpuReceipt) -> Result<(), String> {
         ));
     }
 
-    // Verify warm CUDA graph capture across all 6 constant-table cache sites (torch2fmodel#444).
     if r.warm_cuda_graph_capture.len() != REQUIRED_CAPTURE_SITES.len() {
         return Err(format!(
             "expected {} warm CUDA graph capture sites, observed {}",
@@ -585,10 +702,11 @@ fn verify_receipt(r: &MultiGpuReceipt) -> Result<(), String> {
         }
     }
 
-    // Verify the recorded unguarded torch.ldexp positive control matches the
-    // upstream pytorch#210150 silent-zero witness on affected PyTorch releases.
     if r.unguarded_ldexp_positive_control.expected != [2.0, 0.125, 1.0, 32.0] {
-        return Err("unguarded_ldexp_positive_control.expected does not match [2.0, 0.125, 1.0, 32.0]".into());
+        return Err(
+            "unguarded_ldexp_positive_control.expected does not match [2.0, 0.125, 1.0, 32.0]"
+                .into(),
+        );
     }
     if r.unguarded_ldexp_positive_control
         .unguarded_cuda1_with_current0
@@ -596,7 +714,8 @@ fn verify_receipt(r: &MultiGpuReceipt) -> Result<(), String> {
     {
         return Err(format!(
             "unguarded_ldexp_positive_control did not record the silent-zero witness on affected PyTorch: {:?}",
-            r.unguarded_ldexp_positive_control.unguarded_cuda1_with_current0
+            r.unguarded_ldexp_positive_control
+                .unguarded_cuda1_with_current0
         ));
     }
 
@@ -617,7 +736,6 @@ fn run_planted_controls() -> Result<usize, String> {
         (
             "pre441-wrong-nonzero-avg-mod-diff-1b-on-cuda1",
             Box::new(|r| {
-                // Plant a wrong nonzero AvgModDiff1B digest on non-current cuda:1.
                 let wrong_vals = [14.518017390128069_f64, 0.0, 32.21079871643901_f64];
                 r.parity_checks.features_batch[0].cuda1_sha256 = sha256_f64_le(&wrong_vals);
                 r.parity_checks.features_batch[0].mismatches = 1;
@@ -630,25 +748,110 @@ fn run_planted_controls() -> Result<usize, String> {
         (
             "silent-zero-avg-mod-diff-1b-on-active-lane",
             Box::new(|r| {
-                // Plant a silent-zero AvgModDiff1B = 0.0 on active lane 0
-                // (mirroring unguarded torch.ldexp returning zeros).
                 r.fixture_witness.avg_mod_diff_1b[0] = 0.0;
                 r.fixture_witness.avg_mod_diff_1b_bits[0] = "0000000000000000".into();
-                let new_sha = sha256_f64_le(&r.fixture_witness.avg_mod_diff_1b);
-                r.parity_checks.features_batch[0].cuda0_sha256 = new_sha.clone();
-                r.parity_checks.features_batch[0].cuda1_sha256 = new_sha;
+                let new_raw = april_2020_raw_score(0.0, r.fixture_witness.adb_b[0]);
+                r.fixture_witness.raw_scores[0] = new_raw;
+                r.fixture_witness.raw_bits[0] = format!("{:016x}", new_raw.to_bits());
+                r.fixture_witness.clipped_scores[0] = new_raw.clamp(0.0, 100.0);
+                r.fixture_witness.clipped_bits[0] =
+                    format!("{:016x}", r.fixture_witness.clipped_scores[0].to_bits());
             }),
             "must be strictly positive",
         ),
         (
+            "tampered-silent-lane-raw-zero-with-consistent-digests",
+            Box::new(|r| {
+                // Tamper silent lane 1 raw score from 118.53... to 0.0 while keeping
+                // hex bits and all SHA-256 digests internally consistent.
+                r.fixture_witness.raw_scores[1] = 0.0;
+                r.fixture_witness.raw_bits[1] = "0000000000000000".into();
+                let new_raw_sha = sha256_f64_le(&r.fixture_witness.raw_scores);
+                r.parity_checks.score_batch[0].cuda0_sha256 = new_raw_sha.clone();
+                r.parity_checks.score_batch[0].cuda1_sha256 = new_raw_sha.clone();
+                r.parity_checks.bidirectional[0].cuda0_sha256 = new_raw_sha.clone();
+                r.parity_checks.bidirectional[0].cuda1_sha256 = new_raw_sha.clone();
+                r.parity_checks.score_from_features[0].cuda0_sha256 = new_raw_sha.clone();
+                r.parity_checks.score_from_features[0].cuda1_sha256 = new_raw_sha;
+            }),
+            "lane 1 raw score 0 disagrees with April 2020 calibration",
+        ),
+        (
+            "internally-consistent-but-numerically-wrong-receipt",
+            Box::new(|r| {
+                // Replace active lane 0 with a plausible non-saturated calibrated pair
+                // and recompute EVERY bit string and SHA-256 digest consistently!
+                let fake_m = 20.0_f64;
+                let fake_a = 1.5_f64;
+                let fake_raw = april_2020_raw_score(fake_m, fake_a);
+                let fake_clipped = fake_raw.clamp(0.0, 100.0);
+                r.fixture_witness.avg_mod_diff_1b[0] = fake_m;
+                r.fixture_witness.avg_mod_diff_1b_bits[0] = format!("{:016x}", fake_m.to_bits());
+                r.fixture_witness.adb_b[0] = fake_a;
+                r.fixture_witness.adb_b_bits[0] = format!("{:016x}", fake_a.to_bits());
+                r.fixture_witness.raw_scores[0] = fake_raw;
+                r.fixture_witness.raw_bits[0] = format!("{:016x}", fake_raw.to_bits());
+                r.fixture_witness.clipped_scores[0] = fake_clipped;
+                r.fixture_witness.clipped_bits[0] = format!("{:016x}", fake_clipped.to_bits());
+                let m_sha = sha256_f64_le(&r.fixture_witness.avg_mod_diff_1b);
+                let a_sha = sha256_f64_le(&r.fixture_witness.adb_b);
+                let raw_sha = sha256_f64_le(&r.fixture_witness.raw_scores);
+                let clip_sha = sha256_f64_le(&r.fixture_witness.clipped_scores);
+                let mean_sha = sha256_f64_le(&[(r.fixture_witness.clipped_scores[0]
+                    + r.fixture_witness.clipped_scores[1]
+                    + r.fixture_witness.clipped_scores[2])
+                    / 3.0_f64]);
+                r.parity_checks.features_batch[0].cuda0_sha256 = m_sha.clone();
+                r.parity_checks.features_batch[0].cuda1_sha256 = m_sha;
+                r.parity_checks.features_batch[1].cuda0_sha256 = a_sha.clone();
+                r.parity_checks.features_batch[1].cuda1_sha256 = a_sha;
+                r.parity_checks.score_batch[0].cuda0_sha256 = raw_sha.clone();
+                r.parity_checks.score_batch[0].cuda1_sha256 = raw_sha.clone();
+                r.parity_checks.score_batch[1].cuda0_sha256 = clip_sha.clone();
+                r.parity_checks.score_batch[1].cuda1_sha256 = clip_sha.clone();
+                r.parity_checks.bidirectional[0].cuda0_sha256 = raw_sha.clone();
+                r.parity_checks.bidirectional[0].cuda1_sha256 = raw_sha.clone();
+                r.parity_checks.two_f_model[0].cuda0_sha256 = clip_sha.clone();
+                r.parity_checks.two_f_model[0].cuda1_sha256 = clip_sha.clone();
+                r.parity_checks.two_f_model_metric[3].cuda0_sha256 = mean_sha.clone();
+                r.parity_checks.two_f_model_metric[3].cuda1_sha256 = mean_sha;
+                r.parity_checks.score_from_features[0].cuda0_sha256 = raw_sha.clone();
+                r.parity_checks.score_from_features[0].cuda1_sha256 = raw_sha;
+                r.parity_checks.score_from_features[1].cuda0_sha256 = clip_sha.clone();
+                r.parity_checks.score_from_features[1].cuda1_sha256 = clip_sha;
+            }),
+            "fixture avg_mod_diff_1b digest mismatch against pinned 0.9.3 anchor",
+        ),
+        (
             "feature-score-calibration-inconsistency",
             Box::new(|r| {
-                // Mutate AvgModDiff1B to a wrong nonzero value while leaving raw score fixed.
                 r.fixture_witness.avg_mod_diff_1b[0] = 14.518017390128069;
                 r.fixture_witness.avg_mod_diff_1b_bits[0] =
                     format!("{:016x}", 14.518017390128069_f64.to_bits());
             }),
             "disagrees with April 2020 calibration",
+        ),
+        (
+            "truncated-fixture-vector-no-panic",
+            Box::new(|r| {
+                r.fixture_witness.avg_mod_diff_1b.pop();
+                r.fixture_witness.avg_mod_diff_1b_bits.pop();
+            }),
+            "avg_mod_diff_1b: expected length 3, observed 2",
+        ),
+        (
+            "wrong-parity-row-dtype",
+            Box::new(|r| {
+                r.parity_checks.score_batch[0].dtype = "float32".into();
+            }),
+            "score_batch.raw: dtype mismatch",
+        ),
+        (
+            "wrong-parity-row-shape",
+            Box::new(|r| {
+                r.parity_checks.score_batch[2].shape = vec![3, 1, 32_768];
+            }),
+            "score_batch.vjp: shape mismatch",
         ),
         (
             "device-mismatch-output-landed-on-cuda0",
@@ -725,8 +928,17 @@ fn run_planted_controls() -> Result<usize, String> {
         (
             "saturated-active-lane-hiding-behind-clipping",
             Box::new(|r| {
-                r.fixture_witness.clipped_scores[0] = 100.0;
-                r.fixture_witness.clipped_bits[0] = "4059000000000000".into();
+                r.fixture_witness.avg_mod_diff_1b[0] = 0.01;
+                r.fixture_witness.avg_mod_diff_1b_bits[0] =
+                    format!("{:016x}", 0.01_f64.to_bits());
+                r.fixture_witness.adb_b[0] = 0.01;
+                r.fixture_witness.adb_b_bits[0] = format!("{:016x}", 0.01_f64.to_bits());
+                let raw = april_2020_raw_score(0.01, 0.01);
+                r.fixture_witness.raw_scores[0] = raw;
+                r.fixture_witness.raw_bits[0] = format!("{:016x}", raw.to_bits());
+                r.fixture_witness.clipped_scores[0] = raw.clamp(0.0, 100.0);
+                r.fixture_witness.clipped_bits[0] =
+                    format!("{:016x}", r.fixture_witness.clipped_scores[0].to_bits());
             }),
             "must stay strictly non-saturated",
         ),
@@ -772,7 +984,6 @@ fn run_planted_controls() -> Result<usize, String> {
         }
     }
 
-    // Restoring baseline recovers PASS.
     verify_receipt(&baseline)?;
 
     Ok(controls.len())
@@ -855,6 +1066,6 @@ mod tests {
     #[test]
     fn planted_controls_all_fail_verifier() {
         let count = run_planted_controls().expect("planted controls must pass");
-        assert!(count >= 17);
+        assert!(count >= 22);
     }
 }

@@ -34,6 +34,17 @@ const EXTRA_MODEL_AXIOM_THEOREMS: [&str; 5] = [
     "FirstSlice.Historical.lastCursor",
     "FirstSlice.Historical.thresholdEquality",
 ];
+const STATEMENT_CHECK_AXIOM_THEOREMS: [&str; 9] = [
+    "FirstSlice.PcmBounds.Checks.saturatePcm16_bounds",
+    "FirstSlice.PcmBounds.Checks.saturatePcm16_roundtrip_int16",
+    "FirstSlice.PcmBounds.Checks.saturatePcm16_pos_full_scale",
+    "FirstSlice.PcmBounds.Checks.unclamped_pos_full_scale_wraps",
+    "FirstSlice.PcmBounds.Checks.saturatePcm16_neg_full_scale",
+    "FirstSlice.PcmBounds.Checks.signedMinimum_widened_magnitude_and_hit",
+    "FirstSlice.PcmBounds.Checks.wrappingInt16Abs_min",
+    "FirstSlice.PcmBounds.Checks.wrappingInt16Abs_nonneg_except_min",
+    "FirstSlice.PcmBounds.Checks.wrapping_i16_abs_of_min_fails_activity",
+];
 const SUITES: [(&str, &[&str]); 4] = [
     (
         "boundaries",
@@ -511,6 +522,13 @@ fn verify_frozen_axioms(work: &Path) -> Result<()> {
     }
     run_axiom_check(work, "model", "Model", &model_theorems, &permitted)?;
     run_axiom_check(work, "challenge", "Challenge", &frozen_refs, &permitted)?;
+    run_axiom_check(
+        work,
+        "statement_checks",
+        "StatementChecks",
+        &STATEMENT_CHECK_AXIOM_THEOREMS,
+        &permitted,
+    )?;
     Ok(())
 }
 
@@ -1133,6 +1151,41 @@ info: /tmp/check.lean:3:0: 'FirstSlice.PcmBounds.signedMinimum' does not depend 
         )
         .is_err()
     );
+}
+
+#[test]
+fn statement_check_axioms_are_listed_and_enforced() {
+    let source = include_str!("../formal/lean/StatementChecks.lean");
+    let permitted: BTreeSet<String> = ALLOWED_AXIOMS.iter().map(|s| (*s).to_owned()).collect();
+    let mut good_log = String::new();
+    for full_name in STATEMENT_CHECK_AXIOM_THEOREMS {
+        let short = full_name
+            .rsplit('.')
+            .next()
+            .expect("qualified theorem name");
+        assert!(
+            source.contains(&format!("theorem {short} ")) || source.contains(&format!("theorem {short} :")),
+            "StatementChecks.lean missing theorem {short}"
+        );
+        good_log.push_str(&format!("'{full_name}' depends on axioms: [propext]\n"));
+    }
+    check_axiom_report(&good_log, &STATEMENT_CHECK_AXIOM_THEOREMS, &permitted).unwrap();
+
+    // Disallowed axiom (`sorryAx`) on a StatementChecks theorem must fail.
+    let bad_axiom = good_log.replacen(
+        "[propext]",
+        "[propext, sorryAx]",
+        1,
+    );
+    assert!(check_axiom_report(&bad_axiom, &STATEMENT_CHECK_AXIOM_THEOREMS, &permitted).is_err());
+
+    // Dropping any required theorem from the axiom report must fail.
+    let missing_last = good_log
+        .lines()
+        .take(STATEMENT_CHECK_AXIOM_THEOREMS.len() - 1)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(check_axiom_report(&missing_last, &STATEMENT_CHECK_AXIOM_THEOREMS, &permitted).is_err());
 }
 
 #[cfg(test)]
