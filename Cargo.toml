@@ -92,6 +92,18 @@ name = "metric-state-claims"
 path = "verification/metric_state.rs"
 
 [[bin]]
+name = "constant-table-claims"
+path = "verification/constant_tables.rs"
+
+[[bin]]
+name = "multigpu-receipt-claims"
+path = "verification/multigpu_receipt.rs"
+
+[[bin]]
+name = "pcm16-saturation-claims"
+path = "verification/pcm16_saturation.rs"
+
+[[bin]]
 name = "replay"
 path = "adapters/release/replay.rs"
 

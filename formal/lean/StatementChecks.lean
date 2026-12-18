@@ -491,6 +491,49 @@ theorem oneSampleProfiles :
       Historical.upper (leftChannel [(-32768, 0)]) (rightChannel [(-32768, 0)]) 1 = none := by
   decide
 
+/-! ## PCM16 full-scale saturation and signed-minimum magnitude guard
+
+Companion formal lemmas for the `verify2fmodel` slice of
+`turian/verifyzimtohrli#366`: clamping scaled counts to `[-32768, 32767]`
+prevents `+1.0 * 32768 = 32768` from wrapping to `-32768` in signed 16-bit
+representation, while widening `-32768 : Int16` avoids signed-16-bit
+`abs(-32768)` wrap-around. -/
+
+def saturatePcm16 (scaled : Int) : Int :=
+  min 32767 (max (-32768) scaled)
+
+theorem saturatePcm16_bounds (scaled : Int) :
+    -32768 ≤ saturatePcm16 scaled ∧ saturatePcm16 scaled ≤ 32767 := by
+  unfold saturatePcm16
+  omega
+
+/-- Full-scale `+1.0` (`scaled = 32768`) saturates to `+32767` in `Int16`. -/
+theorem saturatePcm16_pos_full_scale :
+    saturatePcm16 32768 = 32767 ∧ (Int16.ofInt (saturatePcm16 32768)).toInt = 32767 := by
+  decide
+
+/-- Planted negative control: without clamping, `32768` wraps to `-32768` in `Int16`. -/
+theorem unclamped_pos_full_scale_wraps : (Int16.ofInt 32768).toInt = -32768 := by
+  decide
+
+/-- Full-scale `-1.0` (`scaled = -32768`) maps exactly to `-32768` in `Int16`. -/
+theorem saturatePcm16_neg_full_scale :
+    saturatePcm16 (-32768) = -32768 ∧ (Int16.ofInt (saturatePcm16 (-32768))).toInt = -32768 := by
+  decide
+
+/-- Widened `magnitude (-32768 : Int16)` equals `32768` (strictly exceeding `i16::MAX`)
+and activates the five-sample threshold without signed-16-bit overflow. -/
+theorem signedMinimum_widened_magnitude_and_hit :
+    magnitude (-32768 : Int16) = 32768 ∧ 32767 < magnitude (-32768 : Int16) ∧
+      fiveSampleHit (-32768) (-32768) (-32768) (-32768) (-32768) = true := by
+  decide
+
+/-- Planted negative control: an unguarded signed-16-bit `abs(-32768) = -32768`
+wraps negative and would falsely report five `-32768` samples as inactive. -/
+theorem wrapping_i16_abs_of_min_fails_activity :
+    ¬ (200 < (-32768 : Int) + (-32768) + (-32768) + (-32768) + (-32768)) := by
+  decide
+
 #print axioms misspelledTypeIsBound
 #print axioms fiveMagnitudeSum_le_inhabited
 #print axioms needs_a_upper
@@ -513,5 +556,11 @@ theorem oneSampleProfiles :
 #print axioms onsetGridRejectsEarlierUpper
 #print axioms shortReferencesInactive
 #print axioms shortMcGillActive
+#print axioms saturatePcm16_bounds
+#print axioms saturatePcm16_pos_full_scale
+#print axioms unclamped_pos_full_scale_wraps
+#print axioms saturatePcm16_neg_full_scale
+#print axioms signedMinimum_widened_magnitude_and_hit
+#print axioms wrapping_i16_abs_of_min_fails_activity
 
 end FirstSlice.PcmBounds.Checks
