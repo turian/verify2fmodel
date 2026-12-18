@@ -934,9 +934,11 @@ fn equal_length_pair_contract_model(
 /// clamp in `torch2fmodel#408`; neither unmodified McGill nor `torch2fmodel`
 /// `pool_detection` at `ef6edea8` rejects `-0.0`).
 ///
-/// Checked against both synthetic `-1 ULP` boundary arrays and the observed
+/// Checked against synthetic `-1 ULP` boundary arrays and the seven transcribed
+/// summary boundary values (`min_raw_p`, `min_positive_p`, `p0_1_all`, `p1_all`,
+/// `p0_1_positive`, `p1_positive`, `1.0 - min_one_minus_p`) from each committed
 /// ODAQ (`210` stereo trials, `26,419,638` bands) and SASSEC (`182` stereo
-/// pairs, `17,678,492` bands) qualification receipts (`verify2fmodel#259`).
+/// pairs, `17,678,492` bands) qualification receipt (`verify2fmodel#259`).
 fn validate_band_probabilities(probabilities: &[f64]) -> Result<f64, &'static str> {
     if probabilities.is_empty() {
         return Err("empty band probability slice");
