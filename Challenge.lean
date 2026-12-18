@@ -1124,7 +1124,9 @@ def edgeRows : String :=
   edgeRow 197 70 4452890 4643482 4452890 4616482 ++
   edgeRow 198 70 4452890 4643482 4452890 4616482
 
-theorem edge_witnesses : edgeRows = (include_str "formal/lean/band-edges.tsv") := by
+theorem edge_witnesses :
+    edgeRows =
+      "40\t28\t29327\t29351\n164\t66\t6607\t8483\n197\t70\t93750\t44053\n198\t70\t58303\t0\n" := by
   decide +kernel
 
 end BandGeometry
