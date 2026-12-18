@@ -2,7 +2,7 @@ cff-version: 1.2.0
 message: "Please cite this software and the revision used in your work."
 title: "verify2fmodel"
 type: software
-version: "0.9.3"
+version: "0.9.4"
 date-released: "2026-12-18"
 authors:
   - family-names: "Turian"
