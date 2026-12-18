@@ -976,45 +976,69 @@ fn mcgill_sensitivity(level: f64) -> f64 {
     5.95072 * (6.39468 / level).powf(1.71332) - 0.198719 + level * poly
 }
 
-fn check_characterization_invariants() -> Result<(), &'static str> {
-    if equal_length_pair_contract_model(4096, 4096)? != 4096 {
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct CharacterizationWitnesses {
+    equal_len_ok: usize,
+    plan: McGillBoundsPlan,
+    clean_min_p: f64,
+    amplified_pc: f64,
+    stable_p_1e_16: f64,
+    sensitivity_1e_6: f64,
+}
+
+fn verify_characterization_witnesses(w: &CharacterizationWitnesses) -> Result<(), &'static str> {
+    if w.equal_len_ok != 4096 {
         return Err("equal-length positive control failed");
     }
+    if w.plan.selected_ns != 8192 || w.plan.mismatch_samples != 4096 {
+        return Err("unexpected legacy PQ_Bounds model plan");
+    }
+    if w.clean_min_p != 0.0 {
+        return Err("clean zero band probabilities failed");
+    }
+    if !(w.amplified_pc < 0.0
+        && (w.amplified_pc - (-2.4202861936828413e-14_f64)).abs() < 1e-26)
+    {
+        return Err("unexpected unguarded complement-product amplification");
+    }
+    if !(w.stable_p_1e_16 > 6.93e-17 && w.stable_p_1e_16 < 6.94e-17) {
+        return Err("unexpected stable detection probability at 1e-16");
+    }
+    let rel_err = (w.sensitivity_1e_6 - MEASURED_SENSITIVITY_1E_6).abs() / MEASURED_SENSITIVITY_1E_6;
+    if !(w.sensitivity_1e_6.is_finite() && rel_err < 1.0e-12) {
+        return Err("L -> 0+ sensitivity pole witness disagrees with Octave PQmovPD measurement");
+    }
+    Ok(())
+}
+
+fn check_characterization_invariants() -> Result<CharacterizationWitnesses, &'static str> {
+    let equal_len_ok = equal_length_pair_contract_model(4096, 4096)?;
     if equal_length_pair_contract_model(8192, 4096).is_ok()
         || equal_length_pair_contract_model(4096, 8192).is_ok()
     {
         return Err("equal-length contract model failed to reject unequal pair");
     }
     let plan = mcgill_pq_bounds_model(8192, 4096, 1)?;
-    if plan.selected_ns != 8192 || plan.mismatch_samples != 4096 {
-        return Err("unexpected legacy PQ_Bounds model plan");
-    }
     if mcgill_pq_bounds_model(4096, 4096, 0).is_ok() {
         return Err("DataBounds == 0 negative control unexpectedly passed");
     }
     // Synthetic unit checks of validate_band_probabilities (not a corpus replay).
     let clean = [0.0_f64; BASIC_BANDS];
-    if validate_band_probabilities(&clean)? != 0.0 {
-        return Err("clean zero band probabilities failed");
-    }
+    let clean_min_p = validate_band_probabilities(&clean)?;
     let neg_1ulp = [f64::from_bits(NEGATIVE_ONE_ULP_BITS); BASIC_BANDS];
     if validate_band_probabilities(&neg_1ulp).is_ok() {
         return Err("negative -1 ULP band probability unexpectedly passed");
     }
-    let amplified = pool_complement_unguarded(&neg_1ulp);
-    if !(amplified < 0.0 && (amplified - (-2.4202861936828413e-14_f64)).abs() < 1e-26) {
-        return Err("unexpected unguarded complement-product amplification");
-    }
-    let stable = stable_detection_probability(1.0e-16_f64);
-    if !(stable > 6.93e-17 && stable < 6.94e-17) {
-        return Err("unexpected stable detection probability at 1e-16");
-    }
-    let sensitivity = mcgill_sensitivity(1.0e-6_f64);
-    let rel_err = (sensitivity - MEASURED_SENSITIVITY_1E_6).abs() / MEASURED_SENSITIVITY_1E_6;
-    if !(sensitivity.is_finite() && rel_err < 1.0e-12) {
-        return Err("L -> 0+ sensitivity pole witness disagrees with Octave PQmovPD measurement");
-    }
-    Ok(())
+    let witnesses = CharacterizationWitnesses {
+        equal_len_ok,
+        plan,
+        clean_min_p,
+        amplified_pc: pool_complement_unguarded(&neg_1ulp),
+        stable_p_1e_16: stable_detection_probability(1.0e-16_f64),
+        sensitivity_1e_6: mcgill_sensitivity(1.0e-6_f64),
+    };
+    verify_characterization_witnesses(&witnesses)?;
+    Ok(witnesses)
 }
 
 fn default_results_dir() -> std::path::PathBuf {
@@ -1031,7 +1055,7 @@ fn main() -> ExitCode {
             ODAQ_REPLAY_RS,
             &results_dir,
         )?;
-        check_characterization_invariants()?;
+        let _ = check_characterization_invariants()?;
         Ok(summary)
     };
     match run() {
@@ -1415,5 +1439,1025 @@ mod tests {
             s.is_finite() && rel_err < 1.0e-12,
             "unexpected sensitivity {s} (rel_err={rel_err})"
         );
+    }
+
+    #[test]
+    fn identifier_url_octave_and_polynomial_helpers_reject_single_field_faults() {
+        // Hex validators: exact width, lowercase hex digits only, and non-zero requirement.
+        assert!(is_lower_hex("0123456789abcdef", 16));
+        assert!(!is_lower_hex("0123456789abcde", 16));
+        assert!(!is_lower_hex("0123456789abcdef0", 16));
+        assert!(!is_lower_hex("0123456789ABCDEf", 16));
+        assert!(!is_lower_hex("0123456789abcdeg", 16));
+
+        assert!(is_nonzero_lower_hex("0001", 4));
+        assert!(is_nonzero_lower_hex("ffff", 4));
+        assert!(!is_nonzero_lower_hex("0000", 4));
+        assert!(!is_nonzero_lower_hex("000g", 4));
+        assert!(!is_nonzero_lower_hex("001", 4));
+
+        // GitHub issue, issue-comment, and Modal app ID validators.
+        assert!(is_github_issue_url(
+            "https://github.com/turian/verify2fmodel/issues/246",
+            "turian/verify2fmodel"
+        ));
+        assert!(!is_github_issue_url(
+            "https://github.com/other/verify2fmodel/issues/246",
+            "turian/verify2fmodel"
+        ));
+        assert!(!is_github_issue_url(
+            "https://github.com/turian/verify2fmodel/issues/",
+            "turian/verify2fmodel"
+        ));
+        assert!(!is_github_issue_url(
+            "https://github.com/turian/verify2fmodel/issues/246a",
+            "turian/verify2fmodel"
+        ));
+
+        assert!(is_github_issue_comment_url(
+            "https://github.com/turian/verify2fmodel/issues/259#issuecomment-7817981458",
+            "turian/verify2fmodel",
+            259
+        ));
+        assert!(!is_github_issue_comment_url(
+            "https://github.com/turian/verify2fmodel/issues/260#issuecomment-7817981458",
+            "turian/verify2fmodel",
+            259
+        ));
+        assert!(!is_github_issue_comment_url(
+            "https://github.com/turian/verify2fmodel/issues/259#issuecomment-",
+            "turian/verify2fmodel",
+            259
+        ));
+        assert!(!is_github_issue_comment_url(
+            "https://github.com/turian/verify2fmodel/issues/259#issuecomment-123x",
+            "turian/verify2fmodel",
+            259
+        ));
+
+        assert!(is_modal_app_id("ap-12345678"));
+        assert!(!is_modal_app_id("zz-12345678"));
+        assert!(!is_modal_app_id("ap-1234567"));
+        assert!(!is_modal_app_id("ap-1234567_"));
+
+        // check_octave_measurement enforces all 6 float-to-hex and expected-word checks.
+        let valid_meas = OctavePairMeasurement {
+            adbb: f64::from_bits(0x400ae33a5328953d),
+            adbb_bits: "400ae33a5328953d".to_owned(),
+            avg_mod_diff_1b: 0.0,
+            avg_mod_diff_1b_bits: "0000000000000000".to_owned(),
+            odg: f64::from_bits(0xbff2c460665e73a4),
+            odg_bits: "bff2c460665e73a4".to_owned(),
+        };
+        assert!(check_octave_measurement(
+            &valid_meas,
+            "400ae33a5328953d",
+            "0000000000000000",
+            "bff2c460665e73a4"
+        ));
+        assert!(!check_octave_measurement(
+            &OctavePairMeasurement {
+                adbb: 0.0,
+                adbb_bits: valid_meas.adbb_bits.clone(),
+                avg_mod_diff_1b: valid_meas.avg_mod_diff_1b,
+                avg_mod_diff_1b_bits: valid_meas.avg_mod_diff_1b_bits.clone(),
+                odg: valid_meas.odg,
+                odg_bits: valid_meas.odg_bits.clone(),
+            },
+            "400ae33a5328953d",
+            "0000000000000000",
+            "bff2c460665e73a4"
+        ));
+        assert!(!check_octave_measurement(
+            &OctavePairMeasurement {
+                adbb: valid_meas.adbb,
+                adbb_bits: valid_meas.adbb_bits.clone(),
+                avg_mod_diff_1b: 1.0,
+                avg_mod_diff_1b_bits: valid_meas.avg_mod_diff_1b_bits.clone(),
+                odg: valid_meas.odg,
+                odg_bits: valid_meas.odg_bits.clone(),
+            },
+            "400ae33a5328953d",
+            "0000000000000000",
+            "bff2c460665e73a4"
+        ));
+        assert!(!check_octave_measurement(
+            &OctavePairMeasurement {
+                adbb: valid_meas.adbb,
+                adbb_bits: valid_meas.adbb_bits.clone(),
+                avg_mod_diff_1b: valid_meas.avg_mod_diff_1b,
+                avg_mod_diff_1b_bits: valid_meas.avg_mod_diff_1b_bits.clone(),
+                odg: 0.0,
+                odg_bits: valid_meas.odg_bits.clone(),
+            },
+            "400ae33a5328953d",
+            "0000000000000000",
+            "bff2c460665e73a4"
+        ));
+        assert!(!check_octave_measurement(
+            &valid_meas,
+            "400ae33a5328953e",
+            "0000000000000000",
+            "bff2c460665e73a4"
+        ));
+        assert!(!check_octave_measurement(
+            &valid_meas,
+            "400ae33a5328953d",
+            "0000000000000001",
+            "bff2c460665e73a4"
+        ));
+        assert!(!check_octave_measurement(
+            &valid_meas,
+            "400ae33a5328953d",
+            "0000000000000000",
+            "bff2c460665e73a5"
+        ));
+
+        // equal_length_pair_contract_model rejects either operand being zero.
+        assert_eq!(
+            equal_length_pair_contract_model(0, 4096).unwrap_err(),
+            "waveform pair must be nonempty"
+        );
+        assert_eq!(
+            equal_length_pair_contract_model(4096, 0).unwrap_err(),
+            "waveform pair must be nonempty"
+        );
+        assert_eq!(
+            equal_length_pair_contract_model(0, 0).unwrap_err(),
+            "waveform pair must be nonempty"
+        );
+
+        // mcgill_sensitivity at L = 100.0 exercises every polynomial and constant term
+        // (independent expanded sum: -0.198719 + 5.50197 - 10.2438 + 5.05622 + 0.00901033 = 0.12468133).
+        let expected_at_100 = 5.95072_f64 * 0.0639468_f64.powf(1.71332) + 0.12468133_f64;
+        let actual_at_100 = mcgill_sensitivity(100.0_f64);
+        assert!(
+            (actual_at_100 - expected_at_100).abs() < 1.0e-12,
+            "mcgill_sensitivity(100.0) = {actual_at_100}, expected {expected_at_100}"
+        );
+
+        // check_characterization_invariants and verify_characterization_witnesses controls.
+        let witnesses = check_characterization_invariants()
+            .expect("characterization invariants must pass on committed models");
+        assert_eq!(witnesses.equal_len_ok, 4096);
+        assert_eq!(witnesses.plan.selected_ns, 8192);
+        assert_eq!(witnesses.plan.mismatch_samples, 4096);
+        assert_eq!(witnesses.clean_min_p, 0.0);
+
+        let mut bad = witnesses;
+        bad.equal_len_ok = 4095;
+        assert!(verify_characterization_witnesses(&bad).is_err());
+
+        let mut bad = witnesses;
+        bad.plan.selected_ns = 4096;
+        assert!(verify_characterization_witnesses(&bad).is_err());
+
+        let mut bad = witnesses;
+        bad.plan.mismatch_samples = 0;
+        assert!(verify_characterization_witnesses(&bad).is_err());
+
+        let mut bad = witnesses;
+        bad.clean_min_p = 1.0e-16;
+        assert!(verify_characterization_witnesses(&bad).is_err());
+
+        for bad_amp in [
+            0.0_f64,
+            1.0e-14,
+            -2.4202861936828413e-14_f64 + 2.0e-26,
+            -2.4202861936828413e-14_f64 - 2.0e-26,
+            -1.0,
+        ] {
+            let mut bad = witnesses;
+            bad.amplified_pc = bad_amp;
+            assert!(
+                verify_characterization_witnesses(&bad).is_err(),
+                "amplified_pc={bad_amp}"
+            );
+        }
+
+        for bad_stable in [6.93e-17_f64, 6.94e-17_f64, 0.0, 1.0] {
+            let mut bad = witnesses;
+            bad.stable_p_1e_16 = bad_stable;
+            assert!(
+                verify_characterization_witnesses(&bad).is_err(),
+                "stable_p_1e_16={bad_stable}"
+            );
+        }
+
+        for bad_sens in [
+            f64::NAN,
+            f64::INFINITY,
+            0.0,
+            MEASURED_SENSITIVITY_1E_6 * (1.0 + 2.0e-12),
+            MEASURED_SENSITIVITY_1E_6 * (1.0 - 2.0e-12),
+        ] {
+            let mut bad = witnesses;
+            bad.sensitivity_1e_6 = bad_sens;
+            assert!(
+                verify_characterization_witnesses(&bad).is_err(),
+                "sensitivity_1e_6={bad_sens}"
+            );
+        }
+    }
+
+    #[test]
+    fn check_corpus_band_receipt_enforces_every_single_field_and_boundary() {
+        let load_odaq = || -> CorpusBandProbabilityReceipt {
+            let summary: CharacterizationSummary = serde_json::from_slice(SUMMARY_BYTES).unwrap();
+            summary.lanes.probability_range_and_interval.qualification_corpora.odaq
+        };
+        let base = load_odaq();
+        check_corpus_band_receipt(&base, PINNED_ODAQ_MANIFEST_SHA256, 210, 194)
+            .expect("committed ODAQ band-probability receipt must pass");
+
+        // Exact inclusive boundaries that MUST pass (distinguishing > vs >=, < vs <=, > vs <).
+        for mutator in [
+            Box::new(|r: &mut CorpusBandProbabilityReceipt| r.zero_count = r.total_band_evaluations)
+                as Box<dyn Fn(&mut CorpusBandProbabilityReceipt)>,
+            Box::new(|r| r.one_count = r.total_band_evaluations),
+            Box::new(|r| r.max_abs_diff_all = 0.0),
+            Box::new(|r| r.max_abs_diff_all = 1.0e-11),
+            Box::new(|r| r.max_abs_diff_below_1e_6 = 0.0),
+            Box::new(|r| r.max_abs_log10_diff_below_1e_6 = 0.0),
+            Box::new(|r| r.max_abs_log10_diff_below_1e_6 = 1.0e-4),
+            Box::new(|r| r.max_rel_diff_below_1e_6 = 0.0),
+            Box::new(|r| r.max_rel_diff_below_1e_6 = 1.0e-4),
+        ] {
+            let mut r = load_odaq();
+            mutator(&mut r);
+            check_corpus_band_receipt(&r, PINNED_ODAQ_MANIFEST_SHA256, 210, 194)
+                .expect("valid inclusive boundary must pass");
+        }
+
+        // Single-field negative controls: each mutation isolates one invariant.
+        let neg_cases: Vec<(&str, Box<dyn Fn(&mut CorpusBandProbabilityReceipt)>)> = vec![
+            ("corpus_digest_sha256", Box::new(|r| r.corpus_digest_sha256 = "a".repeat(64))),
+            ("trials", Box::new(|r| r.trials = 209)),
+            ("distinct_pairs", Box::new(|r| r.distinct_pairs = 193)),
+            ("retained_frames_zero", Box::new(|r| { r.retained_frames = 0; r.total_band_evaluations = 0; })),
+            ("total_band_evaluations", Box::new(|r| r.total_band_evaluations += 1)),
+            ("min_raw_p_mismatch", Box::new(|r| r.min_raw_p = 1.0)),
+            ("min_raw_p_bits_nonzero", Box::new(|r| {
+                r.min_raw_p = 1.0e-16;
+                r.min_raw_p_bits = format!("{:016x}", 1.0e-16_f64.to_bits());
+            })),
+            ("min_positive_p_mismatch", Box::new(|r| r.min_positive_p = 2.0e-16)),
+            ("min_positive_p_bits_wrong", Box::new(|r| {
+                r.min_positive_p = 2.0e-16;
+                r.min_positive_p_bits = format!("{:016x}", 2.0e-16_f64.to_bits());
+            })),
+            ("zero_count_gt_total", Box::new(|r| r.zero_count = r.total_band_evaluations + 1)),
+            ("negative_zero_count", Box::new(|r| r.negative_zero_count = 1)),
+            ("negative_count", Box::new(|r| r.negative_count = 1)),
+            ("guard_triggered_count", Box::new(|r| r.guard_triggered_count = 1)),
+            ("gt_one_count", Box::new(|r| r.gt_one_count = 1)),
+            ("one_count_zero", Box::new(|r| r.one_count = 0)),
+            ("one_count_gt_total", Box::new(|r| r.one_count = r.total_band_evaluations + 1)),
+            ("nonfinite_count", Box::new(|r| r.nonfinite_count = 1)),
+            ("min_one_minus_p_mismatch", Box::new(|r| r.min_one_minus_p = 0.25)),
+            ("min_one_minus_p_bits_nonzero", Box::new(|r| {
+                r.min_one_minus_p = 0.25;
+                r.min_one_minus_p_bits = format!("{:016x}", 0.25_f64.to_bits());
+            })),
+            ("below_1e_6_positive_count_zero", Box::new(|r| r.below_1e_6_positive_count = 0)),
+            ("expm1_cancellation_count_zero", Box::new(|r| r.expm1_cancellation_count = 0)),
+            ("expm1_cancellation_gt_zero", Box::new(|r| r.expm1_cancellation_count = r.zero_count + 1)),
+            ("max_cancelled_expm1_p_nan", Box::new(|r| r.max_cancelled_expm1_p = f64::NAN)),
+            ("max_cancelled_expm1_p_zero", Box::new(|r| r.max_cancelled_expm1_p = 0.0)),
+            ("max_cancelled_expm1_p_ge_min_pos", Box::new(|r| r.max_cancelled_expm1_p = r.min_positive_p)),
+            ("mcgill_preroll_frames_zero", Box::new(|r| r.mcgill_preroll_frames = 0)),
+            ("mcgill_preroll_negative_count", Box::new(|r| r.mcgill_preroll_negative_count = 1)),
+            ("mcgill_preroll_nonfinite_count", Box::new(|r| r.mcgill_preroll_nonfinite_count = 1)),
+            ("max_abs_diff_all_inf", Box::new(|r| r.max_abs_diff_all = f64::INFINITY)),
+            ("max_abs_diff_all_neg", Box::new(|r| r.max_abs_diff_all = -1.0e-16)),
+            ("max_abs_diff_all_high", Box::new(|r| r.max_abs_diff_all = 2.0e-11)),
+            ("max_abs_diff_below_1e_6_nan", Box::new(|r| r.max_abs_diff_below_1e_6 = f64::NAN)),
+            ("max_abs_diff_below_1e_6_neg", Box::new(|r| r.max_abs_diff_below_1e_6 = -1.0e-18)),
+            ("max_abs_diff_below_1e_6_high", Box::new(|r| r.max_abs_diff_below_1e_6 = r.min_positive_p * 2.0)),
+            ("max_abs_log10_diff_nan", Box::new(|r| r.max_abs_log10_diff_below_1e_6 = f64::NAN)),
+            ("max_abs_log10_diff_neg", Box::new(|r| r.max_abs_log10_diff_below_1e_6 = -1.0e-10)),
+            ("max_abs_log10_diff_high", Box::new(|r| r.max_abs_log10_diff_below_1e_6 = 2.0e-4)),
+            ("max_rel_diff_nan", Box::new(|r| r.max_rel_diff_below_1e_6 = f64::NAN)),
+            ("max_rel_diff_neg", Box::new(|r| r.max_rel_diff_below_1e_6 = -1.0e-10)),
+            ("max_rel_diff_high", Box::new(|r| r.max_rel_diff_below_1e_6 = 2.0e-4)),
+            ("one_zero_mismatch_count", Box::new(|r| r.one_zero_mismatch_count = 1)),
+            ("first_min_positive_trial_empty", Box::new(|r| r.first_min_positive_trial.clear())),
+            ("first_min_positive_frame_oob", Box::new(|r| r.first_min_positive_frame = r.retained_frames)),
+            ("first_min_positive_channel_oob", Box::new(|r| r.first_min_positive_channel = 2)),
+            ("first_min_positive_band_oob", Box::new(|r| r.first_min_positive_band = BASIC_BANDS)),
+            // Transcribed corpus boundary checks enforced only by validate_band_probabilities:
+            ("p0_1_all_neg_zero", Box::new(|r| r.p0_1_all = -0.0)),
+            ("p1_all_negative", Box::new(|r| r.p1_all = -1.0e-16)),
+            ("p0_1_positive_gt_one", Box::new(|r| r.p0_1_positive = 1.0_f64.next_up())),
+            ("p1_positive_nan", Box::new(|r| r.p1_positive = f64::NAN)),
+        ];
+        for (label, mutator) in neg_cases {
+            let mut r = load_odaq();
+            mutator(&mut r);
+            assert!(
+                check_corpus_band_receipt(&r, PINNED_ODAQ_MANIFEST_SHA256, 210, 194).is_err(),
+                "corpus band receipt negative control {label} unexpectedly passed"
+            );
+        }
+    }
+
+    #[test]
+    fn check_pin_summary_rejects_every_single_field_mutation() {
+        let results_dir = default_results_dir();
+
+        // 1. Pins single-field controls (checked before pins_sha256).
+        let pin_cases: Vec<(&str, Box<dyn Fn(&mut Value)>)> = vec![
+            ("archive_name", Box::new(|p| p["mcgill_archive"]["name"] = json!(""))),
+            ("archive_url", Box::new(|p| p["mcgill_archive"]["url"] = json!("http://example.com/a.tar.gz"))),
+            ("archive_sha_zero", Box::new(|p| p["mcgill_archive"]["sha256"] = json!("0".repeat(64)))),
+            ("m_file_count", Box::new(|p| p["mcgill_archive"]["m_file_count"] = json!(30))),
+            ("function_count", Box::new(|p| p["mcgill_archive"]["function_count"] = json!(65))),
+            ("runtime_os", Box::new(|p| p["runtime"]["os"] = json!(""))),
+            ("octave_package", Box::new(|p| p["runtime"]["octave_package"] = json!(""))),
+            ("ffmpeg_package", Box::new(|p| p["runtime"]["ffmpeg_package"] = json!(""))),
+            ("interval_package", Box::new(|p| p["runtime"]["octave_interval_package"] = json!(""))),
+        ];
+        for (label, mutator) in pin_cases {
+            let mut p: Value = serde_json::from_slice(PINS_BYTES).unwrap();
+            mutator(&mut p);
+            let err = check_pin_summary(
+                &serde_json::to_vec(&p).unwrap(),
+                SUMMARY_BYTES,
+                ODAQ_RECEIPT_RS,
+                ODAQ_REPLAY_RS,
+                &results_dir,
+            )
+            .unwrap_err();
+            assert_eq!(err, "incomplete or invalid McGill pin record", "{label}");
+        }
+
+        // 2. Invalid hex constants in ODAQ receipt.rs / replay.rs individually.
+        let zero64 = "0".repeat(64);
+        let pinned_sha = "3ea1d0d6edc72ca5a13566369e011c35a485c81d72b0d4812e6025252a175b7a";
+        assert_eq!(
+            check_pin_summary(
+                PINS_BYTES,
+                SUMMARY_BYTES,
+                &ODAQ_RECEIPT_RS.replacen(pinned_sha, &zero64, 1),
+                ODAQ_REPLAY_RS,
+                &results_dir,
+            )
+            .unwrap_err(),
+            "invalid McGill SHA-256 constant in ODAQ release path"
+        );
+        assert_eq!(
+            check_pin_summary(
+                PINS_BYTES,
+                SUMMARY_BYTES,
+                ODAQ_RECEIPT_RS,
+                &ODAQ_REPLAY_RS.replacen(pinned_sha, &zero64, 1),
+                &results_dir,
+            )
+            .unwrap_err(),
+            "invalid McGill SHA-256 constant in ODAQ release path"
+        );
+
+        // 3. Summary top-level digests, metadata, and linked URLs.
+        let alt_hex64 = "a".repeat(64);
+        let summary_cases: Vec<(&str, &str, Box<dyn Fn(&mut Value)>)> = vec![
+            (
+                "pins_sha256_zero",
+                "summary digest must be non-zero 64-character lowercase hex",
+                Box::new(|s| s["pins_sha256"] = json!("0".repeat(64))),
+            ),
+            (
+                "mcgill_archive_sha256_zero",
+                "summary digest must be non-zero 64-character lowercase hex",
+                Box::new(|s| s["mcgill_archive_sha256"] = json!("0".repeat(64))),
+            ),
+            (
+                "mcgill_archive_sha256_mismatch",
+                "summary pin metadata disagrees with adapters/mcgill/pins.json",
+                Box::new(move |s| s["mcgill_archive_sha256"] = json!(alt_hex64)),
+            ),
+            (
+                "octave_banner_mismatch",
+                "summary pin metadata disagrees with adapters/mcgill/pins.json",
+                Box::new(|s| s["octave_banner"] = json!("GNU Octave, version 8.4.1")),
+            ),
+            (
+                "ffmpeg_banner_mismatch",
+                "summary pin metadata disagrees with adapters/mcgill/pins.json",
+                Box::new(|s| s["ffmpeg_banner"] = json!("ffmpeg version 6.1.2")),
+            ),
+            // Persistent worker lane
+            (
+                "worker_short_speedup",
+                "persistent Octave worker lane did not pass",
+                Box::new(|s| s["lanes"]["persistent_octave_worker"]["short_clip_speedup"] = json!(1.0)),
+            ),
+            (
+                "worker_longer_speedup",
+                "persistent Octave worker lane did not pass",
+                Box::new(|s| s["lanes"]["persistent_octave_worker"]["longer_clip_speedup"] = json!(1.0)),
+            ),
+            (
+                "worker_forward_cases",
+                "persistent Octave worker lane did not pass",
+                Box::new(|s| s["lanes"]["persistent_octave_worker"]["forward_bit_exact_cases"] = json!(9)),
+            ),
+            (
+                "worker_reverse_cases",
+                "persistent Octave worker lane did not pass",
+                Box::new(|s| s["lanes"]["persistent_octave_worker"]["reverse_bit_exact_cases"] = json!(9)),
+            ),
+            (
+                "worker_total_cases_zero",
+                "persistent Octave worker lane did not pass",
+                Box::new(|s| {
+                    let w = &mut s["lanes"]["persistent_octave_worker"];
+                    w["forward_bit_exact_cases"] = json!(0);
+                    w["reverse_bit_exact_cases"] = json!(0);
+                    w["total_order_cases"] = json!(0);
+                }),
+            ),
+            (
+                "worker_error_recovery",
+                "persistent Octave worker lane did not pass",
+                Box::new(|s| s["lanes"]["persistent_octave_worker"]["error_recovery_bit_exact"] = json!(false)),
+            ),
+            // Adversarial / Hypothesis sweep lane
+            (
+                "sweep_status",
+                "adversarial / Hypothesis sweep lane did not pass",
+                Box::new(|s| s["lanes"]["adversarial_and_hypothesis_sweep"]["status"] = json!("stale")),
+            ),
+            (
+                "sweep_adv_exact",
+                "adversarial / Hypothesis sweep lane did not pass",
+                Box::new(|s| s["lanes"]["adversarial_and_hypothesis_sweep"]["equal_length_adversarial_exact"] = json!(42)),
+            ),
+            (
+                "sweep_adv_total_zero",
+                "adversarial / Hypothesis sweep lane did not pass",
+                Box::new(|s| {
+                    let sw = &mut s["lanes"]["adversarial_and_hypothesis_sweep"];
+                    sw["equal_length_adversarial_exact"] = json!(0);
+                    sw["equal_length_adversarial_total"] = json!(0);
+                }),
+            ),
+            (
+                "sweep_hyp_exact",
+                "adversarial / Hypothesis sweep lane did not pass",
+                Box::new(|s| s["lanes"]["adversarial_and_hypothesis_sweep"]["hypothesis_cases_exact"] = json!(79)),
+            ),
+            (
+                "sweep_hyp_total_zero",
+                "adversarial / Hypothesis sweep lane did not pass",
+                Box::new(|s| {
+                    let sw = &mut s["lanes"]["adversarial_and_hypothesis_sweep"];
+                    sw["hypothesis_cases_exact"] = json!(0);
+                    sw["hypothesis_cases_total"] = json!(0);
+                }),
+            ),
+            (
+                "sweep_max_abs_diff",
+                "adversarial / Hypothesis sweep lane did not pass",
+                Box::new(|s| s["lanes"]["adversarial_and_hypothesis_sweep"]["max_abs_diff"] = json!(1.0e-12)),
+            ),
+            (
+                "sweep_planted_caught",
+                "adversarial / Hypothesis sweep lane did not pass",
+                Box::new(|s| s["lanes"]["adversarial_and_hypothesis_sweep"]["planted_controls_caught"] = json!(1)),
+            ),
+            (
+                "sweep_planted_total_zero",
+                "adversarial / Hypothesis sweep lane did not pass",
+                Box::new(|s| {
+                    let sw = &mut s["lanes"]["adversarial_and_hypothesis_sweep"];
+                    sw["planted_controls_caught"] = json!(0);
+                    sw["planted_controls_total"] = json!(0);
+                }),
+            ),
+            // Unequal-length / DataBounds lane
+            (
+                "unequal_status",
+                "unequal-length / DataBounds characterization lane did not pass",
+                Box::new(|s| s["lanes"]["unequal_length_and_data_bounds"]["status"] = json!("stale")),
+            ),
+            (
+                "unequal_modal_app_id",
+                "unequal-length / DataBounds characterization lane did not pass",
+                Box::new(|s| s["lanes"]["unequal_length_and_data_bounds"]["modal_app_id"] = json!("bad-id")),
+            ),
+            (
+                "unequal_record_url",
+                "unequal-length / DataBounds characterization lane did not pass",
+                Box::new(|s| s["lanes"]["unequal_length_and_data_bounds"]["measurement_record_url"] = json!("https://github.com/turian/verify2fmodel/issues/259")),
+            ),
+            (
+                "unequal_sample_rate",
+                "unequal-length / DataBounds characterization lane did not pass",
+                Box::new(|s| s["lanes"]["unequal_length_and_data_bounds"]["generator"]["sample_rate_hz"] = json!(44100)),
+            ),
+            (
+                "unequal_channels",
+                "unequal-length / DataBounds characterization lane did not pass",
+                Box::new(|s| s["lanes"]["unequal_length_and_data_bounds"]["generator"]["channels"] = json!(2)),
+            ),
+            (
+                "unequal_freq",
+                "unequal-length / DataBounds characterization lane did not pass",
+                Box::new(|s| s["lanes"]["unequal_length_and_data_bounds"]["generator"]["frequency_hz"] = json!(440.0)),
+            ),
+            (
+                "unequal_amp",
+                "unequal-length / DataBounds characterization lane did not pass",
+                Box::new(|s| s["lanes"]["unequal_length_and_data_bounds"]["generator"]["amplitude_full_scale"] = json!(0.25)),
+            ),
+            (
+                "unequal_pcm_scale",
+                "unequal-length / DataBounds characterization lane did not pass",
+                Box::new(|s| s["lanes"]["unequal_length_and_data_bounds"]["generator"]["pcm16_scale"] = json!(32767.0)),
+            ),
+            (
+                "unequal_rounding",
+                "unequal-length / DataBounds characterization lane did not pass",
+                Box::new(|s| s["lanes"]["unequal_length_and_data_bounds"]["generator"]["pcm16_rounding"] = json!("round_half_to_even")),
+            ),
+            (
+                "unequal_wav_header",
+                "unequal-length / DataBounds characterization lane did not pass",
+                Box::new(|s| s["lanes"]["unequal_length_and_data_bounds"]["generator"]["wav_header_bytes"] = json!(46)),
+            ),
+            (
+                "unequal_wav8192_samples",
+                "unequal-length / DataBounds characterization lane did not pass",
+                Box::new(|s| s["lanes"]["unequal_length_and_data_bounds"]["wav_8192"]["samples"] = json!(8191)),
+            ),
+            (
+                "unequal_wav8192_bytes",
+                "unequal-length / DataBounds characterization lane did not pass",
+                Box::new(|s| s["lanes"]["unequal_length_and_data_bounds"]["wav_8192"]["bytes"] = json!(16426)),
+            ),
+            (
+                "unequal_wav8192_sha",
+                "unequal-length / DataBounds characterization lane did not pass",
+                Box::new(|s| s["lanes"]["unequal_length_and_data_bounds"]["wav_8192"]["sha256"] = json!("b".repeat(64))),
+            ),
+            (
+                "unequal_wav4096_samples",
+                "unequal-length / DataBounds characterization lane did not pass",
+                Box::new(|s| s["lanes"]["unequal_length_and_data_bounds"]["wav_4096"]["samples"] = json!(4095)),
+            ),
+            (
+                "unequal_wav4096_bytes",
+                "unequal-length / DataBounds characterization lane did not pass",
+                Box::new(|s| s["lanes"]["unequal_length_and_data_bounds"]["wav_4096"]["bytes"] = json!(8234)),
+            ),
+            (
+                "unequal_wav4096_sha",
+                "unequal-length / DataBounds characterization lane did not pass",
+                Box::new(|s| s["lanes"]["unequal_length_and_data_bounds"]["wav_4096"]["sha256"] = json!("c".repeat(64))),
+            ),
+            (
+                "unequal_witness_8192_4096",
+                "unequal-length / DataBounds characterization lane did not pass",
+                Box::new(|s| s["lanes"]["unequal_length_and_data_bounds"]["witness_8192_4096"]["odg_bits"] = json!("0000000000000000")),
+            ),
+            (
+                "unequal_witness_4096_8192",
+                "unequal-length / DataBounds characterization lane did not pass",
+                Box::new(|s| s["lanes"]["unequal_length_and_data_bounds"]["witness_4096_8192"]["odg_bits"] = json!("0000000000000000")),
+            ),
+            (
+                "unequal_control_8192_8192",
+                "unequal-length / DataBounds characterization lane did not pass",
+                Box::new(|s| s["lanes"]["unequal_length_and_data_bounds"]["control_8192_8192"]["odg_bits"] = json!("0000000000000000")),
+            ),
+            (
+                "unequal_control_4096_4096",
+                "unequal-length / DataBounds characterization lane did not pass",
+                Box::new(|s| s["lanes"]["unequal_length_and_data_bounds"]["control_4096_4096"]["odg_bits"] = json!("0000000000000000")),
+            ),
+            (
+                "unequal_data_bounds_default",
+                "unequal-length / DataBounds characterization lane did not pass",
+                Box::new(|s| s["lanes"]["unequal_length_and_data_bounds"]["data_bounds_default"] = json!(0)),
+            ),
+            (
+                "unequal_undefined_symbol",
+                "unequal-length / DataBounds characterization lane did not pass",
+                Box::new(|s| s["lanes"]["unequal_length_and_data_bounds"]["data_bounds_zero_undefined_symbol"] = json!("StartS(1)")),
+            ),
+            (
+                "unequal_octave_error",
+                "unequal-length / DataBounds characterization lane did not pass",
+                Box::new(|s| s["lanes"]["unequal_length_and_data_bounds"]["data_bounds_zero_octave_error"] = json!("other error")),
+            ),
+            (
+                "unequal_missing_loc_27",
+                "unequal-length / DataBounds characterization lane did not pass",
+                Box::new(|s| s["lanes"]["unequal_length_and_data_bounds"]["source_locations"] = json!(["PQevalAudio.m:140", "PQevalAudio.m:148"])),
+            ),
+            (
+                "unequal_missing_loc_140",
+                "unequal-length / DataBounds characterization lane did not pass",
+                Box::new(|s| s["lanes"]["unequal_length_and_data_bounds"]["source_locations"] = json!(["PQevalAudio.m:27", "PQevalAudio.m:148"])),
+            ),
+            (
+                "unequal_missing_loc_148",
+                "unequal-length / DataBounds characterization lane did not pass",
+                Box::new(|s| s["lanes"]["unequal_length_and_data_bounds"]["source_locations"] = json!(["PQevalAudio.m:27", "PQevalAudio.m:140"])),
+            ),
+            (
+                "runtime_pin_modal_app_id",
+                "unequal-length / DataBounds characterization lane did not pass",
+                Box::new(|s| s["lanes"]["unequal_length_and_data_bounds"]["runtime_pin"]["bisect_modal_app_id"] = json!("bad-id")),
+            ),
+            (
+                "runtime_pin_record_url",
+                "unequal-length / DataBounds characterization lane did not pass",
+                Box::new(|s| s["lanes"]["unequal_length_and_data_bounds"]["runtime_pin"]["bisect_record_url"] = json!("https://github.com/turian/verify2fmodel/issues/268")),
+            ),
+            (
+                "runtime_pin_omp",
+                "unequal-length / DataBounds characterization lane did not pass",
+                Box::new(|s| s["lanes"]["unequal_length_and_data_bounds"]["runtime_pin"]["omp_num_threads"] = json!(2)),
+            ),
+            (
+                "runtime_pin_openblas",
+                "unequal-length / DataBounds characterization lane did not pass",
+                Box::new(|s| s["lanes"]["unequal_length_and_data_bounds"]["runtime_pin"]["openblas_num_threads"] = json!(2)),
+            ),
+            (
+                "runtime_pin_mkl",
+                "unequal-length / DataBounds characterization lane did not pass",
+                Box::new(|s| s["lanes"]["unequal_length_and_data_bounds"]["runtime_pin"]["mkl_num_threads"] = json!(2)),
+            ),
+            (
+                "runtime_pin_coretype",
+                "unequal-length / DataBounds characterization lane did not pass",
+                Box::new(|s| s["lanes"]["unequal_length_and_data_bounds"]["runtime_pin"]["openblas_coretype"] = json!("Zen")),
+            ),
+            (
+                "runtime_pin_fftw_planner",
+                "unequal-length / DataBounds characterization lane did not pass",
+                Box::new(|s| s["lanes"]["unequal_length_and_data_bounds"]["runtime_pin"]["fftw_planner"] = json!("measure")),
+            ),
+            (
+                "runtime_pin_requires_fma",
+                "unequal-length / DataBounds characterization lane did not pass",
+                Box::new(|s| s["lanes"]["unequal_length_and_data_bounds"]["runtime_pin"]["requires_fma_libm"] = json!(false)),
+            ),
+            (
+                "runtime_pin_sandboxes_lt_6",
+                "unequal-length / DataBounds characterization lane did not pass",
+                Box::new(|s| s["lanes"]["unequal_length_and_data_bounds"]["runtime_pin"]["cross_host_sandboxes_verified"] = json!(5)),
+            ),
+            (
+                "runtime_pin_max_ulp",
+                "unequal-length / DataBounds characterization lane did not pass",
+                Box::new(|s| s["lanes"]["unequal_length_and_data_bounds"]["runtime_pin"]["cross_host_max_ulp"] = json!(1)),
+            ),
+            (
+                "runtime_pin_fftw3_w1",
+                "unequal-length / DataBounds characterization lane did not pass",
+                Box::new(|s| s["lanes"]["unequal_length_and_data_bounds"]["runtime_pin"]["default_fftw_threads_3_witness"]["witness_8192_4096_odg_bits"] = json!("0000000000000000")),
+            ),
+            (
+                "runtime_pin_fftw3_w2",
+                "unequal-length / DataBounds characterization lane did not pass",
+                Box::new(|s| s["lanes"]["unequal_length_and_data_bounds"]["runtime_pin"]["default_fftw_threads_3_witness"]["witness_4096_8192_adbb_bits"] = json!("0000000000000000")),
+            ),
+            (
+                "runtime_pin_fftw3_w3",
+                "unequal-length / DataBounds characterization lane did not pass",
+                Box::new(|s| s["lanes"]["unequal_length_and_data_bounds"]["runtime_pin"]["default_fftw_threads_3_witness"]["witness_4096_8192_odg_bits"] = json!("0000000000000000")),
+            ),
+            (
+                "runtime_pin_non_fma_witness",
+                "unequal-length / DataBounds characterization lane did not pass",
+                Box::new(|s| s["lanes"]["unequal_length_and_data_bounds"]["runtime_pin"]["non_fma_libm_witness_4096_8192_adbb_bits"] = json!("0000000000000000")),
+            ),
+            // Probability range & interval lane
+            (
+                "prob_status",
+                "probability range / interval characterization lane did not pass",
+                Box::new(|s| s["lanes"]["probability_range_and_interval"]["status"] = json!("stale")),
+            ),
+            (
+                "prob_observed_state",
+                "probability range / interval characterization lane did not pass",
+                Box::new(|s| s["lanes"]["probability_range_and_interval"]["observed_qualification_corpus_band_probabilities"] = json!("missing")),
+            ),
+            (
+                "prob_qc_modal_app_id",
+                "probability range / interval characterization lane did not pass",
+                Box::new(|s| s["lanes"]["probability_range_and_interval"]["qualification_corpora"]["modal_app_id"] = json!("bad-id")),
+            ),
+            (
+                "prob_qc_record_url",
+                "probability range / interval characterization lane did not pass",
+                Box::new(|s| s["lanes"]["probability_range_and_interval"]["qualification_corpora"]["measurement_record_url"] = json!("https://github.com/turian/verify2fmodel/issues/259")),
+            ),
+            (
+                "prob_qc_main_commit",
+                "probability range / interval characterization lane did not pass",
+                Box::new(|s| s["lanes"]["probability_range_and_interval"]["qualification_corpora"]["torch2fmodel_main_commit"] = json!("0".repeat(40))),
+            ),
+            (
+                "prob_qc_run_commit",
+                "probability range / interval characterization lane did not pass",
+                Box::new(|s| s["lanes"]["probability_range_and_interval"]["qualification_corpora"]["torch2fmodel_run_commit"] = json!("0".repeat(40))),
+            ),
+            (
+                "prob_qc_pqmovpd_sha",
+                "probability range / interval characterization lane did not pass",
+                Box::new(|s| s["lanes"]["probability_range_and_interval"]["qualification_corpora"]["pqmovpd_sha256"] = json!("a".repeat(64))),
+            ),
+            (
+                "prob_qc_observer_sanity",
+                "probability range / interval characterization lane did not pass",
+                Box::new(|s| s["lanes"]["probability_range_and_interval"]["qualification_corpora"]["observer_sanity_0ulp"] = json!(false)),
+            ),
+            (
+                "prob_rne_band_count",
+                "probability range / interval characterization lane did not pass",
+                Box::new(|s| s["lanes"]["probability_range_and_interval"]["rne_sweep_band_count"] = json!(0)),
+            ),
+            (
+                "prob_rne_neg_count",
+                "probability range / interval characterization lane did not pass",
+                Box::new(|s| s["lanes"]["probability_range_and_interval"]["rne_negative_probability_count"] = json!(1)),
+            ),
+            (
+                "prob_rne_nan_count",
+                "probability range / interval characterization lane did not pass",
+                Box::new(|s| s["lanes"]["probability_range_and_interval"]["rne_nan_count"] = json!(1)),
+            ),
+            (
+                "prob_injected_bits",
+                "probability range / interval characterization lane did not pass",
+                Box::new(|s| s["lanes"]["probability_range_and_interval"]["injected_band_probability_bits"] = json!("0000000000000000")),
+            ),
+            (
+                "prob_injected_count",
+                "probability range / interval characterization lane did not pass",
+                Box::new(|s| s["lanes"]["probability_range_and_interval"]["injected_band_count"] = json!(108)),
+            ),
+            (
+                "prob_amplified_pc",
+                "probability range / interval characterization lane did not pass",
+                Box::new(|s| s["lanes"]["probability_range_and_interval"]["mcgill_amplified_pc"] = json!(0.0)),
+            ),
+            (
+                "prob_unguarded_adbb",
+                "probability range / interval characterization lane did not pass",
+                Box::new(|s| s["lanes"]["probability_range_and_interval"]["mcgill_unguarded_adbb"] = json!(1.0)),
+            ),
+            (
+                "prob_torch_rejects_neg",
+                "probability range / interval characterization lane did not pass",
+                Box::new(|s| s["lanes"]["probability_range_and_interval"]["torch2fmodel_rejects_negative_probability"] = json!(false)),
+            ),
+            (
+                "prob_tightening_low",
+                "probability range / interval characterization lane did not pass",
+                Box::new(|s| s["lanes"]["probability_range_and_interval"]["interval_expm1_tightening_factor_at_1e_16"] = json!(0.9e15)),
+            ),
+            (
+                "prob_sensitivity_float_mismatch",
+                "probability range / interval characterization lane did not pass",
+                Box::new(|s| s["lanes"]["probability_range_and_interval"]["sensitivity_at_1e_6"] = json!(1.0)),
+            ),
+            (
+                "prob_sensitivity_bits_wrong",
+                "probability range / interval characterization lane did not pass",
+                Box::new(|s| {
+                    let p = &mut s["lanes"]["probability_range_and_interval"];
+                    p["sensitivity_at_1e_6"] = json!(1.0);
+                    p["sensitivity_at_1e_6_bits"] = json!(format!("{:016x}", 1.0_f64.to_bits()));
+                }),
+            ),
+            // Combined qualification totals
+            (
+                "combined_trials",
+                "combined qualification band-probability summary disagrees with corpora",
+                Box::new(|s| s["lanes"]["probability_range_and_interval"]["qualification_corpora"]["combined"]["trials"] = json!(391)),
+            ),
+            (
+                "combined_distinct_pairs",
+                "combined qualification band-probability summary disagrees with corpora",
+                Box::new(|s| s["lanes"]["probability_range_and_interval"]["qualification_corpora"]["combined"]["distinct_pairs"] = json!(375)),
+            ),
+            (
+                "combined_retained_frames",
+                "combined qualification band-probability summary disagrees with corpora",
+                Box::new(|s| s["lanes"]["probability_range_and_interval"]["qualification_corpora"]["combined"]["retained_frames"] = json!(202284)),
+            ),
+            (
+                "combined_total_bands",
+                "combined qualification band-probability summary disagrees with corpora",
+                Box::new(|s| s["lanes"]["probability_range_and_interval"]["qualification_corpora"]["combined"]["total_band_evaluations"] = json!(44098129)),
+            ),
+            (
+                "combined_negative_count",
+                "combined qualification band-probability summary disagrees with corpora",
+                Box::new(|s| s["lanes"]["probability_range_and_interval"]["qualification_corpora"]["combined"]["negative_count"] = json!(1)),
+            ),
+            (
+                "combined_guard_triggered_count",
+                "combined qualification band-probability summary disagrees with corpora",
+                Box::new(|s| s["lanes"]["probability_range_and_interval"]["qualification_corpora"]["combined"]["guard_triggered_count"] = json!(1)),
+            ),
+            (
+                "combined_nonfinite_count",
+                "combined qualification band-probability summary disagrees with corpora",
+                Box::new(|s| s["lanes"]["probability_range_and_interval"]["qualification_corpora"]["combined"]["nonfinite_count"] = json!(1)),
+            ),
+            (
+                "combined_one_count",
+                "combined qualification band-probability summary disagrees with corpora",
+                Box::new(|s| s["lanes"]["probability_range_and_interval"]["qualification_corpora"]["combined"]["one_count"] = json!(1)),
+            ),
+            (
+                "combined_expm1_cancel",
+                "combined qualification band-probability summary disagrees with corpora",
+                Box::new(|s| s["lanes"]["probability_range_and_interval"]["qualification_corpora"]["combined"]["expm1_cancellation_count"] = json!(1)),
+            ),
+            (
+                "combined_max_abs_diff_all",
+                "combined qualification band-probability summary disagrees with corpora",
+                Box::new(|s| s["lanes"]["probability_range_and_interval"]["qualification_corpora"]["combined"]["max_abs_diff_all"] = json!(0.0)),
+            ),
+            (
+                "combined_max_abs_diff_below_1e_6",
+                "combined qualification band-probability summary disagrees with corpora",
+                Box::new(|s| s["lanes"]["probability_range_and_interval"]["qualification_corpora"]["combined"]["max_abs_diff_below_1e_6"] = json!(0.0)),
+            ),
+            (
+                "combined_max_abs_log10",
+                "combined qualification band-probability summary disagrees with corpora",
+                Box::new(|s| s["lanes"]["probability_range_and_interval"]["qualification_corpora"]["combined"]["max_abs_log10_diff_below_1e_6"] = json!(0.0)),
+            ),
+            (
+                "combined_max_rel_diff",
+                "combined qualification band-probability summary disagrees with corpora",
+                Box::new(|s| s["lanes"]["probability_range_and_interval"]["qualification_corpora"]["combined"]["max_rel_diff_below_1e_6"] = json!(0.0)),
+            ),
+            (
+                "combined_one_zero_mismatch",
+                "combined qualification band-probability summary disagrees with corpora",
+                Box::new(|s| s["lanes"]["probability_range_and_interval"]["qualification_corpora"]["combined"]["one_zero_mismatch_count"] = json!(1)),
+            ),
+            // Bidirectional torch2fmodel mirror lane
+            (
+                "mirror_status",
+                "bidirectional torch2fmodel mirror lane did not pass",
+                Box::new(|s| s["lanes"]["bidirectional_torch_mirror"]["status"] = json!("stale")),
+            ),
+            (
+                "mirror_commit",
+                "bidirectional torch2fmodel mirror lane did not pass",
+                Box::new(|s| s["lanes"]["bidirectional_torch_mirror"]["torch2fmodel_commit"] = json!("0".repeat(40))),
+            ),
+            (
+                "mirror_modal_app_id",
+                "bidirectional torch2fmodel mirror lane did not pass",
+                Box::new(|s| s["lanes"]["bidirectional_torch_mirror"]["modal_app_id"] = json!("bad-id")),
+            ),
+            (
+                "mirror_record_url",
+                "bidirectional torch2fmodel mirror lane did not pass",
+                Box::new(|s| s["lanes"]["bidirectional_torch_mirror"]["measurement_record_url"] = json!("https://github.com/turian/verify2fmodel/issues/259")),
+            ),
+            (
+                "mirror_gpu_spend_url",
+                "bidirectional torch2fmodel mirror lane did not pass",
+                Box::new(|s| s["lanes"]["bidirectional_torch_mirror"]["gpu_spend_receipt_url"] = json!("https://github.com/turian/torchzimtohrli/issues/229")),
+            ),
+            (
+                "mirror_missing_cpu",
+                "bidirectional torch2fmodel mirror lane did not pass",
+                Box::new(|s| s["lanes"]["bidirectional_torch_mirror"]["devices"] = json!(["cuda"])),
+            ),
+            (
+                "mirror_missing_cuda",
+                "bidirectional torch2fmodel mirror lane did not pass",
+                Box::new(|s| s["lanes"]["bidirectional_torch_mirror"]["devices"] = json!(["cpu"])),
+            ),
+            (
+                "mirror_unequal_rejected",
+                "bidirectional torch2fmodel mirror lane did not pass",
+                Box::new(|s| s["lanes"]["bidirectional_torch_mirror"]["unequal_length_rejected"] = json!(false)),
+            ),
+            (
+                "mirror_neg_ehs_rejected",
+                "bidirectional torch2fmodel mirror lane did not pass",
+                Box::new(|s| s["lanes"]["bidirectional_torch_mirror"]["negative_ehs_rejected"] = json!(false)),
+            ),
+            (
+                "mirror_nonfinite_rejected",
+                "bidirectional torch2fmodel mirror lane did not pass",
+                Box::new(|s| s["lanes"]["bidirectional_torch_mirror"]["non_finite_rejected"] = json!(false)),
+            ),
+            (
+                "mirror_cpu_checked",
+                "bidirectional torch2fmodel mirror lane did not pass",
+                Box::new(|s| {
+                    let m = &mut s["lanes"]["bidirectional_torch_mirror"];
+                    m["cpu_checked_cases"] = json!(39);
+                    m["cpu_semantic_value_error_cases"] = json!(39);
+                    m["total_checked_cases"] = json!(79);
+                    m["total_rejected_cases"] = json!(79);
+                }),
+            ),
+            (
+                "mirror_cpu_semantic",
+                "bidirectional torch2fmodel mirror lane did not pass",
+                Box::new(|s| s["lanes"]["bidirectional_torch_mirror"]["cpu_semantic_value_error_cases"] = json!(39)),
+            ),
+            (
+                "mirror_cuda_checked",
+                "bidirectional torch2fmodel mirror lane did not pass",
+                Box::new(|s| s["lanes"]["bidirectional_torch_mirror"]["cuda_checked_cases"] = json!(39)),
+            ),
+            (
+                "mirror_cuda_semantic",
+                "bidirectional torch2fmodel mirror lane did not pass",
+                Box::new(|s| s["lanes"]["bidirectional_torch_mirror"]["cuda_semantic_value_error_cases"] = json!(26)),
+            ),
+            (
+                "mirror_cuda_cpu_only",
+                "bidirectional torch2fmodel mirror lane did not pass",
+                Box::new(|s| s["lanes"]["bidirectional_torch_mirror"]["cuda_cpu_only_guard_cases"] = json!(12)),
+            ),
+            (
+                "mirror_total_checked",
+                "bidirectional torch2fmodel mirror lane did not pass",
+                Box::new(|s| {
+                    let m = &mut s["lanes"]["bidirectional_torch_mirror"];
+                    m["total_checked_cases"] = json!(79);
+                    m["total_rejected_cases"] = json!(79);
+                }),
+            ),
+            (
+                "mirror_total_rejected",
+                "bidirectional torch2fmodel mirror lane did not pass",
+                Box::new(|s| s["lanes"]["bidirectional_torch_mirror"]["total_rejected_cases"] = json!(79)),
+            ),
+            // Linked issue URLs
+            (
+                "source_issue_bad",
+                "invalid linked issue URLs",
+                Box::new(|s| s["source_issue"] = json!("https://github.com/turian/verify2fmodel/issues/")),
+            ),
+            (
+                "persistent_issue_bad",
+                "invalid linked issue URLs",
+                Box::new(|s| s["persistent_lane_issue"] = json!("https://github.com/turian/torch2fmodel/issues/")),
+            ),
+        ];
+
+        for (label, expected_err, mutator) in summary_cases {
+            let mut s: Value = serde_json::from_slice(SUMMARY_BYTES).unwrap();
+            mutator(&mut s);
+            let err = check_pin_summary(
+                PINS_BYTES,
+                &serde_json::to_vec(&s).unwrap(),
+                ODAQ_RECEIPT_RS,
+                ODAQ_REPLAY_RS,
+                &results_dir,
+            )
+            .unwrap_err();
+            assert_eq!(err, expected_err, "summary negative control {label}");
+        }
+
+        // Negative-zero sweep max_abs_diff must be rejected (raw JSON preserves -0.0 sign bit).
+        let neg_zero_json = std::str::from_utf8(SUMMARY_BYTES)
+            .unwrap()
+            .replacen("\"max_abs_diff\": 0.0", "\"max_abs_diff\": -0.0", 1);
+        assert_eq!(
+            check_pin_summary(
+                PINS_BYTES,
+                neg_zero_json.as_bytes(),
+                ODAQ_RECEIPT_RS,
+                ODAQ_REPLAY_RS,
+                &results_dir,
+            )
+            .unwrap_err(),
+            "adversarial / Hypothesis sweep lane did not pass"
+        );
+
+        // Positive boundary controls: >6 verified sandboxes and exact 1.0e15 tightening must pass.
+        let mut more_sandboxes: Value = serde_json::from_slice(SUMMARY_BYTES).unwrap();
+        more_sandboxes["lanes"]["unequal_length_and_data_bounds"]["runtime_pin"]
+            ["cross_host_sandboxes_verified"] = json!(7);
+        more_sandboxes["lanes"]["probability_range_and_interval"]
+            ["interval_expm1_tightening_factor_at_1e_16"] = json!(1.0e15);
+        check_pin_summary(
+            PINS_BYTES,
+            &serde_json::to_vec(&more_sandboxes).unwrap(),
+            ODAQ_RECEIPT_RS,
+            ODAQ_REPLAY_RS,
+            &results_dir,
+        )
+        .expect("7 verified sandboxes and exact 1.0e15 tightening factor must pass");
     }
 }
