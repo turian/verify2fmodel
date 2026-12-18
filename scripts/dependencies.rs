@@ -11,7 +11,7 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 type Package = (&'static str, String, String);
 type Coverage = BTreeSet<(String, String)>;
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 struct Inventory {
     packages: BTreeSet<Package>,
     actions: BTreeMap<String, String>,
