@@ -28,6 +28,22 @@ name = "PcmSaturation"
 srcDir = "formal/lean"
 
 [[lean_lib]]
+name = "McGillBlock"
+srcDir = "formal/lean"
+
+[[lean_lib]]
+name = "McGillWinning"
+srcDir = "formal/lean"
+
+[[lean_lib]]
+name = "BandGeometry"
+srcDir = "formal/lean"
+
+[[lean_lib]]
+name = "BoundsSpec"
+srcDir = "formal/lean"
+
+[[lean_lib]]
 name = "Model"
 srcDir = "formal/lean"
 

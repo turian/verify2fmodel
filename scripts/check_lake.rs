@@ -15,11 +15,15 @@ type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 const PACKAGE: &str = "verify2fmodel";
 const EXPECTED_TARGETS: [&str; 1] = ["Model"];
-const EXPECTED_LIBS: [&str; 7] = [
+const EXPECTED_LIBS: [&str; 11] = [
     "PcmBounds",
     "ReverseEndpoint",
     "EndpointBridge",
     "PcmSaturation",
+    "McGillBlock",
+    "McGillWinning",
+    "BandGeometry",
+    "BoundsSpec",
     "Model",
     "Challenge",
     "StatementChecks",
@@ -37,6 +41,10 @@ import Model
 
 #check (FirstSlice.PcmBounds.fiveSampleHit : Int → Int → Int → Int → Int → Bool)
 #check @FirstSlice.PcmBounds.bounds_exchange
+#check @McGillBlock.onset_delay
+#check @McGillBlock.onset_of_winning
+#check @BandGeometry.shared_edge
+#check @TwoF.Bounds.laterBlocksPreserveStart
 
 example : FirstSlice.PcmBounds.fiveSampleHit 40 40 40 40 40 = false := by decide
 example : FirstSlice.PcmBounds.fiveSampleHit 40 40 40 40 41 = true := by decide
@@ -685,6 +693,11 @@ fn check(root: &Path, work: &Path) -> Result {
         "formal/lean/ReverseEndpoint.lean",
         "formal/lean/EndpointBridge.lean",
         "formal/lean/PcmSaturation.lean",
+        "formal/lean/McGillBlock.lean",
+        "formal/lean/McGillWinning.lean",
+        "formal/lean/BandGeometry.lean",
+        "formal/lean/band-edges.tsv",
+        "formal/lean/BoundsSpec.lean",
         "formal/lean/Model.lean",
         "formal/lean/StatementChecks.lean",
     ] {

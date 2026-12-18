@@ -1,5 +1,6 @@
 //! Run directly on the Actions worker. Waiting for its own receipt would deadlock.
 //! The separate statement replay follows this job step and checks all six kernels.
+use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::fs;
@@ -11,20 +12,28 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const CRATE: &str = "formal/rust";
 const I686_TARGET: &str = "i686-unknown-linux-gnu";
 const OVERFLOW_RUSTFLAGS: &str = "-C overflow-checks=yes";
-const REQUIRED_LEAN_LIBS: [&str; 7] = [
+const REQUIRED_LEAN_LIBS: [&str; 11] = [
     "PcmBounds",
     "ReverseEndpoint",
     "EndpointBridge",
     "PcmSaturation",
+    "McGillBlock",
+    "McGillWinning",
+    "BandGeometry",
+    "BoundsSpec",
     "Model",
     "Challenge",
     "StatementChecks",
 ];
-const FROZEN_OPTION_FILES: [&str; 6] = [
+const FROZEN_OPTION_FILES: [&str; 10] = [
     "formal/lean/PcmBounds.lean",
     "formal/lean/ReverseEndpoint.lean",
     "formal/lean/EndpointBridge.lean",
     "formal/lean/PcmSaturation.lean",
+    "formal/lean/McGillBlock.lean",
+    "formal/lean/McGillWinning.lean",
+    "formal/lean/BandGeometry.lean",
+    "formal/lean/BoundsSpec.lean",
     "formal/lean/Model.lean",
     "Challenge.lean",
 ];
@@ -36,7 +45,7 @@ const EXTRA_MODEL_AXIOM_THEOREMS: [&str; 5] = [
     "FirstSlice.Historical.lastCursor",
     "FirstSlice.Historical.thresholdEquality",
 ];
-const SUITES: [(&str, &[&str]); 4] = [
+const SUITES: [(&str, &[&str]); 5] = [
     (
         "boundaries",
         &["strict_equality", "later_hit_in_the_first_active_block"],
@@ -61,7 +70,285 @@ const SUITES: [(&str, &[&str]); 4] = [
             "mismatched_and_minimal_lengths",
         ],
     ),
+    (
+        "differential",
+        &[
+            "scalar_matches_integer_sum",
+            "distinguish_the_first_loud_sample_from_the_first_qualifying_window",
+            "borrowed_onset_matches_independent_windows_and_frames",
+        ],
+    ),
 ];
+
+struct RustMutant {
+    name: &'static str,
+    before: &'static str,
+    after: &'static str,
+    test: &'static str,
+    witness: &'static str,
+}
+
+const DIFFERENTIAL_MUTANTS: [RustMutant; 5] = [
+    RustMutant {
+        name: "frame-hop-mutant",
+        before: "let frame = if hop == 0 { 0 } else { hop - 1 };",
+        after: "let frame = hop;",
+        test: "distinguish_the_first_loud_sample_from_the_first_qualifying_window",
+        witness: "the isolated impulse must retain the preceding frame",
+    },
+    RustMutant {
+        name: "matched-narrow-abs",
+        before: "    let wide = sample as i32;\n    if wide < 0 { -wide } else { wide }",
+        after: "    i32::from(sample.wrapping_abs())",
+        test: "scalar_matches_integer_sum",
+        witness: "tuple=[-32768, 0, 0, 0, 0]",
+    },
+    RustMutant {
+        name: "matched-skipped-window",
+        before: "        i += 1;\n    }\n    Ok(None)",
+        after: "        i += 2;\n    }\n    Ok(None)",
+        test: "borrowed_onset_matches_independent_windows_and_frames",
+        witness: "case=only-start-1",
+    },
+    RustMutant {
+        name: "matched-ignore-right",
+        before: "full_window_hit(left, i) || full_window_hit(right, i)",
+        after: "full_window_hit(left, i)",
+        test: "borrowed_onset_matches_independent_windows_and_frames",
+        witness: "case=right-only-start-0",
+    },
+    RustMutant {
+        name: "matched-threshold",
+        before: "\n    sum > THRESHOLD\n",
+        after: "\n    sum >= THRESHOLD\n",
+        test: "scalar_matches_integer_sum",
+        witness: "tuple=[-40, 40, -40, 40, -40]",
+    },
+];
+
+#[derive(Deserialize)]
+struct ReplayFixtureSet {
+    pilot: Vec<ReplayCase>,
+    controls: Vec<ReplayCase>,
+}
+
+#[derive(Deserialize)]
+struct ReplayCase {
+    name: String,
+    length: usize,
+    events: Vec<(usize, usize, i16)>,
+}
+
+fn materialize_pcm(case: &ReplayCase) -> Result<Vec<u8>> {
+    let mut data = vec![0_u8; 4 * case.length];
+    for &(index, channel, value) in &case.events {
+        if index >= case.length || channel > 1 {
+            return Err(format!("invalid event in replay case {}", case.name).into());
+        }
+        let offset = 4 * index + 2 * channel;
+        data[offset..offset + 2].copy_from_slice(&value.to_le_bytes());
+    }
+    Ok(data)
+}
+
+fn replay_expected(data: &[u8]) -> Result<(serde_json::Value, serde_json::Value)> {
+    if !data.len().is_multiple_of(4) {
+        return Err("partial stereo pair in replay fixture".into());
+    }
+    let samples: Vec<(i16, i16)> = data
+        .chunks_exact(4)
+        .map(|chunk| {
+            (
+                i16::from_le_bytes([chunk[0], chunk[1]]),
+                i16::from_le_bytes([chunk[2], chunk[3]]),
+            )
+        })
+        .collect();
+    let mut sums = [0_i64; 2];
+    let mut lo: Option<usize> = None;
+    let mut hi: Option<usize> = None;
+    for (i, &(l, r)) in samples.iter().enumerate() {
+        sums[0] += i64::from(l).abs();
+        sums[1] += i64::from(r).abs();
+        if i >= 5 {
+            sums[0] -= i64::from(samples[i - 5].0).abs();
+            sums[1] -= i64::from(samples[i - 5].1).abs();
+        }
+        if i >= 4 && sums[0].max(sums[1]) > 200 {
+            if lo.is_none() {
+                lo = Some(i - 4);
+            }
+            hi = Some(i);
+        }
+    }
+    let n = samples.len() as i64;
+    let mut candidates = Vec::new();
+    let mut s = -1024_i64;
+    while s < n {
+        candidates.push(s);
+        s += 1024;
+    }
+    match (lo, hi) {
+        (None, None) => Ok((
+            serde_json::Value::Null,
+            serde_json::json!([null, [], candidates]),
+        )),
+        (Some(lo), Some(hi)) => {
+            let lo_i = lo as i64;
+            let hi_i = hi as i64;
+            let retained: Vec<i64> = candidates
+                .iter()
+                .copied()
+                .filter(|&start| start <= hi_i && lo_i < start + 2048)
+                .collect();
+            let earliest = candidates
+                .iter()
+                .copied()
+                .find(|&start| start >= 0 && start <= lo_i && lo_i < start + 2048)
+                .ok_or("active sample missing covering grid frame")?
+                / 1024;
+            Ok((
+                serde_json::json!([lo, earliest, hi]),
+                serde_json::json!([[lo, hi], retained, candidates]),
+            ))
+        }
+        _ => Err("inconsistent running-sum endpoints".into()),
+    }
+}
+
+fn check_replay_rows(
+    cases: &[ReplayCase],
+    pcm_inputs: &[Vec<u8>],
+    rust_rows: &[serde_json::Value],
+    lean_rows: &[serde_json::Value],
+) -> Result<()> {
+    if cases.len() != pcm_inputs.len()
+        || cases.len() != rust_rows.len()
+        || cases.len() != lean_rows.len()
+    {
+        return Err(format!(
+            "replay row count mismatch: cases={} rust={} lean={}",
+            cases.len(),
+            rust_rows.len(),
+            lean_rows.len()
+        )
+        .into());
+    }
+    for (((case, data), rust_row), lean_row) in cases
+        .iter()
+        .zip(pcm_inputs)
+        .zip(rust_rows)
+        .zip(lean_rows)
+    {
+        let (want_rust, want_lean) = replay_expected(data)?;
+        if *rust_row != want_rust || *lean_row != want_lean {
+            return Err(format!(
+                "replay mismatch on {}: rust got {rust_row} (want {want_rust}), lean got {lean_row} (want {want_lean})",
+                case.name
+            )
+            .into());
+        }
+    }
+    let tail_rust = &rust_rows[rust_rows.len() - 3..];
+    let want_ctrl_rust = [
+        serde_json::json!([0, 0, 4]),
+        serde_json::json!([0, 0, 4]),
+        serde_json::Value::Null,
+    ];
+    if tail_rust != want_ctrl_rust {
+        return Err(format!("unexpected Rust channel-control results: {tail_rust:?}").into());
+    }
+    let tail_lean = &lean_rows[lean_rows.len() - 3..];
+    let active = serde_json::json!([[0, 4], [-1024, 0], [-1024, 0]]);
+    let inactive = serde_json::json!([null, [], [-1024, 0]]);
+    if tail_lean != [active.clone(), active, inactive] {
+        return Err(format!("unexpected Lean channel-control results: {tail_lean:?}").into());
+    }
+    Ok(())
+}
+
+fn parse_json_lines(label: &str, text: &str) -> Result<Vec<serde_json::Value>> {
+    let mut rows = Vec::new();
+    for line in text.lines() {
+        rows.push(
+            serde_json::from_str(line)
+                .map_err(|err| format!("{label} produced invalid JSON row {line:?}: {err}"))?,
+        );
+    }
+    Ok(rows)
+}
+
+fn cross_language_replay(work: &Path) -> Result<()> {
+    let fixture_text = fs::read_to_string("formal/replay/fixtures.json")?;
+    let fixture_set: ReplayFixtureSet = serde_json::from_str(&fixture_text)?;
+    if fixture_set.pilot.len() != 32 {
+        return Err(format!(
+            "expected 32 pilot replay cases, got {}",
+            fixture_set.pilot.len()
+        )
+        .into());
+    }
+    if fixture_set.controls.len() != 3 {
+        return Err(format!(
+            "expected 3 replay channel controls, got {}",
+            fixture_set.controls.len()
+        )
+        .into());
+    }
+    let replay_dir = work.join("replay");
+    fs::create_dir(&replay_dir)?;
+    let mut all_cases = fixture_set.pilot;
+    all_cases.extend(fixture_set.controls);
+    let mut paths = Vec::with_capacity(all_cases.len());
+    let mut inputs = Vec::with_capacity(all_cases.len());
+    for case in &all_cases {
+        let bytes = materialize_pcm(case)?;
+        let path = replay_dir.join(format!("{}.pcm", case.name));
+        fs::write(&path, &bytes)?;
+        paths.push(path);
+        inputs.push(bytes);
+    }
+
+    let target_dir = work.join("replay-target");
+    run(Command::new("cargo")
+        .args([
+            "build",
+            "--offline",
+            "--locked",
+            "--release",
+            "--manifest-path",
+            "formal/rust/Cargo.toml",
+            "--example",
+            "replay",
+            "--target-dir",
+        ])
+        .arg(&target_dir))?;
+    let rust_bin = target_dir.join("release/examples/replay");
+    let rust_out = Command::new(&rust_bin)
+        .args(&paths)
+        .stderr(Stdio::inherit())
+        .output()?;
+    if !rust_out.status.success() {
+        return Err(format!("Rust replay example failed with {}", rust_out.status).into());
+    }
+    let rust_rows = parse_json_lines("Rust replay", &String::from_utf8(rust_out.stdout)?)?;
+
+    let lean_out = Command::new("lake")
+        .args(["env", "lean", "--run", "formal/replay/Replay.lean"])
+        .args(&paths)
+        .stderr(Stdio::inherit())
+        .output()?;
+    if !lean_out.status.success() {
+        return Err(format!("Lean replay failed with {}", lean_out.status).into());
+    }
+    let lean_rows = parse_json_lines("Lean replay", &String::from_utf8(lean_out.stdout)?)?;
+
+    check_replay_rows(&all_cases, &inputs, &rust_rows, &lean_rows)?;
+    println!(
+        "Verified 32 pilot PCM16 fixtures and 3 channel controls across compiled Rust and executable Lean."
+    );
+    Ok(())
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Mode {
@@ -643,6 +930,52 @@ fn mutations(work: &Path) -> Result<()> {
     fs::copy(root.join("src/lib.rs"), work.join("src/lib.rs"))?;
     fixtures(SUITES[2].0, SUITES[2].1)?;
 
+    // Differential Rust baseline plus five targeted boundary-scanner mutants and
+    // explicit restoration of the threshold mutant in the same scratch crate.
+    fixtures(SUITES[4].0, SUITES[4].1)?;
+    fs::copy(
+        root.join("tests/differential.rs"),
+        work.join("tests/differential.rs"),
+    )?;
+    for mutant in &DIFFERENTIAL_MUTANTS {
+        if source.matches(mutant.before).count() != 1 {
+            return Err(format!("expected one source location for {}", mutant.name).into());
+        }
+        fs::write(
+            work.join("src/lib.rs"),
+            source.replace(mutant.before, mutant.after),
+        )?;
+        let failed = format!("test {} ... FAILED", mutant.test);
+        reject(
+            work,
+            "differential",
+            mutant.test,
+            &[failed.as_str()],
+            &[mutant.witness],
+        )?;
+        println!("{} rejected {}", mutant.test, mutant.name);
+    }
+    fs::copy(root.join("src/lib.rs"), work.join("src/lib.rs"))?;
+    let restored = cargo(work, "differential", Mode::Debug)
+        .args([
+            "--exact",
+            "scalar_matches_integer_sum",
+            "--format",
+            "pretty",
+        ])
+        .stderr(Stdio::inherit())
+        .output()?;
+    let restored_log = String::from_utf8(restored.stdout)?;
+    print!("{restored_log}");
+    if !restored.status.success()
+        || !restored_log
+            .lines()
+            .any(|line| line == "test scalar_matches_integer_sum ... ok")
+    {
+        return Err("matched-threshold-restored failed after restoring src/lib.rs".into());
+    }
+    println!("matched-threshold-restored passed after restoring src/lib.rs.");
+
     println!("Running formal/rust suites in release with overflow checks.");
     for (suite, tests) in SUITES {
         fixtures_in(Mode::ReleaseOverflowChecks, suite, tests)?;
@@ -669,7 +1002,10 @@ fn mutations(work: &Path) -> Result<()> {
         fixtures_in(Mode::I686Debug, suite, tests)?;
     }
     verify_i686_elfs(root)?;
-    println!("Verified all four suites as 32-bit ELF binaries on {I686_TARGET}.");
+    println!(
+        "Verified all {} suites as 32-bit ELF binaries on {I686_TARGET}.",
+        SUITES.len()
+    );
 
     for file in ["formal/lean/ReverseEndpoint.lean", "Challenge.lean"] {
         run(Command::new("lean").args([
@@ -682,6 +1018,7 @@ fn mutations(work: &Path) -> Result<()> {
     // Build every theorem-bearing library through Lake, which enforces lakefile.toml options.
     run(Command::new("lake").args(["--wfail", "build", "Model", "Challenge", "StatementChecks"]))?;
     verify_frozen_axioms(work)?;
+    cross_language_replay(work)?;
     Ok(())
 }
 
@@ -934,6 +1271,22 @@ fn lakefile_requires_package_auto_implicit_off_and_rejects_overrides() {
             include_str!("../formal/lean/PcmSaturation.lean"),
         ),
         (
+            "formal/lean/McGillBlock.lean",
+            include_str!("../formal/lean/McGillBlock.lean"),
+        ),
+        (
+            "formal/lean/McGillWinning.lean",
+            include_str!("../formal/lean/McGillWinning.lean"),
+        ),
+        (
+            "formal/lean/BandGeometry.lean",
+            include_str!("../formal/lean/BandGeometry.lean"),
+        ),
+        (
+            "formal/lean/BoundsSpec.lean",
+            include_str!("../formal/lean/BoundsSpec.lean"),
+        ),
+        (
             "formal/lean/Model.lean",
             include_str!("../formal/lean/Model.lean"),
         ),
@@ -977,6 +1330,22 @@ fn check_lakefile_at_rejects_root_lakefile_lean() {
         (
             "formal/lean/PcmSaturation.lean",
             include_str!("../formal/lean/PcmSaturation.lean"),
+        ),
+        (
+            "formal/lean/McGillBlock.lean",
+            include_str!("../formal/lean/McGillBlock.lean"),
+        ),
+        (
+            "formal/lean/McGillWinning.lean",
+            include_str!("../formal/lean/McGillWinning.lean"),
+        ),
+        (
+            "formal/lean/BandGeometry.lean",
+            include_str!("../formal/lean/BandGeometry.lean"),
+        ),
+        (
+            "formal/lean/BoundsSpec.lean",
+            include_str!("../formal/lean/BoundsSpec.lean"),
         ),
         (
             "formal/lean/Model.lean",
@@ -1117,6 +1486,21 @@ fn axiom_report_accepts_permitted_axioms_and_rejects_disallowed_or_missing() {
         "FirstSlice.PcmSaturation.wrappingInt16Abs_min",
         "FirstSlice.PcmSaturation.wrappingInt16Abs_nonneg_except_min",
         "FirstSlice.PcmSaturation.wrapping_i16_abs_of_min_fails_activity",
+        "McGillBlock.complete_window_in_block",
+        "McGillBlock.first_in_block",
+        "McGillBlock.onset_eq_byWinningBlock",
+        "McGillBlock.onset_delay",
+        "McGillBlock.onset_delay_tight",
+        "McGillBlock.first_exists",
+        "McGillBlock.onset_of_winning",
+        "BandGeometry.numerator_bounds",
+        "BandGeometry.disjoint_zero",
+        "BandGeometry.shared_edge",
+        "BandGeometry.edge_witnesses_exact",
+        "BandGeometry.edge_witnesses",
+        "TwoF.Bounds.firstActive_append",
+        "TwoF.Bounds.laterBlocksPreserveStart",
+        "TwoF.Bounds.delayedRightChannel",
     ] {
         assert!(
             theorems.iter().any(|name| name == required),
@@ -1405,4 +1789,52 @@ fn boundaries_workflow_restricts_cff_download_to_https_and_cargo_offline() {
         "CARGO_NET_OFFLINE=false UV_OFFLINE=1 make check-deps",
     );
     assert!(check_boundaries_citation_step(&inline_override_false).is_err());
+}
+
+#[test]
+fn differential_mutants_match_source_uniquely() {
+    let source = include_str!("../formal/rust/src/lib.rs");
+    for mutant in &DIFFERENTIAL_MUTANTS {
+        assert_eq!(
+            source.matches(mutant.before).count(),
+            1,
+            "mutant {} must match exactly once in formal/rust/src/lib.rs",
+            mutant.name
+        );
+        let mutated = source.replace(mutant.before, mutant.after);
+        assert_ne!(mutated, source, "mutant {} must alter source", mutant.name);
+    }
+}
+
+#[test]
+fn replay_fixtures_oracle_and_channel_controls() {
+    let fixture_set: ReplayFixtureSet =
+        serde_json::from_str(include_str!("../formal/replay/fixtures.json")).unwrap();
+    assert_eq!(fixture_set.pilot.len(), 32);
+    assert_eq!(fixture_set.controls.len(), 3);
+
+    let mut all_cases = fixture_set.pilot;
+    all_cases.extend(fixture_set.controls);
+    let mut inputs = Vec::with_capacity(all_cases.len());
+    let mut rust_rows = Vec::with_capacity(all_cases.len());
+    let mut lean_rows = Vec::with_capacity(all_cases.len());
+    for case in &all_cases {
+        let pcm = materialize_pcm(case).unwrap();
+        let (want_rust, want_lean) = replay_expected(&pcm).unwrap();
+        inputs.push(pcm);
+        rust_rows.push(want_rust);
+        lean_rows.push(want_lean);
+    }
+    check_replay_rows(&all_cases, &inputs, &rust_rows, &lean_rows).unwrap();
+
+    // Perturbing a single Lean row must be rejected.
+    let mut bad_lean = lean_rows.clone();
+    bad_lean[0] = serde_json::json!([null, [], [-1024]]);
+    assert!(check_replay_rows(&all_cases, &inputs, &rust_rows, &bad_lean).is_err());
+
+    // Perturbing a channel control must be rejected.
+    let mut bad_rust = rust_rows;
+    let last = bad_rust.len() - 1;
+    bad_rust[last] = serde_json::json!([0, 0, 4]);
+    assert!(check_replay_rows(&all_cases, &inputs, &bad_rust, &lean_rows).is_err());
 }

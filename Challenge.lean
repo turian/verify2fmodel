@@ -880,3 +880,287 @@ theorem wrapping_i16_abs_of_min_fails_activity :
   decide
 
 end FirstSlice.PcmSaturation
+
+-- Frozen historical McGill block-selection and winning-block statements.
+namespace McGillBlock
+
+def block (start : Nat) : Nat := start / 2044
+
+theorem complete_window_in_block (length b i : Nat) :
+    (2044 * b ≤ i ∧ i + 5 ≤ 2044 * b + 2048 ∧ i + 5 ≤ length) ↔
+      (i + 5 ≤ length ∧ block i = b) := by
+  unfold block
+  omega
+
+def combine (f : Nat → Nat → Nat) : Option Nat → Option Nat → Option Nat
+  | some x, some y => some (f x y)
+  | some x, none => some x
+  | none, y => y
+
+def fromBoth (left right : Nat) : Nat :=
+  if block left = block right then max left right else min left right
+
+def onset : Option Nat → Option Nat → Option Nat := combine fromBoth
+
+def paperOnset : Option Nat → Option Nat → Option Nat := combine min
+
+def member (b : Nat) : Option Nat → Option Nat
+  | none => none
+  | some i => if block i = b then some i else none
+
+def byWinningBlock (left right : Option Nat) : Option Nat := do
+  let b ← combine min (left.map block) (right.map block)
+  combine max (member b left) (member b right)
+
+def First (p : Nat → Prop) : Option Nat → Prop
+  | none => ∀ j, ¬ p j
+  | some i => p i ∧ ∀ j, p j → i ≤ j
+
+theorem first_in_block (p : Nat → Prop) (hit : Option Nat) (b : Nat)
+    (first : First p hit) (early : ∀ i, hit = some i → b ≤ block i) :
+    First (fun j => block j = b ∧ p j) (member b hit) := by
+  cases hit with
+  | none => exact fun j h => first j h.2
+  | some i =>
+    by_cases same : block i = b
+    · simp only [member, ite_eq_left same, First]
+      exact ⟨⟨same, first.1⟩, fun j h => first.2 j h.2⟩
+    · simp only [member, ite_eq_right same, First]
+      intro j h
+      have ordered := first.2 j h.2
+      have before := early i rfl
+      have inBlock := h.1
+      unfold block at same before inBlock
+      omega
+
+theorem onset_eq_byWinningBlock (left right : Option Nat) :
+    onset left right = byWinningBlock left right := by
+  cases left with
+  | none =>
+    cases right <;> simp [onset, byWinningBlock, combine, member]
+  | some l =>
+    cases right with
+    | none => simp [onset, byWinningBlock, combine, member]
+    | some r =>
+      by_cases same : block l = block r
+      · simp [onset, fromBoth, byWinningBlock, combine, member, same]
+      · by_cases order : block l < block r
+        · have le : l ≤ r := by unfold block at order; omega
+          simp [onset, fromBoth, byWinningBlock, combine, member, same, Ne.symm same,
+            Nat.min_eq_left (Nat.le_of_lt order), Nat.min_eq_left le]
+        · have before : block r ≤ block l := by omega
+          have le : r ≤ l := by unfold block at order same; omega
+          simp [onset, fromBoth, byWinningBlock, combine, member, same,
+            Nat.min_eq_right before, Nat.min_eq_right le]
+
+private theorem both_delay (l r : Nat) :
+    min l r ≤ fromBoth l r ∧ fromBoth l r ≤ min l r + 2043 := by
+  unfold fromBoth
+  split
+  next same => unfold block at same; omega
+  next => omega
+
+theorem onset_delay (left right : Option Nat) (historical paper : Nat)
+    (h : onset left right = some historical) (p : paperOnset left right = some paper) :
+    paper ≤ historical ∧ historical ≤ paper + 2043 := by
+  cases left with
+  | none =>
+    cases right <;> simp_all [onset, paperOnset, combine]
+  | some l =>
+    cases right with
+    | none => simp_all [onset, paperOnset, combine]
+    | some r =>
+      change some (fromBoth l r) = some historical at h
+      change some (min l r) = some paper at p
+      rw [← Option.some.inj h, ← Option.some.inj p]
+      exact both_delay l r
+
+theorem onset_delay_tight : onset (some 2044) (some 4087) = some 4087 ∧
+    paperOnset (some 2044) (some 4087) = some 2044 ∧ 4087 - 2044 = 2043 ∧
+    onset (some 2044) (some 4088) = some 2044 := by decide
+
+def latest : Option Nat → Option Nat → Option Nat := combine max
+
+theorem first_exists (p : Nat → Prop) : ∃ a, First p a := by
+  classical
+  by_cases found : ∃ j, p j
+  · obtain ⟨n, good⟩ := found
+    suffices ∀ m : Nat, (∃ j, j ≤ m ∧ p j) → ∃ a, First p a from
+      this n ⟨n, Nat.le_refl _, good⟩
+    intro m
+    induction m with
+    | zero =>
+      rintro ⟨j, hj, pj⟩
+      have eq : j = 0 := by omega
+      subst j
+      exact ⟨some 0, pj, fun k _ => Nat.zero_le k⟩
+    | succ m ih =>
+      intro existsHit
+      by_cases earlier : ∃ k, k ≤ m ∧ p k
+      · exact ih earlier
+      · obtain ⟨j, bound, pj⟩ := existsHit
+        refine ⟨some j, pj, fun k pk => ?_⟩
+        by_cases le : j ≤ k
+        · exact le
+        · exact (earlier ⟨k, by omega, pk⟩).elim
+  · exact ⟨none, fun j pj => found ⟨j, pj⟩⟩
+
+private theorem first_unique {p : Nat → Prop} {x y : Option Nat}
+    (hx : First p x) (hy : First p y) : x = y := by
+  cases x with
+  | none =>
+    cases y with
+    | none => rfl
+    | some j => exact (hx j hy.1).elim
+  | some i =>
+    cases y with
+    | none => exact (hy i hx.1).elim
+    | some j => exact congrArg some (Nat.le_antisymm (hx.2 j hy.1) (hy.2 i hx.1))
+
+private theorem earliest_active (left right : Option Nat) (b : Nat)
+    (lowerL : ∀ i, left = some i → b ≤ block i)
+    (lowerR : ∀ i, right = some i → b ≤ block i)
+    (active : member b left ≠ none ∨ member b right ≠ none) :
+    combine min (left.map block) (right.map block) = some b := by
+  cases left with
+  | none =>
+    cases right with
+    | none => simp [member] at active
+    | some r =>
+      by_cases atR : block r = b
+      · simp [combine, atR]
+      · simp [member, atR] at active
+  | some l =>
+    cases right with
+    | none =>
+      by_cases atL : block l = b
+      · simp [combine, atL]
+      · simp [member, atL] at active
+    | some r =>
+      by_cases atL : block l = b
+      · simp [combine, atL, Nat.min_eq_left (lowerR r rfl)]
+      · by_cases atR : block r = b
+        · simp [combine, atR, Nat.min_eq_right (lowerL l rfl)]
+        · simp [member, atL, atR] at active
+
+theorem onset_of_winning (L R : Nat → Prop) (firstL firstR localL localR : Option Nat)
+    (b : Nat) (fl : First L firstL) (fr : First R firstR) (aligned : b % 2044 = 0)
+    (prior : ∀ j, j < b → ¬ (L j ∨ R j))
+    (ll : First (fun j => block j = block b ∧ L j) localL)
+    (lr : First (fun j => block j = block b ∧ R j) localR)
+    (hit : localL ≠ none ∨ localR ≠ none) :
+    onset firstL firstR = latest localL localR := by
+  have cut (j : Nat) : block j < block b ↔ j < b := by unfold block; omega
+  have lower (j : Nat) (qual : L j ∨ R j) : block b ≤ block j := by
+    by_cases le : block b ≤ block j
+    · exact le
+    · exact (prior j ((cut j).mp (by omega)) qual).elim
+  have lowerL (i : Nat) (eq : firstL = some i) : block b ≤ block i := by
+    rw [eq] at fl
+    exact lower i (.inl fl.1)
+  have lowerR (i : Nat) (eq : firstR = some i) : block b ≤ block i := by
+    rw [eq] at fr
+    exact lower i (.inr fr.1)
+  have leftEq := first_unique ll (first_in_block L firstL (block b) fl lowerL)
+  have rightEq := first_unique lr (first_in_block R firstR (block b) fr lowerR)
+  rw [leftEq, rightEq] at hit ⊢
+  exact (onset_eq_byWinningBlock firstL firstR).trans
+    (congrArg (fun w : Option Nat => w.bind fun k => latest (member k firstL) (member k firstR))
+      (earliest_active firstL firstR (block b) lowerL lowerR hit))
+
+end McGillBlock
+
+-- Frozen critical-band / FFT-bin overlap geometry statements.
+namespace BandGeometry
+
+def intersectionTicks (binLo binHi bandLo bandHi : Int) : Int :=
+  max 0 (min binHi bandHi - max binLo bandLo)
+
+def binWidth : Int := 93750
+
+def binNumerator (k : Nat) (bandLo bandHi : Int) : Int :=
+  let center := (k : Int) * binWidth
+  intersectionTicks (center - 46875) (center + 46875) bandLo bandHi
+
+theorem numerator_bounds (k : Nat) (lo hi : Int) :
+    0 ≤ binNumerator k lo hi ∧ binNumerator k lo hi ≤ binWidth := by
+  have centered (c : Int) :
+      0 ≤ intersectionTicks (c - 46875) (c + 46875) lo hi ∧
+      intersectionTicks (c - 46875) (c + 46875) lo hi ≤ 93750 := by
+    unfold intersectionTicks
+    omega
+  exact centered ((k : Int) * binWidth)
+
+theorem disjoint_zero (l r a b : Int) (apart : b ≤ l ∨ r ≤ a) :
+    intersectionTicks l r a b = 0 := by
+  unfold intersectionTicks
+  omega
+
+theorem shared_edge (l r a cut b : Int) (left : a ≤ cut) (right : cut ≤ b) :
+    intersectionTicks l r a cut + intersectionTicks l r cut b =
+      intersectionTicks l r a b := by
+  unfold intersectionTicks
+  omega
+
+theorem edge_witnesses_exact :
+    binNumerator 40 (4 * 893091) (4 * 933113) = 29327 ∧
+    binNumerator 40 (4 * 893091) (4 * 933119) = 29351 ∧
+    binNumerator 164 (4 * 3853817) (4 * 3995399) = 6607 ∧
+    binNumerator 164 (4 * 3853348) (4 * 3995399) = 8483 ∧
+    binNumerator 197 (4 * 4452890) (4 * 4643482) = 93750 ∧
+    binNumerator 197 (4 * 4452890) (4 * 4616482) = 44053 ∧
+    binNumerator 198 (4 * 4452890) (4 * 4643482) = 58303 ∧
+    binNumerator 198 (4 * 4452890) (4 * 4616482) = 0 := by
+  unfold binNumerator intersectionTicks binWidth
+  omega
+
+def edgeRow (bin band : Nat) (lo hi newLo newHi : Int) : String :=
+  let native := binNumerator bin (4 * lo) (4 * hi)
+  let printed := binNumerator bin (4 * newLo) (4 * newHi)
+  s!"{bin}\t{band}\t{native}\t{printed}\n"
+
+def edgeRows : String :=
+  edgeRow 40 28 893091 933113 893091 933119 ++
+  edgeRow 164 66 3853817 3995399 3853348 3995399 ++
+  edgeRow 197 70 4452890 4643482 4452890 4616482 ++
+  edgeRow 198 70 4452890 4643482 4452890 4616482
+
+theorem edge_witnesses : edgeRows = (include_str "formal/lean/band-edges.tsv") := by
+  decide +kernel
+
+end BandGeometry
+
+-- Frozen block-candidate list stability statements.
+namespace TwoF.Bounds
+
+def blockStart : Option Nat → Option Nat → Option Nat
+  | some a, some b => some (max a b)
+  | some a, none => some a
+  | none, b => b
+
+def firstActive : List (Option Nat) → Option Nat
+  | [] => none
+  | none :: rest => firstActive rest
+  | some a :: _ => some a
+
+theorem firstActive_append (xs ys : List (Option Nat)) :
+    firstActive (xs ++ ys) =
+      (match firstActive xs with
+       | none => firstActive ys
+       | some a => some a) := by
+  induction xs with
+  | nil => rfl
+  | cons x xs ih =>
+    cases x with
+    | none => exact ih
+    | some _ => rfl
+
+theorem laterBlocksPreserveStart (pre rest : List (Option Nat)) (s : Nat)
+    (hit : firstActive pre = some s) :
+    firstActive (pre ++ rest) = some s := by
+  rw [firstActive_append, hit]
+
+theorem delayedRightChannel (later : List (Option Nat)) :
+    firstActive (blockStart (some 0) none :: later) = some 0 := rfl
+
+end TwoF.Bounds
