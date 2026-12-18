@@ -334,7 +334,15 @@ fn cross_language_replay(work: &Path) -> Result<()> {
     let rust_rows = parse_json_lines("Rust replay", &String::from_utf8(rust_out.stdout)?)?;
 
     let lean_out = Command::new("lake")
-        .args(["env", "lean", "--run", "formal/replay/Replay.lean"])
+        .args([
+            "env",
+            "lean",
+            "-DautoImplicit=false",
+            "-DrelaxedAutoImplicit=false",
+            "-DwarningAsError=true",
+            "--run",
+            "formal/replay/Replay.lean",
+        ])
         .args(&paths)
         .stderr(Stdio::inherit())
         .output()?;
@@ -817,6 +825,85 @@ fn verify_frozen_axioms(work: &Path) -> Result<()> {
     Ok(())
 }
 
+fn mutate_band_edges_tsv(tsv: &str) -> Result<String> {
+    let before = "40\t28\t29327\t29351\n";
+    let after = "40\t28\t29328\t29351\n";
+    if tsv.matches(before).count() != 1 {
+        return Err("expected one bin-40 row in formal/lean/band-edges.tsv".into());
+    }
+    Ok(tsv.replacen(before, after, 1))
+}
+
+fn mutate_band_geometry_exact_witness(source: &str) -> Result<String> {
+    let before = "binNumerator 40 (4 * 893091) (4 * 933113) = 29327";
+    let after = "binNumerator 40 (4 * 893091) (4 * 933113) = 29328";
+    if source.matches(before).count() != 1 {
+        return Err("expected one bin-40 exact witness in formal/lean/BandGeometry.lean".into());
+    }
+    Ok(source.replacen(before, after, 1))
+}
+
+fn run_lean_strict(path: &Path) -> Result<std::process::Output> {
+    Ok(Command::new("lake")
+        .args([
+            "env",
+            "lean",
+            "-DwarningAsError=true",
+            "-DautoImplicit=false",
+            "-DrelaxedAutoImplicit=false",
+        ])
+        .arg(path)
+        .output()?)
+}
+
+fn verify_band_edges_controls(work: &Path) -> Result<()> {
+    let dir = work.join("band-edges-control");
+    fs::create_dir(&dir)?;
+    let lean_src = fs::read_to_string("formal/lean/BandGeometry.lean")?;
+    let tsv_src = fs::read_to_string("formal/lean/band-edges.tsv")?;
+    let lean_path = dir.join("BandGeometry.lean");
+    let tsv_path = dir.join("band-edges.tsv");
+
+    // 1. Flip one numerator in a scratch copy of band-edges.tsv; Lean must reject edge_witnesses.
+    fs::write(&lean_path, &lean_src)?;
+    fs::write(&tsv_path, mutate_band_edges_tsv(&tsv_src)?)?;
+    let tsv_out = run_lean_strict(&lean_path)?;
+    let tsv_log = String::from_utf8([tsv_out.stdout, tsv_out.stderr].concat())?;
+    if tsv_out.status.success() || !tsv_log.contains("error:") {
+        return Err(format!(
+            "mutated band-edges.tsv unexpectedly passed Lean check:\n{tsv_log}"
+        )
+        .into());
+    }
+
+    // 2. Restore band-edges.tsv and flip one numerator in edge_witnesses_exact; Lean must reject it.
+    fs::write(&tsv_path, &tsv_src)?;
+    fs::write(&lean_path, mutate_band_geometry_exact_witness(&lean_src)?)?;
+    let exact_out = run_lean_strict(&lean_path)?;
+    let exact_log = String::from_utf8([exact_out.stdout, exact_out.stderr].concat())?;
+    if exact_out.status.success() || !exact_log.contains("error:") {
+        return Err(format!(
+            "mutated edge_witnesses_exact unexpectedly passed Lean check:\n{exact_log}"
+        )
+        .into());
+    }
+
+    // 3. Restore BandGeometry.lean in the same scratch directory and confirm the check passes.
+    fs::write(&lean_path, &lean_src)?;
+    let restored = run_lean_strict(&lean_path)?;
+    if !restored.status.success() {
+        let log = String::from_utf8([restored.stdout, restored.stderr].concat())?;
+        return Err(format!(
+            "restored scratch BandGeometry.lean failed Lean check:\n{log}"
+        )
+        .into());
+    }
+    println!(
+        "Rejected flipped numerators in band-edges.tsv (edge_witnesses) and BandGeometry.lean (edge_witnesses_exact), then rechecked restored scratch copy."
+    );
+    Ok(())
+}
+
 fn check_witness(log: &str, lines: &[&str], operands: &[&str]) -> Result<()> {
     for expected in lines {
         if !log.lines().any(|line| line == *expected) {
@@ -1018,6 +1105,7 @@ fn mutations(work: &Path) -> Result<()> {
     // Build every theorem-bearing library through Lake, which enforces lakefile.toml options.
     run(Command::new("lake").args(["--wfail", "build", "Model", "Challenge", "StatementChecks"]))?;
     verify_frozen_axioms(work)?;
+    verify_band_edges_controls(work)?;
     cross_language_replay(work)?;
     Ok(())
 }
@@ -1837,4 +1925,26 @@ fn replay_fixtures_oracle_and_channel_controls() {
     let last = bad_rust.len() - 1;
     bad_rust[last] = serde_json::json!([0, 0, 4]);
     assert!(check_replay_rows(&all_cases, &inputs, &bad_rust, &lean_rows).is_err());
+}
+
+#[test]
+fn band_edges_control_mutations_match_uniquely() {
+    let tsv = include_str!("../formal/lean/band-edges.tsv");
+    let mutated_tsv = mutate_band_edges_tsv(tsv).unwrap();
+    assert_ne!(mutated_tsv, tsv);
+    assert_eq!(mutated_tsv.replace("29328", "29327"), tsv);
+    assert!(mutate_band_edges_tsv("").is_err());
+
+    let lean = include_str!("../formal/lean/BandGeometry.lean");
+    let mutated_lean = mutate_band_geometry_exact_witness(lean).unwrap();
+    assert_ne!(mutated_lean, lean);
+    assert_eq!(
+        mutated_lean.replacen(
+            "binNumerator 40 (4 * 893091) (4 * 933113) = 29328",
+            "binNumerator 40 (4 * 893091) (4 * 933113) = 29327",
+            1,
+        ),
+        lean
+    );
+    assert!(mutate_band_geometry_exact_witness("").is_err());
 }

@@ -608,6 +608,13 @@ mark.search-hit.current-hit {
   outline: 2px solid var(--mark-active-bg);
 }
 .search-hidden { display: none !important; }
+.table-empty-row td {
+  text-align: center;
+  color: var(--fg-subtle);
+  font-style: italic;
+  padding: 0.75rem 0.9rem;
+  background: var(--bg-muted);
+}
 .empty-state {
   display: none;
   padding: 2rem;
@@ -694,7 +701,7 @@ footer.report-footer {
     --badge-classc-fg: #991b1b;
     --badge-classc-bd: #fecaca;
   }
-  .topbar, .toc, .empty-state { display: none !important; }
+  .topbar, .toc, .empty-state, .table-empty-row { display: none !important; }
   section.search-hidden { display: block !important; }
   tbody tr.search-hidden { display: table-row !important; }
   .layout { display: block; padding: 0; max-width: none; }
@@ -1451,7 +1458,7 @@ footer.report-footer {
       <ul>
         <li><strong>Orders-of-magnitude speedup over McGill Octave (<span class="badge badge-measured">MEASURED</span>):</strong> Relative to persistent single-thread McGill Octave (<code>0.12x&ndash;0.13x</code> RTF), <code>torch2fmodel</code> is <strong><code>103&times;&ndash;116&times;</code></strong> faster on <code>1</code>-thread CPU (<code>13.0x&ndash;14.1x</code> RTF), <strong><code>~626&times;&ndash;730&times;</code></strong> faster on batched <code>8</code>-thread CPU (<code>76.5x&ndash;91.6x</code> RTF across <code>B = 8..64</code>), and <strong><code>~5,300&times;</code></strong> faster on batched L4 CUDA (<strong><code>656.5x</code> RTF</strong> at <code>B = 64 &times; 10 s</code>, zero batch-extent rejections across all <code>B &le; 64, D &le; 10 s</code> cells).</li>
         <li><strong>Unbatched <code>B = 1</code> L4 scaling (<span class="badge badge-measured">MEASURED</span>; interpretation <span class="badge badge-inferred">INFERRED</span>; exact root cause <span class="badge badge-unmeasured">UNMEASURED</span>):</strong> At <code>B = 1</code>, <code>8</code>-thread CPU (<code>22.8x&ndash;23.9x</code> RTF) beats NVIDIA L4 CUDA (<code>17.0x&ndash;17.6x</code> RTF). At <code>5 s</code>, scaling <code>B = 1 &rarr; 64</code> increases work <strong><code>64&times;</code></strong> while L4 wall time rises only <strong><code>1.7&times;</code></strong> (<code>289.8 ms &rarr; 492.5 ms</code>), and forward+backward latency is nearly flat from <code>B = 1 &times; 5 s</code> (<code>631.2 ms</code>) to <code>B = 8 &times; 5 s</code> (<code>633.8 ms</code>, <code>63.1x</code> RTF)&mdash;which suggests unbatched L4 is latency-bound rather than FP64-throughput-bound (cause not yet isolated; exact breakdown remains <span class="badge badge-unmeasured">UNMEASURED</span>).</li>
-        <li><strong>Datacenter <code>1:2</code> FP64 vs inference/consumer <code>1:32</code> (<code>T4</code>) and <code>1:64</code> (<code>L4</code>, <code>L40S</code>, consumer RTX) FP64 (<span class="badge badge-measured">MEASURED</span> on A100 40 GB &amp; L4; <code>T4</code>, <code>L40S</code>, and consumer GPUs <span class="badge badge-unmeasured">UNMEASURED</span>):</strong> In an earlier <code>8</code>-clip stereo (<code>65,536</code>-sample / <code>1.37 s</code>) benchmark (<a href="https://github.com/turian/torch2fmodel/blob/main/docs/performance.md"><code>performance.md</code></a>), batching on NVIDIA A100 40 GB (<code>1:2</code> FP64) delivered <code>176.8 clips/s</code> forward (<code>7.6&times;</code> over batch-1 A100 <code>23.3 clips/s</code>, <code>198 MiB</code>) and <code>79.5 clips/s</code> forward+backward (<code>824 MiB</code>), whereas single-thread CPU slowed slightly when batching (<code>28.1 &rarr; 26.6 clips/s</code>). Throughput of native C <code>GstPEAQ</code>, Python <code>Seabass</code>, <code>T4</code>, <code>L40S</code>, and consumer RTX GPUs was not timed in this matched Modal container (<span class="badge badge-unmeasured">UNMEASURED</span>; port accuracy/conformance gaps are documented in Section 4.3).</li>
+        <li><strong>Datacenter <code>1:2</code> FP64 vs inference/consumer <code>1:32</code> (<code>T4</code>) and <code>1:64</code> (<code>L4</code>, <code>L40S</code>, consumer RTX 30xx/40xx/50xx) FP64 (<span class="badge badge-measured">MEASURED</span> on A100 40 GB &amp; L4; <code>T4</code>, <code>L40S</code>, and consumer GPUs <span class="badge badge-unmeasured">UNMEASURED</span>):</strong> In an earlier <code>8</code>-clip stereo (<code>65,536</code>-sample / <code>1.37 s</code>) benchmark (<a href="https://github.com/turian/torch2fmodel/blob/main/docs/performance.md"><code>performance.md</code></a>), batching on NVIDIA A100 40 GB (<code>1:2</code> FP64) delivered <code>176.8 clips/s</code> forward (<code>7.6&times;</code> over batch-1 A100 <code>23.3 clips/s</code>, <code>198 MiB</code>) and <code>79.5 clips/s</code> forward+backward (<code>824 MiB</code>), whereas single-thread CPU slowed slightly when batching (<code>28.1 &rarr; 26.6 clips/s</code>). Throughput of native C <code>GstPEAQ</code>, Python <code>Seabass</code>, <code>T4</code>, <code>L40S</code>, and consumer RTX GPUs was not timed in this matched Modal container (<span class="badge badge-unmeasured">UNMEASURED</span>; port accuracy/conformance gaps are documented in Section 4.3).</li>
         <li><strong>Warm import latency (<span class="badge badge-measured">MEASURED</span>):</strong> Lazy <code>@torch.compiler.disable</code> (<a href="https://github.com/turian/torch2fmodel/pull/458"><code>torch2fmodel#458</code></a>) eliminates <code>torch._dynamo</code> import overhead, cutting warm imports by <strong><code>147.5&times;</code></strong> on <code>torch 2.13.0+cpu</code> (<code>852.31 ms &rarr; 5.78 ms</code>) and <strong><code>139.2&times;</code></strong> on <code>torch 2.15.0+cpu</code> (<code>956.51 ms &rarr; 6.87 ms</code>).</li>
       </ul>
     </section>
@@ -1770,6 +1777,14 @@ footer.report-footer {
     hitIndex = -1;
   }
 
+  function clearTableEmptyRows() {
+    const emptyRows = document.querySelectorAll("tr.table-empty-row");
+    for (let i = 0; i < emptyRows.length; i++) {
+      const row = emptyRows[i];
+      if (row.parentNode) row.parentNode.removeChild(row);
+    }
+  }
+
   function escapeRegExp(s) {
     return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   }
@@ -1790,7 +1805,7 @@ footer.report-footer {
         if (!p || p.tagName === "SCRIPT" || p.tagName === "STYLE" || p.tagName === "MARK") {
           return NodeFilter.FILTER_REJECT;
         }
-        if (p.closest(".search-hidden")) {
+        if (p.closest(".search-hidden") || p.closest(".table-empty-row")) {
           return NodeFilter.FILTER_REJECT;
         }
         return testRegex.test(node.nodeValue) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
@@ -1870,6 +1885,7 @@ footer.report-footer {
 
   function applySearchAndFilter() {
     clearHighlights();
+    clearTableEmptyRows();
     const query = searchInput.value.trim();
     const terms = query ? query.split(/\s+/).filter(Boolean) : [];
     const filterRegex = buildFilterRegex(activeFilter);
@@ -1920,9 +1936,10 @@ footer.report-footer {
       const tables = sec.querySelectorAll("table");
       for (let tIdx = 0; tIdx < tables.length; tIdx++) {
         const tbl = tables[tIdx];
-        const rows = tbl.querySelectorAll("tbody tr");
+        const tbody = tbl.querySelector("tbody");
+        const rows = tbody ? tbody.querySelectorAll("tr") : [];
         const hasRowspan = tbl.querySelector("tbody td[rowspan]") !== null;
-        if (showSection && !hasRowspan && (query || filterRegex)) {
+        if (showSection && tbody && !hasRowspan && (query || filterRegex)) {
           let anyRowMatched = false;
           const rowMatches = [];
           for (let r = 0; r < rows.length; r++) {
@@ -1933,8 +1950,32 @@ footer.report-footer {
             rowMatches.push(ok);
             if (ok) anyRowMatched = true;
           }
-          for (let r = 0; r < rows.length; r++) {
-            rows[r].classList.toggle("search-hidden", anyRowMatched && !rowMatches[r]);
+          if (anyRowMatched) {
+            for (let r = 0; r < rows.length; r++) {
+              rows[r].classList.toggle("search-hidden", !rowMatches[r]);
+            }
+          } else if (filterRegex) {
+            for (let r = 0; r < rows.length; r++) {
+              rows[r].classList.add("search-hidden");
+            }
+            const emptyRow = document.createElement("tr");
+            emptyRow.className = "table-empty-row";
+            const cell = document.createElement("td");
+            const headerCells = tbl.querySelectorAll("thead tr:first-child th");
+            let colSpan = 0;
+            for (let h = 0; h < headerCells.length; h++) {
+              colSpan += headerCells[h].colSpan || 1;
+            }
+            cell.colSpan = colSpan || 1;
+            cell.textContent = query
+              ? 'No rows in this table match "' + activeFilter + '" and "' + query + '".'
+              : 'No rows in this table match the active filter ("' + activeFilter + '").';
+            emptyRow.appendChild(cell);
+            tbody.appendChild(emptyRow);
+          } else {
+            for (let r = 0; r < rows.length; r++) {
+              rows[r].classList.remove("search-hidden");
+            }
           }
         } else {
           for (let r = 0; r < rows.length; r++) {

@@ -108,8 +108,11 @@ and reverse upper endpoints), [`PcmSaturation.lean`](../formal/lean/PcmSaturatio
 [`McGillWinning.lean`](../formal/lean/McGillWinning.lean) (2,044-stride block
 ownership, winning-block equivalence and the 2,043-sample maximum onset lag),
 [`BandGeometry.lean`](../formal/lean/BandGeometry.lean) (exact critical-band and
-FFT-bin overlap bounds, disjointness, shared-edge additivity and native-replay
-numerator witnesses against [`band-edges.tsv`](../formal/lean/band-edges.tsv)),
+FFT-bin overlap bounds, disjointness, shared-edge additivity and Table 6
+numerator witnesses against [`band-edges.tsv`](../formal/lean/band-edges.tsv),
+cross-checked against `BANDS_HZ` and `BS1387_TABLE6_HZ` in
+[`constant_tables.rs`](../verification/constant_tables.rs) with planted-mistake
+negative controls on both `band-edges.tsv` and `edge_witnesses_exact`),
 and [`BoundsSpec.lean`](../formal/lean/BoundsSpec.lean) (block-candidate list
 stability and delayed right-channel preservation) against separately written
 statements in [`Challenge.lean`](../Challenge.lean). The two private-helper examples
@@ -128,13 +131,24 @@ and writes `COMPARATOR_BWRAP` to `GITHUB_ENV` for subsequent steps.
 We run `lake check` and `lake comparator --paranoid`. The [configuration](../comparator.json)
 permits only `propext`, `Quot.sound` and `Classical.choice`.
 
-Adding the assumption that the first two samples agree leaves a provable
-theorem. It passes `lake check`, but Comparator rejects the changed statement.
-In the [boundary run](https://github.com/turian/verify2fmodel/actions/runs/49517757769/job/152448820660),
+On every run, [`check_statement.rs`](../scripts/check_statement.rs) replays the
+original proofs across all six kernels, injects nine provable weakenings and one
+undeclared axiom, requires Comparator to reject each with the exact expected
+error, and then replays the restored proofs across all six kernels. The nine
+weakening controls add `a = b` to `fiveMagnitudeSum_le` (`PcmBounds`), `r ≠ []`
+to `bounds_exchange` (`PcmBounds`), `l = r` to `reverse_correct`
+(`ReverseEndpoint`), `r ≠ []` to `bounds_snd_eq_upper` (`EndpointBridge`),
+replace `wrapping_i16_abs_of_min_fails_activity` with `True` (`PcmSaturation`),
+add `left = right` to `onset_delay` (`McGillBlock`), `L = R` to
+`onset_of_winning` (`McGillWinning`), `l ≤ r` to `shared_edge` (`BandGeometry`),
+and `pre ≠ []` to `laterBlocksPreserveStart` (`BoundsSpec`); the extra-axiom
+control replaces the proof of the one-sample bound `pcm16MagnitudeBound` with an
+undeclared axiom. In the initial
+[boundary run](https://github.com/turian/verify2fmodel/actions/runs/49517757769/job/152448820660),
 Lean’s default and paranoid kernels, lean4lean, nanoda, con-leche and con-ron
-accepted the original and restored proofs. A [separate control run](https://github.com/turian/verify2fmodel/actions/runs/49538025204/job/152519421359)
-required all six outcomes twice and rejected an undeclared axiom replacing
-the proof of the one-sample bound.
+accepted the original and restored proofs, and a
+[separate control run](https://github.com/turian/verify2fmodel/actions/runs/49538025204/job/152519421359)
+required all six outcomes twice and rejected the undeclared axiom.
 
 ### Where does the final active window end?
 
@@ -189,10 +203,15 @@ executable Lean ([`Replay.lean`](../formal/replay/Replay.lean)) against an
 independent running-sum oracle. We distinguish which evidence is independent of
 our owned Rust code and which shares its structure:
 
-- **Independent of our owned Rust.** The Lean publication model
+- **Independent of our owned Rust.** The Lean model
   ([`PcmBounds.lean`](../formal/lean/PcmBounds.lean),
   [`ReverseEndpoint.lean`](../formal/lean/ReverseEndpoint.lean),
-  [`EndpointBridge.lean`](../formal/lean/EndpointBridge.lean) and
+  [`EndpointBridge.lean`](../formal/lean/EndpointBridge.lean),
+  [`PcmSaturation.lean`](../formal/lean/PcmSaturation.lean),
+  [`McGillBlock.lean`](../formal/lean/McGillBlock.lean),
+  [`McGillWinning.lean`](../formal/lean/McGillWinning.lean),
+  [`BandGeometry.lean`](../formal/lean/BandGeometry.lean),
+  [`BoundsSpec.lean`](../formal/lean/BoundsSpec.lean) and
   [`Challenge.lean`](../Challenge.lean)) is checked by Lean Comparator and
   independent kernels without executing `src/lib.rs`. The publication
   reference in `profiles.rs` restates that global window search without
