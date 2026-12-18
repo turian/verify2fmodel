@@ -41,7 +41,7 @@ samples on the PCM16 grid.
 | --- | --- |
 | Nonnegativity $d(x,y) \ge 0$ | 🟢 Clipping bounds every finite score between 0 and 100. |
 | Reflexivity $d(x,x) = 0$ on normalized float inputs | 🔴 [Identical normalized inputs scored 96.84](#identical-normalized-inputs-can-score-below-100) (`two_f_model(x, x) = 96.84 < 100`) because the normalized interface rounds only the reference to PCM16 to preserve gradients on the prediction—a normalized-API differentiability tradeoff rather than a defect in Kastner & Herre’s 2f-model. PCM16 is a separate domain. |
-| Silent-reference ceiling (zero retained frames) | 🔴 [With a silent reference, a loud square wave scored 100](#silence-can-yield-a-perfect-score) because zero frames qualify and both features default to zero; documented by [Torcoli et al. (WASPAA 2021, §2.1)](https://arxiv.org/abs/2110.11438v1). |
+| Silent-reference ceiling (zero retained frames) | 🔴 [With a silent reference, a loud square wave scored 100](#silence-can-yield-a-perfect-score) because zero frames qualify and both features default to zero; documented by [Torcoli et al. (WASPAA 2021, §2.1)](https://arxiv.org/pdf/2107.10151#page=2). |
 
 🟡 Reflexivity ($d(x,x) = 0$, i.e. $S(x,x) = 100$) on the PCM16 grid remains
 open. The normalized interface has a separate rounding rule.
@@ -74,7 +74,7 @@ implementation selects and how it processes them.
   for scoring a clip when zero frames qualify. Because the historical reducer
   leaves both features at zero when zero frames are retained, with a silent
   reference [a loud square wave scored 100](#silence-can-yield-a-perfect-score);
-  [Torcoli et al. (WASPAA 2021, §2.1)](https://arxiv.org/abs/2110.11438v1)
+  [Torcoli et al. (WASPAA 2021, §2.1)](https://arxiv.org/pdf/2107.10151#page=2)
   identified this silent-reference failure and proposed a boundary-disabled variant.
 - **Implementation differences.** McGill’s PQevalAudio and audioeval-rs matched
   [all 182 published SASSEC scores](docs/comparison.md#what-the-182-comparisons-measure).
@@ -206,7 +206,7 @@ gave both silence and a loud square wave 100. [ITU-R BS.1387-1 §5.2.4.4](https:
 defines reference-activity boundary exclusion (which McGill implements via
 `PQdataBoundary.m`); when zero frames qualify, the historical reducer defaults
 both features to zero and the raw score of 118.53 clips to 100.
-[Torcoli et al. (WASPAA 2021, §2.1)](https://arxiv.org/abs/2110.11438v1)
+[Torcoli et al. (WASPAA 2021, §2.1)](https://arxiv.org/pdf/2107.10151#page=2)
 documented this failure mode and described a boundary-disabled variant. For
 evaluation, we recommend
 [excluding pairs with no retained frames](https://github.com/turian/torch2fmodel#check-coverage-before-averaging)
@@ -341,7 +341,7 @@ and averaging eligibility.
 | --- | --- |
 | [Kastner & Herre (WASPAA 2019)](https://doi.org/10.1109/WASPAA.2019.8937179) and [ITU-R BS.1387-1](https://www.itu.int/dms_pubrec/itu-r/rec/bs/R-REC-BS.1387-1-200111-S%21%21PDF-E.pdf#page=37) / [BS.1387-2 (2023)](https://www.itu.int/dms_pubrec/itu-r/rec/bs/R-REC-BS.1387-2-202305-I%21%21PDF-E.pdf#page=38) (Table 6, §5.2.4.4, 16 conformance pairs; [audit](docs/reference-bugs.md#mcgill-pqevalaudio-v1r0-and-afsp-v9r0-pass-only-116-official-itu-r-bs1387-basic-conformance-items)) | Published framing, activity-boundary rules, critical-band frequencies (`0/109` differences between `-1` and `-2`), official conformance vectors, and our [publications-only reading](https://github.com/turian/torch2fmodel/blob/main/research/publications-only/spec.md#reference-samples-and-frame-coordinates). |
 | [April 2020 AudioLabs supplement](https://www.audiolabs-erlangen.de/resources/2019-WASPAA-SEBASS#NewModelParams) and [Kabal (2002)](https://www.mmsp.ece.mcgill.ca/Documents/Reports/2002/KabalR2002v2.pdf) (`PQevalAudio` Basic v1r0) | Recalibration of the 2f regression for McGill `PQevalAudio` Basic v1r0 features, activity bounds, and the published [182 SASSEC targets](docs/comparison.md#what-the-182-comparisons-measure) (verifying numerical parity against the published calibration table rather than unseen generalization; Kastner 2024 primary-text audit tracked in [#294](https://github.com/turian/verify2fmodel/issues/294)). |
-| [Torcoli et al. (WASPAA 2021, §2.1)](https://arxiv.org/abs/2110.11438v1) | Silent-reference 2f failure mode and boundary-disabled variant. |
+| [Torcoli et al. (WASPAA 2021, §2.1)](https://arxiv.org/pdf/2107.10151#page=2) | Silent-reference 2f failure mode and boundary-disabled variant. |
 | Independent ports ([audioeval-rs](https://github.com/valadaptive/audioeval-rs), [Seabass](https://github.com/kwatcharasupat/2f-model), [PyEvalAudio](https://github.com/turian/torch2fmodel/tree/main/experiments/upstream-paper#results-on-four-pinned-implementations)) | Start-rule, frame-count, and [published score differences](docs/comparison.md). |
 | [torch2fmodel 0.9.4](https://github.com/turian/torch2fmodel) (and historical [0.9.0](results/torch2fmodel/0.9.0/README.md)) | SASSEC scores on CPU and eight CUDA GPUs, [ODAQ scores on CPU](results/torch2fmodel/0.9.4/odaq.json), detector decisions, and waveform gradients ([0.9.4 CPU](results/torch2fmodel/0.9.4/evidence.json) and [CUDA](results/torch2fmodel/0.9.4/cuda.json)). |
 
