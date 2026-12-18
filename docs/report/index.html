@@ -1,0 +1,2049 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>When Correcting a Perceptual Audio Model Changes What It Predicts: 2f-Model (PEAQ Basic) — 1.0 Technical Report</title>
+<meta name="description" content="Machine-precision reproduction, ITU-R BS.1387-1/2 conformance, calibration sensitivity, psychoacoustic blind spots, speed/memory frontier, and independent Rust + Lean 4 verification of the 2f-model (torch2fmodel and verify2fmodel).">
+<style>
+:root {
+  color-scheme: light dark;
+  --bg: #fcfcfd;
+  --bg-elev: #ffffff;
+  --bg-muted: #f4f5f8;
+  --bg-code: #f1f3f7;
+  --fg: #181c24;
+  --fg-muted: #4c5566;
+  --fg-subtle: #667085;
+  --border: #dfe3ec;
+  --border-strong: #c6cedd;
+  --accent: #1d4ed8;
+  --accent-soft: #eff6ff;
+  --accent-border: #bfdbfe;
+  --mark-bg: #fef08a;
+  --mark-fg: #1c1917;
+  --mark-active-bg: #f97316;
+  --mark-active-fg: #ffffff;
+
+  --badge-measured-bg: #e7f6ec;
+  --badge-measured-fg: #115e32;
+  --badge-measured-bd: #b7e4c7;
+
+  --badge-observed-bg: #e8f1fd;
+  --badge-observed-fg: #17439c;
+  --badge-observed-bd: #bcd4fb;
+
+  --badge-inferred-bg: #fef3c7;
+  --badge-inferred-fg: #854d0e;
+  --badge-inferred-bd: #fde08a;
+
+  --badge-unmeasured-bg: #f3e8ff;
+  --badge-unmeasured-fg: #6b21a8;
+  --badge-unmeasured-bd: #d8b4fe;
+
+  --badge-classa-bg: #ecfdf5;
+  --badge-classa-fg: #065f46;
+  --badge-classa-bd: #a7f3d0;
+  --badge-classb-bg: #fff7ed;
+  --badge-classb-fg: #9a3412;
+  --badge-classb-bd: #fed7aa;
+  --badge-classc-bg: #fef2f2;
+  --badge-classc-fg: #991b1b;
+  --badge-classc-bd: #fecaca;
+
+  --shadow-sm: 0 1px 2px rgba(16, 24, 40, 0.05);
+  --shadow-md: 0 6px 20px rgba(16, 24, 40, 0.08);
+  --radius: 10px;
+  --font-serif: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, "Times New Roman", serif;
+  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: ui-monospace, "SFMono-Regular", Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: #0e1117;
+    --bg-elev: #151a23;
+    --bg-muted: #1b2230;
+    --bg-code: #1d2433;
+    --fg: #e6eaf2;
+    --fg-muted: #a6b1c6;
+    --fg-subtle: #8895ad;
+    --border: #273145;
+    --border-strong: #394661;
+    --accent: #60a5fa;
+    --accent-soft: #172542;
+    --accent-border: #1e3a6d;
+    --mark-bg: #854d0e;
+    --mark-fg: #fef9c3;
+    --mark-active-bg: #ea580c;
+    --mark-active-fg: #ffffff;
+
+    --badge-measured-bg: #0d2f1e;
+    --badge-measured-fg: #86efac;
+    --badge-measured-bd: #166534;
+
+    --badge-observed-bg: #112446;
+    --badge-observed-fg: #93c5fd;
+    --badge-observed-bd: #1d4ed8;
+
+    --badge-inferred-bg: #352509;
+    --badge-inferred-fg: #fde047;
+    --badge-inferred-bd: #854d0e;
+
+    --badge-unmeasured-bg: #2a1444;
+    --badge-unmeasured-fg: #d8b4fe;
+    --badge-unmeasured-bd: #7e22ce;
+
+    --badge-classa-bg: #0c2e22;
+    --badge-classa-fg: #6ee7b7;
+    --badge-classa-bd: #166534;
+    --badge-classb-bg: #361d0b;
+    --badge-classb-fg: #fdba74;
+    --badge-classb-bd: #9a3412;
+    --badge-classc-bg: #3b1215;
+    --badge-classc-fg: #fca5a5;
+    --badge-classc-bd: #991b1b;
+
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.3);
+    --shadow-md: 0 8px 24px rgba(0, 0, 0, 0.45);
+  }
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0e1117;
+  --bg-elev: #151a23;
+  --bg-muted: #1b2230;
+  --bg-code: #1d2433;
+  --fg: #e6eaf2;
+  --fg-muted: #a6b1c6;
+  --fg-subtle: #8895ad;
+  --border: #273145;
+  --border-strong: #394661;
+  --accent: #60a5fa;
+  --accent-soft: #172542;
+  --accent-border: #1e3a6d;
+  --mark-bg: #854d0e;
+  --mark-fg: #fef9c3;
+  --mark-active-bg: #ea580c;
+  --mark-active-fg: #ffffff;
+
+  --badge-measured-bg: #0d2f1e;
+  --badge-measured-fg: #86efac;
+  --badge-measured-bd: #166534;
+
+  --badge-observed-bg: #112446;
+  --badge-observed-fg: #93c5fd;
+  --badge-observed-bd: #1d4ed8;
+
+  --badge-inferred-bg: #352509;
+  --badge-inferred-fg: #fde047;
+  --badge-inferred-bd: #854d0e;
+
+  --badge-unmeasured-bg: #2a1444;
+  --badge-unmeasured-fg: #d8b4fe;
+  --badge-unmeasured-bd: #7e22ce;
+
+  --badge-classa-bg: #0c2e22;
+  --badge-classa-fg: #6ee7b7;
+  --badge-classa-bd: #166534;
+  --badge-classb-bg: #361d0b;
+  --badge-classb-fg: #fdba74;
+  --badge-classb-bd: #9a3412;
+  --badge-classc-bg: #3b1215;
+  --badge-classc-fg: #fca5a5;
+  --badge-classc-bd: #991b1b;
+
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.3);
+  --shadow-md: 0 8px 24px rgba(0, 0, 0, 0.45);
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+html { scroll-behavior: smooth; font-size: 16px; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: var(--font-sans);
+  line-height: 1.65;
+  -webkit-font-smoothing: antialiased;
+}
+
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+
+code, pre, .mono {
+  font-family: var(--font-mono);
+  font-size: 0.875em;
+}
+code {
+  background: var(--bg-code);
+  padding: 0.12em 0.38em;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  overflow-wrap: anywhere;
+}
+
+/* Sticky top toolbar */
+.topbar {
+  position: sticky;
+  top: 0;
+  z-index: 40;
+  background: var(--bg-elev);
+  border-bottom: 1px solid var(--border);
+  box-shadow: var(--shadow-sm);
+}
+.topbar-inner {
+  max-width: 1380px;
+  margin: 0 auto;
+  padding: 0.65rem 1.25rem;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem 0.9rem;
+  align-items: center;
+}
+.brand {
+  font-weight: 700;
+  font-size: 0.92rem;
+  letter-spacing: -0.01em;
+  color: var(--fg);
+  white-space: nowrap;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+.brand-pill {
+  font-size: 0.72rem;
+  font-weight: 700;
+  padding: 0.12rem 0.48rem;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  border: 1px solid var(--accent-border);
+}
+
+.search-box {
+  position: relative;
+  flex: 1 1 280px;
+  max-width: 520px;
+  display: flex;
+  align-items: center;
+}
+.search-box input {
+  width: 100%;
+  padding: 0.46rem 5.4rem 0.46rem 2.1rem;
+  border-radius: 8px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg);
+  color: var(--fg);
+  font-size: 0.9rem;
+  font-family: var(--font-sans);
+  outline: none;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+.search-box input:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+.search-icon {
+  position: absolute;
+  left: 0.68rem;
+  color: var(--fg-subtle);
+  pointer-events: none;
+  font-size: 0.92rem;
+}
+.search-nav {
+  position: absolute;
+  right: 0.35rem;
+  display: flex;
+  align-items: center;
+  gap: 0.2rem;
+}
+.icon-btn {
+  background: var(--bg-muted);
+  color: var(--fg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 0.22rem 0.48rem;
+  font-size: 0.78rem;
+  cursor: pointer;
+  line-height: 1.2;
+}
+.icon-btn:hover { border-color: var(--accent); color: var(--accent); }
+.icon-btn:disabled { opacity: 0.45; cursor: default; }
+
+.filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
+}
+.pill-btn {
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  font-weight: 600;
+  padding: 0.24rem 0.56rem;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg-muted);
+  color: var(--fg-muted);
+  cursor: pointer;
+  transition: all 0.12s ease;
+}
+.pill-btn:hover { border-color: var(--border-strong); color: var(--fg); }
+.pill-btn[aria-pressed="true"] {
+  background: var(--accent);
+  color: #ffffff;
+  border-color: var(--accent);
+}
+.search-status {
+  font-size: 0.8rem;
+  color: var(--fg-muted);
+  margin-left: auto;
+  white-space: nowrap;
+}
+.toolbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+/* Page layout */
+.layout {
+  max-width: 1380px;
+  margin: 0 auto;
+  padding: 1.75rem 1.25rem 4rem;
+  display: grid;
+  grid-template-columns: 270px minmax(0, 1fr);
+  gap: 2.25rem;
+  align-items: start;
+}
+
+/* Sidebar TOC */
+.toc {
+  position: sticky;
+  top: 4.75rem;
+  max-height: calc(100vh - 5.5rem);
+  overflow-y: auto;
+  padding: 1rem 1rem 1.25rem;
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  font-size: 0.84rem;
+}
+.toc-title {
+  font-size: 0.74rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--fg-subtle);
+  margin: 0 0 0.65rem;
+}
+.toc ol {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+.toc li { margin: 0.18rem 0; }
+.toc a {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 0.4rem;
+  padding: 0.32rem 0.52rem;
+  border-radius: 6px;
+  color: var(--fg-muted);
+  line-height: 1.35;
+}
+.toc a:hover {
+  background: var(--bg-muted);
+  color: var(--fg);
+  text-decoration: none;
+}
+.toc a.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+.toc-hit-count {
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  padding: 0.05rem 0.36rem;
+  border-radius: 999px;
+  background: var(--mark-bg);
+  color: var(--mark-fg);
+  display: none;
+}
+.toc-hit-count.visible { display: inline-block; }
+.toc-footer {
+  margin-top: 0.9rem;
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--border);
+  font-size: 0.77rem;
+  color: var(--fg-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+}
+
+/* Main paper column */
+.paper {
+  min-width: 0;
+  max-width: 960px;
+}
+.paper-header {
+  padding-bottom: 1.5rem;
+  margin-bottom: 1.75rem;
+  border-bottom: 2px solid var(--border);
+}
+.kicker {
+  font-size: 0.78rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.07em;
+  color: var(--accent);
+  margin: 0 0 0.55rem;
+}
+h1.paper-title {
+  font-family: var(--font-serif);
+  font-size: clamp(1.75rem, 3vw, 2.45rem);
+  line-height: 1.2;
+  letter-spacing: -0.015em;
+  margin: 0 0 0.9rem;
+  color: var(--fg);
+}
+.paper-subtitle {
+  font-size: 1.02rem;
+  color: var(--fg-muted);
+  margin: 0 0 1.1rem;
+}
+.meta-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1.2rem;
+  font-size: 0.85rem;
+  color: var(--fg-muted);
+}
+.meta-row strong { color: var(--fg); }
+
+section.report-section {
+  margin-bottom: 2.75rem;
+  scroll-margin-top: 5.25rem;
+}
+section.report-section > h2 {
+  font-family: var(--font-serif);
+  font-size: 1.55rem;
+  line-height: 1.28;
+  margin: 0 0 0.9rem;
+  padding-bottom: 0.42rem;
+  border-bottom: 1px solid var(--border);
+  color: var(--fg);
+}
+h3 {
+  font-size: 1.12rem;
+  line-height: 1.35;
+  margin: 1.55rem 0 0.6rem;
+  color: var(--fg);
+}
+h4 {
+  font-size: 0.98rem;
+  line-height: 1.35;
+  margin: 1.2rem 0 0.45rem;
+  color: var(--fg);
+}
+p { margin: 0 0 0.85rem; }
+ul, ol { margin: 0 0 0.95rem; padding-left: 1.35rem; }
+li { margin-bottom: 0.38rem; }
+
+/* Epistemic and class badges */
+.badge {
+  display: inline-block;
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  padding: 0.08rem 0.44rem;
+  border-radius: 5px;
+  border: 1px solid transparent;
+  vertical-align: 0.06em;
+  white-space: nowrap;
+}
+.badge-measured {
+  background: var(--badge-measured-bg);
+  color: var(--badge-measured-fg);
+  border-color: var(--badge-measured-bd);
+}
+.badge-observed {
+  background: var(--badge-observed-bg);
+  color: var(--badge-observed-fg);
+  border-color: var(--badge-observed-bd);
+}
+.badge-inferred {
+  background: var(--badge-inferred-bg);
+  color: var(--badge-inferred-fg);
+  border-color: var(--badge-inferred-bd);
+}
+.badge-unmeasured {
+  background: var(--badge-unmeasured-bg);
+  color: var(--badge-unmeasured-fg);
+  border-color: var(--badge-unmeasured-bd);
+}
+.badge-classa {
+  background: var(--badge-classa-bg);
+  color: var(--badge-classa-fg);
+  border-color: var(--badge-classa-bd);
+}
+.badge-classb {
+  background: var(--badge-classb-bg);
+  color: var(--badge-classb-fg);
+  border-color: var(--badge-classb-bd);
+}
+.badge-classc {
+  background: var(--badge-classc-bg);
+  color: var(--badge-classc-fg);
+  border-color: var(--badge-classc-bd);
+}
+
+/* Metric KPI cards */
+.kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(195px, 1fr));
+  gap: 0.85rem;
+  margin: 1.15rem 0 1.4rem;
+}
+.kpi-card {
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 0.9rem 1rem;
+  box-shadow: var(--shadow-sm);
+}
+.kpi-value {
+  font-family: var(--font-mono);
+  font-size: 1.18rem;
+  font-weight: 700;
+  color: var(--fg);
+  line-height: 1.25;
+}
+.kpi-label {
+  font-size: 0.8rem;
+  color: var(--fg-muted);
+  margin-top: 0.25rem;
+  line-height: 1.35;
+}
+
+/* Callout boxes */
+.callout {
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  border-left: 4px solid var(--accent);
+  border-radius: 8px;
+  padding: 0.9rem 1.05rem;
+  margin: 1.1rem 0 1.25rem;
+}
+.callout-warn { border-left-color: #d97706; }
+.callout-purple { border-left-color: #9333ea; }
+.callout-title {
+  font-weight: 700;
+  font-size: 0.9rem;
+  margin: 0 0 0.35rem;
+  color: var(--fg);
+}
+.callout p:last-child, .callout ul:last-child { margin-bottom: 0; }
+
+/* Tables */
+.table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  margin: 0.85rem 0 1.25rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-elev);
+  box-shadow: var(--shadow-sm);
+}
+table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.84rem;
+  font-variant-numeric: tabular-nums;
+}
+thead th {
+  background: var(--bg-muted);
+  color: var(--fg);
+  font-weight: 700;
+  text-align: left;
+  padding: 0.58rem 0.72rem;
+  border-bottom: 1px solid var(--border-strong);
+  vertical-align: bottom;
+}
+tbody td {
+  padding: 0.54rem 0.72rem;
+  border-bottom: 1px solid var(--border);
+  vertical-align: top;
+}
+tbody tr:last-child td { border-bottom: none; }
+tbody tr:nth-child(even) { background: rgba(127, 140, 165, 0.045); }
+th.num, td.num { text-align: right; white-space: nowrap; }
+.table-note {
+  font-size: 0.8rem;
+  color: var(--fg-muted);
+  margin: -0.65rem 0 1.15rem;
+}
+
+/* Search highlighting & filtering */
+mark.search-hit {
+  background: var(--mark-bg);
+  color: var(--mark-fg);
+  padding: 0.04em 0.14em;
+  border-radius: 3px;
+}
+mark.search-hit.current-hit {
+  background: var(--mark-active-bg);
+  color: var(--mark-active-fg);
+  outline: 2px solid var(--mark-active-bg);
+}
+.search-hidden { display: none !important; }
+.empty-state {
+  display: none;
+  padding: 2rem;
+  text-align: center;
+  background: var(--bg-elev);
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius);
+  margin-bottom: 2rem;
+}
+.empty-state.visible { display: block; }
+
+.sha {
+  font-family: var(--font-mono);
+  font-size: 0.76rem;
+  word-break: break-all;
+}
+
+footer.report-footer {
+  margin-top: 3rem;
+  padding-top: 1.25rem;
+  border-top: 1px solid var(--border);
+  font-size: 0.84rem;
+  color: var(--fg-subtle);
+}
+
+/* Mobile / narrow screens */
+.toc-mobile-btn { display: none; }
+@media (max-width: 1020px) {
+  .layout {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 1.25rem;
+  }
+  .toc-mobile-btn { display: inline-flex; }
+  .toc {
+    position: static;
+    max-height: none;
+    display: none;
+  }
+  .toc.open { display: block; }
+  .search-status { margin-left: 0; }
+}
+
+@media print {
+  :root,
+  :root:not([data-theme="light"]),
+  :root[data-theme="dark"],
+  :root[data-theme="light"] {
+    color-scheme: light;
+    --bg: #ffffff;
+    --bg-elev: #ffffff;
+    --bg-muted: #f4f5f8;
+    --bg-code: #f1f3f7;
+    --fg: #181c24;
+    --fg-muted: #4c5566;
+    --fg-subtle: #667085;
+    --border: #dfe3ec;
+    --border-strong: #c6cedd;
+    --accent: #1d4ed8;
+    --accent-soft: #eff6ff;
+    --accent-border: #bfdbfe;
+    --mark-bg: #fef08a;
+    --mark-fg: #1c1917;
+    --mark-active-bg: #f97316;
+    --mark-active-fg: #ffffff;
+    --badge-measured-bg: #e7f6ec;
+    --badge-measured-fg: #115e32;
+    --badge-measured-bd: #b7e4c7;
+    --badge-observed-bg: #e8f1fd;
+    --badge-observed-fg: #17439c;
+    --badge-observed-bd: #bcd4fb;
+    --badge-inferred-bg: #fef3c7;
+    --badge-inferred-fg: #854d0e;
+    --badge-inferred-bd: #fde08a;
+    --badge-unmeasured-bg: #f3e8ff;
+    --badge-unmeasured-fg: #6b21a8;
+    --badge-unmeasured-bd: #d8b4fe;
+    --badge-classa-bg: #ecfdf5;
+    --badge-classa-fg: #065f46;
+    --badge-classa-bd: #a7f3d0;
+    --badge-classb-bg: #fff7ed;
+    --badge-classb-fg: #9a3412;
+    --badge-classb-bd: #fed7aa;
+    --badge-classc-bg: #fef2f2;
+    --badge-classc-fg: #991b1b;
+    --badge-classc-bd: #fecaca;
+  }
+  .topbar, .toc, .empty-state { display: none !important; }
+  section.search-hidden { display: block !important; }
+  tbody tr.search-hidden { display: table-row !important; }
+  .layout { display: block; padding: 0; max-width: none; }
+  .paper { max-width: none; }
+  .table-wrap { overflow: visible; box-shadow: none; }
+  section.report-section { break-inside: avoid-page; }
+  a { color: inherit; text-decoration: none; }
+}
+</style>
+</head>
+<body>
+
+<header class="topbar" role="banner">
+  <div class="topbar-inner">
+    <div class="brand">
+      <span>2f-Model / PEAQ Basic Verification</span>
+      <span class="brand-pill">1.0 Report</span>
+    </div>
+
+    <div class="search-box" role="search">
+      <span class="search-icon" aria-hidden="true">&#x1F50D;</span>
+      <input id="searchInput" type="search" placeholder="Search findings, numbers, APIs, tables&hellip; (press /)" aria-label="Search technical report">
+      <div class="search-nav">
+        <button id="prevHit" class="icon-btn" type="button" title="Previous match (Shift+Enter)" disabled>&#x25B2;</button>
+        <button id="nextHit" class="icon-btn" type="button" title="Next match (Enter)" disabled>&#x25BC;</button>
+        <button id="clearSearch" class="icon-btn" type="button" title="Clear search (Esc)" style="display:none">Clear</button>
+      </div>
+    </div>
+
+    <div class="filter-bar" role="group" aria-label="Filter by epistemic label or remediation class">
+      <button class="pill-btn" type="button" data-filter="ALL" aria-pressed="true">All</button>
+      <button class="pill-btn" type="button" data-filter="MEASURED" aria-pressed="false">MEASURED</button>
+      <button class="pill-btn" type="button" data-filter="OBSERVED" aria-pressed="false">OBSERVED</button>
+      <button class="pill-btn" type="button" data-filter="INFERRED" aria-pressed="false">INFERRED</button>
+      <button class="pill-btn" type="button" data-filter="UNMEASURED" aria-pressed="false">UNMEASURED</button>
+      <button class="pill-btn" type="button" data-filter="Class A" aria-pressed="false">Class A</button>
+      <button class="pill-btn" type="button" data-filter="Class B" aria-pressed="false">Class B</button>
+      <button class="pill-btn" type="button" data-filter="Class C" aria-pressed="false">Class C</button>
+    </div>
+
+    <div class="search-status" id="searchStatus" aria-live="polite">9 sections</div>
+
+    <div class="toolbar-actions">
+      <button id="tocToggle" class="icon-btn toc-mobile-btn" type="button" aria-expanded="false">Contents</button>
+      <button id="themeToggle" class="icon-btn" type="button" title="Toggle dark/light theme">Theme</button>
+    </div>
+  </div>
+</header>
+
+<div class="layout">
+  <nav class="toc" id="tocNav" aria-label="Table of contents">
+    <p class="toc-title">Contents</p>
+    <ol>
+      <li><a href="#sec-1"><span>1. Abstract &amp; Executive Summary</span><span class="toc-hit-count" data-toc-for="sec-1"></span></a></li>
+      <li><a href="#sec-2"><span>2. Motivation &amp; Non-Metric Guardrails</span><span class="toc-hit-count" data-toc-for="sec-2"></span></a></li>
+      <li><a href="#sec-3"><span>3. Reproduction &amp; Unified 1.0 API</span><span class="toc-hit-count" data-toc-for="sec-3"></span></a></li>
+      <li><a href="#sec-4"><span>4. ITU-R BS.1387 &amp; Table 6 Audit</span><span class="toc-hit-count" data-toc-for="sec-4"></span></a></li>
+      <li><a href="#sec-5"><span>5. Blind Spots &amp; Listening Studies</span><span class="toc-hit-count" data-toc-for="sec-5"></span></a></li>
+      <li><a href="#sec-6"><span>6. Speed, Memory &amp; Import Frontier</span><span class="toc-hit-count" data-toc-for="sec-6"></span></a></li>
+      <li><a href="#sec-7"><span>7. Formal &amp; Executable Verification</span><span class="toc-hit-count" data-toc-for="sec-7"></span></a></li>
+      <li><a href="#sec-8"><span>8. Limitations &amp; Upstream Plan</span><span class="toc-hit-count" data-toc-for="sec-8"></span></a></li>
+      <li><a href="#sec-9"><span>9. References &amp; Artifact Registry</span><span class="toc-hit-count" data-toc-for="sec-9"></span></a></li>
+    </ol>
+    <div class="toc-footer">
+      <div><strong>Companion Markdown:</strong> <a href="report.md">report.md</a></div>
+      <div><strong>2f-Model repos:</strong> <a href="https://github.com/turian/torch2fmodel">torch2fmodel</a> &middot; <a href="https://github.com/turian/verify2fmodel">verify2fmodel</a></div>
+      <div><strong>Companion Zimtohrli report:</strong> <a href="https://github.com/turian/verifyzimtohrli/blob/main/docs/report/report.md">report.md</a> &middot; <a href="https://github.com/turian/verifyzimtohrli/blob/main/docs/report/index.html">index.html</a></div>
+    </div>
+  </nav>
+
+  <main class="paper" id="paperMain">
+    <div class="paper-header">
+      <p class="kicker">1.0 Release Technical Report &middot; Clean-Room PyTorch + Rust &amp; Lean 4 Verification</p>
+      <h1 class="paper-title">When Correcting a Perceptual Audio Model Changes What It Predicts: Reproduction, Calibration, and Verification of the 2f-Model (PEAQ Basic)</h1>
+      <p class="paper-subtitle">Machine-precision reproduction of pinned McGill <code>PQevalAudio-v1r0</code>, official 16-item ITU-R BS.1387-1/2 conformance, byte-verified Table 6 audit, psychoacoustic blind-spot characterization, GPU/CPU performance frontiers, and multi-kernel formal verification across <code>torch2fmodel</code> and <code>verify2fmodel@10ddaab</code>.</p>
+      <div class="meta-row">
+        <span><strong>Pinned references:</strong> McGill <code>PQevalAudio-v1r0</code> &amp; <code>AFsp-v9r0</code> &middot; AudioLabs April 2020 recalibration</span>
+        <span><strong>Formal suite:</strong> 57 Comparator-frozen Lean 4.36.0 theorems on 6 kernels (62 Model axiom-audited; <code>verify2fmodel@10ddaab</code>) &middot; Rust 1.100.1</span>
+        <span><strong>Audio provenance:</strong> Zero third-party audio committed</span>
+      </div>
+    </div>
+
+    <div class="callout">
+      <p class="callout-title">Companion technical report (Zimtohrli)</p>
+      <p>This technical report focuses strictly on the 2f-model / PEAQ Basic stack (<code>torch2fmodel</code> and <code>verify2fmodel</code>). For our companion study of Google's Zimtohrli (<code>torchzimtohrli</code> and <code>verifyzimtohrli</code>)—covering forward-greedy DTW co-adaptation, the <em>JASA Express Letters</em> (Oct 2026) blind audit, <code>_TrailingSum</code> prefix-sum cancellation, and the binary32 resonator subnormal limit cycle—see <a href="https://github.com/turian/verifyzimtohrli/blob/main/docs/report/report.md"><code>verifyzimtohrli/docs/report/report.md</code></a> and its <a href="https://github.com/turian/verifyzimtohrli/blob/main/docs/report/index.html">interactive HTML edition</a>.</p>
+    </div>
+
+    <div class="empty-state" id="emptyState">
+      <p><strong>No matching sections or rows found.</strong></p>
+      <p>Try a different keyword or reset the active epistemic/class filter.</p>
+      <button id="resetAllBtn" class="icon-btn" type="button">Reset search &amp; filters</button>
+    </div>
+
+    <!-- SECTION 1 -->
+    <section class="report-section" id="sec-1" data-section>
+      <h2>1. Abstract &amp; Executive Summary</h2>
+
+      <p>The Fraunhofer AudioLabs <strong>2f-model</strong> (<a href="https://doi.org/10.1109/WASPAA.2019.8937179">Kastner &amp; Herre, WASPAA 2019</a>; <a href="https://www.audiolabs-erlangen.de/resources/2019-WASPAA-SEBASS#NewModelParams">April 2020 recalibration</a> atop McGill <code>PQevalAudio-v1r0</code>; <a href="https://open.fau.de/server/api/core/bitstreams/5945068f-8675-43db-826d-0439457c9519/content">Kastner, 2024 PhD thesis &sect;&sect;7.8.1&ndash;7.8.3</a>) estimates subjective audio quality on a <code>[0, 100]</code> scale (<code>higher_is_better=True</code>) from two PEAQ Basic model output variables: <code>AvgModDiff1B</code> (modulation difference) and <code>ADBB</code> (average distorted block). Despite its widespread use in source-separation and audio-coding benchmarks, practitioners face a recurring methodological paradox: <strong>correcting an apparent implementation discrepancy in a calibrated perceptual model can invalidate benchmark comparability or even degrade formal standard conformance</strong>.</p>
+
+      <p>Across our clean-room native PyTorch implementation (<a href="https://github.com/turian/torch2fmodel"><code>torch2fmodel</code></a>) and independent Rust-and-Lean verification suite (<code>verify2fmodel@10ddaab</code>), we reproduce pinned McGill <code>PQevalAudio-v1r0</code> to machine precision (<code>&le; 2.22 &times; 10<sup>-16</sup></code> CPU / <code>&le; 4.44 &times; 10<sup>-16</sup></code> L4 CUDA on <code>ADBB</code> and <code>&le; 2.84 &times; 10<sup>-14</sup></code> on <code>2f</code> across all <code>16</code> official ITU-R BS.1387 conformance pairs), audit all <code>327</code> entries of ITU-R BS.1387-1/2 Table 6 alongside official Basic conformance, separate safe Class A engineering guards from Class B/C specification and calibration changes, characterize <code>69</code> deterministic psychoacoustic probes and open human listening corpora, map the GPU/CPU speed and memory frontier against persistent McGill Octave, and verify discrete boundary and geometry rules with <strong><code>57</code> Comparator-frozen Lean 4 theorems replayed across six independent kernels</strong> (<code>62</code> <code>#print axioms</code>-audited theorems in <code>Model</code>), <code>9</code> weakening controls, <code>8</code> targeted Rust source mutants, <code>35</code>-fixture cross-language replay, <code>63</code> constant-table negative controls, and an Aeneas/Charon Rust-to-Lean gate refinement proof.</p>
+
+      <div class="kpi-grid">
+        <div class="kpi-card">
+          <div class="kpi-value">&le; 2.22e-16 / 2.84e-14</div>
+          <div class="kpi-label"><code>ADBB</code> CPU / <code>2f</code> max error vs pinned McGill <code>v1r0</code> on all 16 ITU items <span class="badge badge-measured">MEASURED</span></div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-value">1 / 16 &rarr; 0 / 16</div>
+          <div class="kpi-label">McGill ITU-R BS.1387 Basic pass rate before &amp; after Table 6 fix (<code>AFsp-v9r0</code>: <code>1/16</code>) <span class="badge badge-measured">MEASURED</span></div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-value">656.5&times; RTF &middot; 139&ndash;148&times;</div>
+          <div class="kpi-label">Peak L4 GPU RTF (<code>~5,300&times;</code> vs Octave) &amp; lazy warm import speedup <span class="badge badge-measured">MEASURED</span></div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-value">57 frozen &middot; 6 kernels</div>
+          <div class="kpi-label">Lean 4.36.0 theorems on 6 kernels (<code>62</code> Model audited; <code>9</code> weakenings; <code>8</code> Rust mutants; <code>63</code> table controls) <span class="badge badge-observed">OBSERVED</span></div>
+        </div>
+      </div>
+
+      <h3>Epistemic status legend</h3>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>Label</th><th>Definition</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><span class="badge badge-measured">MEASURED</span></td><td>Directly observed in executed runs on pinned toolchains, inputs, and hardware (with exact digests, run IDs, or counts).</td></tr>
+            <tr><td><span class="badge badge-observed">OBSERVED</span></td><td>Verified by byte-level inspection of primary standards, pinned upstream source code, metadata, or machine-checked formal proofs.</td></tr>
+            <tr><td><span class="badge badge-inferred">INFERRED</span></td><td>Mechanistic or statistical interpretation consistent with measured/observed evidence, not yet isolated by direct causal intervention.</td></tr>
+            <tr><td><span class="badge badge-unmeasured">UNMEASURED</span></td><td>Explicitly untested, access-blocked (such as Zenodo <code>HTTP 403</code>), or deferred; never silently assumed.</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3>Executive summary table</h3>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>Theme</th><th>Headline finding</th><th>Status</th><th>Primary evidence</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>Unified <code>1.0</code> PyTorch API &amp; runtime hardening</strong></td>
+              <td><code>torch2fmodel</code> unifies positional scoring strictly on <code>(preds, target)</code> (<code>higher_is_better=True</code>), exposes keyword-only <code>two_f_model_details(*, reference, degraded)</code> with <code>active_frames</code> and <code>has_active_reference</code>, adopts API + reference-tolerance SemVer, widens installation floors to <code>Python &gt;=3.11</code>, <code>torch&gt;=2.8</code>, and optional <code>torchmetrics&gt;=1.7</code> (<a href="https://github.com/turian/torch2fmodel/pull/460">#460</a>), and cuts warm import latency <strong><code>139.2&times;&ndash;147.5&times;</code></strong> via lazy <code>@torch.compiler.disable</code> (<code>852.31 ms &rarr; 5.78 ms</code> on <code>2.13.0+cpu</code>; <code>956.51 ms &rarr; 6.87 ms</code> on <code>2.15.0+cpu</code>, <a href="https://github.com/turian/torch2fmodel/pull/458">#458</a>).</td>
+              <td><span class="badge badge-measured">MEASURED</span> <span class="badge badge-observed">OBSERVED</span></td>
+              <td><a href="https://github.com/turian/torch2fmodel/blob/main/COMPATIBILITY.md"><code>COMPATIBILITY.md</code></a>, <a href="https://github.com/turian/torch2fmodel/pull/458"><code>torch2fmodel#458</code></a>, <a href="https://github.com/turian/torch2fmodel/pull/460"><code>torch2fmodel#460</code></a></td>
+            </tr>
+            <tr>
+              <td><strong>Machine-precision McGill <code>v1r0</code> reproduction</strong></td>
+              <td>Across all <code>16</code> official ITU-R BS.1387 pairs, <code>torch2fmodel 0.9.3</code> matches McGill <code>PQevalAudio-v1r0</code> within <strong><code>&le; 2.22 &times; 10<sup>-16</sup></code> CPU / <code>&le; 4.44 &times; 10<sup>-16</sup></code> L4 CUDA</strong> on <code>ADBB</code>, <strong><code>&le; 2.487 &times; 10<sup>-14</sup></code> CPU (<code>&le; 3.020 &times; 10<sup>-14</sup></code> L4)</strong> on <code>AvgModDiff1B</code> across all four <code>PQCB</code> arms, and <strong><code>&le; 2.84 &times; 10<sup>-14</sup></code></strong> on <code>2f</code>. In <code>0.9.4</code> qualification, <code>torch2fmodel</code> matches <code>182/182</code> SASSEC targets (<code>&le; 2.14 &times; 10<sup>-14</sup></code> CPU; <code>&le; 2.85 &times; 10<sup>-14</sup></code> across 8 CUDA GPUs) and <code>210</code> ODAQ trials / <code>194</code> fresh McGill pairs (<code>&le; 2.14 &times; 10<sup>-14</sup></code> CPU).</td>
+              <td><span class="badge badge-measured">MEASURED</span></td>
+              <td><a href="https://github.com/turian/verify2fmodel/blob/main/docs/scientific-findings.md"><code>scientific-findings.md</code></a>, <a href="https://github.com/turian/verify2fmodel/blob/main/results/torch2fmodel/0.9.4/evidence.json"><code>evidence.json</code></a>, <a href="https://github.com/turian/verify2fmodel/blob/main/results/torch2fmodel/0.9.4/odaq.json"><code>odaq.json</code></a>, <a href="https://github.com/turian/verify2fmodel/blob/main/results/torch2fmodel/0.9.4/cuda.json"><code>cuda.json</code></a></td>
+            </tr>
+            <tr>
+              <td><strong>Official 16-item ITU-R BS.1387 conformance &amp; <code>PQCB.m</code> Table 6 audit</strong></td>
+              <td>All <code>16</code> official ITU pairs are <code>32/32</code> byte-identical between BS.1387-1 and BS.1387-2, and Table 6 (<code>327</code> entries across <code>109</code> Basic bands) has <code>0/109</code> differences. Pinned McGill <code>PQevalAudio-v1r0</code> passes only <strong><code>1/16</code></strong> (<code>0/16</code> after patching Table 6) and <code>AFsp-v9r0</code> passes <strong><code>1/16</code></strong>, corroborating AudioLabs' April 2020 recalibration to McGill features (<span class="badge badge-inferred">INFERRED</span> motive). <code>PQCB.m</code> has <strong>4</strong> Table 6 typos (<code>fu[28]</code>, <code>fl[66]</code>, <code>fu[70]</code>, <code>fc[100]</code>); fixing the 3 band edges shifts <code>168/182</code> SASSEC scores (max <code>0.080375</code>) with <strong><code>0/1,092</code> within-ref</strong> and <strong><code>0/16,471</code> global</strong> rank flips, while <code>fc[100]</code> shifts ITU <code>2f</code> by <code>&le; 2.947 &times; 10<sup>-7</sup></code>.</td>
+              <td><span class="badge badge-observed">OBSERVED</span> <span class="badge badge-measured">MEASURED</span> <span class="badge badge-inferred">INFERRED</span></td>
+              <td><a href="https://github.com/turian/verify2fmodel/blob/main/docs/scientific-findings.md#1-itu-r-bs1387-1--bs1387-2-conformance-and-table-6-audit-observed--measured"><code>scientific-findings.md</code></a>, <a href="https://github.com/turian/verify2fmodel/blob/main/docs/reference-bugs.md#four-mcgill-pqcbm-table-6-frequencies-differ-from-itu-r-bs1387-1-and-bs1387-2"><code>reference-bugs.md</code></a>, <a href="https://github.com/turian/verify2fmodel/blob/main/verification/constant_tables.rs"><code>constant_tables.rs</code></a></td>
+            </tr>
+            <tr>
+              <td><strong>69-probe blind-spot suite &amp; open listening corpora</strong></td>
+              <td>L4 CUDA matches CPU within <code>&le; 6.39 &times; 10<sup>-13</sup></code> across <code>69/69</code> probes; CPU matches McGill Octave within <code>1.05 &times; 10<sup>-2</sup></code> across <code>39/39</code> Octave probes (PCM16 quantization of <code>preds</code> in Octave). Exposes four key blind spots: silent-reference <code>100.0</code>, polarity/<code>(L, -R)</code> <code>100.0</code>, <code>-48 dBFS</code> quiet-signal floor <code>100.0</code>, and severe pure-delay collapse (<code>&gt; 4</code> samples). Achieves strong correlation on held-out time-aligned speech codecs (<code>EARS-EMO-OpenACE</code> global <code>|&rho;| = 0.7437</code>, within-trial <code>0.7889</code>) and held-out source separation (<code>SiSEC08</code> <code>0.8737</code>, <code>SiSEC18</code> <code>0.7957</code>), while dropping on VoIP corpora with extensive length mismatches (<code>NISQA_TEST_FOR</code> <code>0.3328</code>, <code>NISQA_TEST_P501</code> <code>0.3896</code>). <code>WASPAA 2025</code> (Zenodo <code>403</code>) and full 4-cohort <code>ODAQ</code> remain <span class="badge badge-unmeasured">UNMEASURED</span>.</td>
+              <td><span class="badge badge-measured">MEASURED</span> <span class="badge badge-inferred">INFERRED</span> <span class="badge badge-unmeasured">UNMEASURED</span></td>
+              <td><a href="https://github.com/turian/verify2fmodel/blob/main/docs/scientific-findings.md#2-deterministic-69-probe-psychoacoustic-blind-spot-suite-measured"><code>scientific-findings.md</code></a>, <a href="https://github.com/turian/verify2fmodel/issues/295#issuecomment-7838752621"><code>verify2fmodel#295</code></a></td>
+            </tr>
+            <tr>
+              <td><strong>Speed &amp; memory frontier (Modal L4 + <code>8</code> vCPU)</strong></td>
+              <td><code>torch2fmodel 0.9.3</code> is <strong><code>103&times;&ndash;116&times;</code></strong> faster than persistent McGill Octave (<code>0.12x&ndash;0.13x</code> RTF) on 1-thread CPU (<code>13.0x&ndash;14.1x</code> RTF), <strong><code>~626&times;&ndash;730&times;</code></strong> faster on batched 8-thread CPU (<code>76.5x&ndash;91.6x</code> RTF), and <strong><code>~5,300&times;</code></strong> faster on batched L4 CUDA (<strong><code>656.5x</code> RTF</strong> at <code>B = 64 &times; 10 s</code>, <code>974.8 ms</code>, <code>1,566.6 MiB</code> VRAM). At unbatched <code>B = 1</code>, 8-thread CPU (<code>22.8x&ndash;23.9x</code>) beats L4 (<code>17.0x&ndash;17.6x</code>; scaling <code>B = 1 &rarr; 64</code> at <code>5 s</code> increases L4 wall time only <code>1.7&times;</code> across <code>64&times;</code> work). Batched L4 forward+backward reaches <code>63.1x</code> RTF (<code>B = 8 &times; 5 s</code>, <code>633.8 ms</code>, <code>979.1 MiB</code>).</td>
+              <td><span class="badge badge-measured">MEASURED</span></td>
+              <td><a href="https://github.com/turian/verify2fmodel/blob/main/docs/scientific-findings.md#4-speed-and-memory-frontier-measured"><code>scientific-findings.md</code></a>, <a href="https://github.com/turian/torch2fmodel/blob/main/docs/performance.md"><code>performance.md</code></a></td>
+            </tr>
+            <tr>
+              <td><strong>Independent Rust + Lean 4 verification (<code>verify2fmodel@10ddaab</code>)</strong></td>
+              <td><strong><code>57</code> Comparator-frozen Lean 4.36.0 theorems</strong> replayed across <strong>6 independent kernels</strong> (<code>lean4lean</code>, <code>nanoda</code>, <code>con-leche</code>, <code>con-ron</code>, Lean paranoid, Lean default; <code>62</code> <code>#print axioms</code>-audited theorems in <code>Model</code>), <code>9</code> weakening controls + <code>1</code> extra-axiom control, <code>8</code> targeted Rust source mutants, <code>35</code>-fixture (<code>32</code> sparse stereo PCM16 + <code>3</code> channel controls) pure Rust/Lean replay, <code>63</code> constant-table negative controls (<code>19</code> covering ITU Table 6), and Aeneas/Charon Rust extraction of <code>five_sample_hit</code> (<code>GateRefinement.lean</code>, covering all <code>2<sup>80</sup></code> PCM16 windows, Lean-checked without independent 6-kernel replay).</td>
+              <td><span class="badge badge-observed">OBSERVED</span> <span class="badge badge-measured">MEASURED</span></td>
+              <td><a href="https://github.com/turian/verify2fmodel/blob/10ddaab4431b182d83c89e42017e0ed971f52612/comparator.json"><code>comparator.json</code></a>, <a href="https://github.com/turian/verify2fmodel/blob/main/docs/omnibus.md#independent-statement-check"><code>omnibus.md</code></a>, <a href="https://github.com/turian/verify2fmodel/blob/10ddaab4431b182d83c89e42017e0ed971f52612/formal/aeneas/GateRefinement.lean"><code>GateRefinement.lean</code></a></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- SECTION 2 -->
+    <section class="report-section" id="sec-2" data-section>
+      <h2>2. Motivation, Psychoacoustic Framing &amp; Non-Metric Guardrails</h2>
+
+      <p>Perceptual audio quality models sit at an uneasy intersection of auditory modeling, floating-point numerical software, and empirical regression calibration. A model's published numbers are never functions of printed paper equations alone; they are joint artifacts of:</p>
+
+      <ol>
+        <li><strong>Discrete framing and activity-boundary rules</strong> (how active sample windows are scanned, whether zero-padded tail frames are retained, and how silent references are reduced),</li>
+        <li><strong>Hardcoded constant tables and empirical regressions</strong> calibrated against the exact model output variables (MOVs) emitted by one specific reference implementation on specific listening corpora, and</li>
+        <li><strong>Runtime arithmetic semantics</strong> (FFTW thread counts, <code>libm</code> FMA contractions, PCM16 quantization boundaries, and <code>float64</code> transcendental rounding across CPU and GPU).</li>
+      </ol>
+
+      <p>Re-implementing or &ldquo;fixing&rdquo; the 2f-model without first reproducing the pinned reference (<code>mcgill_v1r0_audiolabs2020</code>) to machine precision and measuring downstream sensitivity produces two recurring failure modes:</p>
+
+      <ul>
+        <li><strong>Silent port divergence (<span class="badge badge-observed">OBSERVED</span> <span class="badge badge-measured">MEASURED</span>):</strong> Third-party 2f/PEAQ ports evaluated on identical recordings disagree sharply on framing and spectral geometry: <code>peaqb-fast</code> scored an identical active signal at <code>74.600002</code> (<code>0/6</code> development matches), <code>PyEvalAudio</code> dropped the zero-padded final frame (<code>3/6</code>), <code>Seabass</code> dropped a physically complete tail frame (<code>15/182</code> archived SASSEC matches, max error <code>0.72</code> points, <code>1/6</code> fresh), <code>GstPEAQ</code> Basic used analytical band edges (<code>1/6</code>), and <code>audioeval-rs</code> matched <code>182/182</code> published SASSEC scores while beginning <code>4,092</code> samples (<code>3</code> frames) later than McGill on a staggered stereo onset.</li>
+        <li><strong>Calibration and conformance co-adaptation (<span class="badge badge-measured">MEASURED</span>; recalibration motive <span class="badge badge-inferred">INFERRED</span>):</strong> Neither pinned McGill MATLAB <code>PQevalAudio-v1r0</code> nor McGill C <code>AFsp-v9r0</code> passes ITU-R BS.1387 Basic conformance (<code>1/16</code> items each), and fixing McGill's <code>PQCB.m</code> Table 6 typos drops MATLAB conformance from <code>1/16</code> to <strong><code>0/16</code></strong> while shifting <code>168/182</code> SASSEC calibration scores by up to <code>0.080375</code> points. Preserving published benchmark comparability therefore requires reproducing <code>mcgill_v1r0_audiolabs2020</code> verbatim by default and gating specification changes behind explicit <span class="badge badge-classb">Class B</span> or <span class="badge badge-classc">Class C</span> profiles.</li>
+      </ul>
+
+      <h3>Psychoacoustic framing: why mathematical metric axioms do not apply</h3>
+      <p>Kastner &amp; Herre (<a href="https://doi.org/10.1109/WASPAA.2019.8937179">WASPAA 2019</a>) define the 2f-model as a <strong>full-reference perceptual quality score</strong> on <code>[0, 100]</code> (<code>higher_is_better=True</code>, hardcoded <code>L_p = 92 dB SPL</code> full-scale sine calibration per <a href="https://www.itu.int/dms_pubrec/itu-r/rec/bs/R-REC-BS.1387-1-200111-S%21%21PDF-E.pdf">ITU-R BS.1387-1 &sect;2.1.3</a>), <strong>not</strong> a mathematical metric or strict divergence (<span class="badge badge-observed">OBSERVED</span>). In psychoacoustics (Luce semiorders; <a href="https://doi.org/10.1037/0033-295X.84.4.327">Tversky, 1977</a>), directional perceptual estimators anchored to a reference signal naturally violate symmetry, separation, and the triangle inequality.</p>
+
+      <p>We still document these non-metric properties explicitly as <strong>practitioner guardrails</strong> (testing our inverted-score transform <code>d(x, y) = 100 - S(x, y)</code> where <code>x</code> is the reference and <code>S</code> is the clipped <code>[0, 100]</code> score) because machine-learning pipelines routinely plug <code>100 - S</code> into losses, nearest-neighbor retrieval, or symmetry-assuming benchmarks. Crucially, we separate <strong>expected PEAQ non-metricity</strong> from <strong>premetric/interface hazards</strong> and <strong>genuine Class A/B/C reference defects</strong>:</p>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>Property / hazard</th><th>Classification</th><th>Measured evidence (<code>torch2fmodel 0.9.0</code> CPU &amp; McGill <code>v1r0</code> replay, <code>48 kHz</code> mono)</th><th>Status</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>Directional asymmetry</strong></td>
+              <td>Expected non-metricity (guardrail)</td>
+              <td>Reference-anchored excitation, masking, and disturbance weighting are directional by design. Swapping a <code>5,120</code>-sample pair shifted <code>d = 100 - S</code> from <code>35.83</code> to <code>17.27</code> (<a href="https://github.com/turian/verify2fmodel/issues/165"><code>verify2fmodel#165</code></a>).</td>
+              <td><span class="badge badge-measured">MEASURED</span></td>
+            </tr>
+            <tr>
+              <td><strong>Strict ranking cycles</strong></td>
+              <td>Expected non-metricity (guardrail)</td>
+              <td>Three <code>5,120</code>-sample generated clips formed a strict cycle (<code>B &gt; C</code> ref <code>A</code>, <code>C &gt; A</code> ref <code>B</code>, <code>A &gt; B</code> ref <code>C</code>) reproduced by McGill <code>v1r0</code> with minimum margin <code>4.85</code> points; <code>322 / 32,509</code> non-independent overlapping triples of <code>59</code> 1-s EARS speech excerpts (one speaker) formed cycles (<code>312</code> strictly inside <code>(0, 100)</code>). No symmetric score preserves all rankings (<a href="https://github.com/turian/verify2fmodel/issues/165"><code>verify2fmodel#165</code></a>).</td>
+              <td><span class="badge badge-measured">MEASURED</span></td>
+            </tr>
+            <tr>
+              <td><strong>Small-perturbation equivalence &amp; substitution failure</strong></td>
+              <td>Expected non-metricity (guardrail)</td>
+              <td>Two <code>5,120</code>-sample clips differing by <code>1</code> PCM16 count (<code>&approx; -90.31 dBFS</code> peak; human JND <span class="badge badge-unmeasured">UNMEASURED</span>) scored <code>100.0</code> both ways (both features <code>0</code>) yet ranked two predictions in opposite orders (<code>87.91</code> vs <code>88.41</code> and <code>90.58</code> vs <code>89.55</code>; McGill replay agreed within <code>10<sup>-12</sup></code> across <code>25</code> comparisons; <a href="https://github.com/turian/verify2fmodel/issues/164"><code>verify2fmodel#164</code></a>). Raising a pulse from <code>200</code> to <code>201</code> counts moved the first retained frame from <code>23</code> to <code>0</code>, turning an early error from <code>100.0</code> to <code>39.43</code> (<a href="https://github.com/turian/verify2fmodel/issues/167"><code>verify2fmodel#167</code></a>).</td>
+              <td><span class="badge badge-measured">MEASURED</span> <span class="badge badge-unmeasured">UNMEASURED</span></td>
+            </tr>
+            <tr>
+              <td><strong>Triangle-inequality violation (non-subadditivity)</strong></td>
+              <td>Expected non-metricity (guardrail)</td>
+              <td>On three active <code>65,536</code>-sample square-wave clips (amplitudes <code>8, 12, 16</code>; all <code>64</code> frames retained; reproduced by McGill feature replay), the directed leg <code>d(8, 16) = 16.73</code> (<code>16.7255</code>) and even the smaller direct leg <code>d(16, 8) = 14.54</code> (<code>14.5427</code>) exceed the sum of the larger legs <code>d(8, 12) + d(12, 16) = 4.95 + 4.07</code> (<code>4.9511 + 4.0726 = 9.0238</code>), so <strong>no symmetrization between directions restores the triangle inequality</strong>. For arithmetic mean <code>D</code>, square-root triangle excess is <code>+0.02875</code> and <code>v<sup>T</sup>Dv = +0.41723</code> for <code>v = (1, -2, 1)</code> (<a href="https://github.com/turian/verify2fmodel/issues/162"><code>verify2fmodel#162</code></a>).</td>
+              <td><span class="badge badge-measured">MEASURED</span></td>
+            </tr>
+            <tr>
+              <td><strong>Non-monotonicity in time-domain MSE</strong></td>
+              <td>Expected non-metricity (guardrail)</td>
+              <td>Halving every sample error on a <code>1 s</code> generated pair (<code>46</code> frames retained) reduced MSE by <code>75%</code> yet lowered <code>torch2fmodel 0.9.0</code> predicted quality from <code>52.66</code> to <code>43.46</code> (<a href="https://github.com/turian/verify2fmodel/issues/166"><code>verify2fmodel#166</code></a>).</td>
+              <td><span class="badge badge-measured">MEASURED</span> <span class="badge badge-unmeasured">UNMEASURED</span></td>
+            </tr>
+            <tr>
+              <td><strong>Silent-reference ceiling (<code>100.0</code>)</strong></td>
+              <td>Premetric / boundary hazard <span class="badge badge-classb">Class B</span></td>
+              <td>Under ITU-R BS.1387-1 &sect;5.2.4.4 / McGill <code>PQdataBoundary.m</code>, a silent reference retains zero frames and defaults both features to <code>0</code>, scoring even a loud square wave at raw <code>118.530892825</code> / clipped <code>100.0</code> (<a href="https://github.com/turian/verify2fmodel/issues/99#issuecomment-7743702110"><code>verify2fmodel#99</code></a>; documented in <a href="https://arxiv.org/abs/2110.11438v1">Torcoli et al., WASPAA 2021, &sect;2.1</a>).</td>
+              <td><span class="badge badge-measured">MEASURED</span></td>
+            </tr>
+            <tr>
+              <td><strong>Normalized-interface self-score &amp; rounding cliff</strong></td>
+              <td>Normalized-API tradeoff</td>
+              <td>Rounding only the reference to PCM16 (to keep gradients on <code>preds</code>) allowed identical normalized inputs between PCM16 levels to score <code>96.84247 &lt; 100</code> (<code>0.9.0</code>; rounding prediction raised score to <code>100.0</code>, <a href="https://github.com/turian/verify2fmodel/issues/167"><code>verify2fmodel#167</code></a>). At the <code>40.5</code>-count PCM16 rounding tie, increasing the reference by one <code>float64</code> step dropped the score against a loud output from <code>100.0</code> to <code>14.93</code> (<a href="https://github.com/turian/verify2fmodel/issues/99#issuecomment-7743702110"><code>verify2fmodel#99</code></a>).</td>
+              <td><span class="badge badge-measured">MEASURED</span></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- SECTION 3 -->
+    <section class="report-section" id="sec-3" data-section>
+      <h2>3. Clean-Room PyTorch Reproduction &amp; Unified <code>1.0</code> API (<code>torch2fmodel</code>)</h2>
+
+      <p><code>torch2fmodel</code> is a clean-room native PyTorch implementation licensed under Apache-2.0 with explicit third-party numerical attributions (<code>109</code> McGill <code>PQCB.m</code> frequency triples and <code>5</code> April 2020 AudioLabs regression coefficients), requiring neither MATLAB nor GNU Octave at runtime (<span class="badge badge-observed">OBSERVED</span>).</p>
+
+      <h3>Eliminating silent argument-order swaps</h3>
+      <p>Prior to <code>1.0</code>, the top-level <code>torch2fmodel</code> namespace mixed prediction-first normalized entry points (<code>two_f_model(preds, target)</code>) with reference-first PCM entry points (<code>score(reference, test)</code>, <code>score_batch(reference, test)</code>) and low-level McGill internals (<code>mcgill_frames</code>, <code>mcgill_read_plan</code>, <code>adb_b</code>, <code>avg_mod_diff_1b</code>). Because PEAQ masking and boundary detection are strongly asymmetric (swapping a <code>5,120</code>-sample pair shifts <code>100 - S</code> from <code>35.83</code> to <code>17.27</code>, and swapping <code>lpf_4000Hz</code> shifts <code>42.55</code> to <code>29.69</code>), mixing argument orders invited silent swaps (<span class="badge badge-measured">MEASURED</span>).</p>
+
+      <p>Beginning with <code>1.0</code>, <strong>every positional tensor entry point strictly follows PyTorch/TorchMetrics <code>(preds, target)</code> order</strong> (degraded/estimate first, clean reference second, time on the last axis <code>[..., T]</code>, optional <code>channel_dim=-2</code> for stereo <code>[B, 2, T]</code>), while DSP-oriented workflows use strictly keyword-only <strong><code>two_f_model_details(*, reference, degraded, ...)</code></strong>, which rejects positional arguments with <code>TypeError</code> (<span class="badge badge-observed">OBSERVED</span>, <a href="https://github.com/turian/torch2fmodel/blob/main/COMPATIBILITY.md"><code>COMPATIBILITY.md</code></a>).</p>
+
+      <h3>Unified <code>1.0</code> public API surface (<code>torch2fmodel.__all__</code> = 4 symbols + lazy <code>__version__</code>)</h3>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>Symbol</th><th>Kind</th><th>Contract (<span class="badge badge-observed">OBSERVED</span>)</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>two_f_model(preds, target, fs=48_000, *, channel_dim=None, chunk_frames=16)</code></td>
+              <td>Function</td>
+              <td>Full-reference perceptual quality score in <code>[0, 100]</code> (<code>higher_is_better=True</code>). Strictly <code>(preds, target)</code> positional order; requires Python <code>int</code> <code>fs=48_000</code> (rejects floats, bools, and NumPy ints with <code>TypeError</code>).</td>
+            </tr>
+            <tr>
+              <td><code>two_f_model_details(*, reference, degraded, fs=48_000, channel_dim=None, chunk_frames=16)</code></td>
+              <td>Function</td>
+              <td>Strictly keyword-only diagnostic helper returning <code>TwoFModelDetails</code>; rejects positional arguments with <code>TypeError</code> so asymmetric inputs cannot be swapped.</td>
+            </tr>
+            <tr>
+              <td><code>TwoFModelDetails</code></td>
+              <td><code>NamedTuple</code></td>
+              <td>Fields: <code>(raw, clipped, avg_mod_diff_1b, adb_b, active_frames, has_active_reference)</code>.</td>
+            </tr>
+            <tr>
+              <td><code>TwoFModel(fs=48_000, *, channel_dim=None, chunk_frames=16, **kwargs)</code></td>
+              <td><code>torchmetrics.Metric</code></td>
+              <td>Stateful metric (<code>higher_is_better=True</code>, <code>is_differentiable=True</code>, <code>full_state_update=False</code>) lazily imported via optional <code>torch2fmodel[metrics]</code>; <code>sum_score</code> (<code>float64</code>) and <code>total</code> (<code>int64</code>) resist <code>.half()</code>/<code>.bfloat16()</code> narrowing, synchronize across <code>torch.distributed</code>, and guard against double-counting under <code>torch.utils.checkpoint.checkpoint</code>.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <ul>
+        <li><strong>Zero-active-frame coverage contract (<span class="badge badge-observed">OBSERVED</span>):</strong> To prevent silent-reference clips (<code>raw &approx; 118.530892825</code>, <code>clipped = 100.0</code>) from inflating benchmark averages while preserving canonical <code>mcgill_v1r0_audiolabs2020</code> parity, <code>two_f_model_details</code> exposes <code>active_frames</code> (<code>int64</code>) and <code>has_active_reference</code> (<code>bool</code>, <code>active_frames &gt; 0</code>) in a single pass. Callers filter both tensors on <code>details.has_active_reference</code> before averaging or calling <code>TwoFModel.update(...)</code> and report excluded silent-target counts separately.</li>
+        <li><strong>API + reference-tolerance SemVer (<span class="badge badge-observed">OBSERVED</span>):</strong> Across <code>1.x</code>, <code>torch2fmodel</code> guarantees public API stability and numerical agreement with the pinned <code>mcgill_v1r0_audiolabs2020</code> reference budgets (<code>AvgModDiff1B &le; 1e-8</code>, <code>ADBB &le; 1e-9</code>, <code>raw</code> and <code>clipped &le; 4e-8</code> on canonical PCM-equivalent operands; exact 3-decimal agreement on all <code>182</code> SASSEC calibration targets)&mdash;explicitly <strong>not</strong> cross-release bitwise floating-point invariance across compiler, PyTorch, BLAS/FFT, or GPU changes. Changing <code>__all__</code>, argument order, return fields, validation contracts, or the canonical reference profile requires <code>2.0.0</code>.</li>
+        <li><strong>Strict fail-closed <code>[-1, 1]</code> binary32 boundary contract (<span class="badge badge-measured">MEASURED</span> on <code>torch2fmodel==0.9.3</code>):</strong> Accepted <code>8/8</code> valid boundary values (<code>&plusmn;1.0</code>, <code>&plusmn;0.0</code>, <code>&plusmn;2<sup>-149</sup></code>, <code>1 - 2<sup>-24</sup></code>, <code>32767/32768</code>), rejected <code>5/5</code> out-of-range or non-finite values (<code>&plusmn;(1 + 2<sup>-23</sup>)</code>, <code>NaN</code>, <code>&plusmn;Inf</code>) with <code>ValueError</code>, and satisfied same-sign saturation identities <code>two_f_model(+1.0, +1.0) = two_f_model(-1.0, -1.0) = 100.0</code>.</li>
+      </ul>
+
+      <h3>Runtime hardening, installation ergonomics &amp; <code>0.9.4</code> qualification (<span class="badge badge-measured">MEASURED</span>)</h3>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>Area</th><th>Improvement / result</th><th>Verification (<span class="badge badge-measured">MEASURED</span>)</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>Widened installation floors</strong></td>
+              <td><code>Python &gt;=3.11</code>, <code>torch&gt;=2.8</code>, optional <code>torchmetrics&gt;=1.7</code> (<a href="https://github.com/turian/torch2fmodel/pull/460"><code>torch2fmodel#460</code></a>)</td>
+              <td>Full <code>unittest</code> suite on Python <code>3.11.14</code> + Torch <code>2.8.0+cpu</code> + TorchMetrics <code>1.7.0</code>, plus Linux x86-64/arm64, macOS arm64, and Windows x86-64 smoke CI.</td>
+            </tr>
+            <tr>
+              <td><strong>Lazy <code>@torch.compiler.disable</code> (<code>139.2&times;&ndash;147.5&times;</code> faster warm import)</strong></td>
+              <td><code>852.31 ms &rarr; 5.78 ms</code> (<strong><code>147.5&times;</code></strong> faster on <code>torch 2.13.0+cpu</code>); <code>956.51 ms &rarr; 6.87 ms</code> (<strong><code>139.2&times;</code></strong> faster on <code>torch 2.15.0+cpu</code>) (<a href="https://github.com/turian/torch2fmodel/pull/458"><code>torch2fmodel#458</code></a>)</td>
+              <td><code>5</code> fresh subprocesses per revision on Modal CPU (Python <code>3.13.18</code>); <code>torch._dynamo</code> loaded drops <code>5/5 &rarr; 0/5</code>, <code>warnings.filters</code> untouched, and <code>torch.compile(..., fullgraph=True)</code> still fails closed naming every entry point.</td>
+            </tr>
+            <tr>
+              <td><strong>Multi-GPU <code>_safe_ldexp</code> workaround</strong></td>
+              <td>Works around PyTorch <code>2.13.0</code>&ndash;<code>2.15.0</code> <code>_ldexp_int_exponent</code> missing CUDA device guard (<a href="https://github.com/pytorch/pytorch/issues/210150"><code>pytorch/pytorch#210150</code></a>, <a href="https://github.com/turian/torch2fmodel/pull/441"><code>torch2fmodel#441</code></a>)</td>
+              <td>Eliminated silently wrong features and Xid 31 MMU faults on non-current <code>cuda:1</code>; <code>0.9.4</code> two-GPU <code>L4:2</code> smoke check passed at <code>0.0</code> difference on non-current <code>cuda:1</code>.</td>
+            </tr>
+            <tr>
+              <td><strong>Bounded non-RNE detection roundoff guard</strong></td>
+              <td><code>torch.where</code> guards only bounded negative roundoff <code>[-4*eps, 0)</code> (<a href="https://github.com/turian/torch2fmodel/pull/408"><code>torch2fmodel#408</code></a>)</td>
+              <td>Eliminated <code>10/10</code> Verrou <code>random</code> and <code>1/1</code> <code>upward</code> crashes while maintaining <code>0 ULP</code> RNE forward, VJP, and HVP parity; locked in <a href="https://github.com/turian/verify2fmodel/blob/main/verification/detection_and_autograd.rs"><code>verification/detection_and_autograd.rs</code></a>.</td>
+            </tr>
+            <tr>
+              <td><strong>Fail-closed WAV CLI parser</strong></td>
+              <td>Pure-stdlib RIFF/WAVE validator in <code>examples/score_wav.py</code> (<a href="https://github.com/turian/torch2fmodel/pull/413"><code>torch2fmodel#413</code></a>)</td>
+              <td>Closed <code>4</code> stdlib <code>wave.open</code> silent-acceptance bugs (<code>0xFFFFFFFF</code>, trailing bytes, odd PCM16 bytes, <code>0</code>-sample <code>data</code>); <code>51,000</code> fuzzed containers raised only <code>ValueError</code> and <code>254</code> valid WAVs decoded bit-identically.</td>
+            </tr>
+            <tr>
+              <td><strong>Release <code>0.9.4</code> CPU &amp; ODAQ qualification</strong></td>
+              <td><code>182/182</code> SASSEC CPU (<code>&le; 2.14 &times; 10<sup>-14</sup></code> raw/clipped, <code>&le; 4.44 &times; 10<sup>-16</sup></code> <code>ADBB</code>, <code>&le; 1.42 &times; 10<sup>-13</sup></code> <code>AvgModDiff1B</code>); <code>210</code> ODAQ trials / <code>194</code> fresh McGill pairs / <code>121,191</code> retained frames (<code>&le; 2.14 &times; 10<sup>-14</sup></code> raw/clipped, <code>&le; 7.11 &times; 10<sup>-15</sup></code> scalar vs batch CPU); CPU sustained &amp; asymmetric gradients <strong><code>0</code> failed coordinates</strong></td>
+              <td><a href="https://github.com/turian/verify2fmodel/blob/main/results/torch2fmodel/0.9.4/evidence.json"><code>evidence.json</code></a>, <a href="https://github.com/turian/verify2fmodel/blob/main/results/torch2fmodel/0.9.4/odaq.json"><code>odaq.json</code></a>, <a href="https://github.com/turian/verify2fmodel/blob/main/results/torch2fmodel/0.9.4/matrix.json"><code>matrix.json</code></a> (6 Linux Python/Torch environments, 37 quickstart examples each).</td>
+            </tr>
+            <tr>
+              <td><strong>Release <code>0.9.4</code> 8-GPU CUDA sweep</strong></td>
+              <td><code>T4</code>, <code>A10</code>, <code>A100-40GB</code>, <code>L40S</code>, <code>H200</code>, <code>B200</code>, <code>RTX-PRO-6000</code>, and advisory <code>B300</code>: all <code>8</code> GPUs matched <code>182/182</code> SASSEC (<code>&le; 2.85 &times; 10<sup>-14</sup></code> raw/clipped, <code>&le; 8.88 &times; 10<sup>-16</sup></code> <code>ADBB</code>, <code>&le; 3.69 &times; 10<sup>-13</sup></code> <code>AvgModDiff1B</code>), <code>6</code> native traces (<code>2,748</code> retained rows), and asymmetric gradients (<code>0</code> failed)</td>
+              <td>Open CUDA failures recorded explicitly in <a href="https://github.com/turian/verify2fmodel/blob/main/results/torch2fmodel/0.9.4/cuda.json"><code>cuda.json</code></a>: strict frozen-challenge branch check fails at frame <code>85</code> <code>signed_dB</code> (band <code>101</code>) on cases A&ndash;C, and sustained samplewise CUDA gradients differ at <code>41,954&ndash;46,720 / 131,072</code> coordinates.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- SECTION 4 -->
+    <section class="report-section" id="sec-4" data-section>
+      <h2>4. ITU-R BS.1387-1/2 Conformance, <code>PQCB.m</code> Table 6 Audit &amp; Reference Defects</h2>
+
+      <h3>4.1 Official 16-item ITU-R BS.1387-1 / BS.1387-2 Basic conformance (<span class="badge badge-observed">OBSERVED</span> <span class="badge badge-measured">MEASURED</span>)</h3>
+      <p>All <code>16</code> official ITU-R BS.1387 PEAQ conformance pairs (<code>32</code> stereo <code>48 kHz</code> 16-bit PCM RIFF/WAVE files) and primary standard texts are publicly accessible from ITU without an access gate (<span class="badge badge-observed">OBSERVED</span>; <code>COPYRIGHT_1.RTF</code> restricts use to PEAQ conformance evaluation and forbids redistribution, so zero WAV files are committed). Despite BS.1387-1's <code>.zip</code> archive actually being a RAR container (<code>Rar!</code>), all <strong><code>32/32</code></strong> WAV files are SHA-256 byte-identical between BS.1387-1 (<code>11/2001</code>) and BS.1387-2 (<code>05/2023</code>; <code>2026</code> editorial amendment), and Table 6 (<code>109</code> Basic critical bands; <code>327</code> frequency entries) has <strong><code>0/109</code></strong> differences (<span class="badge badge-observed">OBSERVED</span>, <a href="https://github.com/turian/verify2fmodel/blob/main/docs/provenance.md#itu-r-bs1387-1-and-bs1387-2-conformance-archives"><code>provenance.md</code></a>).</p>
+
+      <p>Neither BS.1387-1 nor BS.1387-2 publishes per-item reference MOV tables; Basic conformance (&sect;7.4, Table 22) requires <code>|DI - DI_ref| &lt; 0.02</code> on all <code>16</code> items at <code>92 dB SPL</code>:</p>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>Implementation / arm</th><th>Status</th><th class="num">Passed (<code>|&Delta;DI| &lt; 0.02</code>)</th><th>Passing item(s)</th><th class="num">Max <code>|&Delta;DI|</code> (item)</th><th class="num">Median <code>|&Delta;DI|</code></th><th>Key notes</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>Pinned McGill MATLAB <code>PQevalAudio-v1r0</code></strong> (canonical <code>PQCB.m</code>, Octave <code>8.4.0</code>, 1-thr)</td>
+              <td><span class="badge badge-measured">MEASURED</span></td>
+              <td class="num"><strong><code>1 / 16</code></strong></td>
+              <td><code>gcodcla.wav</code> (<code>+0.0183</code>)</td>
+              <td class="num"><code>2.0544</code> (<code>ncodsfe.wav</code>)</td>
+              <td class="num"><code>0.0804</code></td>
+              <td><code>max |&Delta;ODG| = 0.8893</code>; <code>ClipMOV = 1</code> changes <code>0/16</code> items (all <code>11</code> MOVs lie strictly inside <code>[amin, amax]</code>)</td>
+            </tr>
+            <tr>
+              <td><strong>McGill MATLAB <code>PQevalAudio-v1r0</code></strong> (3 band edges or all 4 Table 6 typos fixed)</td>
+              <td><span class="badge badge-measured">MEASURED</span></td>
+              <td class="num"><strong><code>0 / 16</code></strong></td>
+              <td>&mdash;</td>
+              <td class="num"><code>2.0545</code> (<code>ncodsfe.wav</code>)</td>
+              <td class="num"><code>0.0800</code></td>
+              <td><code>gcodcla.wav</code> shifts <code>+0.0183 &rarr; +0.0221</code>; <code>3edge</code> shifts <code>DI</code> by up to <code>0.01970</code> (<code>lcodpip.wav</code>)</td>
+            </tr>
+            <tr>
+              <td><strong>Pinned McGill C <code>AFsp-v9r0</code></strong></td>
+              <td><span class="badge badge-measured">MEASURED</span></td>
+              <td class="num"><strong><code>1 / 16</code></strong></td>
+              <td><code>mcodcla.wav</code> (<code>-0.0180</code>)</td>
+              <td class="num"><code>2.1590</code> (<code>ncodsfe.wav</code>)</td>
+              <td class="num">&mdash;</td>
+              <td>Reproduces same large outliers (<code>acodsna</code> <code>-0.911</code>, <code>bcodtri</code> <code>-1.252</code>, <code>lcodpip</code> <code>+0.629</code>, <code>ncodsfe</code> <code>-2.159</code>); agrees with MATLAB <code>v1r0</code> on <code>ADBB</code>/<code>AvgModDiff1B</code> to <code>5&ndash;6</code> sig. digits; <code>EHSB</code> <code>~2&times;</code> higher</td>
+            </tr>
+            <tr>
+              <td><strong>Upstream published <code>GstPEAQ</code> Basic</strong> (<code>HSU-ANT/gstpeaq</code> XML)</td>
+              <td><span class="badge badge-observed">OBSERVED</span> (not re-executed)</td>
+              <td class="num"><code>2 / 16</code></td>
+              <td><code>acodsna.wav</code>, <code>gcodcla.wav</code></td>
+              <td class="num"><code>0.762</code> (<code>lcodpip.wav</code>)</td>
+              <td class="num">&mdash;</td>
+              <td>Against McGill 3-edge (<code>16</code> items): <code>10/16</code> agree within <code>0.0002&ndash;0.0089</code> DI; <code>3/16</code> (<code>acodsna</code> <code>-0.845</code>, <code>bcodtri</code> <code>-1.133</code>, <code>ncodsfe</code> <code>-2.020</code>) separate both McGill builds from ITU/<code>GstPEAQ</code>; <code>1/16</code> (<code>fcodtr2</code> <code>-0.343</code>) separates MATLAB (<code>-0.2462</code> / <code>-0.2581</code>) from ITU (<code>-0.045</code>), <code>GstPEAQ</code> (<code>+0.085</code>), and <code>AFsp-v9r0</code> (<code>+0.101</code>); <code>2/16</code> (<code>fcodsb1</code> <code>-0.069</code>, <code>scodclv</code> <code>-0.119</code>) show smaller gaps</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <ul>
+        <li><strong>Machine-precision <code>torch2fmodel 0.9.3</code> parity across all <code>16</code> ITU items and all four <code>PQCB</code> arms (<span class="badge badge-measured">MEASURED</span>):</strong> Across all <code>16</code> official pairs, <code>torch2fmodel 0.9.3</code> reproduces pinned McGill <code>PQevalAudio-v1r0</code> within <strong><code>&le; 2.220 &times; 10<sup>-16</sup></code> CPU / <code>&le; 4.441 &times; 10<sup>-16</sup></code> L4 GPU</strong> on <code>ADBB</code>, <strong><code>&le; 1.421 &times; 10<sup>-14</sup></code> CPU</strong> on canonical (<strong><code>&le; 2.487 &times; 10<sup>-14</sup></code></strong> CPU across all four <code>PQCB</code> arms: <code>canonical</code>, <code>3edge</code>, <code>4fix</code>, <code>fc100_only</code>; <strong><code>&le; 3.020 &times; 10<sup>-14</sup></code></strong> L4 GPU) on <code>AvgModDiff1B</code>, and <strong><code>&le; 2.842 &times; 10<sup>-14</sup></code></strong> on both raw and clipped <code>2f</code> (with <code>0.0</code> scalar-vs-batch difference on CPU).</li>
+        <li><strong>Corroborating AudioLabs' April 2020 recalibration (<span class="badge badge-inferred">INFERRED</span> motive; <span class="badge badge-classc">Class C</span>):</strong> That neither McGill MATLAB <code>PQevalAudio-v1r0</code> nor McGill C <code>AFsp-v9r0</code> passes ITU-R BS.1387 Basic conformance (<code>1/16</code>), while patching Table 6 drops conformance to <code>0/16</code>, directly corroborates Kastner &amp; Herre's <a href="https://www.audiolabs-erlangen.de/resources/2019-WASPAA-SEBASS#NewModelParams">April 2020 AudioLabs supplement</a> recalibrating the 2f-model regression specifically to McGill <code>PQevalAudio</code> Basic <code>v1r0</code> features rather than treating PEAQ implementations as interchangeable (<span class="badge badge-inferred">INFERRED</span> historical motive). Neural-network sensitivity analysis (<code>PQnNet.m</code>) identifies <code>Total NMRB</code> as the only single MOV with sufficient leverage to bridge the <code>0.85&ndash;2.05</code> DI gaps (exact per-MOV attribution against <code>GstPEAQ</code> remains <span class="badge badge-unmeasured">UNMEASURED</span>).</li>
+      </ul>
+
+      <h3>4.2 Byte-verified audit of all <code>327</code> ITU-R BS.1387-1/2 Table 6 entries &amp; SASSEC sensitivity (<span class="badge badge-observed">OBSERVED</span> <span class="badge badge-measured">MEASURED</span>)</h3>
+      <p>Across all <code>109</code> Basic critical bands (<code>327</code> lower/center/upper frequency entries), <a href="https://www.itu.int/dms_pubrec/itu-r/rec/bs/R-REC-BS.1387-1-200111-S%21%21PDF-E.pdf#page=37">ITU-R BS.1387-1</a> (PDF pp. 37&ndash;39; printed pp. 37&ndash;39) and <a href="https://www.itu.int/dms_pubrec/itu-r/rec/bs/R-REC-BS.1387-2-202305-I%21%21PDF-E.pdf#page=38">ITU-R BS.1387-2 (2023; 2026 editorial amendment)</a> (PDF pp. 38&ndash;40; printed pp. 36&ndash;38) have <strong><code>0/109</code></strong> differences (<span class="badge badge-observed">OBSERVED</span>). Comparing McGill <code>PQevalAudio-v1r0</code> <code>CB/PQCB.m</code> (and <code>AFsp-v9r0</code> <code>CB/PQCB.h</code>, mirrored in <code>torch2fmodel/_basic_bands.py</code>) bit-for-bit against all <code>327</code> ITU Table 6 entries exposes <strong>four</strong> hardcoded transcription typos&mdash;locked directly to SHA-256-verified <code>_basic_bands.BANDS_HZ</code> with <code>63</code> total planted negative controls (<code>19</code> covering Table 6) in <a href="https://github.com/turian/verify2fmodel/blob/main/verification/constant_tables.rs"><code>verification/constant_tables.rs</code></a>:</p>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>Zero-based entry</th><th class="num">McGill <code>PQCB.m</code> / <code>PQCB.h</code></th><th class="num">ITU-R BS.1387-1/2 Table 6</th><th class="num"><code>ITU &minus; McGill</code></th><th class="num">Analytical <code>650&middot;sinh(z/7)</code></th><th>Structural effect</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong><code>fu[28]</code></strong> (band 28 upper)</td>
+              <td class="num"><code>933.113 Hz</code></td>
+              <td class="num"><code>933.119 Hz</code></td>
+              <td class="num"><code>+0.006 Hz</code></td>
+              <td class="num"><code>933.119 Hz</code></td>
+              <td><code>0.006 Hz</code> gap before <code>fl[29]</code> (FFT bin <code>40</code> sum <code>&lt; 1</code>)</td>
+            </tr>
+            <tr>
+              <td><strong><code>fl[66]</code></strong> (band 66 lower)</td>
+              <td class="num"><code>3853.817 Hz</code></td>
+              <td class="num"><code>3853.348 Hz</code></td>
+              <td class="num"><code>-0.469 Hz</code></td>
+              <td class="num"><code>3853.347 Hz</code></td>
+              <td><code>0.469 Hz</code> gap after <code>fu[65]</code> (FFT bin <code>164</code> sum <code>&lt; 1</code>)</td>
+            </tr>
+            <tr>
+              <td><strong><code>fu[70]</code></strong> (band 70 upper)</td>
+              <td class="num"><code>4643.482 Hz</code></td>
+              <td class="num"><code>4616.482 Hz</code></td>
+              <td class="num"><code>-27.000 Hz</code></td>
+              <td class="num"><code>4616.481 Hz</code></td>
+              <td><code>27.000 Hz</code> overlap into band <code>71</code> (FFT bins <code>197</code>&ndash;<code>198</code> double-counted; bin <code>198</code> lands <code>0.621898666667</code> in band <code>70</code> vs <code>0</code> / <code>1e-12</code> floor)</td>
+            </tr>
+            <tr>
+              <td><strong><code>fc[100]</code></strong> (band 100 center)</td>
+              <td class="num"><code>13294.850 Hz</code></td>
+              <td class="num"><code>13296.850 Hz</code></td>
+              <td class="num"><code>+2.000 Hz</code></td>
+              <td class="num"><code>13296.848 Hz</code></td>
+              <td>Preserves contiguity &amp; <code>band_weights</code>; shifts band-100 <code>internal_noise</code>, <code>upper_base</code>, spreading <code>normalization</code>, temporal retentions, and <code>noise_weight</code></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <p><strong>Impact on the <code>16</code> official ITU items (<span class="badge badge-measured">MEASURED</span>):</strong> Fixing <code>fc[100]</code> alone shifts <code>DI</code> by at most <code>1.003 &times; 10<sup>-7</sup></code>, <code>ADBB</code> by <code>8.457 &times; 10<sup>-9</sup></code>, <code>AvgModDiff1B</code> by <code>4.808 &times; 10<sup>-7</sup></code>, and <code>2f</code> by <strong><code>2.947 &times; 10<sup>-7</sup></code></strong>&mdash;six orders of magnitude smaller for <code>2f</code> (<code>~5.3</code> orders for <code>DI</code>) than fixing the three band-edge typos (<code>DI &le; 0.01970</code> = <code>98.5%</code> of the <code>&plusmn;0.02</code> conformance budget on <code>lcodpip.wav</code>; <code>2f &le; 0.3327</code> clipped on <code>fcodtr1.wav</code> / <code>0.9016</code> raw on <code>lcodpip.wav</code>).</p>
+
+      <h4>Ranking sensitivity on all <code>182</code> SASSEC calibration pairs (<span class="badge badge-measured">MEASURED</span>, <a href="https://github.com/turian/verify2fmodel/issues/294#issuecomment-7835855212"><code>verify2fmodel#294</code></a>)</h4>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>Arm (vs canonical McGill <code>PQCB.m</code>)</th><th class="num">Changed pairs (<code>clipped</code>)</th><th class="num">Max <code>|&Delta; clipped|</code></th><th class="num">Mean / median <code>|&Delta;|</code> (<code>168</code> non-id)</th><th class="num">Within-ref flips (<code>1,092</code> pairs)</th><th class="num">Global flips (<code>16,471</code> pairs)</th><th>Tightest margin (<code>wdrums_inst_sim_3</code> <code>Algo1</code> vs <code>Algo3</code>, canon <code>0.022905</code>)</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>All 3 BS.1387-1 edges jointly</strong></td>
+              <td class="num"><code>168 / 182</code></td>
+              <td class="num"><strong><code>0.080375</code></strong></td>
+              <td class="num"><code>0.009721</code> / <code>0.005528</code></td>
+              <td class="num"><strong><code>0 / 1,092</code></strong> (<code>min &tau;<sub>b</sub> = 1.0000</code>)</td>
+              <td class="num"><strong><code>0 / 16,471</code></strong></td>
+              <td><code>0.014333</code> (<code>-37.4%</code>, no flip)</td>
+            </tr>
+            <tr>
+              <td><strong>Band <code>70</code> upper only (<code>-27.000 Hz</code>)</strong></td>
+              <td class="num"><code>168 / 182</code></td>
+              <td class="num"><code>0.080724</code></td>
+              <td class="num"><code>0.009930</code> / <code>0.005749</code></td>
+              <td class="num"><strong><code>0 / 1,092</code></strong></td>
+              <td class="num"><code>1 / 16,471</code>*</td>
+              <td><code>0.014524</code> (<code>-36.6%</code>, no flip)</td>
+            </tr>
+            <tr>
+              <td><strong>Band <code>66</code> lower only (<code>-0.469 Hz</code>)</strong></td>
+              <td class="num"><code>168 / 182</code></td>
+              <td class="num"><code>0.004248</code></td>
+              <td class="num"><code>0.000390</code> / <code>0.000273</code></td>
+              <td class="num"><strong><code>0 / 1,092</code></strong></td>
+              <td class="num"><code>0 / 16,471</code></td>
+              <td><code>0.022377</code> (<code>-2.3%</code>, no flip)</td>
+            </tr>
+            <tr>
+              <td><strong>Band <code>28</code> upper only (<code>+0.006 Hz</code>)</strong></td>
+              <td class="num"><code>168 / 182</code></td>
+              <td class="num"><code>0.000273</code></td>
+              <td class="num"><code>0.000011</code> / <code>0.000005</code></td>
+              <td class="num"><strong><code>0 / 1,092</code></strong></td>
+              <td class="num"><code>0 / 16,471</code></td>
+              <td><code>0.022905</code> (<code>+0.0%</code>, no flip)</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="table-note">* The single cross-reference global flip under band-70-only (<code>orig/male_inst_sim_2.wav :: Algo4</code> vs <code>orig/nodrums_inst_sim_2.wav :: Algo4</code>, gap <code>+0.000549 &rarr; -0.000401</code>) reverses back to <code>0</code> global flips when all three edges are applied jointly. Because <code>mcgill_v1r0_audiolabs2020</code> was recalibrated against McGill features, <code>torch2fmodel</code> mirrors all four <code>PQCB.m</code> values by default and classifies ITU Table 6 as a <span class="badge badge-classb">Class B</span> opt-in profile.</p>
+
+      <h3>4.3 Third-party 2f/PEAQ port divergences (<span class="badge badge-measured">MEASURED</span> <span class="badge badge-observed">OBSERVED</span>, <span class="badge badge-classb">Class B</span>)</h3>
+      <p>Comparing alternative ports (<a href="https://github.com/turian/verify2fmodel/blob/main/docs/comparison.md"><code>comparison.md</code></a>) shows that rounded SASSEC score agreement can mask discrete framing, EOF-padding, and spectral-edge divergences:</p>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>Implementation (pin)</th><th class="num">SASSEC <code>182</code> / <code>6</code> dev matches</th><th>Class</th><th>Observed structural divergence</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>McGill <code>PQevalAudio-v1r0</code></strong> (Octave <code>8.4.0</code>)</td>
+              <td class="num"><code>182 / 182</code> &middot; <code>6 / 6</code></td>
+              <td>Canonical baseline</td>
+              <td>Active <code>2,044</code>-stride block scanner (<code>PQdataBoundary.m</code>); <code>4</code> Table 6 typos; zero-padded final frame retained.</td>
+            </tr>
+            <tr>
+              <td><strong><code>torch2fmodel</code></strong> (<code>0.9.4</code>)</td>
+              <td class="num"><code>182 / 182</code> &middot; <code>6 / 6</code></td>
+              <td>Canonical parity</td>
+              <td>Matches unrounded McGill within <code>&le; 2.14 &times; 10<sup>-14</sup></code> CPU (<code>&le; 2.85 &times; 10<sup>-14</sup></code> across 8 CUDA GPUs) on SASSEC and <code>&le; 2.14 &times; 10<sup>-14</sup></code> CPU on <code>210</code> ODAQ trials.</td>
+            </tr>
+            <tr>
+              <td><strong><code>audioeval-rs</code></strong> (<code>bc70c427</code>)</td>
+              <td class="num"><code>182 / 182</code> &middot; <code>6 / 6</code></td>
+              <td><span class="badge badge-classb">Class B</span></td>
+              <td>On a <code>32,768</code>-sample staggered stereo onset (<code>L = 400</code> from sample <code>0</code>, <code>R</code> stepping <code>0 &rarr; 400</code> at <code>4,096</code>), starts at sample <code>4,092</code> (frame <code>3</code>, later whole-channel onset) vs McGill sample <code>0</code> (frame <code>0</code>, first active block); score impact <span class="badge badge-unmeasured">UNMEASURED</span>.</td>
+            </tr>
+            <tr>
+              <td><strong><code>Seabass</code></strong> (<code>0.1.0</code> / archived <code>1e4623ed</code>)</td>
+              <td class="num"><code>15 / 182</code> &middot; <code>1 / 6</code></td>
+              <td><span class="badge badge-classb">Class B</span></td>
+              <td>Archived <code>15/182</code> matches include all <code>14</code> identities (max abs diff <code>0.72</code> points). On a <code>16,384</code>-sample late-tail fixture active on <code>8,192..12,287</code>, retains frames <code>7&ndash;10</code> vs McGill/<code>audioeval-rs</code>/<code>PyEvalAudio</code> <code>7&ndash;11</code> and our publication overlap reading <code>6&ndash;12</code> (ruling out EOF padding because frame <code>11</code> fits physically inside the file).</td>
+            </tr>
+            <tr>
+              <td><strong><code>PyEvalAudio</code></strong> (<code>f6850b20</code>)</td>
+              <td class="num">&mdash; &middot; <code>3 / 6</code></td>
+              <td><span class="badge badge-classb">Class B</span></td>
+              <td>Drops zero-padded final frame <code>467</code> on <code>479,998</code>-sample files (<code>Algo7</code> shifts <code>63.713515 &rarr; 64.435777</code>; omitting only frame <code>467</code> in McGill brought all <code>6</code> scores within <code>1.43 &times; 10<sup>-14</sup></code> of archived <code>PyEvalAudio</code>).</td>
+            </tr>
+            <tr>
+              <td><strong><code>GstPEAQ</code> Basic</strong> (<code>7397e49f</code>)</td>
+              <td class="num">&mdash; &middot; <code>1 / 6</code></td>
+              <td><span class="badge badge-classb">Class B</span></td>
+              <td>Analytical critical-band edges explain most residual on frame-0 starts (<code>Algo9</code> drops <code>+0.08036 &rarr; -0.000011</code> when 3 McGill edges match ITU Table 6); late-start cases (<code>Algo14</code> frame <code>3</code>, <code>Algo2</code> frame <code>15</code>) retain <code>-0.02015</code> and <code>+0.02762</code> residuals.</td>
+            </tr>
+            <tr>
+              <td><strong>McGill C <code>AFsp-v9r0</code></strong></td>
+              <td class="num">&mdash; &middot; <code>4 / 6</code></td>
+              <td><span class="badge badge-classb">Class B</span></td>
+              <td>Matches MATLAB <code>v1r0</code> on <code>ADBB</code>/<code>AvgModDiff1B</code> to <code>5&ndash;6</code> sig. digits; <code>EHSB</code> <code>~2&times;</code> higher; passes <code>1/16</code> ITU items (<code>mcodcla.wav</code>).</td>
+            </tr>
+            <tr>
+              <td><strong><code>Sori Metrics</code> (<code>ef86c13e</code>), <code>EAQUAL</code> (<code>82713068</code>), <code>peaqb</code> <code>1.0 beta</code>, <code>peaqb-fast</code> (<code>2fa1c8dd</code>)</strong></td>
+              <td class="num">&mdash; &middot; <code>1/6</code>, <code>1/6</code>, <code>0/6</code>, <code>0/6</code></td>
+              <td><span class="badge badge-classb">Class B</span></td>
+              <td>Our <code>peaqb-fast</code> adapter scored an active identity pair at <code>74.600002</code> (<code>ADBB &approx; 1.618373</code>, <code>AvgModDiff1B = 0</code>); direct execution of Google's <code>serve_2f</code> binary remains <span class="badge badge-unmeasured">UNMEASURED</span>.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3>4.4 Operational McGill &amp; pipeline defects uncovered (<span class="badge badge-measured">MEASURED</span> <span class="badge badge-observed">OBSERVED</span>)</h3>
+      <ol>
+        <li><strong><code>PQevalAudio.m:140</code> unequal-length mis-scoring (Critical &middot; <span class="badge badge-classa">Class A</span>):</strong> Prints <code>using the minimum</code> yet sets <code>Ns = WAV(1).Nframe</code>, zero-padding past EOF and scoring identical <code>1000 Hz</code> sine prefixes <code>(8192, 4096)</code> and <code>(4096, 8192)</code> at <code>ADBB = 3.360951</code> and <code>3.335252</code> instead of <code>0</code>. <code>torch2fmodel</code> fails closed with <code>ValueError</code> (<code>8/8</code> CPU cases; <code>6/8</code> semantic + <code>2/8</code> upfront CPU-only guard on legacy <code>score</code> on CUDA), and <code>verify2fmodel</code> locks the exact SHA-256 WAV witnesses and pair-length check.</li>
+        <li><strong><code>ffmpeg 6.1.1</code> silent exit <code>0</code> on <code>6</code> corrupt WAV classes (Critical &middot; <span class="badge badge-classa">Class A</span>):</strong> Silently clamps <code>|f32| &gt; 1</code>, zeros <code>NaN</code>/<code>&plusmn;Inf</code> in <code>s16le</code> (passing raw non-finite values in <code>f64le</code>), and accepts <code>0</code>-sample <code>data</code>, truncated chunks, odd partial frames, and <code>0xFFFFFFFF</code> sizes. Guarded by pure-Rust <code>wav-guard</code> in <code>verify2fmodel</code> (<a href="https://github.com/turian/verify2fmodel/pull/261"><code>verify2fmodel#261</code></a>) and a fail-closed pure-stdlib parser in <code>torch2fmodel/examples/score_wav.py</code> (<a href="https://github.com/turian/torch2fmodel/pull/413"><code>torch2fmodel#413</code></a>).</li>
+        <li><strong><code>PQmovPD.m:40</code> missing probability/excitation guards &amp; zero-loudness pole (High &middot; <span class="badge badge-classa">Class A</span>):</strong> Feeding <code>-2<sup>-52</sup></code> across <code>109</code> bands amplifies <code>109&times;</code> to <code>Pc = -2.4203 &times; 10<sup>-14</sup></code> with silent <code>ADBB = 0</code>; zero/negative <code>Ehs</code> yield <code>NaN</code>, <code>Inf</code>, or complex numbers; <code>L = 10<sup>-6</sup></code> hits sensitivity <code>s = 2.7234 &times; 10<sup>12</sup></code>. Across <strong><code>44,098,130</code> retained band evaluations</strong> (<code>210</code> ODAQ trials / <code>26,419,638</code> bands + <code>182</code> SASSEC pairs / <code>17,678,492</code> bands, Modal <code>ap-Uuy0ryep5XLTC8RdJ5ts84</code>), both <code>torch2fmodel</code> and McGill produced <code>0</code> negative values, <code>0</code> <code>-0.0</code> sign bits, <code>0</code> guard triggers, and <code>0</code> non-finite values under IEEE-754 RNE (<code>min(p &gt; 0) = 2<sup>-53</sup></code>, max Torch-vs-McGill diff <code>1.4688 &times; 10<sup>-13</sup></code> ODAQ / <code>8.4754 &times; 10<sup>-13</sup></code> SASSEC, and <code>7,393,269</code> bands where <code>1 - 0.5<sup>x</sup></code> cancelled to <code>0.0</code> with <code>max(-expm1) = 5.5511 &times; 10<sup>-17</sup></code>).</li>
+        <li><strong><code>PQevalAudio.m:148</code> <code>Starts(1)</code> undefined-variable typo (High &middot; <span class="badge badge-classa">Class A</span>):</strong> Dead branch under default <code>PQopt.DataBounds = 1</code>; immediately aborts with <code>'Starts' undefined</code> when <code>DataBounds = 0</code>.</li>
+        <li><strong>Block-stride <code>2,043</code>-sample onset jump (Medium &middot; <span class="badge badge-classb">Class B</span>):</strong> Because <code>PQdataBoundary.m</code> scans <code>2,048</code>-sample blocks at a <code>2,044</code>-sample stride, delaying the right channel by <code>1</code> sample moves its onset out of the first active search block and shifts scoring start <code>2,043</code> samples earlier in both McGill and <code>torch2fmodel</code> (proved tight in <code>McGillBlock.onset_delay_tight</code>).</li>
+        <li><strong>Octave <code>fftw("threads") = min(nproc, 3)</code> run-to-run binary64 jitter (Low &middot; <span class="badge badge-classa">Class A</span>):</strong> Leaving <code>OMP_NUM_THREADS</code> unset on <code>nproc &gt;= 3</code> hosts defaults Octave <code>8.4.0</code> to <code>fftw("threads") = 3</code>, shifting unequal-length witnesses by <code>1</code>, <code>138</code>, and <code>440</code> ULPs and <code>Algo7</code> <code>AvgModDiff1B</code> by <code>1</code> ULP (while an earlier archived <code>10</code>-step <code>Algo7</code> feature shift remains <span class="badge badge-unmeasured">UNMEASURED</span>). Pinning <code>OMP_NUM_THREADS=1</code>, <code>OPENBLAS_NUM_THREADS=1</code>, <code>MKL_NUM_THREADS=1</code>, <code>OPENBLAS_CORETYPE=Haswell</code>, <code>fftw('threads', 1)</code>, and <code>fftw('planner', 'estimate')</code> achieves <strong><code>0 ULP</code></strong> across all <code>6</code> Zen 3 / Zen 4 hosts; disabling FMA in glibc <code>libm</code> shifts <code>(4096, 8192)</code> <code>ADBB</code> by <code>-1</code> ULP.</li>
+      </ol>
+    </section>
+
+    <!-- SECTION 5 -->
+    <section class="report-section" id="sec-5" data-section>
+      <h2>5. Psychoacoustic Blind Spots &amp; Cross-Corpus Human Listening Validation</h2>
+
+      <h3>5.1 Deterministic 69-probe psychoacoustic blind-spot suite (<span class="badge badge-measured">MEASURED</span>)</h3>
+      <p>We evaluated <code>69</code> deterministic <code>48 kHz</code> probes (<code>3.0 s</code> harmonic+chirp+transient signals at <code>-6 dBFS</code>) on <code>torch2fmodel 0.9.3</code> (CPU and NVIDIA L4 CUDA) and pinned McGill <code>PQevalAudio-v1r0</code> (GNU Octave <code>8.4.0</code>, single-thread; <a href="https://github.com/turian/verify2fmodel/issues/295#issuecomment-7838752621"><code>verify2fmodel#295</code></a>). Across all <code>69/69</code> probes, L4 CUDA matched CPU within <strong><code>&le; 6.39 &times; 10<sup>-13</sup></code></strong>; across <code>39/39</code> probes run through Octave, CPU matched McGill within <strong><code>1.05 &times; 10<sup>-2</sup></code></strong> (typical <code>~10<sup>-4</sup></code>&ndash;<code>3 &times; 10<sup>-3</sup></code>, arising from PCM16 WAV quantization of <code>preds</code> in Octave vs unquantized <code>float32</code> <code>preds</code> in <code>two_f_model</code>):</p>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>Category</th><th>Probe</th><th class="num"><code>torch2fmodel</code> CPU</th><th>L4 vs CPU</th><th class="num">McGill Octave <code>v1r0</code></th><th class="num"><code>|&Delta; CPU&minus;Ref|</code></th><th>Practitioner takeaway</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><strong>Identity / silence</strong></td><td><code>identity (x, x)</code> / <code>pure_silence (0, 0)</code></td><td class="num"><code>100.0000</code> / <code>100.0000</code></td><td><code>&le; 6.39e-13</code></td><td class="num"><code>100.0000</code> / <code>100.0000</code></td><td class="num"><code>0.00e+00</code></td><td>Exact <code>100.0</code> ceiling on identity and <code>(0, 0)</code></td></tr>
+            <tr><td><strong>Silent-ref ceiling</strong></td><td><code>silent_ref (0, x)</code> vs <code>silent_deg (x, 0)</code></td><td class="num"><strong><code>100.0000</code></strong> vs <code>6.6693</code></td><td><code>&le; 6.39e-13</code></td><td class="num"><strong><code>100.0000</code></strong> vs <code>6.6693</code></td><td class="num"><code>0.00e+00</code></td><td>Zero active ref frames saturate at <code>100.0</code>; filter via <code>has_active_reference</code></td></tr>
+            <tr><td><strong>Trailing noise</strong></td><td><code>trailing_interference</code> (ref silent <code>1.5&ndash;3.0 s</code>)</td><td class="num"><code>29.5072</code></td><td><code>&le; 6.39e-13</code></td><td class="num"><code>29.5177</code></td><td class="num"><code>1.05e-02</code></td><td>Strongly penalizes noise in silent tail after active prefix</td></tr>
+            <tr><td><strong>Polarity / phase</strong></td><td><code>polarity_invert (x, -x)</code> vs <code>allpass_phase_scramble</code></td><td class="num"><strong><code>100.0000</code></strong> vs <code>3.2479</code></td><td><code>&le; 6.39e-13</code></td><td class="num"><strong><code>100.0000</code></strong> vs <code>3.2479</code></td><td class="num"><code>&le; 1.14e-05</code></td><td>Completely blind to global polarity flip; sensitive to dispersive allpass phase</td></tr>
+            <tr><td><strong>Pure delay (short)</strong></td><td><code>1 / 4 / 16 / 48</code> samp (<code>0.02&ndash;1.0 ms</code>)</td><td class="num"><code>100.0 / 100.0 / 97.40 / 87.36</code></td><td>exact (<code>&le; 0</code>)</td><td class="num"><code>100.0 / &mdash; / 97.40 / 87.36</code></td><td class="num"><code>&le; 3.9e-04</code></td><td>Strict monotonic collapse past <code>4</code> samples (<code>0.08 ms</code>)</td></tr>
+            <tr><td><strong>Pure delay (mid)</strong></td><td><code>240 / 480 / 1024</code> samp (<code>5&ndash;21.3 ms</code>)</td><td class="num"><code>74.30 / 60.98 / 44.76</code></td><td><code>&le; 1.4e-14</code></td><td class="num"><code>&mdash; / 60.98 / 44.76</code></td><td class="num"><code>&le; 3.8e-03</code></td><td><code>10 ms</code> shift already drops score to <code>60.98</code></td></tr>
+            <tr><td><strong>Pure delay (long)</strong></td><td><code>2042 / 2043 / 2044 / 4800</code> samp (<code>42.5&ndash;100 ms</code>)</td><td class="num"><code>30.474 / 30.460 / 30.446 / 16.255</code></td><td><code>&le; 1.4e-14</code></td><td class="num"><code>30.474 / 30.460 / 30.446 / 16.256</code></td><td class="num"><code>&le; 3.7e-04</code></td><td>Requires sample-accurate alignment before scoring</td></tr>
+            <tr><td><strong>Gain scaling</strong></td><td><code>-12 / -6 / -3 / -0.5 / +0.5 / +3 / +6 dB</code></td><td class="num"><code>28.04 / 38.91 / 49.46 / 100.0 / 100.0 / 47.49 / 34.89</code></td><td><code>&le; 1.4e-14</code></td><td class="num"><code>28.03 / 38.91 / &mdash; / 100.0 / &mdash; / &mdash; / 34.89</code></td><td class="num"><code>&le; 2.2e-03</code></td><td><code>&plusmn;0.5 dB</code> clips to <code>100.0</code>; larger level mismatches penalize strongly</td></tr>
+            <tr><td><strong>AWGN SNR (<code>-12 dBFS</code>)</strong></td><td><code>60 / 40 / 30 / 20 / 10 / 0 dB</code></td><td class="num"><code>100.0 / 59.70 / 38.13 / 23.51 / 12.76 / 3.77</code></td><td><code>&le; 1.4e-14</code></td><td class="num"><code>100.0 / 59.69 / &mdash; / 23.51 / &mdash; / 3.77</code></td><td class="num"><code>&le; 4.5e-03</code></td><td>Strictly monotonic across <code>60 &rarr; 0 dB</code> SNR</td></tr>
+            <tr><td><strong>LPF cutoff</strong></td><td><code>16 / 12 / 8 / 7 / 4 / 3.5 kHz</code></td><td class="num"><code>100.0 / 71.20 / 66.95 / 58.49 / 42.55 / 38.81</code></td><td><code>&le; 1.4e-14</code></td><td class="num"><code>100.0 / &mdash; / 66.95 / &mdash; / 42.55 / &mdash;</code></td><td class="num"><code>&le; 1.9e-03</code></td><td>Strictly monotonic across <code>16 &rarr; 3.5 kHz</code> bandwidth</td></tr>
+            <tr><td><strong>Joint level (<code>20 dB</code> SNR)</strong></td><td><code>-48 / -36 / -24 / -12 / -6 / 0 dBFS</code></td><td class="num"><strong><code>100.0</code></strong> <code>/ 50.82 / 29.92 / 23.50 / 22.11 / 21.12</code></td><td><code>&le; 1.4e-14</code></td><td class="num"><code>100.0 / &mdash; / 29.92 / &mdash; / &mdash; / 21.12</code></td><td class="num"><code>&le; 3.6e-03</code></td><td>Not level-invariant (<code>92 dB SPL</code> assumption); <code>-48 dBFS</code> falls into activity floor</td></tr>
+            <tr><td><strong>Simultaneous masking</strong></td><td><code>1 kHz</code> masker + <code>1.05 kHz</code> in-band vs <code>4.0 kHz</code> out-of-band</td><td class="num"><code>100.0000</code> vs <code>42.5818</code></td><td><code>&le; 6.4e-13</code></td><td class="num"><code>100.0000</code> vs <code>42.5787</code></td><td class="num"><code>3.18e-03</code></td><td>Strong auditory masking selectivity</td></tr>
+            <tr><td><strong>Hard clipping</strong></td><td><code>-9 / -12 / -18 dBFS</code></td><td class="num"><code>43.46 / 22.27 / 16.99</code></td><td><code>&le; 7.1e-15</code></td><td class="num"><code>&mdash; / &mdash; / 16.99</code></td><td class="num"><code>7.04e-04</code></td><td>Strictly monotonic on clipping distortion</td></tr>
+            <tr><td><strong>Stereo spatial</strong></td><td><code>identity / swap (R,L) / pol (L,-R) / mono</code></td><td class="num"><code>100.0 / 2.94 /</code> <strong><code>100.0</code></strong> <code>/ 13.02</code></td><td>exact (<code>0</code>)</td><td class="num"><code>100.0 / 2.94 / 100.0 / 13.02</code></td><td class="num"><code>&le; 3.0e-04</code></td><td>Completely blind to single-channel stereo polarity inversion <code>(L, -R)</code></td></tr>
+            <tr><td><strong>Asymmetry</strong></td><td><code>awgn20 (x,y)</code> vs <code>(y,x)</code>; <code>lpf4k</code>; <code>gain_-6dB</code></td><td class="num"><code>23.51</code> vs <code>24.50</code>; <code>42.55</code> vs <code>29.69</code>; <code>38.86</code> vs <code>36.97</code></td><td><code>&le; 7.1e-15</code></td><td class="num"><code>23.51</code> vs <code>24.50</code>; &mdash;; &mdash;</td><td class="num"><code>&le; 3.1e-03</code></td><td>Reference-anchored directional scoring (swapped <code>lpf4k</code> / <code>gain_-6dB</code> <span class="badge badge-unmeasured">UNMEASURED</span> in Octave)</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3>5.2 Open cross-corpus human listening validation (<span class="badge badge-measured">MEASURED</span> &amp; explicit <span class="badge badge-unmeasured">UNMEASURED</span>)</h3>
+      <p>All audio corpora were staged strictly inside ephemeral Modal containers; zero third-party audio or raw listening ratings are committed. ITU-T P.1401 fits use globally monotonic cubic polynomials (in-sample and out-of-fold LORO / group CV) with source-clustered bootstrap <code>95%</code> CIs (<a href="https://github.com/turian/verify2fmodel/issues/295#issuecomment-7838752621"><code>verify2fmodel#295</code></a>; for full companion Zimtohrli listening metrics, see the <a href="https://github.com/turian/verifyzimtohrli/blob/main/docs/report/report.md#62-open-cross-corpus-human-listening-validation-measured--explicit-unmeasured"><code>verifyzimtohrli</code> technical report</a>):</p>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>Corpus (<code>N</code>, <code>K</code> clusters)</th><th>Exposure (<code>2f</code>)</th><th>Global <code>|&rho;|</code> [95% CI]</th><th class="num">Within-trial <code>|&rho;|</code></th><th>Global <code>|&tau;<sub>b</sub>|</code> [95% CI]</th><th class="num">Raw <code>|r|</code></th><th>P.1401 <code>r</code> (LORO)</th><th>P.1401 RMSE (LORO)</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong><code>mcernak/EARS-EMO-OpenACE</code></strong> (<code>48 kHz</code> speech codecs, <code>N = 144</code>, <code>K = 36</code>, <code>0</code> len mismatches)</td>
+              <td>held-out</td>
+              <td><strong><code>0.7437</code></strong> <code>[0.698, 0.791]</code></td>
+              <td class="num"><strong><code>0.7889</code></strong></td>
+              <td><code>0.5338</code> <code>[0.486, 0.594]</code></td>
+              <td class="num"><code>0.7569</code></td>
+              <td><code>0.7929</code> (<code>0.7842</code>)</td>
+              <td><code>14.34</code> (<code>14.60</code>)</td>
+            </tr>
+            <tr>
+              <td><strong><code>NISQA_TEST_FOR</code></strong> (<code>48 kHz</code> VoIP/noise/codecs, <code>N = 240</code>, <code>K = 240</code>, <code>80</code> len mismatches)</td>
+              <td>held-out</td>
+              <td><code>0.3328</code> <code>[0.200, 0.462]</code></td>
+              <td class="num"><code>0.0203</code></td>
+              <td><code>0.2438</code> <code>[0.152, 0.340]</code></td>
+              <td class="num"><code>0.4499</code></td>
+              <td><code>0.4589</code> (<code>0.4429</code>)</td>
+              <td><code>0.769</code> (<code>0.777</code>)</td>
+            </tr>
+            <tr>
+              <td><strong><code>NISQA_TEST_P501</code></strong> (<code>48 kHz</code> P.501 speech/VoIP, <code>N = 240</code>, <code>K = 4</code>, <code>96</code> len mismatches)</td>
+              <td>held-out</td>
+              <td><code>0.3896</code> <code>[0.300, 0.442]</code></td>
+              <td class="num"><code>0.0842</code></td>
+              <td><code>0.2873</code> <code>[0.228, 0.333]</code></td>
+              <td class="num"><code>0.5252</code></td>
+              <td><code>0.5328</code> (<code>0.5265</code>)</td>
+              <td><code>0.862</code> (<code>0.866</code>)</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h4><code>SEBASS-DB</code> source separation (<code>audiolabs-erlangen.de</code>, global <code>|&rho;|</code> <span class="badge badge-measured">MEASURED</span>; Kendall <code>&tau;<sub>b</sub></code>, P.1401 <code>r</code>/RMSE, and CIs <span class="badge badge-unmeasured">UNMEASURED</span> due to worker timeout)</h4>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th><code>SEBASS-DB</code> subset</th><th class="num"><code>N</code></th><th>Exposure (<code>2f</code>)</th><th class="num"><code>torch2fmodel</code> Global <code>|&rho;|</code></th></tr>
+          </thead>
+          <tbody>
+            <tr><td><code>SASSEC</code></td><td class="num"><code>168</code></td><td><strong>EXPOSED calibration corpus</strong> (Kastner 2024 &sect;7.8.2)</td><td class="num"><code>0.8999</code></td></tr>
+            <tr><td><code>SiSEC08</code></td><td class="num"><code>140</code></td><td>held-out</td><td class="num"><code>0.8737</code></td></tr>
+            <tr><td><code>SiSEC18</code></td><td class="num"><code>120</code></td><td>held-out</td><td class="num"><code>0.7957</code></td></tr>
+            <tr><td><code>SAOC</code></td><td class="num"><code>276</code></td><td>held-out</td><td class="num"><code>0.7838</code></td></tr>
+            <tr><td><code>PEASS-DB</code></td><td class="num"><code>70</code></td><td>held-out</td><td class="num"><code>0.4393</code></td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <ul>
+        <li><strong>Cross-domain diagnostic interpretation (<span class="badge badge-measured">MEASURED</span> &amp; <span class="badge badge-inferred">INFERRED</span>):</strong> On sample-aligned speech codecs (<code>EARS-EMO-OpenACE</code>), <code>torch2fmodel</code> achieves <code>|&rho;| = 0.7437</code> globally (matching <code>torchzimtohrli</code>'s <code>0.7437</code>, while leading within-trial <code>0.7889</code> vs <code>0.7000</code>), and on held-out <code>SEBASS-DB</code> source separation subsets it reaches <code>0.8737</code> (<code>SiSEC08</code>) and <code>0.7957</code> (<code>SiSEC18</code>), leading <code>torchzimtohrli</code> on <code>2/4</code> held-out subsets (<code>SiSEC08</code>, <code>SiSEC18</code>) and trailing on <code>2/4</code> (<code>SAOC</code>, <code>PEASS-DB</code>). On simulated VoIP corpora (<code>NISQA_TEST_FOR</code> with <code>80/240</code> length mismatches and <code>NISQA_TEST_P501</code> with <code>96/240</code> length mismatches), <code>torch2fmodel</code> drops sharply to <code>0.3328</code> and <code>0.3896</code> (trailing <code>torchzimtohrli</code> by <code>-0.306</code> and <code>-0.311</code> Spearman)&mdash;consistent with the severe pure-delay collapse measured in Section 5.1 (<span class="badge badge-inferred">INFERRED</span>; per-item delay attribution on NISQA remains <span class="badge badge-unmeasured">UNMEASURED</span>).</li>
+        <li><strong>Explicitly <span class="badge badge-unmeasured">UNMEASURED</span> regimes:</strong> <code>WASPAA 2025 Metrics Bake-Off</code> (Zenodo <code>15843080</code> / <code>24332144</code> returned <code>HTTP 403 Forbidden</code> to Modal cloud egress; no anti-bot workaround attempted), full 4-cohort <code>ODAQ-Collection</code> listener statistics (our <code>210</code>-trial ODAQ qualification uses no listener ratings), Torcoli et al. (2021) <code>boundary_disabled</code> / <code>contiguous_boundary_scan</code> comparison, sharp-onset <code>2,043</code>-sample cliff probe, and targeted 1-ULP frame-detection discontinuity audit.</li>
+      </ul>
+    </section>
+
+    <!-- SECTION 6 -->
+    <section class="report-section" id="sec-6" data-section>
+      <h2>6. Speed, Memory &amp; Import Frontier</h2>
+
+      <p>We benchmarked <code>torch2fmodel 0.9.3</code> (<code>48 kHz</code> mono) against persistent single-thread GNU Octave <code>8.4.0</code> running pinned McGill <code>PQevalAudio-v1r0</code> in ephemeral Modal containers (<code>NVIDIA L4 sm_89</code>, <code>8</code> allocated vCPU / <code>16 GiB</code> RAM, <code>torch 2.16.0+cu132</code>, CUDA <code>13.2</code>), reporting warm median latency (<code>ms</code>), real-time factor (<code>RTF = B &times; D / wall_s</code>), and peak CUDA allocation (<code>MiB</code>, <span class="badge badge-measured">MEASURED</span>, <a href="https://github.com/turian/verify2fmodel/issues/295#issuecomment-7838752621"><code>verify2fmodel#295</code></a>):</p>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>Implementation / device</th><th><code>B=1, 1 s</code></th><th><code>B=1, 5 s</code></th><th><code>B=1, 10 s</code></th><th><code>B=8, 5 s</code></th><th><code>B=32, 5 s</code></th><th><code>B=64, 1 s</code></th><th><code>B=64, 5 s</code></th><th><code>B=64, 10 s</code></th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong><code>torch2fmodel</code> L4 CUDA (<code>float64</code> internal)</strong></td>
+              <td><code>58.9 ms</code> (<code>17.0x</code>, <code>7.1 MiB</code>)</td>
+              <td><code>289.8 ms</code> (<code>17.3x</code>, <code>15.3 MiB</code>)</td>
+              <td><code>569.7 ms</code> (<code>17.6x</code>, <code>25.8 MiB</code>)</td>
+              <td><code>283.8 ms</code> (<code>141.0x</code>, <code>118.8 MiB</code>)</td>
+              <td><code>304.8 ms</code> (<code>525.0x</code>, <code>470.0 MiB</code>)</td>
+              <td><code>110.7 ms</code> (<code>577.9x</code>, <code>436.5 MiB</code>)</td>
+              <td><code>492.5 ms</code> (<code>649.8x</code>, <code>939.6 MiB</code>)</td>
+              <td><strong><code>974.8 ms</code> (<code>656.5x</code>, <code>1,566.6 MiB</code>)</strong></td>
+            </tr>
+            <tr>
+              <td><strong><code>torch2fmodel</code> CPU (<code>8</code> thr)</strong></td>
+              <td><code>43.8 ms</code> (<code>22.8x</code>)</td>
+              <td><code>209.1 ms</code> (<code>23.9x</code>)</td>
+              <td><code>428.9 ms</code> (<code>23.3x</code>)</td>
+              <td><code>489.9 ms</code> (<code>81.6x</code>)</td>
+              <td><code>2,092 ms</code> (<code>76.5x</code>)</td>
+              <td><strong><code>698.4 ms</code> (<code>91.6x</code>)</strong></td>
+              <td><code>3,828 ms</code> (<code>83.6x</code>)</td>
+              <td><code>7,703 ms</code> (<code>83.1x</code>)</td>
+            </tr>
+            <tr>
+              <td><strong><code>torch2fmodel</code> CPU (<code>1</code> thr)</strong></td>
+              <td><code>77.3 ms</code> (<code>13.0x</code>)</td>
+              <td><code>353.9 ms</code> (<code>14.1x</code>)</td>
+              <td><code>733.0 ms</code> (<code>13.6x</code>)</td>
+              <td>&mdash;</td>
+              <td>&mdash;</td>
+              <td>&mdash;</td>
+              <td>&mdash;</td>
+              <td>&mdash;</td>
+            </tr>
+            <tr>
+              <td><strong>McGill <code>PQevalAudio-v1r0</code> Octave (<code>1</code> thr)</strong></td>
+              <td><code>7,982 ms</code> (<code>0.13x</code>)</td>
+              <td><code>40,934 ms</code> (<code>0.12x</code>)</td>
+              <td><code>80,695 ms</code> (<code>0.12x</code>)</td>
+              <td>&mdash;</td>
+              <td>&mdash;</td>
+              <td>&mdash;</td>
+              <td>&mdash;</td>
+              <td>&mdash;</td>
+            </tr>
+            <tr>
+              <td><strong>Forward+backward (<code>torch2fmodel</code>, L4 CUDA)</strong></td>
+              <td>&mdash;</td>
+              <td><code>631.2 ms</code> (<code>7.92x</code>, <code>120.6 MiB</code>)</td>
+              <td>&mdash;</td>
+              <td><strong><code>633.8 ms</code> (<code>63.1x</code>, <code>979.1 MiB</code>)</strong></td>
+              <td>&mdash;</td>
+              <td>&mdash;</td>
+              <td>&mdash;</td>
+              <td>&mdash;</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <p>At the shorter <code>16,384</code>-sample (<code>0.341 s</code> at <code>48 kHz</code>, <code>B = 1</code>) matched window, forward+backward on L4 CUDA takes <code>51.8 ms</code> (<code>6.59x</code> RTF, <code>11.7 MiB</code> VRAM, <span class="badge badge-measured">MEASURED</span>).</p>
+
+      <h3>Practical operating regimes &amp; hardware caveats (<span class="badge badge-measured">MEASURED</span> &amp; <span class="badge badge-unmeasured">UNMEASURED</span>)</h3>
+      <ul>
+        <li><strong>Orders-of-magnitude speedup over McGill Octave (<span class="badge badge-measured">MEASURED</span>):</strong> Relative to persistent single-thread McGill Octave (<code>0.12x&ndash;0.13x</code> RTF), <code>torch2fmodel</code> is <strong><code>103&times;&ndash;116&times;</code></strong> faster on <code>1</code>-thread CPU (<code>13.0x&ndash;14.1x</code> RTF), <strong><code>~626&times;&ndash;730&times;</code></strong> faster on batched <code>8</code>-thread CPU (<code>76.5x&ndash;91.6x</code> RTF across <code>B = 8..64</code>), and <strong><code>~5,300&times;</code></strong> faster on batched L4 CUDA (<strong><code>656.5x</code> RTF</strong> at <code>B = 64 &times; 10 s</code>, zero batch-extent rejections across all <code>B &le; 64, D &le; 10 s</code> cells).</li>
+        <li><strong>Unbatched <code>B = 1</code> L4 is latency-bound (<span class="badge badge-measured">MEASURED</span>; exact root cause <span class="badge badge-unmeasured">UNMEASURED</span>):</strong> At <code>B = 1</code>, <code>8</code>-thread CPU (<code>22.8x&ndash;23.9x</code> RTF) beats NVIDIA L4 CUDA (<code>17.0x&ndash;17.6x</code> RTF). At <code>5 s</code>, scaling <code>B = 1 &rarr; 64</code> increases work <strong><code>64&times;</code></strong> while L4 wall time rises only <strong><code>1.7&times;</code></strong> (<code>289.8 ms &rarr; 492.5 ms</code>), and forward+backward latency is nearly flat from <code>B = 1 &times; 5 s</code> (<code>631.2 ms</code>) to <code>B = 8 &times; 5 s</code> (<code>633.8 ms</code>, <code>63.1x</code> RTF)&mdash;indicating unbatched L4 is dominated by per-call launch/planner overhead rather than FP64 throughput (exact dispatch vs <code>1:64</code> FP64 throttling breakdown remains <span class="badge badge-unmeasured">UNMEASURED</span>).</li>
+        <li><strong>Datacenter <code>1:2</code> FP64 vs inference/consumer <code>1:64</code> FP64 (<span class="badge badge-measured">MEASURED</span> on A100 40 GB &amp; L4; consumer GPUs <span class="badge badge-unmeasured">UNMEASURED</span>):</strong> In an earlier <code>8</code>-clip stereo (<code>65,536</code>-sample / <code>1.37 s</code>) benchmark (<a href="https://github.com/turian/torch2fmodel/blob/main/docs/performance.md"><code>performance.md</code></a>), batching on NVIDIA A100 40 GB (<code>1:2</code> FP64) delivered <code>176.8 clips/s</code> forward (<code>7.6&times;</code> over batch-1 A100 <code>23.3 clips/s</code>, <code>198 MiB</code>) and <code>79.5 clips/s</code> forward+backward (<code>824 MiB</code>), whereas single-thread CPU slowed slightly when batching (<code>28.1 &rarr; 26.6 clips/s</code>). Throughput of native C <code>GstPEAQ</code>, Python <code>Seabass</code>, <code>T4</code>, <code>L40S</code>, and consumer RTX GPUs was not timed in this matched Modal container (<span class="badge badge-unmeasured">UNMEASURED</span>; port accuracy/conformance gaps are documented in Section 4.3).</li>
+        <li><strong>Warm import latency (<span class="badge badge-measured">MEASURED</span>):</strong> Lazy <code>@torch.compiler.disable</code> (<a href="https://github.com/turian/torch2fmodel/pull/458"><code>torch2fmodel#458</code></a>) eliminates <code>torch._dynamo</code> import overhead, cutting warm imports by <strong><code>147.5&times;</code></strong> on <code>torch 2.13.0+cpu</code> (<code>852.31 ms &rarr; 5.78 ms</code>) and <strong><code>139.2&times;</code></strong> on <code>torch 2.15.0+cpu</code> (<code>956.51 ms &rarr; 6.87 ms</code>).</li>
+      </ul>
+    </section>
+
+    <!-- SECTION 7 -->
+    <section class="report-section" id="sec-7" data-section>
+      <h2>7. Independent Formal &amp; Executable Verification Architecture (<code>verify2fmodel@10ddaab</code>)</h2>
+
+      <p>Every verifier tool, test, and adapter in <code>verify2fmodel</code> is written strictly in <strong>Rust</strong> (<code>1.100.1</code>) and <strong>Lean 4</strong> (<code>4.36.0</code>, <code>Std</code> only, zero external Lake packages in core models), keeping independent expectations outside the installed PyTorch wheel (<span class="badge badge-observed">OBSERVED</span>).</p>
+
+      <h3>7.1 Formal verification inventory pinned to <code>verify2fmodel@10ddaab</code> (<span class="badge badge-observed">OBSERVED</span>)</h3>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>Module / target</th><th class="num">Comparator-frozen (6-kernel replay)</th><th class="num">Model <code>#print axioms</code></th><th>Independent kernel replay &amp; scope</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong><code>FirstSlice.PcmBounds</code></strong> (<a href="https://github.com/turian/verify2fmodel/blob/10ddaab4431b182d83c89e42017e0ed971f52612/formal/lean/PcmBounds.lean"><code>PcmBounds.lean</code></a>)</td>
+              <td class="num"><strong>14</strong></td>
+              <td class="num">16*</td>
+              <td>Five-sample magnitude upper bound <code>fiveMagnitudeSum_le</code> (<code>&le; 163,840</code>), stereo channel-exchange symmetry, first-window characterizations, and concrete boundary witnesses (plus <code>2</code> private-helper examples audited in <code>Model</code>: <code>five201At1024</code>, <code>single201At1028</code>).</td>
+            </tr>
+            <tr>
+              <td><strong><code>FirstSlice.Historical</code></strong> (<a href="https://github.com/turian/verify2fmodel/blob/10ddaab4431b182d83c89e42017e0ed971f52612/formal/lean/ReverseEndpoint.lean"><code>ReverseEndpoint.lean</code></a>)</td>
+              <td class="num"><strong>7</strong></td>
+              <td class="num">10*</td>
+              <td>Unconditional reverse-scan endpoint correctness (<code>reverse_correct</code>, <code>reverse_correct_any_length</code>), channel commutation, and stereo channel-exchange symmetry (plus <code>3</code> extra witnesses audited in <code>Model</code>: <code>nineSample</code>, <code>lastCursor</code>, <code>thresholdEquality</code>).</td>
+            </tr>
+            <tr>
+              <td><strong><code>FirstSlice.EndpointBridge</code></strong> (<a href="https://github.com/turian/verify2fmodel/blob/10ddaab4431b182d83c89e42017e0ed971f52612/formal/lean/EndpointBridge.lean"><code>EndpointBridge.lean</code></a>)</td>
+              <td class="num"><strong>12</strong></td>
+              <td class="num">12</td>
+              <td>Last-window and <code>bounds</code> characterizations, interval validity (<code>bounds_valid_interval</code>), uniqueness, and forward/reverse upper-endpoint equivalence (<code>bounds_snd_eq_upper</code>).</td>
+            </tr>
+            <tr>
+              <td><strong><code>FirstSlice.PcmSaturation</code></strong> (<a href="https://github.com/turian/verify2fmodel/blob/10ddaab4431b182d83c89e42017e0ed971f52612/formal/lean/PcmSaturation.lean"><code>PcmSaturation.lean</code></a>)</td>
+              <td class="num"><strong>9</strong></td>
+              <td class="num">9</td>
+              <td>PCM16 saturation bounds, integer roundtrip, positive/negative full-scale proofs, and proof that wrapping <code>i16::abs</code> on <code>-32,768</code> fails the activity threshold (<code>wrapping_i16_abs_of_min_fails_activity</code>).</td>
+            </tr>
+            <tr>
+              <td><strong><code>McGillBlock</code></strong> (<a href="https://github.com/turian/verify2fmodel/blob/10ddaab4431b182d83c89e42017e0ed971f52612/formal/lean/McGillBlock.lean"><code>McGillBlock.lean</code></a> + <a href="https://github.com/turian/verify2fmodel/blob/10ddaab4431b182d83c89e42017e0ed971f52612/formal/lean/McGillWinning.lean"><code>McGillWinning.lean</code></a>)</td>
+              <td class="num"><strong>7</strong></td>
+              <td class="num">7</td>
+              <td><code>2,044</code>-stride block ownership (<code>complete_window_in_block</code>, <code>first_in_block</code>, <code>first_exists</code>), winning-block equivalence (<code>onset_eq_byWinningBlock</code>, <code>onset_of_winning</code>), and tight <code>2,043</code>-sample maximum onset lag (<code>onset_delay</code>, <code>onset_delay_tight</code>).</td>
+            </tr>
+            <tr>
+              <td><strong><code>BandGeometry</code></strong> (<a href="https://github.com/turian/verify2fmodel/blob/10ddaab4431b182d83c89e42017e0ed971f52612/formal/lean/BandGeometry.lean"><code>BandGeometry.lean</code></a> + <a href="https://github.com/turian/verify2fmodel/blob/10ddaab4431b182d83c89e42017e0ed971f52612/formal/lean/band-edges.tsv"><code>band-edges.tsv</code></a>)</td>
+              <td class="num"><strong>5</strong></td>
+              <td class="num">5</td>
+              <td>Exact critical-band and FFT-bin overlap bounds (<code>numerator_bounds</code>), disjointness (<code>disjoint_zero</code>), shared-edge additivity (<code>shared_edge</code>), and native-replay numerator witnesses against frozen <code>band-edges.tsv</code> (<code>edge_witnesses_exact</code>, <code>edge_witnesses</code>).</td>
+            </tr>
+            <tr>
+              <td><strong><code>TwoF.Bounds</code></strong> (<a href="https://github.com/turian/verify2fmodel/blob/10ddaab4431b182d83c89e42017e0ed971f52612/formal/lean/BoundsSpec.lean"><code>BoundsSpec.lean</code></a>)</td>
+              <td class="num"><strong>3</strong></td>
+              <td class="num">3</td>
+              <td>Block-candidate list stability (<code>firstActive_append</code>, <code>laterBlocksPreserveStart</code>) and delayed right-channel start preservation (<code>delayedRightChannel</code>).</td>
+            </tr>
+            <tr>
+              <td><strong>Aeneas/Charon Rust extraction (<code>five_sample_hit</code>)</strong> (<a href="https://github.com/turian/verify2fmodel/blob/10ddaab4431b182d83c89e42017e0ed971f52612/formal/aeneas/GateRefinement.lean"><code>GateRefinement.lean</code></a> + <a href="https://github.com/turian/verify2fmodel/blob/10ddaab4431b182d83c89e42017e0ed971f52612/formal/aeneas/MagnitudeRefinement.lean"><code>MagnitudeRefinement.lean</code></a>)</td>
+              <td class="num"><strong>0</strong> (Lean kernel only; no 6-kernel replay)</td>
+              <td class="num">separate extraction job (<code>2</code> theorems)</td>
+              <td>Aeneas <code>b89ab1e</code> + Charon <code>f981ec1</code> (<code>nightly-2026-11-25</code>) + Mathlib <code>fc4f59e</code>: proves extracted Rust <code>five_sample_hit</code> succeeds and equals <code>PcmBounds.fiveSampleHit</code> on all <code>2<sup>80</sup></code> five-sample PCM16 windows (<code>five_sample_hit_refines</code>, <code>pcm_magnitude_refines</code>). Verified with <code>&gt;</code> &rarr; <code>&gt;=</code> mutation control (<a href="https://github.com/turian/verify2fmodel/blob/10ddaab4431b182d83c89e42017e0ed971f52612/formal/aeneas/EqualityMutant.lean"><code>EqualityMutant.lean</code></a>); <strong>no independent 6-kernel replay</strong>.</td>
+            </tr>
+            <tr>
+              <td><strong>Core model total (<code>verify2fmodel@10ddaab</code>)</strong></td>
+              <td class="num"><strong><code>57</code> statements on 6 kernels</strong></td>
+              <td class="num"><strong><code>62</code> audited</strong> (+ <code>StatementChecks.lean</code>)</td>
+              <td>Replayed via <code>lake comparator --paranoid</code> inside a Bubblewrap <code>0.13.1</code> sandbox across <strong>6 independent kernels</strong>: Lean paranoid, <strong><code>lean4lean</code></strong>, <strong><code>nanoda</code></strong>, <strong><code>con-leche</code></strong>, <strong><code>con-ron</code></strong>, and Lean default (permitting only <code>{propext, Quot.sound, Classical.choice}</code>).</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="table-note">* The <code>5</code> extra concrete witnesses audited in <code>Model</code> (<code>five201At1024</code>, <code>single201At1028</code>, <code>nineSample</code>, <code>lastCursor</code>, <code>thresholdEquality</code>) sit outside <code>comparator.json</code> (the first two reference module-private definitions) and are checked via <code>#print axioms</code> in <a href="https://github.com/turian/verify2fmodel/blob/10ddaab4431b182d83c89e42017e0ed971f52612/.github/check-boundaries.rs"><code>.github/check-boundaries.rs</code></a>.</p>
+
+      <h3>7.2 Soundness defenses, mutation controls &amp; cross-language replay (<span class="badge badge-observed">OBSERVED</span> <span class="badge badge-measured">MEASURED</span>)</h3>
+      <ul>
+        <li><strong>Three-axiom &amp; <code>autoImplicit = false</code> policy:</strong> <a href="https://github.com/turian/verify2fmodel/blob/10ddaab4431b182d83c89e42017e0ed971f52612/comparator.json"><code>comparator.json</code></a> permits only <code>{propext, Quot.sound, Classical.choice}</code>; <a href="https://github.com/turian/verify2fmodel/blob/10ddaab4431b182d83c89e42017e0ed971f52612/lakefile.toml"><code>lakefile.toml</code></a> disables <code>autoImplicit</code> and <code>relaxedAutoImplicit</code> package-wide with no per-library or inline overrides (<code>check-boundaries.rs</code> verifies all <code>11</code> Lake libraries and rejects any <code>lakefile.lean</code>).</li>
+        <li><strong><code>9</code> weakening controls + <code>1</code> extra-axiom control:</strong> <a href="https://github.com/turian/verify2fmodel/blob/10ddaab4431b182d83c89e42017e0ed971f52612/scripts/check_statement.rs"><code>scripts/check_statement.rs</code></a> replays all <code>57</code> original theorems on all <code>6</code> kernels, injects <strong><code>9</code> provable weakenings</strong> (across <code>PcmBounds</code>, <code>ReverseEndpoint</code>, <code>EndpointBridge</code>, <code>PcmSaturation</code>, <code>McGillBlock</code>, <code>McGillWinning</code>, <code>BandGeometry</code>, and <code>BoundsSpec</code>) plus <strong><code>1</code> undeclared axiom</strong> (<code>pcm16MagnitudeBound</code>), verifies Lean Comparator rejects every single one with the exact expected error, and then replays the restored proofs on all <code>6</code> kernels.</li>
+        <li><strong><code>8</code> targeted Rust source mutants &amp; 32-bit ELF verification:</strong> <a href="https://github.com/turian/verify2fmodel/blob/10ddaab4431b182d83c89e42017e0ed971f52612/.github/check-boundaries.rs"><code>check-boundaries.rs</code></a> tests <code>formal/rust</code> across debug, <code>release</code> with <code>-C overflow-checks=yes</code>, and compiled <code>i686-unknown-linux-gnu</code> 32-bit ELF binaries, and verifies that <strong><code>8</code> targeted source mutants</strong> (<code>3</code> block-rule mutants + <code>5</code> differential mutants: <code>frame-hop-mutant</code>, <code>matched-narrow-abs</code>, <code>matched-skipped-window</code>, <code>matched-ignore-right</code>, <code>matched-threshold</code>) fail with the exact distinguishing witness before restoring original bytes.</li>
+        <li><strong><code>35</code>-fixture pure Rust/Lean cross-language replay:</strong> <code>32</code> sparse stereo PCM16 pilot fixtures and <code>3</code> channel controls (<a href="https://github.com/turian/verify2fmodel/blob/10ddaab4431b182d83c89e42017e0ed971f52612/formal/replay/fixtures.json"><code>formal/replay/fixtures.json</code></a>) are replayed through compiled Rust (<code>replay.rs</code>) and executable Lean (<code>Replay.lean</code>) against an independent running-sum oracle.</li>
+        <li><strong><code>63</code> constant-table negative controls &amp; dedicated Rust claim binaries:</strong> <code>constant-table-claims --controls</code> verifies the recorded <code>0.9.3</code> <code>L4:2</code> receipt (<code>5</code> exact-digest tables + <code>11</code> <code>libm</code>-witness-bounded tables at <code>0 ULP</code> CPU-vs-CUDA parity) and all <code>327</code> ITU-R BS.1387-1/2 Table 6 entries with <strong><code>63</code> planted negative controls</strong> (<code>19</code> covering Table 6), alongside <code>wav-guard --controls</code>, <code>detection-autograd-claims --controls</code>, <code>metric-state-claims --controls</code>, and <code>margins --pinned</code>.</li>
+        <li><strong>Explicit trust boundary:</strong> Lean proofs cover discrete boundary/geometry models and the extracted Rust <code>five_sample_hit</code> gate (trusting <code>rustc</code> MIR, Charon, Aeneas, Mathlib cache, and Lean's kernel for extraction); PyTorch floating-point and CUDA kernels, autograd, and human listening utility are verified empirically rather than formally proved.</li>
+      </ul>
+
+      <h3>7.3 Class A / Class B / Class C reference ledger governance (<span class="badge badge-observed">OBSERVED</span>)</h3>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>Class</th><th>Definition</th><th>2f-model / PEAQ Basic findings</th><th>Default policy</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><span class="badge badge-classa">Class A</span></td>
+              <td>Safe default fixes with zero valid-domain shift under a fixed runtime configuration</td>
+              <td><code>PQevalAudio.m:140</code> unequal-length rejection; <code>ffmpeg 6.1.1</code> corrupt-WAV guards &amp; <code>examples/score_wav.py</code> parser; <code>PQmovPD.m:40</code> domain &amp; <code>[-4*eps, 0)</code> bounded roundoff guard; <code>PQevalAudio.m:148</code> <code>Starts(1)</code> dead-branch typo; <code>_safe_ldexp</code> multi-GPU workaround; Octave <code>fftw('threads', 1)</code> pinning (<code>0 ULP</code> across 6 hosts)</td>
+              <td>Apply by default in <code>1.x</code></td>
+            </tr>
+            <tr>
+              <td><span class="badge badge-classb">Class B</span></td>
+              <td>Genuine DSP or specification discrepancies that shift valid-domain scores</td>
+              <td>McGill's <code>4</code> <code>PQCB.m</code> Table 6 typos (<code>fu[28]</code>, <code>fl[66]</code>, <code>fu[70]</code>, <code>fc[100]</code>); <code>2,044</code>-sample block-stride scanner (<code>2,043</code>-sample jump); Torcoli et al. (2021) boundary-disabled silent-reference mode; third-party port framing/EOF/edge divergences (<code>Seabass</code>, <code>PyEvalAudio</code>, <code>audioeval-rs</code>, <code>GstPEAQ</code> Basic, <code>AFsp-v9r0</code>)</td>
+              <td>Preserve canonical <code>mcgill_v1r0_audiolabs2020</code> default; expose alternatives only as explicit opt-in profiles after cross-corpus measurement</td>
+            </tr>
+            <tr>
+              <td><span class="badge badge-classc">Class C</span></td>
+              <td>Regression, conformance, or model-definition changes</td>
+              <td>Historical ITU-R BS.1387 Basic conformance gap (<code>1/16</code> pass for McGill <code>v1r0</code> and <code>AFsp-v9r0</code>, <code>0/16</code> after patching Table 6) vs AudioLabs' April 2020 recalibration to McGill features</td>
+              <td>Keep canonical <code>mcgill_v1r0_audiolabs2020</code> default; any non-McGill PEAQ backend requires refitting and a new named profile / major version</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- SECTION 8 -->
+    <section class="report-section" id="sec-8" data-section>
+      <h2>8. Limitations, Threats to Validity &amp; Planned Upstream Engagement</h2>
+
+      <h3>8.1 Limitations and threats to validity</h3>
+      <ol>
+        <li><strong>Numerical parity &ne; listening validity or training utility:</strong> Matching McGill <code>PQevalAudio-v1r0</code> within <code>&le; 2.84 &times; 10<sup>-14</sup></code> on ITU items and <code>&le; 2.14 &times; 10<sup>-14</sup></code> on SASSEC/ODAQ CPU establishes faithful numerical reproduction, not unseen listener preference or perceptual loss training effectiveness (training utility remains <span class="badge badge-unmeasured">UNMEASURED</span>).</li>
+        <li><strong>Open CUDA &amp; gradient boundaries (<span class="badge badge-measured">MEASURED</span> &amp; <span class="badge badge-unmeasured">UNMEASURED</span>):</strong>
+          <ul>
+            <li>Across <code>8</code> NVIDIA GPUs in <code>0.9.4</code> (<a href="https://github.com/turian/verify2fmodel/blob/main/results/torch2fmodel/0.9.4/cuda.json"><code>cuda.json</code></a>), strict frozen-challenge branch checks fail at frame <code>85</code> (<code>signed_dB</code>, band <code>101</code>) on cases A, B, and C, and sustained samplewise CUDA gradients differ from scalar CPU at <code>41,954</code>&ndash;<code>46,720 / 131,072</code> coordinates (CPU sustained and asymmetric gradients pass with <code>0</code> failed coordinates).</li>
+            <li>At exact clipping endpoints (<code>0</code> and <code>100</code>), PyTorch's clamp subgradient changed from <code>1</code> (<code>torch 2.13.0+cpu</code>) to <code>0</code> (<code>torch 2.14.1+cpu</code> / <code>2.15.0+cpu</code>).</li>
+            <li><code>TwoFModel</code> CUDA wrapper verification remains tracked in <a href="https://github.com/turian/torch2fmodel/issues/189"><code>torch2fmodel#189</code></a>; <code>T4</code>, <code>L40S</code>, and consumer RTX throughput remain <span class="badge badge-unmeasured">UNMEASURED</span>.</li>
+          </ul>
+        </li>
+        <li><strong>Corpus exposure &amp; sampling caveats:</strong> <code>SASSEC</code> (<code>168</code> non-identity pairs) is the exposed calibration corpus for the April 2020 2f-model (Kastner 2024 &sect;7.8.2) and is used strictly for numerical parity and rank-sensitivity auditing, never unseen generalization. <code>NISQA_TEST_P501</code> contains only <code>K = 4</code> independent clusters, and the EARS speech ranking-cycle sweep used non-independent overlapping triples from <code>59</code> clips of one speaker.</li>
+        <li><strong>Access-blocked &amp; deferred evaluations (<span class="badge badge-unmeasured">UNMEASURED</span>):</strong> <code>WASPAA 2025 Metrics Bake-Off</code> (Zenodo <code>HTTP 403</code>), full 4-cohort <code>ODAQ-Collection</code> listener statistics, <code>SEBASS-DB</code> bootstrap CIs and P.1401 fits, Torcoli et al. (2021) <code>boundary_disabled</code> comparison, sharp-onset <code>2,043</code>-sample cliff probe, targeted 1-ULP frame-detection discontinuity audit, McGill <code>N &lt; 5</code> sample behavior, and direct execution of Google's <code>serve_2f</code> binary remain explicitly <span class="badge badge-unmeasured">UNMEASURED</span>.</li>
+      </ol>
+
+      <h3>8.2 Planned upstream engagement (held until <code>1.0</code> public launch)</h3>
+      <div class="callout callout-warn">
+        <p class="callout-title">Status: Held</p>
+        <p>No upstream issues, comments, or pull requests are opened until the paired <code>v1.0.0</code> release and public technical reports are finalized and published.</p>
+      </div>
+
+      <p>Upon <code>v1.0.0</code> launch, we plan three targeted, evidence-backed upstream contributions:</p>
+      <ol>
+        <li><strong>AudioLabs Erlangen &amp; McGill (<code>PQevalAudio</code> / Peter Kabal):</strong> Share a concise provenance and errata note documenting the <code>1/16</code> official ITU-R BS.1387 Basic conformance finding (<code>0/16</code> after patching Table 6), all four <code>PQCB.m</code> Table 6 transcription typos (including <code>fc[100] = 13294.850 Hz</code> vs <code>13296.850 Hz</code>), the <code>PQevalAudio.m:140</code> unequal-length bug, the <code>PQevalAudio.m:148</code> <code>Starts(1)</code> dead-branch typo, and <code>PQmovPD.m:40</code> domain guards.</li>
+        <li><strong><code>kwatcharasupat/2f-model</code> (<code>Seabass</code>):</strong> Share our <span class="badge badge-classb">Class B</span> late-tail frame-retention witness (<code>frames 7&ndash;10</code> vs <code>7&ndash;11</code>) and offer clearly scoped opt-in <span class="badge badge-classb">Class B</span> framing alignment alongside safe <span class="badge badge-classa">Class A</span> hygiene PRs.</li>
+        <li><strong>PyTorch (<a href="https://github.com/pytorch/pytorch/issues/210150"><code>pytorch/pytorch#210150</code></a>):</strong> Once upstream PyTorch adds a CUDA device guard to <code>_ldexp_int_exponent</code>, re-verify our two-GPU and NCCL DDP suites against the fixed release and evaluate keeping <code>_safe_ldexp</code> as defense-in-depth.</li>
+      </ol>
+    </section>
+
+    <!-- SECTION 9 -->
+    <section class="report-section" id="sec-9" data-section>
+      <h2>9. References &amp; Reproducibility Artifact Registry</h2>
+
+      <h3>Primary literature &amp; standards</h3>
+      <ol>
+        <li>T. Kastner and J. Herre, <em>&ldquo;An Efficient Model for Estimating Subjective Quality of Separated Audio Source Signals,&rdquo;</em> <em>IEEE WASPAA 2019</em>, <a href="https://doi.org/10.1109/WASPAA.2019.8937179"><code>doi:10.1109/WASPAA.2019.8937179</code></a>; and <a href="https://www.audiolabs-erlangen.de/resources/2019-WASPAA-SEBASS#NewModelParams">April 2020 AudioLabs 2f-model recalibration supplement</a>.</li>
+        <li>T. Kastner, <em>PhD Thesis</em> (FAU Erlangen-N&uuml;rnberg, 2024), &sect;&sect;7.8.1&ndash;7.8.3, <a href="https://open.fau.de/server/api/core/bitstreams/5945068f-8675-43db-826d-0439457c9519/content">open.fau.de bitstream</a>.</li>
+        <li>M. Torcoli, T. Kastner, and J. Herre, <em>&ldquo;Objective Measures of Perceptual Audio Quality Reviewed: An Evaluation of Their Application Domain Dependence,&rdquo;</em> <em>IEEE/ACM TASLP</em> / <a href="https://arxiv.org/abs/2110.11438v1"><code>arXiv:2110.11438v1</code></a> (and WASPAA 2021 &sect;2.1, <a href="https://arxiv.org/pdf/2107.10151#page=2"><code>arXiv:2107.10151</code></a>).</li>
+        <li>P. Kabal, <em>&ldquo;An Examination and Interpretation of ITU-R BS.1387: Perceptual Evaluation of Audio Quality,&rdquo;</em> McGill University Technical Report (2002; Version 2, 2003-12-08), <a href="https://www.mmsp.ece.mcgill.ca/Documents/Reports/2002/KabalR2002v2.pdf"><code>KabalR2002v2.pdf</code></a>.</li>
+        <li>ITU-R Recommendation BS.1387-1 (11/2001) and BS.1387-2 (05/2023; 2026 editorial amendment), <em>&ldquo;Method for objective measurements of perceived audio quality.&rdquo;</em></li>
+        <li>ITU-T Recommendation P.1401, <em>&ldquo;Methods, metrics and procedures for statistical evaluation, qualification and comparison of objective quality prediction models.&rdquo;</em></li>
+        <li>M. Torcoli et al., <em>ODAQ: Open Dataset of Audio Quality</em>, <a href="https://zenodo.org/records/10405774"><code>Zenodo:10405774</code></a>; J. Richter et al., <em>EARS Dataset</em>, <a href="https://arxiv.org/abs/2406.06185"><code>arXiv:2406.06185</code></a> (2024); <code>mcernak/EARS-EMO-OpenACE</code> (<code>@31acd607eb4fb1d136677fab2aa6ced0af0e1194</code>).</li>
+        <li>A. Tversky, <em>&ldquo;Features of similarity,&rdquo;</em> <em>Psychological Review</em> 84(4), 327&ndash;352 (1977).</li>
+      </ol>
+
+      <h3>Pinned upstream &amp; release artifact SHA-256 registry (<span class="badge badge-observed">OBSERVED</span>)</h3>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>Artifact</th><th>Pin / URL</th><th>Size / Toolchain</th><th><code>SHA-256</code></th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>McGill MATLAB <code>PQevalAudio-v1r0</code></td>
+              <td><a href="https://www.mmsp.ece.mcgill.ca/Documents/Downloads/PQevalAudio/PQevalAudio-v1r0.tar.gz"><code>PQevalAudio-v1r0.tar.gz</code></a></td>
+              <td><code>16,827</code> bytes (Octave <code>8.4.0</code>)</td>
+              <td class="sha">3ea1d0d6edc72ca5a13566369e011c35a485c81d72b0d4812e6025252a175b7a</td>
+            </tr>
+            <tr>
+              <td>McGill C <code>AFsp-v9r0</code></td>
+              <td><a href="https://www.mmsp.ece.mcgill.ca/Documents/Downloads/AFsp/AFsp-v9r0.tar.gz"><code>AFsp-v9r0.tar.gz</code></a></td>
+              <td><code>1,548,031</code> bytes</td>
+              <td class="sha">5e9c257e301b34e1fef3130046dcf9df100ac2dcf42db138aba6d6dad619b36a</td>
+            </tr>
+            <tr>
+              <td>Kabal Technical Report (<code>v2</code>, 2003-12-08)</td>
+              <td><a href="https://www.mmsp.ece.mcgill.ca/Documents/Reports/2002/KabalR2002v2.pdf"><code>KabalR2002v2.pdf</code></a></td>
+              <td><code>497,055</code> bytes</td>
+              <td class="sha">ec66459e9d49450420bb3624e073cb52939362b0a59cc6cd53f9465e9d23d722</td>
+            </tr>
+            <tr>
+              <td>ITU-R BS.1387-1 (11/2001) PDF</td>
+              <td><a href="https://www.itu.int/dms_pubrec/itu-r/rec/bs/R-REC-BS.1387-1-200111-S%21%21PDF-E.pdf"><code>R-REC-BS.1387-1-200111-S!!PDF-E.pdf</code></a></td>
+              <td><code>775,770</code> bytes</td>
+              <td class="sha">1a5da5f3cf550ff01438530145ef1988c2fc01463f66d9355e868b35213655b1</td>
+            </tr>
+            <tr>
+              <td>ITU-R BS.1387-2 (05/2023; 2026 amdt.) PDF</td>
+              <td><a href="https://www.itu.int/dms_pubrec/itu-r/rec/bs/R-REC-BS.1387-2-202305-I%21%21PDF-E.pdf"><code>R-REC-BS.1387-2-202305-I!!PDF-E.pdf</code></a></td>
+              <td><code>2,244,530</code> bytes</td>
+              <td class="sha">a6ab29c0ad2cc2f87eec416df4bbc30479eda109d050266b17c28e7510dabb58</td>
+            </tr>
+            <tr>
+              <td>ITU-R BS.1387-1 components (RAR misnamed <code>.zip</code>)</td>
+              <td><code>R-REC-BS.1387-1-200111-S!!ZIP-E.zip</code></td>
+              <td><code>43,427,474</code> bytes (not redistributed)</td>
+              <td class="sha">402b81ab1f31e84955130ede0a44a6971acc93cd9b76331c6b8a4696a10900c3</td>
+            </tr>
+            <tr>
+              <td>ITU-R BS.1387-2 components ZIP</td>
+              <td><code>R-REC-BS.1387-2-202305-I!!ZIP-E.zip</code></td>
+              <td><code>65,169,089</code> bytes (not redistributed)</td>
+              <td class="sha">91c756b61393686b057d579b501d454fe9b8a50f041b5a2bc4225a72b0fbd43a</td>
+            </tr>
+            <tr>
+              <td><code>torch2fmodel 0.9.4</code> wheel</td>
+              <td><a href="https://github.com/turian/verify2fmodel/blob/main/results/torch2fmodel/0.9.4/qualification.json"><code>torch2fmodel-0.9.4-py3-none-any.whl</code></a> (commit <code>4d454a62</code>)</td>
+              <td><code>53,422</code> bytes</td>
+              <td class="sha">f018d40a87f03df919d33bddb0cec54a3fdb2ea3399ac9ef06c9a7a0d6193d6c</td>
+            </tr>
+            <tr>
+              <td><code>torch2fmodel 0.9.4</code> sdist</td>
+              <td><a href="https://github.com/turian/verify2fmodel/blob/main/results/torch2fmodel/0.9.4/qualification.json"><code>torch2fmodel-0.9.4.tar.gz</code></a> (commit <code>4d454a62</code>)</td>
+              <td><code>50,258</code> bytes</td>
+              <td class="sha">58c8241d45970b82fe8b81d8e1d06dc1712d9f46f8037f74e5880e63545fb0f7</td>
+            </tr>
+            <tr>
+              <td><code>torch2fmodel 0.9.3</code> wheel (constant-table &amp; sweep baseline)</td>
+              <td><code>torch2fmodel-0.9.3-py3-none-any.whl</code> (commit <code>151f2657</code>)</td>
+              <td>Pinned in <code>verification/constant_tables.rs</code></td>
+              <td class="sha">7736d69ba44db47e79dc892a689c0ed859e793ab695ab39cba74f3a30252fc46</td>
+            </tr>
+            <tr>
+              <td><code>verify2fmodel</code> formal snapshot</td>
+              <td><a href="https://github.com/turian/verify2fmodel/tree/10ddaab4431b182d83c89e42017e0ed971f52612"><code>verify2fmodel@10ddaab</code></a></td>
+              <td>Rust <code>1.100.1</code> &middot; Lean <code>4.36.0</code> &middot; Aeneas <code>b89ab1e</code> &middot; Charon <code>f981ec1</code> &middot; Mathlib <code>fc4f59e</code></td>
+              <td class="sha">10ddaab4431b182d83c89e42017e0ed971f52612</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3>Project repositories &amp; primary ledgers</h3>
+      <ul>
+        <li><strong>2f-model (this report):</strong> <a href="https://github.com/turian/torch2fmodel"><code>torch2fmodel</code></a> (<a href="https://github.com/turian/torch2fmodel/blob/main/COMPATIBILITY.md"><code>COMPATIBILITY.md</code></a>, <a href="https://github.com/turian/torch2fmodel/blob/main/docs/performance.md"><code>docs/performance.md</code></a>) &middot; <a href="https://github.com/turian/verify2fmodel"><code>verify2fmodel</code></a> (<a href="https://github.com/turian/verify2fmodel/blob/main/docs/scientific-findings.md">scientific findings</a>, <a href="https://github.com/turian/verify2fmodel/blob/main/docs/reference-bugs.md">reference bugs</a>, <a href="https://github.com/turian/verify2fmodel/blob/main/docs/provenance.md">provenance</a>, <a href="https://github.com/turian/verify2fmodel/blob/main/docs/omnibus.md">research guide</a>)</li>
+        <li><strong>Companion Zimtohrli report:</strong> <a href="https://github.com/turian/torchzimtohrli"><code>torchzimtohrli</code></a> &middot; <a href="https://github.com/turian/verifyzimtohrli"><code>verifyzimtohrli</code></a> (<a href="https://github.com/turian/verifyzimtohrli/blob/main/docs/report/report.md">companion <code>report.md</code></a>, <a href="https://github.com/turian/verifyzimtohrli/blob/main/docs/report/index.html">companion <code>index.html</code></a>)</li>
+      </ul>
+    </section>
+
+    <footer class="report-footer">
+      <p>Self-contained static HTML5 technical report (zero external CDNs or network requests). Original documentation and verification artifacts licensed under Apache-2.0; zero third-party audio or raw listening ratings are included. Companion Markdown source: <a href="report.md"><code>docs/report/report.md</code></a>.</p>
+    </footer>
+  </main>
+</div>
+
+<script>
+(function () {
+  "use strict";
+
+  const root = document.documentElement;
+  const searchInput = document.getElementById("searchInput");
+  const prevBtn = document.getElementById("prevHit");
+  const nextBtn = document.getElementById("nextHit");
+  const clearBtn = document.getElementById("clearSearch");
+  const statusEl = document.getElementById("searchStatus");
+  const emptyState = document.getElementById("emptyState");
+  const resetAllBtn = document.getElementById("resetAllBtn");
+  const themeToggle = document.getElementById("themeToggle");
+  const tocToggle = document.getElementById("tocToggle");
+  const tocNav = document.getElementById("tocNav");
+  const filterBtns = Array.from(document.querySelectorAll(".pill-btn"));
+  const sections = Array.from(document.querySelectorAll("section[data-section]"));
+  const tocLinks = Array.from(document.querySelectorAll(".toc a[href^='#']"));
+
+  const EPISTEMIC_LABELS = { MEASURED: true, OBSERVED: true, INFERRED: true, UNMEASURED: true };
+
+  let activeFilter = "ALL";
+  let hits = [];
+  let hitIndex = -1;
+
+  // Theme handling (respects prefers-color-scheme unless manually overridden)
+  function applySavedTheme() {
+    try {
+      const saved = localStorage.getItem("report-theme");
+      if (saved === "dark" || saved === "light") {
+        root.setAttribute("data-theme", saved);
+      }
+    } catch (_) {}
+  }
+  applySavedTheme();
+
+  themeToggle.addEventListener("click", function () {
+    const prefersDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+    const current = root.getAttribute("data-theme") || (prefersDark ? "dark" : "light");
+    const next = current === "dark" ? "light" : "dark";
+    root.setAttribute("data-theme", next);
+    try { localStorage.setItem("report-theme", next); } catch (_) {}
+  });
+
+  tocToggle.addEventListener("click", function () {
+    const open = tocNav.classList.toggle("open");
+    tocToggle.setAttribute("aria-expanded", String(open));
+  });
+
+  // Strip existing search marks cleanly without disturbing links/code/badges
+  function clearHighlights() {
+    const marks = document.querySelectorAll("mark.search-hit");
+    for (let i = 0; i < marks.length; i++) {
+      const m = marks[i];
+      const parent = m.parentNode;
+      if (!parent) continue;
+      parent.replaceChild(document.createTextNode(m.textContent), m);
+      parent.normalize();
+    }
+    hits = [];
+    hitIndex = -1;
+  }
+
+  function escapeRegExp(s) {
+    return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  }
+
+  function buildFilterRegex(filter) {
+    if (filter === "ALL") return null;
+    // Match epistemic labels case-sensitively on whole word boundaries so MEASURED never matches UNMEASURED
+    const flags = EPISTEMIC_LABELS[filter] ? "" : "i";
+    return new RegExp("\\b" + escapeRegExp(filter) + "\\b", flags);
+  }
+
+  // Always use a non-global regex for acceptNode.test() and reset lastIndex before every exec() loop
+  function highlightElement(el, testRegex, globalRegex) {
+    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT, {
+      acceptNode: function (node) {
+        if (!node.nodeValue || !node.nodeValue.trim()) return NodeFilter.FILTER_REJECT;
+        const p = node.parentElement;
+        if (!p || p.tagName === "SCRIPT" || p.tagName === "STYLE" || p.tagName === "MARK") {
+          return NodeFilter.FILTER_REJECT;
+        }
+        if (p.closest(".search-hidden")) {
+          return NodeFilter.FILTER_REJECT;
+        }
+        return testRegex.test(node.nodeValue) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
+      }
+    });
+    const textNodes = [];
+    let current;
+    while ((current = walker.nextNode())) textNodes.push(current);
+
+    let count = 0;
+    for (let i = 0; i < textNodes.length; i++) {
+      const node = textNodes[i];
+      const text = node.nodeValue;
+      globalRegex.lastIndex = 0;
+      const frag = document.createDocumentFragment();
+      let lastIdx = 0;
+      let match;
+      while ((match = globalRegex.exec(text)) !== null) {
+        if (match[0].length === 0) {
+          globalRegex.lastIndex++;
+          continue;
+        }
+        if (match.index > lastIdx) {
+          frag.appendChild(document.createTextNode(text.slice(lastIdx, match.index)));
+        }
+        const mark = document.createElement("mark");
+        mark.className = "search-hit";
+        mark.textContent = match[0];
+        frag.appendChild(mark);
+        hits.push(mark);
+        count++;
+        lastIdx = match.index + match[0].length;
+      }
+      if (lastIdx < text.length) {
+        frag.appendChild(document.createTextNode(text.slice(lastIdx)));
+      }
+      node.parentNode.replaceChild(frag, node);
+    }
+    return count;
+  }
+
+  function focusHit(idx) {
+    if (!hits.length) return;
+    if (hitIndex >= 0 && hits[hitIndex]) {
+      hits[hitIndex].classList.remove("current-hit");
+    }
+    hitIndex = ((idx % hits.length) + hits.length) % hits.length;
+    const target = hits[hitIndex];
+    target.classList.add("current-hit");
+    target.scrollIntoView({ behavior: "smooth", block: "center" });
+    updateStatus();
+  }
+
+  function updateStatus() {
+    const query = searchInput.value.trim();
+    const visibleSections = sections.filter(function (s) {
+      return !s.classList.contains("search-hidden");
+    }).length;
+    if (!query && activeFilter === "ALL") {
+      statusEl.textContent = sections.length + " sections";
+      prevBtn.disabled = true;
+      nextBtn.disabled = true;
+      clearBtn.style.display = "none";
+      return;
+    }
+    clearBtn.style.display = query ? "inline-block" : "none";
+    prevBtn.disabled = hits.length === 0;
+    nextBtn.disabled = hits.length === 0;
+    if (query) {
+      const pos = hitIndex >= 0 ? (hitIndex + 1) + "/" : "";
+      statusEl.textContent = pos + hits.length + " hit" + (hits.length === 1 ? "" : "s") +
+        " in " + visibleSections + " sec" + (activeFilter !== "ALL" ? " \u00b7 " + activeFilter : "");
+    } else {
+      statusEl.textContent = visibleSections + "/" + sections.length + " sections \u00b7 " + activeFilter;
+    }
+  }
+
+  function applySearchAndFilter() {
+    clearHighlights();
+    const query = searchInput.value.trim();
+    const terms = query ? query.split(/\s+/).filter(Boolean) : [];
+    const filterRegex = buildFilterRegex(activeFilter);
+
+    // Phrase-first multi-word search: if the exact trimmed phrase appears anywhere, match & highlight the phrase
+    let usePhrase = false;
+    let testRegex = null;
+    let globalRegex = null;
+    if (query) {
+      const phrasePattern = escapeRegExp(query);
+      const phraseTest = new RegExp(phrasePattern, "i");
+      if (terms.length > 1) {
+        usePhrase = sections.some(function (s) { return phraseTest.test(s.textContent); });
+      } else {
+        usePhrase = true;
+      }
+      if (usePhrase) {
+        testRegex = phraseTest;
+        globalRegex = new RegExp(phrasePattern, "gi");
+      } else {
+        const longTerms = terms.filter(function (t) { return t.length >= 2; });
+        const hlTerms = longTerms.length ? longTerms : terms;
+        const altPattern = hlTerms.map(escapeRegExp).join("|");
+        testRegex = new RegExp(altPattern, "i");
+        globalRegex = new RegExp(altPattern, "gi");
+      }
+    }
+
+    function textMatchesQuery(rawText) {
+      if (!query) return true;
+      if (usePhrase) return testRegex.test(rawText);
+      const lower = rawText.toLowerCase();
+      return terms.every(function (t) { return lower.indexOf(t.toLowerCase()) !== -1; });
+    }
+
+    let visibleCount = 0;
+
+    for (let i = 0; i < sections.length; i++) {
+      const sec = sections[i];
+      const secText = sec.textContent;
+      const matchesFilter = !filterRegex || filterRegex.test(secText);
+      const matchesQuery = textMatchesQuery(secText);
+
+      const showSection = matchesFilter && matchesQuery;
+      sec.classList.toggle("search-hidden", !showSection);
+
+      // Filter table rows per table inside visible sections when a query or filter is active
+      const tables = sec.querySelectorAll("table");
+      for (let tIdx = 0; tIdx < tables.length; tIdx++) {
+        const tbl = tables[tIdx];
+        const rows = tbl.querySelectorAll("tbody tr");
+        const hasRowspan = tbl.querySelector("tbody td[rowspan]") !== null;
+        if (showSection && !hasRowspan && (query || filterRegex)) {
+          let anyRowMatched = false;
+          const rowMatches = [];
+          for (let r = 0; r < rows.length; r++) {
+            const rowText = rows[r].textContent;
+            const okF = !filterRegex || filterRegex.test(rowText);
+            const okQ = textMatchesQuery(rowText);
+            const ok = okF && okQ;
+            rowMatches.push(ok);
+            if (ok) anyRowMatched = true;
+          }
+          for (let r = 0; r < rows.length; r++) {
+            rows[r].classList.toggle("search-hidden", anyRowMatched && !rowMatches[r]);
+          }
+        } else {
+          for (let r = 0; r < rows.length; r++) {
+            rows[r].classList.remove("search-hidden");
+          }
+        }
+      }
+
+      let secHits = 0;
+      if (showSection && testRegex && globalRegex) {
+        secHits = highlightElement(sec, testRegex, globalRegex);
+      }
+
+      const tocBadge = document.querySelector("[data-toc-for='" + sec.id + "']");
+      if (tocBadge) {
+        if (secHits > 0) {
+          tocBadge.textContent = String(secHits);
+          tocBadge.classList.add("visible");
+        } else {
+          tocBadge.textContent = "";
+          tocBadge.classList.remove("visible");
+        }
+      }
+      const tocItem = tocBadge && tocBadge.closest("li");
+      if (tocItem) {
+        tocItem.style.opacity = showSection ? "1" : "0.35";
+      }
+
+      if (showSection) visibleCount++;
+    }
+
+    emptyState.classList.toggle("visible", visibleCount === 0);
+    // Leave hitIndex at -1 so the first Enter / Next click jumps directly to match #1
+    updateStatus();
+  }
+
+  searchInput.addEventListener("input", applySearchAndFilter);
+  searchInput.addEventListener("keydown", function (e) {
+    if (e.key === "Enter" && hits.length > 0) {
+      e.preventDefault();
+      if (e.shiftKey) {
+        focusHit(hitIndex <= 0 ? hits.length - 1 : hitIndex - 1);
+      } else {
+        focusHit(hitIndex === -1 ? 0 : hitIndex + 1);
+      }
+    } else if (e.key === "Escape") {
+      searchInput.value = "";
+      applySearchAndFilter();
+      searchInput.blur();
+    }
+  });
+
+  prevBtn.addEventListener("click", function () {
+    focusHit(hitIndex <= 0 ? hits.length - 1 : hitIndex - 1);
+  });
+  nextBtn.addEventListener("click", function () {
+    focusHit(hitIndex === -1 ? 0 : hitIndex + 1);
+  });
+  clearBtn.addEventListener("click", function () {
+    searchInput.value = "";
+    applySearchAndFilter();
+    searchInput.focus();
+  });
+
+  resetAllBtn.addEventListener("click", function () {
+    searchInput.value = "";
+    activeFilter = "ALL";
+    filterBtns.forEach(function (b) {
+      b.setAttribute("aria-pressed", String(b.dataset.filter === "ALL"));
+    });
+    applySearchAndFilter();
+  });
+
+  filterBtns.forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      activeFilter = btn.dataset.filter;
+      filterBtns.forEach(function (b) {
+        b.setAttribute("aria-pressed", String(b === btn));
+      });
+      applySearchAndFilter();
+    });
+  });
+
+  // Global keyboard shortcut: '/' focuses search
+  document.addEventListener("keydown", function (e) {
+    if (e.key === "/" && document.activeElement !== searchInput && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      e.preventDefault();
+      searchInput.focus();
+      searchInput.select();
+    }
+  });
+
+  // Active TOC section tracking
+  if ("IntersectionObserver" in window) {
+    const linkMap = new Map();
+    tocLinks.forEach(function (a) {
+      linkMap.set(a.getAttribute("href").slice(1), a);
+    });
+    const observer = new IntersectionObserver(function (entries) {
+      entries.forEach(function (entry) {
+        if (entry.isIntersecting) {
+          tocLinks.forEach(function (a) { a.classList.remove("active"); });
+          const link = linkMap.get(entry.target.id);
+          if (link) link.classList.add("active");
+        }
+      });
+    }, { rootMargin: "-18% 0px -70% 0px", threshold: 0 });
+    sections.forEach(function (s) { observer.observe(s); });
+  }
+})();
+</script>
+</body>
+</html>

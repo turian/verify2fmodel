@@ -4,7 +4,7 @@
 between the 2f-model specification, McGill’s reference code,
 [torch2fmodel](https://github.com/turian/torch2fmodel), and downstream engineering assumptions.**
 
-[Use the verifier with Rust or Lean](#use-the-verifier) · [Scientific findings & benchmarks](docs/scientific-findings.md) · [Reference bugs](docs/reference-bugs.md)
+[Use the verifier with Rust or Lean](#use-the-verifier) · [1.0 Technical report (draft, unpublished)](docs/report/report.md) ([HTML](docs/report/index.html)) · [Scientific findings & benchmarks](docs/scientific-findings.md) · [Reference bugs](docs/reference-bugs.md)
 
 ## Background
 
@@ -54,7 +54,7 @@ open. The normalized interface has a separate rounding rule.
 | Substitution | ℹ️ Not satisfied — expected for directional quality models; downstream guardrail. [Two references scoring 100 against each other](#perfect-scores-can-hide-differences) ranked two predictions in opposite orders. |
 | Symmetry $d(x,y) = d(y,x)$ | ℹ️ Not satisfied — expected for PEAQ/psychoacoustic models; downstream guardrail. PEAQ anchors excitation, masking, and disturbance weighting to the reference channel, so reference-vs-test scores are directional by design; [swapping two clips](#no-symmetric-score-preserves-all-three-rankings) changed $d$ from 35.83 to 17.27. |
 | Can a symmetric score preserve all rankings? | ℹ️ Not satisfied — expected for directional quality models; downstream guardrail. [Ranking cycles occurred in 322 of 32,509 speech triples](#no-symmetric-score-preserves-all-three-rankings) (non-independent overlapping triples from 59 clips of one speaker). |
-| Triangle inequality $d(x,z) \le d(x,y) + d(y,z)$ | ℹ️ Not satisfied — expected for directional quality models; downstream guardrail. [On three active clips](#averaging-directions-still-violates-the-triangle-inequality), $16.73 > 4.95 + 4.07$; this counterexample establishes non-subadditivity without isolating a single perceptual cause. |
+| Triangle inequality $d(x,z) \le d(x,y) + d(y,z)$ | ℹ️ Not satisfied — expected for directional quality models; downstream guardrail. [On three active clips](#averaging-directions-still-violates-the-triangle-inequality), directed $d(8,16) = 16.73$ and even the smaller direct value $d(16,8) = 14.54$ exceed $4.95 + 4.07$; this counterexample establishes non-subadditivity (even after any symmetrization) without isolating a single perceptual cause. |
 | Metric or pseudometric | ℹ️ Neither — expected for directional quality models; downstream guardrail. Both require symmetry and the triangle inequality. |
 | Does halving every sample error improve the score? | ℹ️ Not satisfied — expected for directional quality models; downstream guardrail. Halving every time-domain sample error lowered the predicted quality score [from 52.66 to 43.46](#halving-every-sample-error-can-worsen-the-score) on a one-second example; listener preference remains unmeasured. |
 
@@ -446,7 +446,7 @@ SHA-256 on every read and cache downloads in `$XDG_CACHE_HOME/verify2fmodel`
 (default `~/.cache/verify2fmodel`). We keep the output local and
 respect each source’s terms.
 
-[Scientific findings](docs/scientific-findings.md) · [Research guide](docs/omnibus.md) · [Reference bugs](docs/reference-bugs.md) · [All issues](https://github.com/turian/verify2fmodel/issues) · [Product evidence record](https://github.com/turian/torch2fmodel/issues/141)
+[1.0 Technical report (draft)](docs/report/report.md) · [Scientific findings](docs/scientific-findings.md) · [Research guide](docs/omnibus.md) · [Reference bugs](docs/reference-bugs.md) · [All issues](https://github.com/turian/verify2fmodel/issues) · [Product evidence record](https://github.com/turian/torch2fmodel/issues/141)
 
 ## Citation and license
 
