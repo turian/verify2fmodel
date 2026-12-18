@@ -2,7 +2,7 @@
 
 **verify2fmodel uses Rust tests and Lean proofs to find bugs and discrepancies
 between the 2f-model specification, McGill’s reference code,
-[torch2fmodel](https://github.com/turian/torch2fmodel), and common-sense.**
+[torch2fmodel](https://github.com/turian/torch2fmodel), and downstream engineering assumptions.**
 
 [Use the verifier with Rust or Lean](#use-the-verifier)
 
@@ -35,34 +35,45 @@ transform $d(x,y) = 100 - S(x,y)$—where $S$ is the clipped 0–100 quality sco
 and $x$ is the reference—distinguishing normalized floating-point inputs from
 samples on the PCM16 grid.
 
-| Property | [torch2fmodel 0.9.0 on CPU](https://github.com/turian/verify2fmodel/issues/162) · 48 kHz mono waveforms |
+#### Premetric and edge-case hazards
+
+| Property or hazard | [torch2fmodel 0.9.0 on CPU](https://github.com/turian/verify2fmodel/issues/162) · 48 kHz mono waveforms |
 | --- | --- |
 | Nonnegativity $d(x,y) \ge 0$ | 🟢 Clipping bounds every finite score between 0 and 100. |
-| Reflexivity $d(x,x) = 0$ | 🔴 [Identical normalized inputs scored 96.84](#identical-normalized-inputs-can-score-below-100). PCM16 is a separate domain. |
-| Separation $d(x,y) = 0 \Rightarrow x = y$ | 🔴 [Distinct clips scored 100 both ways](#perfect-scores-can-hide-differences) after clipping. |
-| Substitution | 🔴 [Two references scored 100 against each other](#perfect-scores-can-hide-differences) yet ranked two predictions in opposite orders. |
-| Symmetry $d(x,y) = d(y,x)$ | 🔴 [Swapping two clips](#no-symmetric-score-preserves-all-three-rankings) changed $d$ from 35.83 to 17.27. |
-| Can a symmetric score preserve all rankings? | 🔴 [Ranking cycles occurred in 322 of 32,509 speech triples](#no-symmetric-score-preserves-all-three-rankings) from one speaker. |
-| Triangle inequality $d(x,z) \le d(x,y) + d(y,z)$ | 🔴 [On three active clips](#averaging-directions-still-violates-the-triangle-inequality), $16.73 > 4.95 + 4.07$. |
-| Metric or pseudometric | 🔴 Neither. Both require symmetry and the triangle inequality. |
-| Does halving every sample error improve the score? | 🔴 [Quality fell from 52.66 to 43.46](#halving-every-sample-error-can-worsen-the-score) on a one-second example. |
+| Reflexivity $d(x,x) = 0$ on normalized float inputs | 🔴 [Identical normalized inputs scored 96.84](#identical-normalized-inputs-can-score-below-100) (`two_f_model(x, x) = 96.84 < 100`) because the normalized interface rounds only the reference to PCM16 to preserve gradients on the prediction—a normalized-API differentiability tradeoff rather than a defect in Kastner & Herre’s 2f-model. PCM16 is a separate domain. |
+| Silent-reference ceiling (zero retained frames) | 🔴 [With a silent reference, a loud square wave scored 100](#silence-can-yield-a-perfect-score) because zero frames qualify and both features default to zero; documented by [Torcoli et al. (WASPAA 2021, §2.1)](https://arxiv.org/abs/2110.11438v1). |
 
 🟡 Reflexivity ($d(x,x) = 0$, i.e. $S(x,x) = 100$) on the PCM16 grid remains
 open. The normalized interface has a separate rounding rule.
 
-Violations of the triangle inequality rule out a directed metric.
-A strict divergence need not satisfy that inequality, but it must be zero
-if and only if the inputs are identical. A score of 100 between distinct
-clips gives $d = 0$, so $d$ fails that test too.
+#### Expected psychoacoustic non-metricity (practitioner guardrails)
+
+| Property | [torch2fmodel 0.9.0 on CPU](https://github.com/turian/verify2fmodel/issues/162) · 48 kHz mono waveforms |
+| --- | --- |
+| Separation $d(x,y) = 0 \Rightarrow x = y$ | ℹ️ Not satisfied — expected for PEAQ/psychoacoustic models; downstream guardrail. [Distinct clips differing by 1 PCM16 LSB (−90 dBFS, sub-JND) scored 100 both ways](#perfect-scores-can-hide-differences) after clipping. |
+| Substitution | ℹ️ Not satisfied — expected for PEAQ/psychoacoustic models; downstream guardrail. [Two references scoring 100 against each other](#perfect-scores-can-hide-differences) ranked two predictions in opposite orders. |
+| Symmetry $d(x,y) = d(y,x)$ | ℹ️ Not satisfied — expected for PEAQ/psychoacoustic models; downstream guardrail. Directional masking is inherently asymmetric (`ADB` literally stands for *Asymmetric* Disturbance Blocks); [swapping two clips](#no-symmetric-score-preserves-all-three-rankings) changed $d$ from 35.83 to 17.27. |
+| Can a symmetric score preserve all rankings? | ℹ️ Not satisfied — expected for PEAQ/psychoacoustic models; downstream guardrail. [Ranking cycles occurred in 322 of 32,509 speech triples](#no-symmetric-score-preserves-all-three-rankings) (non-independent overlapping triples from 59 clips of one speaker). |
+| Triangle inequality $d(x,z) \le d(x,y) + d(y,z)$ | ℹ️ Not satisfied — expected for PEAQ/psychoacoustic models; downstream guardrail. JND stacking and nonlinear perceptual scaling violate subadditivity: [on three active clips](#averaging-directions-still-violates-the-triangle-inequality), $16.73 > 4.95 + 4.07$. |
+| Metric or pseudometric | ℹ️ Neither — expected for PEAQ/psychoacoustic models; downstream guardrail. Both require symmetry and the triangle inequality. |
+| Does halving every sample error improve the score? | ℹ️ Not satisfied — expected for PEAQ/psychoacoustic models; downstream guardrail. Time-domain MSE error-halving does not guarantee perceptual improvement: [quality fell from 52.66 to 43.46](#halving-every-sample-error-can-worsen-the-score) on a one-second example. |
+
+For downstream pipelines that assume distance geometry, violations of the
+triangle inequality rule out a directed metric, and a score of 100 ($d = 0$)
+between distinct clips rules out a strict divergence.
 
 ### Discrepancies and verified rules
 
 To explain differences in final scores, we trace which frames each
 implementation selects and how it processes them.
 
-- **Unspecified behavior.** We found [no general rule](https://github.com/turian/torch2fmodel/blob/main/research/publications-only/spec.md#initialization-and-temporal-averaging)
-  for scoring a clip when no frames qualify. With a silent reference,
-  [a loud square wave scored 100](#silence-can-yield-a-perfect-score).
+- **Silent-reference boundary edge case.** [ITU-R BS.1387-1 §5.2.4.4](https://www.itu.int/dms_pubrec/itu-r/rec/bs/R-REC-BS.1387-1-200111-S%21%21PDF-E.pdf)
+  permits excluding inactive reference frames, and we found
+  [no general rule](https://github.com/turian/torch2fmodel/blob/main/research/publications-only/spec.md#initialization-and-temporal-averaging)
+  for scoring a clip when zero frames qualify. With a silent reference,
+  [a loud square wave scored 100](#silence-can-yield-a-perfect-score);
+  [Torcoli et al. (WASPAA 2021, §2.1)](https://arxiv.org/abs/2110.11438v1)
+  identified this silent-reference failure and proposed a boundary-disabled variant.
 - **Implementation differences.** McGill’s PQevalAudio and audioeval-rs matched
   [all 182 published SASSEC scores](docs/comparison.md#what-the-182-comparisons-measure).
   On a separate stereo test, they began scoring
@@ -81,18 +92,23 @@ implementation selects and how it processes them.
 - **Identical inputs can lose to a changed prediction.** The normalized
   interface rounds only the reference to PCM16. In [one CPU test of 0.9.0](https://github.com/turian/verify2fmodel/issues/167),
   identical inputs scored 96.84. Rounding the prediction too raised the score to 100.
-- **Batching can change gradients.** On a sustained stereo signal in 0.9.0,
+- **Sustained CUDA gradients still differ from scalar CPU.** Historically, on a
+  sustained stereo signal in torch2fmodel 0.9.0,
   [batched gradients exceeded tolerance](https://github.com/turian/verify2fmodel/blob/main/docs/comparison.md#what-failed-on-our-wheel)
-  at 29,165 of 131,072 samples on CPU and 59,804 on an A100. We compared
-  both with [individual CPU gradients](https://github.com/turian/torch2fmodel/issues/250).
+  at 29,165 of 131,072 samples on CPU and 59,804 on an A100 compared with
+  [individual CPU gradients](https://github.com/turian/torch2fmodel/issues/250).
+  In [torch2fmodel 0.9.3](results/torch2fmodel/0.9.3/evidence.json), sustained
+  and asymmetric CPU gradients passed with 0 failed coordinates, while
+  [sustained samplewise CUDA gradients](results/torch2fmodel/0.9.3/cuda.json)
+  still differed at 41,954–46,720 of 131,072 coordinates across eight GPUs.
 - **Batching can slow CPU scoring.** In a [single-thread benchmark](https://github.com/turian/torch2fmodel/blob/main/docs/performance.md),
   we scored eight 1.37-second stereo pairs. Throughput fell from 28.1 pairs
   per second with individual calls to 26.6 with one batch.
 
 **Open work.** We are tracing
 [CPU and GPU detector differences](#cpu-and-gpu-can-make-different-detector-decisions)
-and [differences in batched gradients](#individual-and-batched-gradients-can-disagree)
-in torch2fmodel 0.9.0. An independent McGill replay of the
+and [sustained CUDA gradient differences](#individual-and-batched-gradients-can-disagree)
+(resolved on CPU in 0.9.3; still open on CUDA). An independent McGill replay of the
 [halved-error example](https://github.com/turian/verify2fmodel/issues/166) remains open.
 
 [Evidence](#evidence) · [What we have tested](#what-we-have-tested) · [Use the verifier](#use-the-verifier)
@@ -134,9 +150,9 @@ the raw-score cycle with a minimum margin of 4.85 points.
 
 On [59 one-second speech excerpts](https://github.com/turian/verify2fmodel/issues/165#recorded-speech)
 from one [EARS speaker](https://github.com/turian/verifyzimtohrli/issues/214),
-torch2fmodel produced 322 cycles among 32,509 unordered triples of PCM16 clips.
-In 312 cycles, all six scores lay strictly between 0 and 100. These counts
-describe one speaker.
+torch2fmodel produced 322 cycles among 32,509 unordered triples of PCM16 clips
+(non-independent overlapping triples from 59 clips of one speaker).
+In 312 cycles, all six scores lay strictly between 0 and 100.
 
 The triangle violation also rules out a directed metric. Distinct clips with
 $d = 0$ (score 100) rule out a strict divergence, which vanishes only on identical
@@ -184,9 +200,12 @@ We did not test listener preferences.
 
 With a silent reference, the
 [historical scorer](https://github.com/turian/verify2fmodel/issues/99#issuecomment-7743702110)
-gave both silence and a loud square wave 100. No frames qualified for
-comparison, so both features were zero and the raw score of 118.53 clipped to
-100. For evaluation, we recommend
+gave both silence and a loud square wave 100. [ITU-R BS.1387-1 §5.2.4.4](https://www.itu.int/dms_pubrec/itu-r/rec/bs/R-REC-BS.1387-1-200111-S%21%21PDF-E.pdf)
+permits excluding inactive reference frames; when no frames qualify for
+comparison, both features are zero and the raw score of 118.53 clips to
+100. [Torcoli et al. (WASPAA 2021, §2.1)](https://arxiv.org/abs/2110.11438v1)
+documented this failure mode and described a boundary-disabled variant. For
+evaluation, we recommend
 [excluding pairs with no retained frames](https://github.com/turian/torch2fmodel#check-coverage-before-averaging)
 and reporting their count separately.
 
@@ -242,9 +261,13 @@ matched, including all 14 identical pairs. Its largest absolute difference was
 
 On a sustained stereo signal, we compared
 [batched waveform gradients](docs/comparison.md#what-failed-on-our-wheel) with
-individual CPU gradients in torch2fmodel 0.9.0. Of 131,072 sample positions,
-29,165 exceeded tolerance on CPU and 59,804 on an NVIDIA A100. Separate
-directional derivative checks with fixed branch decisions passed.
+individual CPU gradients in historical torch2fmodel 0.9.0. Of 131,072 sample
+positions, 29,165 exceeded tolerance on CPU and 59,804 on an NVIDIA A100.
+Separate directional derivative checks with fixed branch decisions passed.
+In [torch2fmodel 0.9.3](results/torch2fmodel/0.9.3/evidence.json), sustained
+and asymmetric CPU gradients passed with zero failed coordinates, while
+[sustained samplewise CUDA gradients](results/torch2fmodel/0.9.3/cuda.json)
+still differed at 41,954 or 46,720 of 131,072 coordinates across eight GPUs.
 
 ### CPU and GPU can make different detector decisions
 
@@ -301,10 +324,11 @@ and averaging eligibility.
 
 | Source | What we check |
 | --- | --- |
-| [Kastner & Herre (2019)](https://doi.org/10.1109/WASPAA.2019.8937179) and [ITU-R BS.1387-1](https://www.itu.int/dms_pubrec/itu-r/rec/bs/R-REC-BS.1387-1-200111-S%21%21PDF-E.pdf#page=37) | Published framing, band edges and [publications-only reading](https://github.com/turian/torch2fmodel/blob/main/research/publications-only/spec.md#reference-samples-and-frame-coordinates). |
-| [April 2020 calibration](https://www.audiolabs-erlangen.de/resources/2019-WASPAA-SEBASS#NewModelParams) and [McGill PQevalAudio](https://www.mmsp.ece.mcgill.ca/Documents/Reports/2002/KabalR2002v2.pdf) | Historical Basic v1r0 features, activity bounds and [182 SASSEC targets](docs/comparison.md#what-the-182-comparisons-measure). |
-| Independent ports ([audioeval-rs](https://github.com/valadaptive/audioeval-rs), [Seabass](https://github.com/kwatcharasupat/2f-model), [PyEvalAudio](https://github.com/turian/torch2fmodel/tree/main/experiments/upstream-paper#results-on-four-pinned-implementations)) | Start-rule, frame-count and [published score differences](docs/comparison.md). |
-| [torch2fmodel 0.9.0](https://github.com/turian/torch2fmodel) | SASSEC scores on CPU and A100, [ODAQ scores on CPU](results/torch2fmodel/0.9.0/odaq.json), detector decisions and waveform gradients. |
+| [Kastner & Herre (WASPAA 2019)](https://doi.org/10.1109/WASPAA.2019.8937179), [ITU-R BS.1387-1](https://www.itu.int/dms_pubrec/itu-r/rec/bs/R-REC-BS.1387-1-200111-S%21%21PDF-E.pdf#page=37) (§5.2.4.4, Table 6), and ITU-R BS.1387-2 (2023) | Published framing, inactive-frame exclusion rules (§5.2.4.4 vs BS.1387-2), critical-band edges, and our [publications-only reading](https://github.com/turian/torch2fmodel/blob/main/research/publications-only/spec.md#reference-samples-and-frame-coordinates). |
+| [April 2020 AudioLabs supplement](https://www.audiolabs-erlangen.de/resources/2019-WASPAA-SEBASS#NewModelParams), Kastner (2024 PhD thesis, §§7.8.1–7.8.3), and [Kabal (2002)](https://www.mmsp.ece.mcgill.ca/Documents/Reports/2002/KabalR2002v2.pdf) (`PQevalAudio` Basic v1r0) | Recalibration of the 2f regression for McGill `PQevalAudio` Basic v1r0 features, activity bounds, and the [182 SASSEC targets](docs/comparison.md#what-the-182-comparisons-measure) (SASSEC is the exposed calibration corpus—verifying numerical parity, not unseen generalization). |
+| [Torcoli et al. (WASPAA 2021, §2.1)](https://arxiv.org/abs/2110.11438v1) | Silent-reference 2f failure mode and boundary-disabled variant. |
+| Independent ports ([audioeval-rs](https://github.com/valadaptive/audioeval-rs), [Seabass](https://github.com/kwatcharasupat/2f-model), [PyEvalAudio](https://github.com/turian/torch2fmodel/tree/main/experiments/upstream-paper#results-on-four-pinned-implementations)) | Start-rule, frame-count, and [published score differences](docs/comparison.md). |
+| [torch2fmodel 0.9.3](https://github.com/turian/torch2fmodel) (and historical [0.9.0](results/torch2fmodel/0.9.0/README.md)) | SASSEC scores on CPU and eight CUDA GPUs, [ODAQ scores on CPU](results/torch2fmodel/0.9.3/odaq.json), detector decisions, and waveform gradients ([0.9.3 CPU](results/torch2fmodel/0.9.3/evidence.json) and [CUDA](results/torch2fmodel/0.9.3/cuda.json)). |
 
 In our [formal model](formal/lean/PcmBounds.lean), we proved that swapping
 stereo channels preserves the activity boundaries. We check the PyTorch
