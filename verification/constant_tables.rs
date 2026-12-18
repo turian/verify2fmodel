@@ -255,11 +255,13 @@ fn analytical_bs1387_basic_bands(
     out
 }
 
-/// Analytical-to-Table-6 rounding tolerance (`0.001 + 5e-7 * f` Hz): ITU-R
-/// BS.1387-1/2 Table 6 rounds frequencies to 3 decimal places, so every other
-/// entry lies within `0.0005 Hz` of `650 * sinh(z / 7)`, whereas ITU's own
-/// published `fc[100]` (`13296.850 Hz`) sits `0.0016 Hz` from
-/// `650 * sinh(z / 7) ≈ 13296.848 Hz`.
+/// Analytical-to-Table-6 tolerance (`0.001 + 5e-7 * f` Hz): ITU-R BS.1387-1/2
+/// Table 6 rounds frequencies to 3 decimal places, and across all 327 entries
+/// about 100 upper-band entries deviate from `650 * sinh(z / 7)` by more than
+/// `0.0005 Hz`, growing with frequency to a maximum of `0.002505 Hz` at
+/// `fu[107]` / `fl[108]` (`17385.420 Hz` vs `17385.417495 Hz`, `≈ 1.4e-7 * f`),
+/// where `0.001 + 5e-7 * f ≈ 0.00969 Hz` gives `~3.9x` headroom (while
+/// `fc[100]` sits `0.0016 Hz` from `13296.848 Hz`).
 fn bs1387_table6_analytical_tolerance_hz(analytical_hz: f64) -> f64 {
     0.001_f64 + 5.0e-7_f64 * analytical_hz
 }
