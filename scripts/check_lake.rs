@@ -15,10 +15,11 @@ type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 const PACKAGE: &str = "verify2fmodel";
 const EXPECTED_TARGETS: [&str; 1] = ["Model"];
-const EXPECTED_LIBS: [&str; 6] = [
+const EXPECTED_LIBS: [&str; 7] = [
     "PcmBounds",
     "ReverseEndpoint",
     "EndpointBridge",
+    "PcmSaturation",
     "Model",
     "Challenge",
     "StatementChecks",
@@ -683,6 +684,7 @@ fn check(root: &Path, work: &Path) -> Result {
         "formal/lean/PcmBounds.lean",
         "formal/lean/ReverseEndpoint.lean",
         "formal/lean/EndpointBridge.lean",
+        "formal/lean/PcmSaturation.lean",
         "formal/lean/Model.lean",
         "formal/lean/StatementChecks.lean",
     ] {

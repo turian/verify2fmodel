@@ -800,3 +800,83 @@ theorem bounds_snd_eq_upper_of_agree (ref : PcmBounds.Reference) (l r : Historic
       exact ⟨(helig u).mp hcorr.1, fun e he => hcorr.2 e ((helig e).mpr he)⟩
 
 end FirstSlice.EndpointBridge
+
+-- Frozen PCM16 full-scale saturation and signed-16-bit wrapping statements.
+namespace FirstSlice.PcmSaturation
+
+def saturatePcm16 (scaled : Int) : Int :=
+  min 32767 (max (-32768) scaled)
+
+theorem saturatePcm16_bounds (scaled : Int) :
+    -32768 ≤ saturatePcm16 scaled ∧ saturatePcm16 scaled ≤ 32767 := by
+  unfold saturatePcm16
+  omega
+
+theorem saturatePcm16_roundtrip_int16 (scaled : Int) :
+    (Int16.ofInt (saturatePcm16 scaled)).toInt = saturatePcm16 scaled := by
+  have hb := saturatePcm16_bounds scaled
+  rw [Int16.toInt_ofInt]
+  change (saturatePcm16 scaled).bmod 65536 = saturatePcm16 scaled
+  rw [Int.bmod_eq_of_le (by omega) (by omega)]
+
+theorem saturatePcm16_pos_full_scale :
+    saturatePcm16 32768 = 32767 ∧ (Int16.ofInt (saturatePcm16 32768)).toInt = 32767 := by
+  decide
+
+theorem unclamped_pos_full_scale_wraps : (Int16.ofInt 32768).toInt = -32768 := by
+  decide
+
+theorem saturatePcm16_neg_full_scale :
+    saturatePcm16 (-32768) = -32768 ∧ (Int16.ofInt (saturatePcm16 (-32768))).toInt = -32768 := by
+  decide
+
+theorem signedMinimum_widened_magnitude_and_hit :
+    PcmBounds.magnitude (-32768 : Int16) = 32768 ∧ 32767 < PcmBounds.magnitude (-32768 : Int16) ∧
+      PcmBounds.fiveSampleHit (-32768) (-32768) (-32768) (-32768) (-32768) = true := by
+  decide
+
+def wrappingInt16Abs (x : Int16) : Int16 :=
+  if x < 0 then -x else x
+
+theorem wrappingInt16Abs_min :
+    wrappingInt16Abs (-32768 : Int16) = (-32768 : Int16) ∧
+      (wrappingInt16Abs (-32768 : Int16)).toInt = -32768 := by
+  decide
+
+theorem wrappingInt16Abs_nonneg_except_min (x : Int16) (hne : x ≠ -32768) :
+    0 ≤ (wrappingInt16Abs x).toInt := by
+  unfold wrappingInt16Abs
+  have hlo : (-32768 : Int) ≤ x.toInt := x.le_toInt
+  have hhi : x.toInt ≤ (32767 : Int) := x.toInt_le
+  have hne_int : x.toInt ≠ -32768 := by
+    intro h
+    apply hne
+    rw [← Int16.ofInt_toInt x, h]
+    rfl
+  split
+  · rename_i hlt
+    have hxlt : x.toInt < 0 := Int16.lt_iff_toInt_lt.mp hlt
+    rw [Int16.toInt_neg]
+    change (-x.toInt).bmod 65536 ≥ 0
+    rw [Int.bmod_eq_of_le (by omega) (by omega)]
+    omega
+  · rename_i hge
+    have hxge : 0 ≤ x.toInt := by
+      have : ¬ (x.toInt < 0) := fun h => hge (Int16.lt_iff_toInt_lt.mpr h)
+      omega
+    exact hxge
+
+def wrappingFiveSampleSum (a b c d e : Int16) : Int :=
+  (wrappingInt16Abs a).toInt + (wrappingInt16Abs b).toInt + (wrappingInt16Abs c).toInt +
+    (wrappingInt16Abs d).toInt + (wrappingInt16Abs e).toInt
+
+def wrappingFiveSampleHit (a b c d e : Int16) : Bool :=
+  decide (200 < wrappingFiveSampleSum a b c d e)
+
+theorem wrapping_i16_abs_of_min_fails_activity :
+    wrappingFiveSampleSum (-32768) (-32768) (-32768) (-32768) (-32768) = -163840 ∧
+      wrappingFiveSampleHit (-32768) (-32768) (-32768) (-32768) (-32768) = false ∧
+      PcmBounds.fiveSampleHit (-32768) (-32768) (-32768) (-32768) (-32768) = true := by
+  decide
+
+end FirstSlice.PcmSaturation

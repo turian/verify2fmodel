@@ -11,18 +11,20 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const CRATE: &str = "formal/rust";
 const I686_TARGET: &str = "i686-unknown-linux-gnu";
 const OVERFLOW_RUSTFLAGS: &str = "-C overflow-checks=yes";
-const REQUIRED_LEAN_LIBS: [&str; 6] = [
+const REQUIRED_LEAN_LIBS: [&str; 7] = [
     "PcmBounds",
     "ReverseEndpoint",
     "EndpointBridge",
+    "PcmSaturation",
     "Model",
     "Challenge",
     "StatementChecks",
 ];
-const FROZEN_OPTION_FILES: [&str; 5] = [
+const FROZEN_OPTION_FILES: [&str; 6] = [
     "formal/lean/PcmBounds.lean",
     "formal/lean/ReverseEndpoint.lean",
     "formal/lean/EndpointBridge.lean",
+    "formal/lean/PcmSaturation.lean",
     "formal/lean/Model.lean",
     "Challenge.lean",
 ];
@@ -416,7 +418,8 @@ fn check_axiom_report(
     permitted_axioms: &BTreeSet<String>,
 ) -> Result<()> {
     let mut seen = BTreeSet::new();
-    for line in output.lines() {
+    let mut lines = output.lines();
+    while let Some(line) = lines.next() {
         if let Some((prefix, _)) = line.split_once("' does not depend on any axioms") {
             let name = prefix
                 .rsplit('\'')
@@ -432,7 +435,20 @@ fn check_axiom_report(
                 .next()
                 .filter(|s| !s.is_empty())
                 .ok_or_else(|| format!("malformed axiom line: {line}"))?;
-            let body = rest
+            let mut joined = rest.to_owned();
+            while !joined.ends_with(']') {
+                let Some(next) = lines.next() else {
+                    return Err(format!("unclosed axiom list: {line}").into());
+                };
+                if next.contains("' depends on axioms: [")
+                    || next.contains("' does not depend on any axioms")
+                {
+                    return Err(format!("unclosed axiom list: {line}").into());
+                }
+                joined.push(' ');
+                joined.push_str(next.trim());
+            }
+            let body = joined
                 .strip_suffix(']')
                 .ok_or_else(|| format!("unclosed axiom list: {line}"))?;
             for raw in body.split(',') {
@@ -914,6 +930,10 @@ fn lakefile_requires_package_auto_implicit_off_and_rejects_overrides() {
             include_str!("../formal/lean/EndpointBridge.lean"),
         ),
         (
+            "formal/lean/PcmSaturation.lean",
+            include_str!("../formal/lean/PcmSaturation.lean"),
+        ),
+        (
             "formal/lean/Model.lean",
             include_str!("../formal/lean/Model.lean"),
         ),
@@ -953,6 +973,10 @@ fn check_lakefile_at_rejects_root_lakefile_lean() {
         (
             "formal/lean/EndpointBridge.lean",
             include_str!("../formal/lean/EndpointBridge.lean"),
+        ),
+        (
+            "formal/lean/PcmSaturation.lean",
+            include_str!("../formal/lean/PcmSaturation.lean"),
         ),
         (
             "formal/lean/Model.lean",
@@ -1084,6 +1108,15 @@ fn axiom_report_accepts_permitted_axioms_and_rejects_disallowed_or_missing() {
         "FirstSlice.Historical.upper_exchange",
         "FirstSlice.EndpointBridge.starts_getLast_add_four_eq_upper",
         "FirstSlice.EndpointBridge.bounds_snd_eq_upper",
+        "FirstSlice.PcmSaturation.saturatePcm16_bounds",
+        "FirstSlice.PcmSaturation.saturatePcm16_roundtrip_int16",
+        "FirstSlice.PcmSaturation.saturatePcm16_pos_full_scale",
+        "FirstSlice.PcmSaturation.unclamped_pos_full_scale_wraps",
+        "FirstSlice.PcmSaturation.saturatePcm16_neg_full_scale",
+        "FirstSlice.PcmSaturation.signedMinimum_widened_magnitude_and_hit",
+        "FirstSlice.PcmSaturation.wrappingInt16Abs_min",
+        "FirstSlice.PcmSaturation.wrappingInt16Abs_nonneg_except_min",
+        "FirstSlice.PcmSaturation.wrapping_i16_abs_of_min_fails_activity",
     ] {
         assert!(
             theorems.iter().any(|name| name == required),
@@ -1133,6 +1166,29 @@ info: /tmp/check.lean:3:0: 'FirstSlice.PcmBounds.signedMinimum' does not depend 
         )
         .is_err()
     );
+}
+
+#[test]
+fn wrapped_multiline_axiom_reports_are_parsed_and_enforced() {
+    let permitted: BTreeSet<String> = ALLOWED_AXIOMS.iter().map(|s| (*s).to_owned()).collect();
+    let expected = [
+        "FirstSlice.PcmSaturation.wrappingInt16Abs_nonneg_except_min",
+        "FirstSlice.PcmSaturation.wrapping_i16_abs_of_min_fails_activity",
+    ];
+    let wrapped_ok = "\
+'FirstSlice.PcmSaturation.wrappingInt16Abs_nonneg_except_min' depends on axioms: [propext,\n\
+ Classical.choice,\n\
+ Quot.sound]\n\
+'FirstSlice.PcmSaturation.wrapping_i16_abs_of_min_fails_activity' does not depend on any axioms\n";
+    check_axiom_report(wrapped_ok, &expected, &permitted).unwrap();
+
+    let wrapped_sorry = wrapped_ok.replace("Quot.sound]", "sorryAx]");
+    assert!(check_axiom_report(&wrapped_sorry, &expected, &permitted).is_err());
+
+    let unclosed_before_next = "\
+'FirstSlice.PcmSaturation.wrappingInt16Abs_nonneg_except_min' depends on axioms: [propext,\n\
+'FirstSlice.PcmSaturation.wrapping_i16_abs_of_min_fails_activity' does not depend on any axioms\n";
+    assert!(check_axiom_report(unclosed_before_next, &expected, &permitted).is_err());
 }
 
 #[cfg(test)]

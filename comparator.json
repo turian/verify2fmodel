@@ -34,7 +34,16 @@
     "FirstSlice.EndpointBridge.starts_getLast_correct",
     "FirstSlice.EndpointBridge.starts_getLast_add_four_eq_upper",
     "FirstSlice.EndpointBridge.bounds_snd_eq_upper",
-    "FirstSlice.EndpointBridge.bounds_snd_eq_upper_of_agree"
+    "FirstSlice.EndpointBridge.bounds_snd_eq_upper_of_agree",
+    "FirstSlice.PcmSaturation.saturatePcm16_bounds",
+    "FirstSlice.PcmSaturation.saturatePcm16_roundtrip_int16",
+    "FirstSlice.PcmSaturation.saturatePcm16_pos_full_scale",
+    "FirstSlice.PcmSaturation.unclamped_pos_full_scale_wraps",
+    "FirstSlice.PcmSaturation.saturatePcm16_neg_full_scale",
+    "FirstSlice.PcmSaturation.signedMinimum_widened_magnitude_and_hit",
+    "FirstSlice.PcmSaturation.wrappingInt16Abs_min",
+    "FirstSlice.PcmSaturation.wrappingInt16Abs_nonneg_except_min",
+    "FirstSlice.PcmSaturation.wrapping_i16_abs_of_min_fails_activity"
   ],
   "permitted_axioms": [
     "propext",

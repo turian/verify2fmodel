@@ -1,0 +1,1588 @@
+//! Independent Rust verifier claim and planted-mistake negative controls for
+//! the 16 `torch2fmodel` IEEE-754 `binary64` (and `int64` bin-index) constant
+//! tables and `0 ULP` CPU-vs-CUDA parity
+//! (<https://github.com/turian/verify2fmodel/issues/275>, companion to
+//! <https://github.com/turian/torch2fmodel/issues/428> and
+//! <https://github.com/turian/torch2fmodel/pull/429>).
+//!
+//! Authority:
+//! - McGill `PQevalAudio` Basic `v1r0` (`PQCB` 109 critical bands, calibrated
+//!   48 kHz Hann window, outer/middle-ear gain, band-overlap weights, internal
+//!   noise, spreading normalization, temporal retentions, and modulation noise
+//!   weights), which computes all tables in host IEEE-754 `binary64` with no
+//!   GPU path.
+//! - Independently captured Modal `L4:2` observation receipt committed at
+//!   `verification/constant-tables-receipt-0.9.3.json` (`torch2fmodel 0.9.3`
+//!   wheel `7736d69ba44db47e79dc892a689c0ed859e793ab695ab39cba74f3a30252fc46`,
+//!   commit `151f26571a025bab0f99623c0cbd24ce830db983`, Modal
+//!   `ap-zA422btUkRlu6MZzcmyiLv` / `sb-iTKIlJLENiWa17bFc60Dod`, PyTorch
+//!   `2.14.1+cu130`, CUDA `13.0`).
+//!
+//! Verification boundary:
+//! - For 5 of 16 tables (`_basic_bands.BANDS_HZ`, `center`, `band_bins`,
+//!   `band_weights`, and `lower_sum`), independent Rust host `binary64`/`int64`
+//!   reconstruction matches the pinned `torch2fmodel 0.9.3` full-table SHA-256
+//!   bit-for-bit (`0 ULP`).
+//! - For the 11 transcendental tables, PyTorch CPU AVX-512 SLEEF (`cos`/`exp`/
+//!   `pow`) and Rust scalar `libm` can differ by at most `1 ULP` on individual
+//!   transcendental calls; we independently verify every recorded witness index
+//!   (39 total witness entries across all 16 tables) within `<= 1 ULP` of Rust
+//!   `libm` AND enforce exact `0 ULP` SHA-256 bit-for-bit equality against the
+//!   pinned host `binary64` digests and between CPU and CUDA.
+
+use serde::Deserialize;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
+use std::f64::consts::PI;
+use std::io::{self, Read};
+use std::process::ExitCode;
+
+const RECIPE_SCHEMA: &str = "constant-tables-recipe-v1";
+const OBSERVATION_SCHEMA: &str = "constant-tables-observation-v1";
+const PINNED_VERSION: &str = "0.9.3";
+const PINNED_WHEEL_SHA256: &str =
+    "7736d69ba44db47e79dc892a689c0ed859e793ab695ab39cba74f3a30252fc46";
+const PINNED_COMMIT: &str = "151f26571a025bab0f99623c0cbd24ce830db983";
+const EMBEDDED_RECEIPT_BYTES: &[u8] = include_bytes!("constant-tables-receipt-0.9.3.json");
+
+const BASIC_BANDS: usize = 109;
+const FFT_SIZE: usize = 2048;
+const SPECTRUM_BINS: usize = 1025;
+const BAND_GROUP_WIDTH: usize = 27;
+
+/// Lower edge, centre, and upper edge in Hz from McGill `v1r0` `PQCB` (Basic).
+const BANDS_HZ: [[f64; 3]; BASIC_BANDS] = [
+    [80.000, 91.708, 103.445],
+    [103.445, 115.216, 127.023],
+    [127.023, 138.870, 150.762],
+    [150.762, 162.702, 174.694],
+    [174.694, 186.742, 198.849],
+    [198.849, 211.019, 223.257],
+    [223.257, 235.566, 247.950],
+    [247.950, 260.413, 272.959],
+    [272.959, 285.593, 298.317],
+    [298.317, 311.136, 324.055],
+    [324.055, 337.077, 350.207],
+    [350.207, 363.448, 376.805],
+    [376.805, 390.282, 403.884],
+    [403.884, 417.614, 431.478],
+    [431.478, 445.479, 459.622],
+    [459.622, 473.912, 488.353],
+    [488.353, 502.950, 517.707],
+    [517.707, 532.629, 547.721],
+    [547.721, 562.988, 578.434],
+    [578.434, 594.065, 609.885],
+    [609.885, 625.899, 642.114],
+    [642.114, 658.533, 675.161],
+    [675.161, 692.006, 709.071],
+    [709.071, 726.362, 743.884],
+    [743.884, 761.644, 779.647],
+    [779.647, 797.898, 816.404],
+    [816.404, 835.170, 854.203],
+    [854.203, 873.508, 893.091],
+    [893.091, 912.959, 933.113],
+    [933.119, 953.576, 974.336],
+    [974.336, 995.408, 1016.797],
+    [1016.797, 1038.511, 1060.555],
+    [1060.555, 1082.938, 1105.666],
+    [1105.666, 1128.746, 1152.187],
+    [1152.187, 1175.995, 1200.178],
+    [1200.178, 1224.744, 1249.700],
+    [1249.700, 1275.055, 1300.816],
+    [1300.816, 1326.992, 1353.592],
+    [1353.592, 1380.623, 1408.094],
+    [1408.094, 1436.014, 1464.392],
+    [1464.392, 1493.237, 1522.559],
+    [1522.559, 1552.366, 1582.668],
+    [1582.668, 1613.474, 1644.795],
+    [1644.795, 1676.641, 1709.021],
+    [1709.021, 1741.946, 1775.427],
+    [1775.427, 1809.474, 1844.098],
+    [1844.098, 1879.310, 1915.121],
+    [1915.121, 1951.543, 1988.587],
+    [1988.587, 2026.266, 2064.590],
+    [2064.590, 2103.573, 2143.227],
+    [2143.227, 2183.564, 2224.597],
+    [2224.597, 2266.340, 2308.806],
+    [2308.806, 2352.008, 2395.959],
+    [2395.959, 2440.675, 2486.169],
+    [2486.169, 2532.456, 2579.551],
+    [2579.551, 2627.468, 2676.223],
+    [2676.223, 2725.832, 2776.309],
+    [2776.309, 2827.672, 2879.937],
+    [2879.937, 2933.120, 2987.238],
+    [2987.238, 3042.309, 3098.350],
+    [3098.350, 3155.379, 3213.415],
+    [3213.415, 3272.475, 3332.579],
+    [3332.579, 3393.745, 3455.993],
+    [3455.993, 3519.344, 3583.817],
+    [3583.817, 3649.432, 3716.212],
+    [3716.212, 3784.176, 3853.348],
+    [3853.817, 3923.748, 3995.399],
+    [3995.399, 4068.324, 4142.547],
+    [4142.547, 4218.090, 4294.979],
+    [4294.979, 4373.237, 4452.890],
+    [4452.890, 4533.963, 4643.482],
+    [4616.482, 4700.473, 4785.962],
+    [4785.962, 4872.978, 4961.548],
+    [4961.548, 5051.700, 5143.463],
+    [5143.463, 5236.866, 5331.939],
+    [5331.939, 5428.712, 5527.217],
+    [5527.217, 5627.484, 5729.545],
+    [5729.545, 5833.434, 5939.183],
+    [5939.183, 6046.825, 6156.396],
+    [6156.396, 6267.931, 6381.463],
+    [6381.463, 6497.031, 6614.671],
+    [6614.671, 6734.420, 6856.316],
+    [6856.316, 6980.399, 7106.708],
+    [7106.708, 7235.284, 7366.166],
+    [7366.166, 7499.397, 7635.020],
+    [7635.020, 7773.077, 7913.614],
+    [7913.614, 8056.673, 8202.302],
+    [8202.302, 8350.547, 8501.454],
+    [8501.454, 8655.072, 8811.450],
+    [8811.450, 8970.639, 9132.688],
+    [9132.688, 9297.648, 9465.574],
+    [9465.574, 9636.520, 9810.536],
+    [9810.536, 9987.683, 10168.013],
+    [10168.013, 10351.586, 10538.460],
+    [10538.460, 10728.695, 10922.351],
+    [10922.351, 11119.490, 11320.175],
+    [11320.175, 11524.470, 11732.438],
+    [11732.438, 11944.149, 12159.670],
+    [12159.670, 12379.066, 12602.412],
+    [12602.412, 12829.775, 13061.229],
+    [13061.229, 13294.850, 13536.710],
+    [13536.710, 13780.887, 14029.458],
+    [14029.458, 14282.503, 14540.103],
+    [14540.103, 14802.338, 15069.295],
+    [15069.295, 15341.057, 15617.710],
+    [15617.710, 15899.345, 16186.049],
+    [16186.049, 16477.914, 16775.035],
+    [16775.035, 17077.504, 17385.420],
+    [17385.420, 17690.045, 18000.000],
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OracleKind {
+    /// Independent Rust host `binary64`/`int64` reconstruction reproduces the
+    /// full table SHA-256 bit-for-bit (`0 ULP`).
+    ExactFullDigest,
+    /// Independent Rust host `libm` agrees within `<= 1 ULP` at every recorded
+    /// witness index (PyTorch CPU AVX-512 SLEEF vs scalar `libm`), while exact
+    /// `0 ULP` full-table SHA-256 is enforced against the pinned `torch2fmodel`
+    /// host digest and between CPU and CUDA.
+    PinnedHostDigestAndLibmWitnessBound { max_libm_ulp: u64 },
+}
+
+#[derive(Clone, Copy, Debug)]
+struct WitnessSpec {
+    flat_index: usize,
+    bits_or_i64: u64,
+}
+
+#[derive(Clone, Debug)]
+struct TableSpec {
+    name: &'static str,
+    shape: &'static [usize],
+    dtype: &'static str,
+    oracle_kind: OracleKind,
+    pinned_sha256: String,
+    witnesses: &'static [WitnessSpec],
+    /// Pre-`torch2fmodel#429` CUDA drift witness on NVIDIA L4 (`torch2fmodel#428`)
+    /// at `(witness_slot, cuda_bits, ulp_drift)`.
+    pre429_cuda_witness: Option<(usize, u64, u64)>,
+}
+
+fn pinned_table_specs() -> Vec<TableSpec> {
+    vec![
+        TableSpec {
+            name: "_basic_bands.BANDS_HZ",
+            shape: &[BASIC_BANDS, 3],
+            dtype: "float64",
+            oracle_kind: OracleKind::ExactFullDigest,
+            pinned_sha256: "ffcd61a64c56bf8a9f8da00acb6b6a17fefac6551a3e15b2bf190050abaf6552".into(),
+            witnesses: &[
+                WitnessSpec { flat_index: 0, bits_or_i64: 0x4054_0000_0000_0000 },
+                WitnessSpec { flat_index: 326, bits_or_i64: 0x40d1_9400_0000_0000 },
+            ],
+            pre429_cuda_witness: None,
+        },
+        TableSpec {
+            name: "power._calibrated_window",
+            shape: &[FFT_SIZE],
+            dtype: "float64",
+            oracle_kind: OracleKind::PinnedHostDigestAndLibmWitnessBound { max_libm_ulp: 1 },
+            pinned_sha256: "f176fd6a5216b9146f686dbf623b60b91d063c15a713a0fcd09b1a6d399fc2c0".into(),
+            witnesses: &[
+                WitnessSpec { flat_index: 0, bits_or_i64: 0x0000_0000_0000_0000 },
+                WitnessSpec { flat_index: 89, bits_or_i64: 0x3f0b_28f2_a3bc_50bf },
+                WitnessSpec { flat_index: 1024, bits_or_i64: 0x3f66_e351_ff66_505a },
+                WitnessSpec { flat_index: 2047, bits_or_i64: 0x0000_0000_0000_0000 },
+            ],
+            pre429_cuda_witness: Some((1, 0x3f0b_28f2_a3bc_50a8, 23)),
+        },
+        TableSpec {
+            name: "excitation._excitation_constants.center",
+            shape: &[BASIC_BANDS],
+            dtype: "float64",
+            oracle_kind: OracleKind::ExactFullDigest,
+            pinned_sha256: "9f75ed34845a7f8a4aab7bb6e50fa7579d81911f421a04774d98293d54494bab".into(),
+            witnesses: &[
+                WitnessSpec { flat_index: 0, bits_or_i64: 0x4056_ed4f_df3b_645a },
+                WitnessSpec { flat_index: 54, bits_or_i64: 0x40a3_c8e9_78d4_fdf4 },
+                WitnessSpec { flat_index: 108, bits_or_i64: 0x40d1_4682_e147_ae14 },
+            ],
+            pre429_cuda_witness: None,
+        },
+        TableSpec {
+            name: "excitation._excitation_constants.gain",
+            shape: &[SPECTRUM_BINS],
+            dtype: "float64",
+            oracle_kind: OracleKind::PinnedHostDigestAndLibmWitnessBound { max_libm_ulp: 1 },
+            pinned_sha256: "1788c2e1156fbc4193ba36da5fb39f6b73bf40fbb34c114eacec9a5c63be5284".into(),
+            witnesses: &[
+                WitnessSpec { flat_index: 0, bits_or_i64: 0x0000_0000_0000_0000 },
+                WitnessSpec { flat_index: 1, bits_or_i64: 0x3f04_fc37_37ea_9645 },
+                WitnessSpec { flat_index: 512, bits_or_i64: 0x3fc4_68ea_d292_6275 },
+                WitnessSpec { flat_index: 1024, bits_or_i64: 0x3e00_53de_7175_c35f },
+            ],
+            pre429_cuda_witness: Some((1, 0x3f04_fc37_37ea_9639, 12)),
+        },
+        TableSpec {
+            name: "excitation._excitation_constants.band_bins",
+            shape: &[BASIC_BANDS, BAND_GROUP_WIDTH],
+            dtype: "int64",
+            oracle_kind: OracleKind::ExactFullDigest,
+            pinned_sha256: "3a55bf9c4bfcababa59cb68968bbb221232347ef71019d39e7cf2ef6bee24a83".into(),
+            witnesses: &[
+                WitnessSpec { flat_index: 0, bits_or_i64: 3 },
+                WitnessSpec { flat_index: 1, bits_or_i64: 4 },
+                WitnessSpec { flat_index: 2942, bits_or_i64: 768 },
+            ],
+            pre429_cuda_witness: None,
+        },
+        TableSpec {
+            name: "excitation._excitation_constants.band_weights",
+            shape: &[BASIC_BANDS, BAND_GROUP_WIDTH],
+            dtype: "float64",
+            oracle_kind: OracleKind::ExactFullDigest,
+            pinned_sha256: "9ac716a21148057dc3ea1f22d84af727280cbf8fafb08c6aaebbdf22365e1423".into(),
+            witnesses: &[
+                WitnessSpec { flat_index: 0, bits_or_i64: 0x3fb6_2fc9_62fc_9630 },
+                WitnessSpec { flat_index: 1, bits_or_i64: 0x3fed_3ca5_ea51_89a5 },
+                WitnessSpec { flat_index: 27, bits_or_i64: 0x3fb6_1ad0_ad73_b2dc },
+            ],
+            pre429_cuda_witness: Some((1, 0x3fed_3ca5_ea51_89a4, 1)),
+        },
+        TableSpec {
+            name: "excitation._excitation_constants.internal_noise",
+            shape: &[BASIC_BANDS],
+            dtype: "float64",
+            oracle_kind: OracleKind::PinnedHostDigestAndLibmWitnessBound { max_libm_ulp: 1 },
+            pinned_sha256: "c44ccb42ad817d13b586e9f83303e6298b8c7c621807b3851e170c9c850b7c33".into(),
+            witnesses: &[
+                WitnessSpec { flat_index: 0, bits_or_i64: 0x4023_4d00_7c15_5380 },
+                WitnessSpec { flat_index: 2, bits_or_i64: 0x4014_58d0_829e_ac87 },
+                WitnessSpec { flat_index: 108, bits_or_i64: 0x3ff0_8c3e_837d_1a05 },
+            ],
+            pre429_cuda_witness: Some((1, 0x4014_58d0_829e_ac88, 1)),
+        },
+        TableSpec {
+            name: "excitation._excitation_constants.normalization",
+            shape: &[BASIC_BANDS],
+            dtype: "float64",
+            oracle_kind: OracleKind::PinnedHostDigestAndLibmWitnessBound { max_libm_ulp: 1 },
+            pinned_sha256: "91e1db0389c451f1a5a358d35035042edf9866bc5399a8fe01bf05c42d7c3e3a".into(),
+            witnesses: &[
+                WitnessSpec { flat_index: 0, bits_or_i64: 0x4013_7efb_d55d_d9b8 },
+                WitnessSpec { flat_index: 54, bits_or_i64: 0x402c_c90d_76a1_5437 },
+                WitnessSpec { flat_index: 108, bits_or_i64: 0x4017_db7b_5661_8fe5 },
+            ],
+            pre429_cuda_witness: Some((0, 0x4013_7efb_d55d_d9b7, 1)),
+        },
+        TableSpec {
+            name: "temporal.retention_030",
+            shape: &[BASIC_BANDS],
+            dtype: "float64",
+            oracle_kind: OracleKind::PinnedHostDigestAndLibmWitnessBound { max_libm_ulp: 1 },
+            pinned_sha256: "0ff4be878d4f505d15b93a678414e8bba148be1838f95c6693418845a24adda8".into(),
+            witnesses: &[
+                WitnessSpec { flat_index: 0, bits_or_i64: 0x3fe0_6cf7_0af0_03c4 },
+                WitnessSpec { flat_index: 9, bits_or_i64: 0x3fcf_13ed_e34d_f84a },
+                WitnessSpec { flat_index: 108, bits_or_i64: 0x3fb2_8764_e9ee_e335 },
+            ],
+            pre429_cuda_witness: Some((1, 0x3fcf_13ed_e34d_f84b, 1)),
+        },
+        TableSpec {
+            name: "temporal.retention_050",
+            shape: &[BASIC_BANDS],
+            dtype: "float64",
+            oracle_kind: OracleKind::PinnedHostDigestAndLibmWitnessBound { max_libm_ulp: 1 },
+            pinned_sha256: "2072fd58ee91515d82bb14c2af1879a9fcb74c3d9c7adc1b3d364723fbb0d2b8".into(),
+            witnesses: &[
+                WitnessSpec { flat_index: 0, bits_or_i64: 0x3fe5_863f_5219_fe2e },
+                WitnessSpec { flat_index: 12, bits_or_i64: 0x3fd4_8738_3f5c_ed5f },
+                WitnessSpec { flat_index: 108, bits_or_i64: 0x3fb3_3576_3283_3cfc },
+            ],
+            pre429_cuda_witness: Some((1, 0x3fd4_8738_3f5c_ed60, 1)),
+        },
+        TableSpec {
+            name: "temporal._basic_retention_030",
+            shape: &[BASIC_BANDS],
+            dtype: "float64",
+            oracle_kind: OracleKind::PinnedHostDigestAndLibmWitnessBound { max_libm_ulp: 1 },
+            pinned_sha256: "0ff4be878d4f505d15b93a678414e8bba148be1838f95c6693418845a24adda8".into(),
+            witnesses: &[
+                WitnessSpec { flat_index: 0, bits_or_i64: 0x3fe0_6cf7_0af0_03c4 },
+                WitnessSpec { flat_index: 9, bits_or_i64: 0x3fcf_13ed_e34d_f84a },
+                WitnessSpec { flat_index: 108, bits_or_i64: 0x3fb2_8764_e9ee_e335 },
+            ],
+            pre429_cuda_witness: Some((1, 0x3fcf_13ed_e34d_f84b, 1)),
+        },
+        TableSpec {
+            name: "temporal._basic_retention_050",
+            shape: &[BASIC_BANDS],
+            dtype: "float64",
+            oracle_kind: OracleKind::PinnedHostDigestAndLibmWitnessBound { max_libm_ulp: 1 },
+            pinned_sha256: "2072fd58ee91515d82bb14c2af1879a9fcb74c3d9c7adc1b3d364723fbb0d2b8".into(),
+            witnesses: &[
+                WitnessSpec { flat_index: 0, bits_or_i64: 0x3fe5_863f_5219_fe2e },
+                WitnessSpec { flat_index: 12, bits_or_i64: 0x3fd4_8738_3f5c_ed5f },
+                WitnessSpec { flat_index: 108, bits_or_i64: 0x3fb3_3576_3283_3cfc },
+            ],
+            pre429_cuda_witness: Some((1, 0x3fd4_8738_3f5c_ed60, 1)),
+        },
+        TableSpec {
+            name: "batch.noise_weight",
+            shape: &[BASIC_BANDS],
+            dtype: "float64",
+            oracle_kind: OracleKind::PinnedHostDigestAndLibmWitnessBound { max_libm_ulp: 1 },
+            pinned_sha256: "7166f3c42b9df9887c1e33d1069d689a24e6b3c0622c0385872ea00a82d738cd".into(),
+            witnesses: &[
+                WitnessSpec { flat_index: 0, bits_or_i64: 0x4068_ad09_c0c8_3f9c },
+                WitnessSpec { flat_index: 54, bits_or_i64: 0x405a_3986_445b_2ac7 },
+                WitnessSpec { flat_index: 108, bits_or_i64: 0x4059_40f7_7325_fb63 },
+            ],
+            pre429_cuda_witness: Some((0, 0x4068_ad09_c0c8_3f9d, 1)),
+        },
+        TableSpec {
+            name: "excitation._basic_upper_base",
+            shape: &[BASIC_BANDS],
+            dtype: "float64",
+            oracle_kind: OracleKind::PinnedHostDigestAndLibmWitnessBound { max_libm_ulp: 1 },
+            pinned_sha256: "e8f7750a4f36447d4cd661aaba65fdae27eca09a18d3638fff0544ded64299ff".into(),
+            witnesses: &[
+                WitnessSpec { flat_index: 0, bits_or_i64: 0x3fcb_d471_7b5b_f40e },
+                WitnessSpec { flat_index: 54, bits_or_i64: 0x3fcf_fc07_9d86_47f5 },
+                WitnessSpec { flat_index: 108, bits_or_i64: 0x3fd0_1065_4d6f_953e },
+            ],
+            pre429_cuda_witness: Some((0, 0x3fcb_d471_7b5b_f40f, 1)),
+        },
+        TableSpec {
+            name: "excitation._spread_lower.lower_sum",
+            shape: &[BASIC_BANDS],
+            dtype: "float64",
+            oracle_kind: OracleKind::ExactFullDigest,
+            pinned_sha256: "bd2af3f070ad997bd075ddb80191b4efe7994811149948c23bd52f0e998833f7".into(),
+            witnesses: &[
+                WitnessSpec { flat_index: 0, bits_or_i64: 0x3ff0_0000_0000_0000 },
+                WitnessSpec { flat_index: 54, bits_or_i64: 0x3ff4_49ad_9e1e_12f3 },
+                WitnessSpec { flat_index: 108, bits_or_i64: 0x3ff4_49ad_9e1e_12f3 },
+            ],
+            pre429_cuda_witness: None,
+        },
+        TableSpec {
+            name: "excitation._spread_lower.lower_transfer",
+            shape: &[BASIC_BANDS, BASIC_BANDS],
+            dtype: "float64",
+            oracle_kind: OracleKind::PinnedHostDigestAndLibmWitnessBound { max_libm_ulp: 1 },
+            pinned_sha256: "d9350c1cd15f670f8baeb8cd28d974c80a41850b001137ea689c2b660b8ad1d8".into(),
+            witnesses: &[
+                WitnessSpec { flat_index: 0, bits_or_i64: 0x3ff0_0000_0000_0000 },
+                WitnessSpec { flat_index: 109, bits_or_i64: 0x3fcb_0d7b_1b53_e057 },
+                WitnessSpec { flat_index: 11_880, bits_or_i64: 0x3ff0_0000_0000_0000 },
+            ],
+            pre429_cuda_witness: Some((1, 0x3fcb_0d7b_1b53_e058, 1)),
+        },
+    ]
+}
+
+fn sha256_f64_le(values: &[f64]) -> String {
+    let mut hasher = Sha256::new();
+    for &value in values {
+        hasher.update(value.to_le_bytes());
+    }
+    format!("{:x}", hasher.finalize())
+}
+
+fn sha256_i64_le(values: &[i64]) -> String {
+    let mut hasher = Sha256::new();
+    for &value in values {
+        hasher.update(value.to_le_bytes());
+    }
+    format!("{:x}", hasher.finalize())
+}
+
+fn f64_ulp_distance(a: f64, b: f64) -> Option<u64> {
+    if !a.is_finite() || !b.is_finite() {
+        return None;
+    }
+    let to_ordered = |x: f64| -> i128 {
+        let bits = x.to_bits() as i64;
+        if bits < 0 {
+            i128::from(i64::MIN) - i128::from(bits)
+        } else {
+            i128::from(bits)
+        }
+    };
+    Some((to_ordered(a) - to_ordered(b)).unsigned_abs() as u64)
+}
+
+fn calibration_gain() -> f64 {
+    let n = FFT_SIZE as f64;
+    let width = (FFT_SIZE - 1) as f64;
+    let tone_bin = 1019.5_f64 * n / 48_000.0_f64;
+    let offset = (tone_bin - tone_bin.round_ties_even()).abs() * width / n;
+    let peak = (PI * offset).sin() / (PI * offset * (1.0_f64 - offset * offset));
+    10.0_f64.powf(92.0_f64 / 20.0_f64) / (peak * (32_768.0_f64 / 4.0_f64) * width)
+}
+
+struct ComputedTables {
+    bands_hz: Vec<f64>,
+    calibrated_window: Vec<f64>,
+    center: Vec<f64>,
+    gain: Vec<f64>,
+    band_bins: Vec<i64>,
+    band_weights: Vec<f64>,
+    internal_noise: Vec<f64>,
+    normalization: Vec<f64>,
+    retention_030: Vec<f64>,
+    retention_050: Vec<f64>,
+    noise_weight: Vec<f64>,
+    upper_base: Vec<f64>,
+    lower_sum: Vec<f64>,
+    lower_transfer: Vec<f64>,
+}
+
+/// Independently reconstruct all 16 `torch2fmodel` constant tables in host
+/// IEEE-754 `binary64` directly from the McGill Basic `v1r0` formulas.
+fn compute_independent_tables() -> ComputedTables {
+    let mut bands_hz = Vec::with_capacity(BASIC_BANDS * 3);
+    let mut low = Vec::with_capacity(BASIC_BANDS);
+    let mut center = Vec::with_capacity(BASIC_BANDS);
+    let mut high = Vec::with_capacity(BASIC_BANDS);
+    for &[l, c, h] in &BANDS_HZ {
+        bands_hz.push(l);
+        bands_hz.push(c);
+        bands_hz.push(h);
+        low.push(l);
+        center.push(c);
+        high.push(h);
+    }
+
+    let cal_gain = calibration_gain();
+    let width = (FFT_SIZE - 1) as f64;
+    let mut calibrated_window = Vec::with_capacity(FFT_SIZE);
+    for i in 0..FFT_SIZE {
+        let hann = 0.5_f64 - 0.5_f64 * (2.0_f64 * PI * (i as f64) / width).cos();
+        calibrated_window.push(hann * cal_gain);
+    }
+
+    let bin_width = 48_000.0_f64 / (FFT_SIZE as f64);
+    let mut hz = Vec::with_capacity(SPECTRUM_BINS);
+    let mut gain = Vec::with_capacity(SPECTRUM_BINS);
+    for k in 0..SPECTRUM_BINS {
+        let f = (k as f64) * bin_width;
+        hz.push(f);
+        if k == 0 {
+            gain.push(0.0_f64);
+        } else {
+            let khz = f / 1000.0_f64;
+            let diff = khz - 3.3_f64;
+            let gain_db = -2.184_f64 * khz.powf(-0.8_f64)
+                + 6.5_f64 * (-0.6_f64 * diff * diff).exp()
+                - 0.001_f64 * khz.powf(3.6_f64);
+            gain.push(10.0_f64.powf(gain_db / 10.0_f64));
+        }
+    }
+
+    let mut overlap = vec![vec![0.0_f64; SPECTRUM_BINS]; BASIC_BANDS];
+    let mut counts = vec![0usize; BASIC_BANDS];
+    let mut firsts = vec![0usize; BASIC_BANDS];
+    let mut max_width = 0usize;
+    for b in 0..BASIC_BANDS {
+        let mut first = None;
+        let mut count = 0usize;
+        for k in 0..SPECTRUM_BINS {
+            let upper = high[b].min(hz[k] + bin_width / 2.0_f64);
+            let lower_edge = low[b].max(hz[k] - bin_width / 2.0_f64);
+            let w = (upper - lower_edge).max(0.0_f64) / bin_width;
+            overlap[b][k] = w;
+            if w > 0.0_f64 {
+                if first.is_none() {
+                    first = Some(k);
+                }
+                count += 1;
+            }
+        }
+        firsts[b] = first.expect("every McGill Basic band has nonzero FFT bin overlap");
+        counts[b] = count;
+        if count > max_width {
+            max_width = count;
+        }
+    }
+    assert_eq!(max_width, BAND_GROUP_WIDTH);
+
+    let mut band_bins = Vec::with_capacity(BASIC_BANDS * BAND_GROUP_WIDTH);
+    let mut band_weights = Vec::with_capacity(BASIC_BANDS * BAND_GROUP_WIDTH);
+    for b in 0..BASIC_BANDS {
+        for j in 0..BAND_GROUP_WIDTH {
+            let idx = (firsts[b] + j).min(SPECTRUM_BINS - 1);
+            band_bins.push(idx as i64);
+            if j < counts[b] {
+                band_weights.push(overlap[b][idx]);
+            } else {
+                band_weights.push(0.0_f64);
+            }
+        }
+    }
+
+    let internal_noise: Vec<f64> = center
+        .iter()
+        .map(|&c| 10.0_f64.powf(0.1456_f64 * (c / 1000.0_f64).powf(-0.8_f64)))
+        .collect();
+
+    let lower = 10.0_f64.powf(-2.7_f64 / 4.0_f64);
+    let lower_sum: Vec<f64> = (0..BASIC_BANDS)
+        .map(|b| (1.0_f64 - lower.powf((1 + b) as f64)) / (1.0_f64 - lower))
+        .collect();
+
+    let mut lower_transfer = Vec::with_capacity(BASIC_BANDS * BASIC_BANDS);
+    for src in 0..BASIC_BANDS {
+        for dst in 0..BASIC_BANDS {
+            let d = (src as isize - dst as isize).max(0) as f64;
+            lower_transfer.push(lower.powf(d));
+        }
+    }
+
+    let upper_base: Vec<f64> = center
+        .iter()
+        .map(|&c| 10.0_f64.powf((-2.4_f64 - 23.0_f64 / c) / 4.0_f64))
+        .collect();
+
+    let mut normalized_unit = Vec::with_capacity(BASIC_BANDS);
+    for src in 0..BASIC_BANDS {
+        let u = upper_base[src];
+        let upper_sum = (1.0_f64 - u.powf((BASIC_BANDS - src) as f64)) / (1.0_f64 - u);
+        normalized_unit.push(1.0_f64 / (lower_sum[src] + upper_sum - 1.0_f64));
+    }
+
+    let mut normalization = Vec::with_capacity(BASIC_BANDS);
+    for dst in 0..BASIC_BANDS {
+        let mut acc = 0.0_f64;
+        for src in 0..BASIC_BANDS {
+            let transfer = if dst > src {
+                upper_base[src].powf((dst - src) as f64)
+            } else {
+                lower_transfer[src * BASIC_BANDS + dst]
+            };
+            acc += (normalized_unit[src] * transfer).powf(0.4_f64);
+        }
+        normalization.push(acc.powf(1.0_f64 / 0.4_f64));
+    }
+
+    let retention = |tau_100: f64| -> Vec<f64> {
+        center
+            .iter()
+            .map(|&c| {
+                let tau = 0.008_f64 + (100.0_f64 / c) * (tau_100 - 0.008_f64);
+                (-1.0_f64 / ((48_000.0_f64 / 1024.0_f64) * tau)).exp()
+            })
+            .collect()
+    };
+    let retention_030 = retention(0.030_f64);
+    let retention_050 = retention(0.050_f64);
+
+    let noise_weight: Vec<f64> = internal_noise
+        .iter()
+        .map(|&n| 100.0_f64 * n.powf(0.3_f64))
+        .collect();
+
+    ComputedTables {
+        bands_hz,
+        calibrated_window,
+        center,
+        gain,
+        band_bins,
+        band_weights,
+        internal_noise,
+        normalization,
+        retention_030,
+        retention_050,
+        noise_weight,
+        upper_base,
+        lower_sum,
+        lower_transfer,
+    }
+}
+
+impl ComputedTables {
+    fn f64_slice(&self, name: &str) -> Option<&[f64]> {
+        match name {
+            "_basic_bands.BANDS_HZ" => Some(&self.bands_hz),
+            "power._calibrated_window" => Some(&self.calibrated_window),
+            "excitation._excitation_constants.center" => Some(&self.center),
+            "excitation._excitation_constants.gain" => Some(&self.gain),
+            "excitation._excitation_constants.band_weights" => Some(&self.band_weights),
+            "excitation._excitation_constants.internal_noise" => Some(&self.internal_noise),
+            "excitation._excitation_constants.normalization" => Some(&self.normalization),
+            "temporal.retention_030" | "temporal._basic_retention_030" => Some(&self.retention_030),
+            "temporal.retention_050" | "temporal._basic_retention_050" => Some(&self.retention_050),
+            "batch.noise_weight" => Some(&self.noise_weight),
+            "excitation._basic_upper_base" => Some(&self.upper_base),
+            "excitation._spread_lower.lower_sum" => Some(&self.lower_sum),
+            "excitation._spread_lower.lower_transfer" => Some(&self.lower_transfer),
+            _ => None,
+        }
+    }
+
+    fn i64_slice(&self, name: &str) -> Option<&[i64]> {
+        match name {
+            "excitation._excitation_constants.band_bins" => Some(&self.band_bins),
+            _ => None,
+        }
+    }
+
+    #[cfg(test)]
+    fn digest(&self, name: &str) -> Result<String, String> {
+        if let Some(vals) = self.f64_slice(name) {
+            Ok(sha256_f64_le(vals))
+        } else if let Some(vals) = self.i64_slice(name) {
+            Ok(sha256_i64_le(vals))
+        } else {
+            Err(format!("unknown constant table {name:?}"))
+        }
+    }
+}
+
+fn verify_independent_rust_tables(specs: &[TableSpec]) -> Result<BTreeMap<String, (String, u64)>, String> {
+    let computed = compute_independent_tables();
+    let mut report = BTreeMap::new();
+    for spec in specs {
+        let expected_numel: usize = spec.shape.iter().product();
+        if spec.dtype == "int64" {
+            let vals = computed
+                .i64_slice(spec.name)
+                .ok_or_else(|| format!("{}: missing i64 computation", spec.name))?;
+            if vals.len() != expected_numel {
+                return Err(format!(
+                    "{}: expected {expected_numel} entries, computed {}",
+                    spec.name,
+                    vals.len()
+                ));
+            }
+            let digest = sha256_i64_le(vals);
+            if digest != spec.pinned_sha256 {
+                return Err(format!(
+                    "{}: independent i64 digest mismatch: expected {}, computed {digest}",
+                    spec.name, spec.pinned_sha256
+                ));
+            }
+            for w in spec.witnesses {
+                if vals[w.flat_index] != w.bits_or_i64 as i64 {
+                    return Err(format!(
+                        "{}[{}]: expected {}, computed {}",
+                        spec.name, w.flat_index, w.bits_or_i64 as i64, vals[w.flat_index]
+                    ));
+                }
+            }
+            report.insert(spec.name.to_owned(), (digest, 0));
+            continue;
+        }
+
+        let vals = computed
+            .f64_slice(spec.name)
+            .ok_or_else(|| format!("{}: missing f64 computation", spec.name))?;
+        if vals.len() != expected_numel {
+            return Err(format!(
+                "{}: expected {expected_numel} entries, computed {}",
+                spec.name,
+                vals.len()
+            ));
+        }
+        if let Some((idx, &v)) = vals.iter().enumerate().find(|(_, v)| !v.is_finite()) {
+            return Err(format!(
+                "{}: non-finite computed entry {v:?} at flat index {idx}",
+                spec.name
+            ));
+        }
+
+        let digest = sha256_f64_le(vals);
+        let mut max_wit_ulp = 0u64;
+        for w in spec.witnesses {
+            let expected_witness = f64::from_bits(w.bits_or_i64);
+            let computed_witness = vals[w.flat_index];
+            let ulp = f64_ulp_distance(computed_witness, expected_witness).ok_or_else(|| {
+                format!("{}[{}]: non-finite witness comparison", spec.name, w.flat_index)
+            })?;
+            if ulp > max_wit_ulp {
+                max_wit_ulp = ulp;
+            }
+            match spec.oracle_kind {
+                OracleKind::ExactFullDigest => {
+                    if ulp != 0 {
+                        return Err(format!(
+                            "{}[{}]: exact-digest table drifted {ulp} ULP",
+                            spec.name, w.flat_index
+                        ));
+                    }
+                }
+                OracleKind::PinnedHostDigestAndLibmWitnessBound { max_libm_ulp } => {
+                    if ulp > max_libm_ulp {
+                        return Err(format!(
+                            "{}[{}]: independent Rust libm oracle drifted {ulp} ULP (> {max_libm_ulp} ULP) from pinned {:016x} (computed {:016x})",
+                            spec.name,
+                            w.flat_index,
+                            w.bits_or_i64,
+                            computed_witness.to_bits()
+                        ));
+                    }
+                }
+            }
+        }
+        if spec.oracle_kind == OracleKind::ExactFullDigest && digest != spec.pinned_sha256 {
+            return Err(format!(
+                "{}: exact-digest table SHA-256 mismatch: expected {}, computed {digest}",
+                spec.name, spec.pinned_sha256
+            ));
+        }
+        report.insert(spec.name.to_owned(), (digest, max_wit_ulp));
+    }
+    Ok(report)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ParityMode {
+    /// Require complete CPU-vs-CUDA `0 ULP` parity across all 16 tables.
+    RequireCuda,
+    /// Explicitly allow CPU-only verification (CUDA parity is NOT MEASURED).
+    CpuOnly,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PinPolicy {
+    /// Enforce the exact pinned `torch2fmodel 0.9.3` commit and wheel SHA-256.
+    PinnedRelease,
+    /// Validate provenance format (40-hex commit, 64-hex wheel SHA-256) for arbitrary candidates.
+    CandidateFormat,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct WitnessObs {
+    flat_index: usize,
+    #[serde(default)]
+    bits: Option<String>,
+    #[serde(default)]
+    i64: Option<i64>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct TableObservation {
+    name: String,
+    shape: Vec<usize>,
+    dtype: String,
+    cpu_sha256: String,
+    #[serde(default)]
+    cuda_sha256: Option<String>,
+    #[serde(default)]
+    cuda_mismatches: Option<u64>,
+    #[serde(default)]
+    cuda_max_ulp: Option<u64>,
+    witnesses: Vec<WitnessObs>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct ConstantTablesObservation {
+    schema: String,
+    recipe_sha256: String,
+    torch2fmodel_version: String,
+    torch2fmodel_commit: String,
+    wheel_sha256: String,
+    torch: String,
+    #[serde(default)]
+    cuda_device: Option<String>,
+    tables: Vec<TableObservation>,
+}
+
+fn canonical_recipe_value() -> Value {
+    let specs = pinned_table_specs();
+    let tables: Vec<Value> = specs
+        .iter()
+        .map(|t| {
+            let indices: Vec<usize> = t.witnesses.iter().map(|w| w.flat_index).collect();
+            json!({
+                "name": t.name,
+                "shape": t.shape,
+                "dtype": t.dtype,
+                "witness_indices": indices,
+            })
+        })
+        .collect();
+    json!({
+        "schema": RECIPE_SCHEMA,
+        "pinned_commit": PINNED_COMMIT,
+        "pinned_wheel_sha256": PINNED_WHEEL_SHA256,
+        "tables": tables,
+    })
+}
+
+fn canonical_recipe_bytes() -> Vec<u8> {
+    let mut s = serde_json::to_string(&canonical_recipe_value()).expect("serialize recipe");
+    s.push('\n');
+    s.into_bytes()
+}
+
+fn canonical_recipe_sha256() -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(canonical_recipe_bytes());
+    format!("{:x}", hasher.finalize())
+}
+
+fn is_lower_hex(s: &str, len: usize) -> bool {
+    s.len() == len
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn verify_observation_against_specs(
+    obs: &ConstantTablesObservation,
+    specs: &[TableSpec],
+    expected_recipe_sha: &str,
+    mode: ParityMode,
+    pin_policy: PinPolicy,
+) -> Result<(), String> {
+    if obs.schema != OBSERVATION_SCHEMA {
+        return Err(format!(
+            "schema mismatch: expected {OBSERVATION_SCHEMA:?}, observed {:?}",
+            obs.schema
+        ));
+    }
+    if obs.recipe_sha256 != expected_recipe_sha {
+        return Err(format!(
+            "recipe_sha256 mismatch: expected {expected_recipe_sha}, observed {}",
+            obs.recipe_sha256
+        ));
+    }
+
+    // Validate submitted provenance pins.
+    if obs.torch2fmodel_version.trim().is_empty() || obs.torch.trim().is_empty() {
+        return Err("missing torch2fmodel_version or torch provenance field".into());
+    }
+    if !is_lower_hex(&obs.torch2fmodel_commit, 40) {
+        return Err(format!(
+            "invalid torch2fmodel_commit {:?} (expected 40 lowercase hex chars)",
+            obs.torch2fmodel_commit
+        ));
+    }
+    if !is_lower_hex(&obs.wheel_sha256, 64) {
+        return Err(format!(
+            "invalid wheel_sha256 {:?} (expected 64 lowercase hex chars)",
+            obs.wheel_sha256
+        ));
+    }
+    if pin_policy == PinPolicy::PinnedRelease {
+        if obs.torch2fmodel_version != PINNED_VERSION {
+            return Err(format!(
+                "torch2fmodel_version mismatch: expected {PINNED_VERSION:?}, observed {:?}",
+                obs.torch2fmodel_version
+            ));
+        }
+        if obs.torch2fmodel_commit != PINNED_COMMIT {
+            return Err(format!(
+                "torch2fmodel_commit mismatch: expected {PINNED_COMMIT}, observed {}",
+                obs.torch2fmodel_commit
+            ));
+        }
+        if obs.wheel_sha256 != PINNED_WHEEL_SHA256 {
+            return Err(format!(
+                "wheel_sha256 mismatch: expected {PINNED_WHEEL_SHA256}, observed {}",
+                obs.wheel_sha256
+            ));
+        }
+    }
+
+    // Enforce explicit CUDA vs CPU-only mode so incomplete CUDA coverage never passes silently.
+    match mode {
+        ParityMode::RequireCuda => {
+            if obs
+                .cuda_device
+                .as_deref()
+                .is_none_or(|d| d.trim().is_empty())
+            {
+                return Err(
+                    "incomplete CUDA coverage: missing cuda_device (use --cpu-only explicitly for CPU-only verification)".into(),
+                );
+            }
+        }
+        ParityMode::CpuOnly => {
+            if obs.cuda_device.is_some() {
+                return Err(
+                    "cpu-only mode rejected observation carrying cuda_device metadata".into(),
+                );
+            }
+        }
+    }
+
+    if obs.tables.len() != specs.len() {
+        return Err(format!(
+            "expected {} constant tables, observed {}",
+            specs.len(),
+            obs.tables.len()
+        ));
+    }
+
+    let mut by_name: BTreeMap<&str, &TableObservation> = BTreeMap::new();
+    for (idx, (row, spec)) in obs.tables.iter().zip(specs.iter()).enumerate() {
+        if row.name != spec.name {
+            return Err(format!(
+                "table[{idx}] name mismatch: expected {:?}, observed {:?}",
+                spec.name, row.name
+            ));
+        }
+        if row.shape.as_slice() != spec.shape {
+            return Err(format!(
+                "{}: shape mismatch: expected {:?}, observed {:?}",
+                spec.name, spec.shape, row.shape
+            ));
+        }
+        if row.dtype != spec.dtype {
+            return Err(format!(
+                "{}: dtype mismatch: expected {:?}, observed {:?}",
+                spec.name, spec.dtype, row.dtype
+            ));
+        }
+        if !is_lower_hex(&row.cpu_sha256, 64) {
+            return Err(format!(
+                "{}: invalid cpu_sha256 {:?}",
+                spec.name, row.cpu_sha256
+            ));
+        }
+        if row.cpu_sha256 != spec.pinned_sha256 {
+            return Err(format!(
+                "{}: cpu_sha256 mismatch (expected {}, observed {})",
+                spec.name, spec.pinned_sha256, row.cpu_sha256
+            ));
+        }
+
+        if row.witnesses.len() != spec.witnesses.len() {
+            return Err(format!(
+                "{}: expected {} witnesses, observed {}",
+                spec.name,
+                spec.witnesses.len(),
+                row.witnesses.len()
+            ));
+        }
+        for (w_obs, w_spec) in row.witnesses.iter().zip(spec.witnesses.iter()) {
+            if w_obs.flat_index != w_spec.flat_index {
+                return Err(format!(
+                    "{}: witness flat_index mismatch: expected {}, observed {}",
+                    spec.name, w_spec.flat_index, w_obs.flat_index
+                ));
+            }
+            if spec.dtype == "int64" {
+                let Some(val) = w_obs.i64 else {
+                    return Err(format!("{}: int64 witness missing i64 field", spec.name));
+                };
+                if val != w_spec.bits_or_i64 as i64 {
+                    return Err(format!(
+                        "{}[{}]: i64 witness mismatch: expected {}, observed {val}",
+                        spec.name, w_spec.flat_index, w_spec.bits_or_i64 as i64
+                    ));
+                }
+            } else {
+                let Some(bits) = w_obs.bits.as_deref() else {
+                    return Err(format!("{}: float64 witness missing bits field", spec.name));
+                };
+                if !is_lower_hex(bits, 16) {
+                    return Err(format!("{}: invalid witness hex bits {bits:?}", spec.name));
+                }
+                let expected_hex = format!("{:016x}", w_spec.bits_or_i64);
+                if bits != expected_hex {
+                    let obs_raw = u64::from_str_radix(bits, 16).unwrap_or(0);
+                    let ulp = f64_ulp_distance(
+                        f64::from_bits(obs_raw),
+                        f64::from_bits(w_spec.bits_or_i64),
+                    )
+                    .map_or_else(|| "non-finite".into(), |u| format!("{u} ULP"));
+                    return Err(format!(
+                        "{}[{}]: float64 witness mismatch (expected {expected_hex}, observed {bits}, drift {ulp})",
+                        spec.name, w_spec.flat_index
+                    ));
+                }
+            }
+        }
+
+        match mode {
+            ParityMode::RequireCuda => {
+                let Some(cuda_sha) = row.cuda_sha256.as_deref() else {
+                    return Err(format!(
+                        "{}: incomplete CUDA coverage (missing cuda_sha256)",
+                        spec.name
+                    ));
+                };
+                if !is_lower_hex(cuda_sha, 64) {
+                    return Err(format!("{}: invalid cuda_sha256 {cuda_sha:?}", spec.name));
+                }
+                if cuda_sha != row.cpu_sha256 {
+                    return Err(format!(
+                        "{}: CPU-vs-CUDA SHA-256 divergence (cpu {}, cuda {cuda_sha})",
+                        spec.name, row.cpu_sha256
+                    ));
+                }
+                let mismatches = row.cuda_mismatches.ok_or_else(|| {
+                    format!(
+                        "{}: incomplete CUDA coverage (missing cuda_mismatches)",
+                        spec.name
+                    )
+                })?;
+                let max_ulp = row.cuda_max_ulp.ok_or_else(|| {
+                    format!(
+                        "{}: incomplete CUDA coverage (missing cuda_max_ulp)",
+                        spec.name
+                    )
+                })?;
+                if mismatches != 0 || max_ulp != 0 {
+                    return Err(format!(
+                        "{}: CPU-vs-CUDA drift exceeded 0 ULP (mismatches={mismatches}, max_ulp={max_ulp})",
+                        spec.name
+                    ));
+                }
+            }
+            ParityMode::CpuOnly => {
+                if row.cuda_sha256.is_some()
+                    || row.cuda_mismatches.is_some()
+                    || row.cuda_max_ulp.is_some()
+                {
+                    return Err(format!(
+                        "{}: cpu-only mode rejected partial CUDA fields",
+                        spec.name
+                    ));
+                }
+            }
+        }
+
+        by_name.insert(spec.name, row);
+    }
+
+    for (public_name, cached_name) in [
+        ("temporal.retention_030", "temporal._basic_retention_030"),
+        ("temporal.retention_050", "temporal._basic_retention_050"),
+    ] {
+        if by_name[public_name].cpu_sha256 != by_name[cached_name].cpu_sha256 {
+            return Err(format!(
+                "{public_name} and {cached_name} disagree in cpu_sha256"
+            ));
+        }
+    }
+
+    Ok(())
+}
+
+fn load_recorded_receipt() -> Result<ConstantTablesObservation, String> {
+    serde_json::from_slice(EMBEDDED_RECEIPT_BYTES)
+        .map_err(|err| format!("parse embedded constant-tables receipt: {err}"))
+}
+
+fn perturb_one_ulp_digest(values: &[f64], index: usize) -> (String, String) {
+    let orig = sha256_f64_le(values);
+    let mut mutated = values.to_vec();
+    mutated[index] = f64::from_bits(mutated[index].to_bits() + 1);
+    let mutated_sha = sha256_f64_le(&mutated);
+    (orig, mutated_sha)
+}
+
+fn run_planted_controls() -> Result<usize, String> {
+    let specs = pinned_table_specs();
+    // 1. Independent Rust mathematical recomputation must pass.
+    let _report = verify_independent_rust_tables(&specs)?;
+
+    // 2. Independently recorded Modal L4:2 receipt must pass (non-circular: loaded from JSON file).
+    let sha = canonical_recipe_sha256();
+    let receipt = load_recorded_receipt()?;
+    verify_observation_against_specs(
+        &receipt,
+        &specs,
+        &sha,
+        ParityMode::RequireCuda,
+        PinPolicy::PinnedRelease,
+    )?;
+
+    let mut caught = 0usize;
+
+    // 3. Non-circularity control: replacing ANY single pinned digest in `specs`
+    //    with 64 zeros MUST fail verification against the recorded receipt.
+    for table_idx in 0..specs.len() {
+        let mut bad_specs = specs.clone();
+        bad_specs[table_idx].pinned_sha256 = "0".repeat(64);
+        let err = verify_observation_against_specs(
+            &receipt,
+            &bad_specs,
+            &sha,
+            ParityMode::RequireCuda,
+            PinPolicy::PinnedRelease,
+        )
+        .expect_err("zeroed pinned digest must fail against recorded receipt");
+        if !err.contains("cpu_sha256 mismatch") {
+            return Err(format!(
+                "non-circularity control[{table_idx}] failed with unexpected error {err:?}"
+            ));
+        }
+    }
+    caught += specs.len();
+
+    // 4. Direct 1-ULP perturbation on the Rust-recomputed calibrated window must
+    //    change its SHA-256 digest and fail verification, and restoration recovers PASS.
+    let computed = compute_independent_tables();
+    let (orig_win_sha, mutated_win_sha) = perturb_one_ulp_digest(&computed.calibrated_window, 89);
+    if orig_win_sha == mutated_win_sha {
+        return Err("1-ULP window perturbation did not change SHA-256 digest".into());
+    }
+    let mut win_obs = receipt.clone();
+    win_obs.tables[1].cuda_sha256 = Some(mutated_win_sha);
+    win_obs.tables[1].cuda_mismatches = Some(1);
+    win_obs.tables[1].cuda_max_ulp = Some(1);
+    if verify_observation_against_specs(
+        &win_obs,
+        &specs,
+        &sha,
+        ParityMode::RequireCuda,
+        PinPolicy::PinnedRelease,
+    )
+    .is_ok()
+    {
+        return Err("1-ULP perturbed window unexpectedly passed".into());
+    }
+    win_obs.tables[1].cuda_sha256 = receipt.tables[1].cuda_sha256.clone();
+    win_obs.tables[1].cuda_mismatches = Some(0);
+    win_obs.tables[1].cuda_max_ulp = Some(0);
+    verify_observation_against_specs(
+        &win_obs,
+        &specs,
+        &sha,
+        ParityMode::RequireCuda,
+        PinPolicy::PinnedRelease,
+    )?;
+    caught += 1;
+
+    // 5. Planted-mistake negative controls covering provenance, CUDA coverage,
+    //    pre-#429 drift witnesses, and 1-ULP perturbations across every drifting table.
+    type Mutator = Box<dyn Fn(&mut ConstantTablesObservation)>;
+    let mut controls: Vec<(String, Mutator, ParityMode, &'static str)> = vec![
+        (
+            "one-ulp-window-cpu-witness".into(),
+            Box::new(|o| {
+                let bumped = 0x3f0b_28f2_a3bc_50bf_u64 + 1;
+                o.tables[1].witnesses[1].bits = Some(format!("{bumped:016x}"));
+            }),
+            ParityMode::RequireCuda,
+            "drift 1 ULP",
+        ),
+        (
+            "pre429-cuda-46ulp-window-drift-witness".into(),
+            Box::new(|o| {
+                o.tables[1].witnesses[1].bits = Some("3f0b28f2a3bc50a8".into());
+            }),
+            ParityMode::RequireCuda,
+            "drift 23 ULP",
+        ),
+        (
+            "pre429-cuda-35ulp-gain-drift-witness".into(),
+            Box::new(|o| {
+                o.tables[3].witnesses[1].bits = Some("3f04fc3737ea9639".into());
+            }),
+            ParityMode::RequireCuda,
+            "drift 12 ULP",
+        ),
+        (
+            "cpu-only-rejected-under-require-cuda".into(),
+            Box::new(|o| {
+                o.cuda_device = None;
+                for row in &mut o.tables {
+                    row.cuda_sha256 = None;
+                    row.cuda_mismatches = None;
+                    row.cuda_max_ulp = None;
+                }
+            }),
+            ParityMode::RequireCuda,
+            "incomplete CUDA coverage: missing cuda_device",
+        ),
+        (
+            "partial-cuda-rejected-under-cpu-only".into(),
+            Box::new(|o| {
+                o.cuda_device = None;
+                for row in &mut o.tables[1..] {
+                    row.cuda_sha256 = None;
+                    row.cuda_mismatches = None;
+                    row.cuda_max_ulp = None;
+                }
+            }),
+            ParityMode::CpuOnly,
+            "cpu-only mode rejected partial CUDA fields",
+        ),
+        (
+            "missing-cuda-sha256-on-single-table".into(),
+            Box::new(|o| {
+                o.tables[8].cuda_sha256 = None;
+            }),
+            ParityMode::RequireCuda,
+            "incomplete CUDA coverage (missing cuda_sha256)",
+        ),
+        (
+            "wrong-wheel-sha256-pin".into(),
+            Box::new(|o| {
+                o.wheel_sha256 = "0".repeat(64);
+            }),
+            ParityMode::RequireCuda,
+            "wheel_sha256 mismatch",
+        ),
+        (
+            "wrong-commit-pin".into(),
+            Box::new(|o| {
+                o.torch2fmodel_commit = "a".repeat(40);
+            }),
+            ParityMode::RequireCuda,
+            "torch2fmodel_commit mismatch",
+        ),
+        (
+            "cpu-vs-cuda-sha256-divergence-noise-weight".into(),
+            Box::new(|o| {
+                o.tables[12].cuda_sha256 = Some("f".repeat(64));
+            }),
+            ParityMode::RequireCuda,
+            "CPU-vs-CUDA SHA-256 divergence",
+        ),
+        (
+            "cpu-vs-cuda-nonzero-ulp-flag".into(),
+            Box::new(|o| {
+                o.tables[7].cuda_mismatches = Some(1);
+                o.tables[7].cuda_max_ulp = Some(1);
+            }),
+            ParityMode::RequireCuda,
+            "exceeded 0 ULP",
+        ),
+        (
+            "int64-band-bins-witness-mismatch".into(),
+            Box::new(|o| {
+                o.tables[4].witnesses[0].i64 = Some(4);
+            }),
+            ParityMode::RequireCuda,
+            "i64 witness mismatch",
+        ),
+        (
+            "wrong-shape-lower-transfer".into(),
+            Box::new(|o| {
+                o.tables[15].shape = vec![109, 108];
+            }),
+            ParityMode::RequireCuda,
+            "shape mismatch",
+        ),
+        (
+            "wrong-dtype-band-bins".into(),
+            Box::new(|o| {
+                o.tables[4].dtype = "float64".into();
+            }),
+            ParityMode::RequireCuda,
+            "dtype mismatch",
+        ),
+        (
+            "missing-table".into(),
+            Box::new(|o| {
+                o.tables.pop();
+            }),
+            ParityMode::RequireCuda,
+            "expected 16 constant tables",
+        ),
+        (
+            "recipe-digest-mismatch".into(),
+            Box::new(|o| {
+                o.recipe_sha256 = "0".repeat(64);
+            }),
+            ParityMode::RequireCuda,
+            "recipe_sha256 mismatch",
+        ),
+        (
+            "schema-mismatch".into(),
+            Box::new(|o| {
+                o.schema = "constant-tables-observation-v0".into();
+            }),
+            ParityMode::RequireCuda,
+            "schema mismatch",
+        ),
+    ];
+
+    for table_idx in [5usize, 6, 7, 8, 9, 12, 13, 15] {
+        let (slot, _, _) = specs[table_idx].pre429_cuda_witness.unwrap();
+        let expected_bits = specs[table_idx].witnesses[slot].bits_or_i64;
+        let name = format!("one-ulp-drift-{}", specs[table_idx].name);
+        controls.push((
+            name,
+            Box::new(move |o| {
+                o.tables[table_idx].witnesses[slot].bits =
+                    Some(format!("{:016x}", expected_bits + 1));
+            }),
+            ParityMode::RequireCuda,
+            "drift 1 ULP",
+        ));
+    }
+
+    for (name, mutate, mode, expected_substring) in &controls {
+        let mut mutated = receipt.clone();
+        mutate(&mut mutated);
+        match verify_observation_against_specs(
+            &mutated,
+            &specs,
+            &sha,
+            *mode,
+            PinPolicy::PinnedRelease,
+        ) {
+            Ok(()) => {
+                return Err(format!("planted control {name:?} unexpectedly passed"));
+            }
+            Err(reason) => {
+                if !reason.contains(expected_substring) {
+                    return Err(format!(
+                        "planted control {name:?} failed with unexpected reason {reason:?} (expected substring {expected_substring:?})"
+                    ));
+                }
+            }
+        }
+    }
+    caught += controls.len();
+
+    // 6. Exercise the public `check` CLI entrypoint directly: default `check`
+    //    enforces PinnedRelease (rejecting zeroed wheel SHA-256 and 40-'a' commit)
+    //    and RequireCuda (rejecting CPU-only receipts unless --cpu-only is passed).
+    let raw_receipt = std::str::from_utf8(EMBEDDED_RECEIPT_BYTES)
+        .map_err(|err| format!("UTF-8 embedded receipt: {err}"))?;
+    let default_pass = run_check_cli(&[], raw_receipt)?;
+    if !default_pass.contains("0 ULP CPU-vs-CUDA") || !default_pass.contains("pinned release 0.9.3") {
+        return Err(format!("unexpected default check message: {default_pass}"));
+    }
+
+    let zero_wheel_json = raw_receipt.replacen(PINNED_WHEEL_SHA256, &"0".repeat(64), 1);
+    let err = run_check_cli(&[], &zero_wheel_json)
+        .expect_err("public check must reject zeroed wheel_sha256 by default");
+    if !err.contains("wheel_sha256 mismatch") {
+        return Err(format!("unexpected public check wheel error: {err}"));
+    }
+    caught += 1;
+
+    let bogus_commit_json = raw_receipt.replacen(PINNED_COMMIT, &"a".repeat(40), 1);
+    let err = run_check_cli(&[], &bogus_commit_json)
+        .expect_err("public check must reject bogus commit by default");
+    if !err.contains("torch2fmodel_commit mismatch") {
+        return Err(format!("unexpected public check commit error: {err}"));
+    }
+    caught += 1;
+
+    let opt_in = run_check_cli(&["--allow-candidate-pins"], &zero_wheel_json)?;
+    if !opt_in.contains("candidate pins") {
+        return Err(format!("opt-in candidate check must disclose unpinned pins: {opt_in}"));
+    }
+
+    // Explicit CPU-only mode passes strictly CPU-only observation (with no CUDA fields)
+    // and reports CPU-ONLY explicitly, while default `check` rejects it.
+    let mut cpu_only_val: Value =
+        serde_json::from_str(raw_receipt).map_err(|err| format!("parse receipt value: {err}"))?;
+    cpu_only_val.as_object_mut().unwrap().remove("cuda_device");
+    for tbl in cpu_only_val["tables"].as_array_mut().unwrap() {
+        let obj = tbl.as_object_mut().unwrap();
+        obj.remove("cuda_sha256");
+        obj.remove("cuda_mismatches");
+        obj.remove("cuda_max_ulp");
+    }
+    let cpu_only_json =
+        serde_json::to_string(&cpu_only_val).map_err(|err| format!("serialize cpu-only: {err}"))?;
+    let err = run_check_cli(&[], &cpu_only_json)
+        .expect_err("public check must reject CPU-only receipt without --cpu-only");
+    if !err.contains("incomplete CUDA coverage") {
+        return Err(format!("unexpected public check cpu-only error: {err}"));
+    }
+    caught += 1;
+    let cpu_only_msg = run_check_cli(&["--cpu-only"], &cpu_only_json)?;
+    if !cpu_only_msg.contains("CPU-ONLY; CUDA parity NOT MEASURED") {
+        return Err(format!("unexpected cpu-only check message: {cpu_only_msg}"));
+    }
+
+    Ok(caught)
+}
+
+fn run_check_cli(args: &[&str], stdin_json: &str) -> Result<String, String> {
+    let mut cpu_only = false;
+    let mut allow_candidate_pins = false;
+    for &arg in args {
+        match arg {
+            "--cpu-only" => cpu_only = true,
+            "--allow-candidate-pins" => allow_candidate_pins = true,
+            other => {
+                return Err(format!(
+                    "unsupported check option {other:?}; usage: constant-table-claims check [--cpu-only] [--allow-candidate-pins]"
+                ));
+            }
+        }
+    }
+    let mode = if cpu_only {
+        ParityMode::CpuOnly
+    } else {
+        ParityMode::RequireCuda
+    };
+    let pin_policy = if allow_candidate_pins {
+        PinPolicy::CandidateFormat
+    } else {
+        PinPolicy::PinnedRelease
+    };
+    let obs: ConstantTablesObservation =
+        serde_json::from_str(stdin_json).map_err(|err| format!("invalid observation JSON: {err}"))?;
+    let sha = canonical_recipe_sha256();
+    let specs = pinned_table_specs();
+    verify_observation_against_specs(&obs, &specs, &sha, mode, pin_policy)?;
+
+    let pin_note = if pin_policy == PinPolicy::CandidateFormat {
+        "; candidate pins (unpinned wheel/commit)"
+    } else {
+        "; pinned release 0.9.3"
+    };
+    if mode == ParityMode::CpuOnly {
+        Ok(format!(
+            "PASS constant-table-claims verified {} tables (CPU-ONLY; CUDA parity NOT MEASURED{pin_note}; recipe {}, torch2fmodel {}, torch {})",
+            obs.tables.len(),
+            sha,
+            obs.torch2fmodel_version,
+            obs.torch
+        ))
+    } else {
+        Ok(format!(
+            "PASS constant-table-claims verified {} tables at 0 ULP CPU-vs-CUDA (recipe {}{pin_note}, torch2fmodel {}, torch {}, cuda {})",
+            obs.tables.len(),
+            sha,
+            obs.torch2fmodel_version,
+            obs.torch,
+            obs.cuda_device.as_deref().unwrap_or("unknown")
+        ))
+    }
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.first().map(String::as_str) {
+        Some("inputs") => {
+            let bytes = canonical_recipe_bytes();
+            let stdout = io::stdout();
+            let mut lock = stdout.lock();
+            if let Err(err) = io::Write::write_all(&mut lock, &bytes) {
+                eprintln!("FAIL write recipe: {err}");
+                return ExitCode::FAILURE;
+            }
+            ExitCode::SUCCESS
+        }
+        Some("check") => {
+            let flags: Vec<&str> = args[1..].iter().map(String::as_str).collect();
+            let mut buf = String::new();
+            if let Err(err) = io::stdin().read_to_string(&mut buf) {
+                eprintln!("FAIL read stdin: {err}");
+                return ExitCode::FAILURE;
+            }
+            match run_check_cli(&flags, &buf) {
+                Ok(msg) => {
+                    println!("{msg}");
+                    ExitCode::SUCCESS
+                }
+                Err(reason) => {
+                    eprintln!("FAIL {reason}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        Some("--controls") | None => match run_planted_controls() {
+            Ok(count) => {
+                println!(
+                    "PASS constant-table-claims verified recorded 0.9.3 L4:2 receipt (5 exact-digest + 11 libm-witness-bounded tables) and {count} planted negative controls"
+                );
+                ExitCode::SUCCESS
+            }
+            Err(reason) => {
+                eprintln!("FAIL {reason}");
+                ExitCode::FAILURE
+            }
+        },
+        _ => {
+            eprintln!(
+                "Usage: constant-table-claims [inputs|check [--cpu-only] [--allow-candidate-pins]|--controls]"
+            );
+            ExitCode::from(2)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn independent_rust_tables_match_exact_digests_and_libm_witness_bounds() {
+        let specs = pinned_table_specs();
+        let report = verify_independent_rust_tables(&specs).expect("independent tables must verify");
+        assert_eq!(report.len(), specs.len());
+        let exact_count = specs
+            .iter()
+            .filter(|s| s.oracle_kind == OracleKind::ExactFullDigest)
+            .count();
+        assert_eq!(exact_count, 5);
+        for spec in &specs {
+            if spec.oracle_kind == OracleKind::ExactFullDigest {
+                let (digest, ulp) = &report[spec.name];
+                assert_eq!(digest, &spec.pinned_sha256, "{} digest mismatch", spec.name);
+                assert_eq!(*ulp, 0, "{} ULP must be 0", spec.name);
+            }
+        }
+    }
+
+    #[test]
+    fn one_ulp_perturbation_breaks_every_float64_table_digest() {
+        let specs = pinned_table_specs();
+        let computed = compute_independent_tables();
+        for spec in &specs {
+            if spec.dtype != "float64" {
+                continue;
+            }
+            let vals = computed.f64_slice(spec.name).unwrap();
+            let (orig, mutated) = perturb_one_ulp_digest(vals, spec.witnesses[0].flat_index);
+            assert_ne!(
+                orig, mutated,
+                "{}: 1-ULP perturbation must alter SHA-256",
+                spec.name
+            );
+            assert_eq!(computed.digest(spec.name).unwrap(), orig);
+        }
+    }
+
+    #[test]
+    fn planted_controls_including_non_circularity_all_fail_verifier() {
+        let count = run_planted_controls().expect("planted controls must pass");
+        assert!(count >= 41);
+    }
+
+    #[test]
+    fn canonical_recipe_is_deterministic_and_covers_all_16_tables() {
+        let sha = canonical_recipe_sha256();
+        assert_eq!(sha.len(), 64);
+        assert_eq!(sha, canonical_recipe_sha256());
+        let val = canonical_recipe_value();
+        assert_eq!(val["tables"].as_array().unwrap().len(), 16);
+    }
+}

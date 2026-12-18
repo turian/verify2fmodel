@@ -153,6 +153,7 @@ fn replace_once(source: &str, old: &str, new: &str) -> Result<String> {
 const PCM: &str = "formal/lean/PcmBounds.lean";
 const REVERSE: &str = "formal/lean/ReverseEndpoint.lean";
 const BRIDGE: &str = "formal/lean/EndpointBridge.lean";
+const SATURATION: &str = "formal/lean/PcmSaturation.lean";
 
 fn weaker_pcm(source: &str) -> Result<String> {
     let theorem = "\ntheorem fiveMagnitudeSum_le (a b c d e : Int)";
@@ -182,6 +183,21 @@ fn weaker_bridge(source: &str) -> Result<String> {
     )
 }
 
+fn weaker_saturation(source: &str) -> Result<String> {
+    let original = concat!(
+        "\ntheorem wrapping_i16_abs_of_min_fails_activity :\n",
+        "    wrappingFiveSampleSum (-32768) (-32768) (-32768) (-32768) (-32768) = -163840 ∧\n",
+        "      wrappingFiveSampleHit (-32768) (-32768) (-32768) (-32768) (-32768) = false ∧\n",
+        "      PcmBounds.fiveSampleHit (-32768) (-32768) (-32768) (-32768) (-32768) = true := by\n",
+        "  decide\n"
+    );
+    replace_once(
+        source,
+        original,
+        "\ntheorem wrapping_i16_abs_of_min_fails_activity : True := trivial\n",
+    )
+}
+
 // Assume only the helper bound. Keep the target theorem and its proof intact.
 fn extra_axiom(source: &str) -> Result<String> {
     let changed = replace_once(
@@ -208,14 +224,16 @@ fn check(work: &Path) -> Result {
         PCM,
         REVERSE,
         BRIDGE,
+        SATURATION,
         "formal/lean/Model.lean",
     ] {
         fs::copy(file, work.join(file))?;
     }
-    run(Command::new("sha256sum").args(["Challenge.lean", "comparator.json", REVERSE, BRIDGE]))?;
+    run(Command::new("sha256sum").args(["Challenge.lean", "comparator.json", REVERSE, BRIDGE, SATURATION]))?;
     let pcm = fs::read_to_string(work.join(PCM))?;
     let reverse = fs::read_to_string(work.join(REVERSE))?;
     let bridge = fs::read_to_string(work.join(BRIDGE))?;
+    let saturation = fs::read_to_string(work.join(SATURATION))?;
 
     // Only two phases run lake check. Estimate each repeated operation separately.
     let started = Instant::now();
@@ -223,7 +241,7 @@ fn check(work: &Path) -> Result {
         let elapsed = started.elapsed().as_secs();
         let _ = writeln!(
             io::stderr(),
-            "Lean {done}/7 complete | {phase} | elapsed {elapsed}s | ETA {eta}"
+            "Lean {done}/8 complete | {phase} | elapsed {elapsed}s | ETA {eta}"
         );
     };
     progress(0, "original statements", "unavailable");
@@ -233,7 +251,7 @@ fn check(work: &Path) -> Result {
     let kernels = replay_start.elapsed();
 
     let repeat = started.elapsed().as_secs();
-    let eta = format!("~{repeat}s plus build and five rejections");
+    let eta = format!("~{repeat}s plus build and six rejections");
     progress(1, "weaker magnitude bound", &eta);
     fs::write(work.join(PCM), weaker_pcm(&pcm)?)?;
     run(Command::new("lake").current_dir(work).arg("check"))?;
@@ -245,14 +263,14 @@ fn check(work: &Path) -> Result {
     let rejection = rejection_start.elapsed();
 
     let remaining = |n: u32| format!("~{}s plus build", (kernels + rejection * n).as_secs());
-    progress(2, "extra axiom", &remaining(4));
+    progress(2, "extra axiom", &remaining(5));
     fs::write(work.join(PCM), extra_axiom(&pcm)?)?;
     reject(
         work,
         "Illegal axiom detected: 'FirstSlice.PcmBounds.pcm16MagnitudeBound'",
     )?;
 
-    progress(3, "weaker bounds exchange", &remaining(3));
+    progress(3, "weaker bounds exchange", &remaining(4));
     fs::write(work.join(PCM), weaker_bounds_exchange(&pcm)?)?;
     run(Command::new("lake")
         .current_dir(work)
@@ -263,7 +281,7 @@ fn check(work: &Path) -> Result {
     )?;
     fs::write(work.join(PCM), pcm)?;
 
-    progress(4, "weaker reverse endpoint", &remaining(2));
+    progress(4, "weaker reverse endpoint", &remaining(3));
     fs::write(work.join(REVERSE), weaker_reverse(&reverse)?)?;
     run(Command::new("lake")
         .current_dir(work)
@@ -274,7 +292,7 @@ fn check(work: &Path) -> Result {
     )?;
     fs::write(work.join(REVERSE), reverse)?;
 
-    progress(5, "weaker endpoint bridge", &remaining(1));
+    progress(5, "weaker endpoint bridge", &remaining(2));
     fs::write(work.join(BRIDGE), weaker_bridge(&bridge)?)?;
     run(Command::new("lake")
         .current_dir(work)
@@ -285,12 +303,23 @@ fn check(work: &Path) -> Result {
     )?;
     fs::write(work.join(BRIDGE), bridge)?;
 
+    progress(6, "weaker saturation wrapping", &remaining(1));
+    fs::write(work.join(SATURATION), weaker_saturation(&saturation)?)?;
+    run(Command::new("lake")
+        .current_dir(work)
+        .args(["build", "Model"]))?;
+    reject(
+        work,
+        "Challenge and solution theorem statement do not match: 'FirstSlice.PcmSaturation.wrapping_i16_abs_of_min_fails_activity'",
+    )?;
+    fs::write(work.join(SATURATION), saturation)?;
+
     let eta = format!("~{}s", kernels.as_secs());
-    progress(6, "restored statements", &eta);
+    progress(7, "restored statements", &eta);
     replay(work, "restored")?;
-    progress(7, "verified", "0s");
+    progress(8, "verified", "0s");
     println!(
-        "We rejected four weaker statements and the unapproved axiom, then rechecked the originals."
+        "We rejected five weaker statements and the unapproved axiom, then rechecked the originals."
     );
     Ok(())
 }
@@ -300,6 +329,7 @@ fn independent_mutations() {
     let pcm = include_str!("../formal/lean/PcmBounds.lean");
     let reverse = include_str!("../formal/lean/ReverseEndpoint.lean");
     let bridge = include_str!("../formal/lean/EndpointBridge.lean");
+    let saturation = include_str!("../formal/lean/PcmSaturation.lean");
     assert_eq!(
         weaker_pcm(pcm).unwrap().replace(" (_same : a = b)", ""),
         pcm
@@ -322,6 +352,9 @@ fn independent_mutations() {
             .replace(" (_nonempty : r ≠ [])", ""),
         bridge
     );
+    let weak_sat = weaker_saturation(saturation).unwrap();
+    assert!(weak_sat.contains("\ntheorem wrapping_i16_abs_of_min_fails_activity : True := trivial\n"));
+    assert_ne!(weak_sat, saturation);
     let mutated = extra_axiom(pcm).unwrap();
     assert!(mutated.contains("axiom pcm16MagnitudeBound (x : Int)"));
     assert!(mutated.contains("x.natAbs ≤ 32768\n\n/-- Even five copies"));
