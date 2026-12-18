@@ -107,7 +107,7 @@ and check the sdist digest. Public qualification also requires the
 The [original 0.9.0 replay](https://github.com/turian/verify2fmodel/tree/ad8246a21c2c8f405012b760e1a99446313bfd60)
 predates the release tag.
 
-Before running a new release qualification (for example `0.9.3`), we land the
+Before running a new release qualification (for example `0.9.4`), we land the
 cross-repo prerequisites in three strict steps:
 
 1. **Observer compatibility in torch2fmodel.** We confirm that the pinned
@@ -250,8 +250,8 @@ profile still needs:
    fallback;
 4. `uv pip` `--require-hashes` compatibility when installing the verified
    candidate wheel;
-5. a `0.9.3` candidate directory (`CANDIDATE_VERSION` is pinned to `0.9.3`), so
-   no non-0.9.3 control run has yet exercised the full pipeline end to end.
+5. a `0.9.4` candidate directory (`CANDIDATE_VERSION` is pinned to `0.9.4`), so
+   no non-0.9.4 control run has yet exercised the full pipeline end to end.
 
 The hosted `odaq.yml` workflow remains intact and is still the only producer
 that has run end to end until
