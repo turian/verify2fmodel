@@ -1146,9 +1146,7 @@ def firstActive : List (Option Nat) → Option Nat
 
 theorem firstActive_append (xs ys : List (Option Nat)) :
     firstActive (xs ++ ys) =
-      (match firstActive xs with
-       | none => firstActive ys
-       | some a => some a) := by
+      Option.casesOn (motive := fun _ => Option Nat) (firstActive xs) (firstActive ys) some := by
   induction xs with
   | nil => rfl
   | cons x xs ih =>

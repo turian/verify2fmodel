@@ -1,3 +1,5 @@
+import Std
+
 /-! The input to each block is the absolute start of each channel's first
 qualifying five-sample window, or none when that channel has no hit.
 Computing those hits from PCM is outside this specification. -/
@@ -15,9 +17,7 @@ def firstActive : List (Option Nat) → Option Nat
 
 theorem firstActive_append (xs ys : List (Option Nat)) :
     firstActive (xs ++ ys) =
-      (match firstActive xs with
-       | none => firstActive ys
-       | some a => some a) := by
+      Option.casesOn (motive := fun _ => Option Nat) (firstActive xs) (firstActive ys) some := by
   induction xs with
   | nil => rfl
   | cons x xs ih =>
