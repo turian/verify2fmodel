@@ -31,7 +31,7 @@ Across all `16` official ITU conformance items (`MEASURED`), `torch2fmodel 0.9.3
 
 ### Four `PQCB.m` Table 6 discrepancies and SASSEC `182`-pair ranking sensitivity (`OBSERVED` / `MEASURED`)
 
-ITU-R BS.1387-1 (pp. 37–40) and BS.1387-2 (pp. 38–41) have `0/109` Table 6 differences (`OBSERVED`). McGill `PQCB.m` (and `AFsp-v9r0` `CB/PQCB.h`, mirrored in `torch2fmodel/_basic_bands.py`) hardcodes four transcription typos, verified by executable Rust claims and 16 planted negative controls in [verification/constant_tables.rs](../verification/constant_tables.rs):
+ITU-R BS.1387-1 (pp. 37–40) and BS.1387-2 (pp. 38–41) have `0/109` Table 6 differences (`OBSERVED`). McGill `PQCB.m` (and `AFsp-v9r0` `CB/PQCB.h`, mirrored in `torch2fmodel/_basic_bands.py`) hardcodes four transcription typos, verified bit-for-bit against all 327 ITU Table 6 entries with 18 planted negative controls in [verification/constant_tables.rs](../verification/constant_tables.rs):
 
 - `fu[28]`: `933.113` → `933.119 Hz` (`+0.006 Hz`; analytical `933.119 Hz`)
 - `fl[66]`: `3853.817` → `3853.348 Hz` (`-0.469 Hz`; analytical `3853.347 Hz`)

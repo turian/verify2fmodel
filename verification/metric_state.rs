@@ -14,9 +14,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 const RECIPE_SCHEMA: &str = "metric-state-recipe-v1";
 const OBSERVATION_SCHEMA: &str = "metric-state-observation-v1";
-const PINNED_VERSION: &str = "0.9.3";
+const PINNED_VERSION: &str = "0.9.4";
 const PINNED_WHEEL_SHA256: &str =
-    "7736d69ba44db47e79dc892a689c0ed859e793ab695ab39cba74f3a30252fc46";
+    "f018d40a87f03df919d33bddb0cec54a3fdb2ea3399ac9ef06c9a7a0d6193d6c";
 const PINNED_OBSERVER_SHA256: &str =
     "1227b126109e4f5d9490ba30fe0feb49a8c5928b0dd400e3a65c3975c55b9758";
 const PINNED_INSTALLATION_HELPER_SHA256: &str =
@@ -1266,7 +1266,7 @@ fn run_planted_controls() -> Result<usize, String> {
 
     // Exercise the public `check` CLI entrypoint directly: default `check`
     // enforces PinnedRelease (independently supplied CLI wheel SHA-256,
-    // observer SHA-256, installation.py SHA-256, and torch2fmodel 0.9.3;
+    // observer SHA-256, installation.py SHA-256, and torch2fmodel 0.9.4;
     // self-reported JSON digests alone are rejected) and emits verified
     // digests in the PASS line.
     let baseline_json = serde_json::to_string(&baseline)
@@ -1283,7 +1283,7 @@ fn run_planted_controls() -> Result<usize, String> {
         &baseline_json,
     )?;
     for needle in [
-        "pinned release 0.9.3",
+        "pinned release 0.9.4",
         PINNED_WHEEL_SHA256,
         PINNED_OBSERVER_SHA256,
         PINNED_INSTALLATION_HELPER_SHA256,
@@ -1303,7 +1303,7 @@ fn run_planted_controls() -> Result<usize, String> {
         .map_err(|err| format!("serialize self-reported observation: {err}"))?;
 
     let mut wrong_version = baseline.clone();
-    wrong_version.torch2fmodel_version = "0.9.2".into();
+    wrong_version.torch2fmodel_version = "0.9.3".into();
     let wrong_version_json = serde_json::to_string(&wrong_version)
         .map_err(|err| format!("serialize wrong-version observation: {err}"))?;
 

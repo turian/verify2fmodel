@@ -30,12 +30,14 @@
 //!   `libm` AND enforce exact `0 ULP` SHA-256 bit-for-bit equality against the
 //!   pinned host `binary64` digests and between CPU and CUDA.
 //! - Directly linked to the SHA-256-verified `_basic_bands.BANDS_HZ` table, we
-//!   also verify all four transcription discrepancies between pinned McGill
-//!   `PQCB.m` / `AFsp-v9r0` `CB/PQCB.h` and ITU-R BS.1387-1/2 Table 6
-//!   (`fu[28]`, `fl[66]`, `fu[70]`, and `fc[100]`), cross-checked against
-//!   analytical `650 * sinh(z / 7)`, FFT bin `198` overlap / interior
-//!   partition-of-unity, and center-derived table sensitivity (including
-//!   spreading `normalization`), with 16 planted negative controls
+//!   also embed all 327 entries of ITU-R BS.1387-1/2 Table 6
+//!   (`BS1387_TABLE6_HZ`, 0/109 differences between -1 and -2) and verify
+//!   bit-for-bit that pinned McGill `PQCB.m` / `AFsp-v9r0` `CB/PQCB.h` differs
+//!   at exactly four transcription typos (`fu[28]`, `fl[66]`, `fu[70]`, and
+//!   `fc[100]`), cross-checked against analytical `650 * sinh(z / 7)`, FFT bin
+//!   `198` overlap / interior partition-of-unity, and center-derived table
+//!   sensitivity (including spreading `normalization`), with 18 planted
+//!   negative controls
 //!   (<https://github.com/turian/verify2fmodel/issues/294#issuecomment-7837554029>).
 
 use serde::Deserialize;
@@ -172,6 +174,121 @@ const BANDS_HZ: [[f64; 3]; BASIC_BANDS] = [
     [17385.420, 17690.045, 18000.000],
 ];
 
+/// Full 109 x 3 = 327-entry ITU-R BS.1387-1 (PDF pp. 37-39) / BS.1387-2
+/// (PDF pp. 38-40) Table 6 Basic Version frequency bands in Hz (`0/109` row
+/// differences between BS.1387-1 and BS.1387-2).
+const BS1387_TABLE6_HZ: [[f64; 3]; BASIC_BANDS] = [
+    [80.000, 91.708, 103.445],
+    [103.445, 115.216, 127.023],
+    [127.023, 138.870, 150.762],
+    [150.762, 162.702, 174.694],
+    [174.694, 186.742, 198.849],
+    [198.849, 211.019, 223.257],
+    [223.257, 235.566, 247.950],
+    [247.950, 260.413, 272.959],
+    [272.959, 285.593, 298.317],
+    [298.317, 311.136, 324.055],
+    [324.055, 337.077, 350.207],
+    [350.207, 363.448, 376.805],
+    [376.805, 390.282, 403.884],
+    [403.884, 417.614, 431.478],
+    [431.478, 445.479, 459.622],
+    [459.622, 473.912, 488.353],
+    [488.353, 502.950, 517.707],
+    [517.707, 532.629, 547.721],
+    [547.721, 562.988, 578.434],
+    [578.434, 594.065, 609.885],
+    [609.885, 625.899, 642.114],
+    [642.114, 658.533, 675.161],
+    [675.161, 692.006, 709.071],
+    [709.071, 726.362, 743.884],
+    [743.884, 761.644, 779.647],
+    [779.647, 797.898, 816.404],
+    [816.404, 835.170, 854.203],
+    [854.203, 873.508, 893.091],
+    [893.091, 912.959, 933.119],
+    [933.119, 953.576, 974.336],
+    [974.336, 995.408, 1016.797],
+    [1016.797, 1038.511, 1060.555],
+    [1060.555, 1082.938, 1105.666],
+    [1105.666, 1128.746, 1152.187],
+    [1152.187, 1175.995, 1200.178],
+    [1200.178, 1224.744, 1249.700],
+    [1249.700, 1275.055, 1300.816],
+    [1300.816, 1326.992, 1353.592],
+    [1353.592, 1380.623, 1408.094],
+    [1408.094, 1436.014, 1464.392],
+    [1464.392, 1493.237, 1522.559],
+    [1522.559, 1552.366, 1582.668],
+    [1582.668, 1613.474, 1644.795],
+    [1644.795, 1676.641, 1709.021],
+    [1709.021, 1741.946, 1775.427],
+    [1775.427, 1809.474, 1844.098],
+    [1844.098, 1879.310, 1915.121],
+    [1915.121, 1951.543, 1988.587],
+    [1988.587, 2026.266, 2064.590],
+    [2064.590, 2103.573, 2143.227],
+    [2143.227, 2183.564, 2224.597],
+    [2224.597, 2266.340, 2308.806],
+    [2308.806, 2352.008, 2395.959],
+    [2395.959, 2440.675, 2486.169],
+    [2486.169, 2532.456, 2579.551],
+    [2579.551, 2627.468, 2676.223],
+    [2676.223, 2725.832, 2776.309],
+    [2776.309, 2827.672, 2879.937],
+    [2879.937, 2933.120, 2987.238],
+    [2987.238, 3042.309, 3098.350],
+    [3098.350, 3155.379, 3213.415],
+    [3213.415, 3272.475, 3332.579],
+    [3332.579, 3393.745, 3455.993],
+    [3455.993, 3519.344, 3583.817],
+    [3583.817, 3649.432, 3716.212],
+    [3716.212, 3784.176, 3853.348],
+    [3853.348, 3923.748, 3995.399],
+    [3995.399, 4068.324, 4142.547],
+    [4142.547, 4218.090, 4294.979],
+    [4294.979, 4373.237, 4452.890],
+    [4452.890, 4533.963, 4616.482],
+    [4616.482, 4700.473, 4785.962],
+    [4785.962, 4872.978, 4961.548],
+    [4961.548, 5051.700, 5143.463],
+    [5143.463, 5236.866, 5331.939],
+    [5331.939, 5428.712, 5527.217],
+    [5527.217, 5627.484, 5729.545],
+    [5729.545, 5833.434, 5939.183],
+    [5939.183, 6046.825, 6156.396],
+    [6156.396, 6267.931, 6381.463],
+    [6381.463, 6497.031, 6614.671],
+    [6614.671, 6734.420, 6856.316],
+    [6856.316, 6980.399, 7106.708],
+    [7106.708, 7235.284, 7366.166],
+    [7366.166, 7499.397, 7635.020],
+    [7635.020, 7773.077, 7913.614],
+    [7913.614, 8056.673, 8202.302],
+    [8202.302, 8350.547, 8501.454],
+    [8501.454, 8655.072, 8811.450],
+    [8811.450, 8970.639, 9132.688],
+    [9132.688, 9297.648, 9465.574],
+    [9465.574, 9636.520, 9810.536],
+    [9810.536, 9987.683, 10168.013],
+    [10168.013, 10351.586, 10538.460],
+    [10538.460, 10728.695, 10922.351],
+    [10922.351, 11119.490, 11320.175],
+    [11320.175, 11524.470, 11732.438],
+    [11732.438, 11944.149, 12159.670],
+    [12159.670, 12379.066, 12602.412],
+    [12602.412, 12829.775, 13061.229],
+    [13061.229, 13296.850, 13536.710],
+    [13536.710, 13780.887, 14029.458],
+    [14029.458, 14282.503, 14540.103],
+    [14540.103, 14802.338, 15069.295],
+    [15069.295, 15341.057, 15617.710],
+    [15617.710, 15899.345, 16186.049],
+    [16186.049, 16477.914, 16775.035],
+    [16775.035, 17077.504, 17385.420],
+    [17385.420, 17690.045, 18000.000],
+];
+
 const BARK_FREQ_SCALE_HZ: f64 = 650.0;
 const BARK_DIVISOR: f64 = 7.0;
 const BASIC_LOWER_HZ: f64 = 80.0;
@@ -257,11 +374,15 @@ fn analytical_bs1387_basic_bands(
 
 /// Analytical-to-Table-6 tolerance (`0.001 + 5e-7 * f` Hz): ITU-R BS.1387-1/2
 /// Table 6 rounds frequencies to 3 decimal places, and across all 327 entries
-/// about 100 upper-band entries deviate from `650 * sinh(z / 7)` by more than
-/// `0.0005 Hz`, growing with frequency to a maximum of `0.002505 Hz` at
-/// `fu[107]` / `fl[108]` (`17385.420 Hz` vs `17385.417495 Hz`, `≈ 1.4e-7 * f`),
-/// where `0.001 + 5e-7 * f ≈ 0.00969 Hz` gives `~3.9x` headroom (while
-/// `fc[100]` sits `0.0016 Hz` from `13296.848 Hz`).
+/// 105 entries deviate from `650 * sinh(z / 7)` by more than `0.0005 Hz` (the
+/// first appears at band 21 `fu[21]` / `fl[22] = 675.161 Hz`, with 6 below
+/// band 50), growing with frequency to a maximum of `0.002505 Hz` at
+/// `fu[107]` / `fl[108]` (`17385.420 Hz` vs `17385.417495 Hz`, `≈ 1.44e-7 * f`),
+/// where `0.001 + 5e-7 * f ≈ 0.009693 Hz` gives `~3.9x` (`3.87x`) headroom.
+/// The tightest headroom overall is `2.35x` at `fu[0]` / `fl[1]` (`103.445 Hz`,
+/// `0.000447 Hz` deviation vs `0.001052 Hz` tolerance, where 3-decimal rounding
+/// dominates), while `fc[100]` (`13296.850 Hz`) sits `0.001634 Hz` from
+/// `13296.848 Hz`.
 fn bs1387_table6_analytical_tolerance_hz(analytical_hz: f64) -> f64 {
     0.001_f64 + 5.0e-7_f64 * analytical_hz
 }
@@ -786,6 +907,7 @@ fn compute_independent_tables() -> ComputedTables {
 
 fn verify_bs1387_table6_claim(
     mcgill_bands: &[[f64; 3]; BASIC_BANDS],
+    itu_table6: &[[f64; 3]; BASIC_BANDS],
     discrepancies: &[Table6Discrepancy],
     analytical: &[[f64; 3]; BASIC_BANDS],
 ) -> Result<(), String> {
@@ -794,7 +916,8 @@ fn verify_bs1387_table6_claim(
     }
 
     // 1. Bind every listed discrepancy to the pinned McGill BANDS_HZ table and
-    //    reject duplicate or no-op entries.
+    //    the full 327-entry ITU-R BS.1387-1/2 Table 6, rejecting duplicates or
+    //    no-op entries.
     let mut seen = std::collections::BTreeSet::new();
     for d in discrepancies {
         if d.band >= BASIC_BANDS {
@@ -816,6 +939,16 @@ fn verify_bs1387_table6_claim(
                 d.column.label(),
                 d.mcgill_hz,
                 pinned_val
+            ));
+        }
+        let table6_val = itu_table6[d.band][col];
+        if table6_val.to_bits() != d.itu_table6_hz.to_bits() {
+            return Err(format!(
+                "band {} {} ITU value mismatch against BS1387_TABLE6_HZ: listed {}, table6 {}",
+                d.band,
+                d.column.label(),
+                d.itu_table6_hz,
+                table6_val
             ));
         }
         if d.mcgill_hz.to_bits() == d.itu_table6_hz.to_bits() {
@@ -854,12 +987,26 @@ fn verify_bs1387_table6_claim(
         ));
     }
 
-    // 3. Apply all listed discrepancies and verify that all 109x3 entries of
-    //    ITU-R BS.1387-1/2 Table 6 agree with analytical 650*sinh(z/7) within
-    //    the quantization + origin tolerance, restore exact contiguity, and
-    //    satisfy fl < fc < fu in every band.
+    // 3. Apply all listed discrepancies and verify bit-for-bit across all
+    //    109 x 3 = 327 entries that patched McGill BANDS_HZ equals the full
+    //    ITU-R BS.1387-1/2 Table 6 (`itu_table6`), that every entry agrees
+    //    with analytical `650 * sinh(z / 7)` within tolerance, restores exact
+    //    contiguity, and satisfies `fl < fc < fu` in every band.
     let itu_bands = apply_table6_discrepancies(mcgill_bands, discrepancies);
     for b in 0..BASIC_BANDS {
+        for (col_idx, col) in [BandColumn::Lower, BandColumn::Center, BandColumn::Upper]
+            .into_iter()
+            .enumerate()
+        {
+            if itu_bands[b][col_idx].to_bits() != itu_table6[b][col_idx].to_bits() {
+                return Err(format!(
+                    "band {b} {} patched McGill value {:.3} Hz does not match ITU Table 6 value {:.3} Hz",
+                    col.label(),
+                    itu_bands[b][col_idx],
+                    itu_table6[b][col_idx]
+                ));
+            }
+        }
         let [fl, fc, fu] = itu_bands[b];
         if !(fl < fc && fc < fu) {
             return Err(format!(
@@ -1031,7 +1178,12 @@ fn verify_bs1387_table6_fc100_sensitivity(
 
 fn run_bs1387_table6_controls() -> Result<usize, String> {
     let analytical = analytical_bs1387_basic_bands(BARK_FREQ_SCALE_HZ, BARK_DIVISOR);
-    verify_bs1387_table6_claim(&BANDS_HZ, &BS1387_TABLE6_DISCREPANCIES, &analytical)?;
+    verify_bs1387_table6_claim(
+        &BANDS_HZ,
+        &BS1387_TABLE6_HZ,
+        &BS1387_TABLE6_DISCREPANCIES,
+        &analytical,
+    )?;
 
     let mut caught = 0usize;
 
@@ -1045,7 +1197,7 @@ fn run_bs1387_table6_controls() -> Result<usize, String> {
             .filter(|&(i, _)| i != omit_idx)
             .map(|(_, &d)| d)
             .collect();
-        let err = verify_bs1387_table6_claim(&BANDS_HZ, &subset, &analytical)
+        let err = verify_bs1387_table6_claim(&BANDS_HZ, &BS1387_TABLE6_HZ, &subset, &analytical)
             .expect_err("omitting a BS.1387 Table 6 discrepancy must fail verification");
         let expected_tag = format!("band {} {}", omitted.band, omitted.column.label());
         if !err.contains(&expected_tag) {
@@ -1064,7 +1216,7 @@ fn run_bs1387_table6_controls() -> Result<usize, String> {
             &mut swapped[swap_idx].mcgill_hz,
             &mut swapped[swap_idx].itu_table6_hz,
         );
-        let err = verify_bs1387_table6_claim(&BANDS_HZ, &swapped, &analytical)
+        let err = verify_bs1387_table6_claim(&BANDS_HZ, &BS1387_TABLE6_HZ, &swapped, &analytical)
             .expect_err("swapped McGill/ITU entry must fail against pinned BANDS_HZ");
         if !err.contains("McGill value mismatch against pinned BANDS_HZ") {
             return Err(format!(
@@ -1081,7 +1233,7 @@ fn run_bs1387_table6_controls() -> Result<usize, String> {
     for d in &mut reversed {
         std::mem::swap(&mut d.mcgill_hz, &mut d.itu_table6_hz);
     }
-    let err = verify_bs1387_table6_claim(&itu_bands, &reversed, &analytical)
+    let err = verify_bs1387_table6_claim(&itu_bands, &BANDS_HZ, &reversed, &analytical)
         .expect_err("passing ITU Table 6 as McGill must fail");
     if !err.contains("already matches analytical") {
         return Err(format!(
@@ -1093,8 +1245,13 @@ fn run_bs1387_table6_controls() -> Result<usize, String> {
     // 4. Miscomputing analytical `650 * sinh(z / 7)` (wrong frequency scale
     //    651 Hz or wrong Bark divisor 6.99) must fail.
     let wrong_scale = analytical_bs1387_basic_bands(651.0_f64, BARK_DIVISOR);
-    let err = verify_bs1387_table6_claim(&BANDS_HZ, &BS1387_TABLE6_DISCREPANCIES, &wrong_scale)
-        .expect_err("miscomputed Bark scale (651 Hz) must fail");
+    let err = verify_bs1387_table6_claim(
+        &BANDS_HZ,
+        &BS1387_TABLE6_HZ,
+        &BS1387_TABLE6_DISCREPANCIES,
+        &wrong_scale,
+    )
+    .expect_err("miscomputed Bark scale (651 Hz) must fail");
     if !err.contains("deviates by") {
         return Err(format!(
             "wrong-bark-scale control failed with unexpected reason {err:?}"
@@ -1103,9 +1260,13 @@ fn run_bs1387_table6_controls() -> Result<usize, String> {
     caught += 1;
 
     let wrong_divisor = analytical_bs1387_basic_bands(BARK_FREQ_SCALE_HZ, 6.99_f64);
-    let err =
-        verify_bs1387_table6_claim(&BANDS_HZ, &BS1387_TABLE6_DISCREPANCIES, &wrong_divisor)
-            .expect_err("miscomputed Bark divisor (6.99) must fail");
+    let err = verify_bs1387_table6_claim(
+        &BANDS_HZ,
+        &BS1387_TABLE6_HZ,
+        &BS1387_TABLE6_DISCREPANCIES,
+        &wrong_divisor,
+    )
+    .expect_err("miscomputed Bark divisor (6.99) must fail");
     if !err.contains("deviates by") {
         return Err(format!(
             "wrong-bark-divisor control failed with unexpected reason {err:?}"
@@ -1122,11 +1283,58 @@ fn run_bs1387_table6_controls() -> Result<usize, String> {
     if sha256_f64_le(&mutated_flat) == pinned_bands_sha {
         return Err("mutating fc[100] did not change BANDS_HZ SHA-256".into());
     }
-    let err = verify_bs1387_table6_claim(&mutated_bands, &BS1387_TABLE6_DISCREPANCIES, &analytical)
-        .expect_err("mutating pinned BANDS_HZ[100][1] must fail Table 6 claim");
+    let err = verify_bs1387_table6_claim(
+        &mutated_bands,
+        &BS1387_TABLE6_HZ,
+        &BS1387_TABLE6_DISCREPANCIES,
+        &analytical,
+    )
+    .expect_err("mutating pinned BANDS_HZ[100][1] must fail Table 6 claim");
     if !err.contains("band 100 center McGill value mismatch") {
         return Err(format!(
             "mutated-fc100 control failed with unexpected reason {err:?}"
+        ));
+    }
+    caught += 1;
+
+    // 5b. Full 327-entry table controls:
+    //     - A sub-tolerance 0.001 Hz fifth difference at fc[50] (still strictly
+    //       inside the analytical tolerance 0.002092 Hz) must fail bit-for-bit
+    //       matching against BS1387_TABLE6_HZ.
+    //     - Mutating BS1387_TABLE6_HZ[100][1] to McGill's value must fail
+    //       against the listed ITU discrepancy value.
+    let mut sub_tol_table6 = BS1387_TABLE6_HZ;
+    sub_tol_table6[50][1] = 2183.565_f64;
+    let fc50_ref = analytical[50][1];
+    if (sub_tol_table6[50][1] - fc50_ref).abs() >= bs1387_table6_analytical_tolerance_hz(fc50_ref) {
+        return Err("fc[50] +0.001 Hz control must lie inside analytical tolerance".into());
+    }
+    let err = verify_bs1387_table6_claim(
+        &BANDS_HZ,
+        &sub_tol_table6,
+        &BS1387_TABLE6_DISCREPANCIES,
+        &analytical,
+    )
+    .expect_err("sub-tolerance 0.001 Hz fifth discrepancy must fail full 327-entry Table 6 check");
+    if !err.contains("band 50 center patched McGill value") {
+        return Err(format!(
+            "sub-tolerance-fifth-discrepancy control failed with unexpected reason {err:?}"
+        ));
+    }
+    caught += 1;
+
+    let mut mutated_table6 = BS1387_TABLE6_HZ;
+    mutated_table6[100][1] = 13294.850_f64;
+    let err = verify_bs1387_table6_claim(
+        &BANDS_HZ,
+        &mutated_table6,
+        &BS1387_TABLE6_DISCREPANCIES,
+        &analytical,
+    )
+    .expect_err("mutating BS1387_TABLE6_HZ[100][1] must fail Table 6 claim");
+    if !err.contains("band 100 center ITU value mismatch against BS1387_TABLE6_HZ") {
+        return Err(format!(
+            "mutated-table6-fc100 control failed with unexpected reason {err:?}"
         ));
     }
     caught += 1;
@@ -2172,13 +2380,13 @@ mod tests {
     #[test]
     fn planted_controls_including_non_circularity_all_fail_verifier() {
         let count = run_planted_controls().expect("planted controls must pass");
-        assert!(count >= 57);
+        assert!(count >= 62);
     }
 
     #[test]
     fn bs1387_table6_four_discrepancies_and_planted_controls_pass() {
         let count = run_bs1387_table6_controls().expect("BS.1387 Table 6 claim and controls must pass");
-        assert_eq!(count, 16);
+        assert_eq!(count, 18);
     }
 
     #[test]
