@@ -96,6 +96,7 @@ jobs:
           set -o pipefail &&
           "$GITHUB_WORKSPACE/verifier/target/debug/detection-autograd-claims" inputs |
           env/bin/python -I "$GITHUB_WORKSPACE/observers/experiments/verification/autograd_edges.py" --wheel wheel/torch2fmodel-0.9.3-py3-none-any.whl |
+          tee autograd-obs.json |
           "$GITHUB_WORKSPACE/verifier/target/debug/detection-autograd-claims" check --wheel wheel/torch2fmodel-0.9.3-py3-none-any.whl --observer "$GITHUB_WORKSPACE/observers/experiments/verification/autograd_edges.py"
       - name: Replay metric-state claims against the pinned 0.9.3 wheel
         working-directory: ${{ runner.temp }}
@@ -105,4 +106,15 @@ jobs:
           set -o pipefail &&
           "$GITHUB_WORKSPACE/verifier/target/debug/metric-state-claims" inputs |
           env/bin/python -I "$GITHUB_WORKSPACE/observers/experiments/verification/metric_state.py" --wheel wheel/torch2fmodel-0.9.3-py3-none-any.whl |
+          tee metric-state-obs.json |
           "$GITHUB_WORKSPACE/verifier/target/debug/metric-state-claims" check --wheel wheel/torch2fmodel-0.9.3-py3-none-any.whl --observer "$GITHUB_WORKSPACE/observers/experiments/verification/metric_state.py"
+      - name: Reject a tampered installation.py beside each genuine pinned observer
+        working-directory: ${{ runner.temp }}
+        run: >-
+          mkdir -p tampered-helper &&
+          cp "$GITHUB_WORKSPACE/observers/experiments/verification/autograd_edges.py" "$GITHUB_WORKSPACE/observers/experiments/verification/metric_state.py" tampered-helper/ &&
+          printf '# tampered installation helper\n' > tampered-helper/installation.py &&
+          (! "$GITHUB_WORKSPACE/verifier/target/debug/detection-autograd-claims" check --wheel wheel/torch2fmodel-0.9.3-py3-none-any.whl --observer tampered-helper/autograd_edges.py < autograd-obs.json 2> autograd-err.txt) &&
+          grep -F 'installation.py sha256 mismatch' autograd-err.txt &&
+          (! "$GITHUB_WORKSPACE/verifier/target/debug/metric-state-claims" check --wheel wheel/torch2fmodel-0.9.3-py3-none-any.whl --observer tampered-helper/metric_state.py < metric-state-obs.json 2> metric-err.txt) &&
+          grep -F 'installation.py sha256 mismatch' metric-err.txt
