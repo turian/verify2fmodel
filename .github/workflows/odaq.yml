@@ -94,7 +94,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: turian/torch2fmodel
-          ref: 9d1aa538863a90aaac8ad196da80fe7e1642a872
+          ref: 1be924f9123d69a8c0b8a310e7c750f53eb7ef38
           path: observers
           sparse-checkout: experiments/verification
           persist-credentials: false
