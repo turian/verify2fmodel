@@ -19,6 +19,7 @@ use candidate::parse_identity;
 use checks::{cpu_summary, identity, original_summary};
 use progress::Progress;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::env;
 use std::ffi::OsString;
@@ -780,16 +781,31 @@ fn decisions(group: &[Value], trace: &Value) -> Result<Vec<Value>> {
             "batch probability",
         )?;
         require(single["tail_nonzero"] == 0, "nonzero EOF padding")?;
-        let padding = 2048_u64
+        let padding = checks::FRAME_SAMPLES
             .checked_sub(
                 single["physical"]
                     .as_u64()
                     .ok_or("missing physical samples")?,
             )
             .ok_or("padding")?;
+        let samples = group[i]["samples_per_channel"]
+            .as_u64()
+            .ok_or("sample count")?;
+        let detected_val = json!(flags);
+        checks::validate_physical_schedule(
+            samples,
+            Some(&plan["shape"]),
+            &plan["bounds"],
+            &plan["warmup"],
+            &plan["stored"],
+            Some(&plan["stop"]),
+            &single["reads"],
+            padding,
+            &detected_val,
+        )?;
         gates.push(json!({
             "pair": identity(&group[i]), "bounds": plan["bounds"], "warmup": plan["warmup"],
-            "stored": stored, "reads": single["reads"], "padding": padding, "detected": flags
+            "stored": stored, "reads": single["reads"], "padding": padding, "detected": detected_val
         }));
     }
     Ok(gates)
@@ -995,11 +1011,23 @@ fn originals(group: &[Value], response: Value) -> Result<Expected> {
             .and_then(|read| read[0].as_u64())
             .ok_or("original reads")?;
         let samples = pair["samples_per_channel"].as_u64().ok_or("sample count")?;
-        row["padding"] = start
-            .checked_add(2048)
+        let padding = start
+            .checked_add(checks::FRAME_SAMPLES)
             .ok_or("read position")?
-            .saturating_sub(samples)
-            .into();
+            .saturating_sub(samples);
+        checks::validate_physical_schedule(
+            samples,
+            None,
+            &row["bounds"],
+            &row["warmup"],
+            &row["stored"],
+            None,
+            &row["reads"],
+            padding,
+            &row["detected"],
+        )?;
+        checks::check_score_calibration(&row)?;
+        row["padding"] = padding.into();
         require(expected.insert(key, row).is_none(), "duplicate original")?;
     }
     Ok(expected)
@@ -1113,6 +1141,79 @@ fn verify_observer_lock(lock: &Value, expected_wheel: &str) -> Result<()> {
     )
 }
 
+fn load_stage_manifest(stage: &Path, expected_pin: &str) -> Result<Vec<Value>> {
+    // Strip trailing separators before checking the stage directory itself for a symlink.
+    let stage: PathBuf = stage.components().collect();
+    require(
+        stage.symlink_metadata().is_ok_and(|m| m.is_dir()),
+        "missing or linked ODAQ stage or manifest",
+    )?;
+    let manifest_path = stage.join("manifest.json");
+    require(
+        manifest_path
+            .symlink_metadata()
+            .is_ok_and(|m| m.is_file() && m.len() > 0),
+        "missing or linked ODAQ stage or manifest",
+    )?;
+    let bytes = fs::read(&manifest_path).map_err(|_| "unreadable ODAQ stage")?;
+    require(
+        format!("{:x}", Sha256::digest(&bytes)) == expected_pin,
+        "unexpected ODAQ manifest",
+    )?;
+    let text = std::str::from_utf8(&bytes).map_err(|_| "unexpected ODAQ manifest")?;
+    let doc = fixtures::parse(text).map_err(|_| "unexpected ODAQ manifest")?;
+    let pairs = doc["pairs"]
+        .as_array()
+        .ok_or("unexpected ODAQ manifest")?;
+    let mut inventory = Vec::with_capacity(pairs.len());
+    let mut seen_ids = HashSet::with_capacity(pairs.len());
+    let mut seen_samples: HashMap<String, u64> = HashMap::new();
+    for raw in pairs {
+        let obj = raw.as_object().ok_or("unexpected ODAQ manifest")?;
+        if let Some(ch) = obj.get("channels") {
+            require(
+                ch.as_u64() == Some(checks::STEREO_CHANNELS),
+                "unexpected ODAQ manifest",
+            )?;
+        }
+        let id = obj
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .ok_or("unexpected ODAQ manifest")?;
+        require(seen_ids.insert(id.to_owned()), "unexpected ODAQ manifest")?;
+        let samples = obj
+            .get("samples_per_channel")
+            .and_then(Value::as_u64)
+            .filter(|&n| n > 0)
+            .ok_or("unexpected ODAQ manifest")?;
+        let ref_sha = obj
+            .get("reference_sha256")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .ok_or("unexpected ODAQ manifest")?;
+        let est_sha = obj
+            .get("estimate_sha256")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .ok_or("unexpected ODAQ manifest")?;
+        for sha in [ref_sha, est_sha] {
+            if let Some(&prev) = seen_samples.get(sha) {
+                require(prev == samples, "unexpected ODAQ manifest")?;
+            } else {
+                seen_samples.insert(sha.to_owned(), samples);
+            }
+        }
+        inventory.push(json!({
+            "id": id,
+            "samples_per_channel": samples,
+            "reference_sha256": ref_sha,
+            "estimate_sha256": est_sha,
+        }));
+    }
+    Ok(inventory)
+}
+
 struct ReplayEnv {
     verifier_root: PathBuf,
     observers_root: PathBuf,
@@ -1122,6 +1223,8 @@ struct ReplayEnv {
     reader_path: PathBuf,
     #[cfg(test)]
     stage_pin: Option<String>,
+    #[cfg(test)]
+    stage_manifest_override: Option<Vec<Value>>,
     #[cfg(test)]
     summary_path: Option<PathBuf>,
     #[cfg(test)]
@@ -1147,6 +1250,8 @@ impl ReplayEnv {
             reader_path: PathBuf::from("reader.py"),
             #[cfg(test)]
             stage_pin: None,
+            #[cfg(test)]
+            stage_manifest_override: None,
             #[cfg(test)]
             summary_path: None,
             #[cfg(test)]
@@ -1218,6 +1323,14 @@ impl ReplayEnv {
             .to_owned())
     }
 
+    fn load_manifest(&self, stage: &Path, pin: &str) -> Result<Vec<Value>> {
+        #[cfg(test)]
+        if let Some(ref rows) = self.stage_manifest_override {
+            return Ok(rows.clone());
+        }
+        load_stage_manifest(stage, pin)
+    }
+
     fn start(&mut self, product: &Path, wheel: &Path) -> Result<Observer> {
         #[cfg(test)]
         if let Some(ref mut f) = self.start_observer {
@@ -1263,11 +1376,14 @@ fn study(
     };
     let pin = env.check_stage(&args.stage)?;
     let pin = pin.as_str();
+    let manifest_inventory = env.load_manifest(&args.stage, pin)?;
     observer.send(json!({
         "manifest": pin, "stage": args.stage.to_str().ok_or("stage path")?, "workers": args.workers
     }))?;
     let info = parse_info(&observer.read_line()?, &STUDY_INFO_FIELDS)?;
-    let inventory = array(&info["pairs"])?;
+    let observed_inventory = array(&info["pairs"])?;
+    checks::reconcile_inventory(&manifest_inventory, observed_inventory)?;
+    let inventory = manifest_inventory.as_slice();
     let pilot = pilot(inventory)?;
     let (pairs, remaining) = checks::replay_plan(inventory, &pilot, args.timing)?;
     let identities: HashSet<_> = pairs.iter().map(identity).collect();
@@ -1642,9 +1758,32 @@ mod tests {
                 "reference_sha256":"ref","estimate_sha256":id,"samples_per_channel":3000
             })
         });
+        let raw = checks::april_2020_raw(1.5, 2.5).unwrap();
         let rows = json!([
-            {"pair":["ref","a"],"reads":[[0,0,0],[1024,1024,1]]},
-            {"pair":["ref","b"],"reads":[[0,0,0]]}
+            {
+                "pair":["ref","a"],
+                "bounds":[0,2999],
+                "warmup":0,
+                "stored":[0,1],
+                "reads":[[0,0,0],[1024,1024,1]],
+                "detected":[true,false],
+                "avg_mod_diff_1b":1.5,
+                "adb_b":2.5,
+                "raw":raw,
+                "clipped":raw
+            },
+            {
+                "pair":["ref","b"],
+                "bounds":[0,1023],
+                "warmup":0,
+                "stored":[0],
+                "reads":[[0,0,0]],
+                "detected":[true],
+                "avg_mod_diff_1b":1.5,
+                "adb_b":2.5,
+                "raw":raw,
+                "clipped":raw
+            }
         ]);
         let expected = originals(&group, rows.clone()).unwrap();
         assert_eq!(expected[&identity(&group[0])]["padding"], 72);
