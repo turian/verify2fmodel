@@ -603,7 +603,7 @@ fn fetch_and_build_afsp(stage: &Path) -> Result<(PathBuf, PathBuf, bool)> {
     run_status(
         Command::new("make")
             .current_dir(afsp_root.join("audio/PQevalAudio"))
-            .arg(&cc_arg),
+            .args([&cc_arg, "LDFLAGS="]),
         "make audio/PQevalAudio",
     )?;
 
@@ -837,6 +837,38 @@ fn build_test_matrix() -> Vec<TestCaseSpec> {
     cases
 }
 
+fn symbolize_pqeval_offsets(pqeval: &Path, stderr: &str) -> Vec<String> {
+    let mut offsets = Vec::new();
+    for line in stderr.lines() {
+        if let Some((_, rest)) = line.split_once("bin/PQevalAudio+0x") {
+            let hex: String = rest
+                .chars()
+                .take_while(|c| c.is_ascii_hexdigit())
+                .collect();
+            if !hex.is_empty() {
+                let addr = format!("0x{hex}");
+                if !offsets.contains(&addr) {
+                    offsets.push(addr);
+                }
+            }
+        }
+    }
+    if offsets.is_empty() {
+        return Vec::new();
+    }
+    let mut cmd = Command::new("addr2line");
+    cmd.args(["-f", "-i", "-p", "-e"]).arg(pqeval).args(&offsets);
+    match cmd.output() {
+        Ok(out) if out.status.success() => String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
 fn run_harness(stage_arg: &Path, receipt_out: Option<&Path>) -> Result<ExitCode> {
     #[cfg(unix)]
     fs::DirBuilder::new().mode(0o700).create(stage_arg)?;
@@ -928,6 +960,43 @@ fn run_harness(stage_arg: &Path, receipt_out: Option<&Path>) -> Result<ExitCode>
         );
         if outcome.is_sanitizer_or_crash_fault() {
             eprintln!("FAULT {} stderr:\n{}", spec.name, res.stderr);
+            let syms = symbolize_pqeval_offsets(&pqeval, &res.stderr);
+            if !syms.is_empty() {
+                println!("SYMBOLIZED {}: {}", spec.name, syms.join(" | "));
+            }
+            if outcome == OutcomeKind::FpeTrap {
+                let no_fpe_envs = [
+                    ("ASAN_OPTIONS", ASAN_OPTIONS),
+                    ("UBSAN_OPTIONS", UBSAN_OPTIONS),
+                ];
+                let unmasked = run_with_timeout(
+                    &pqeval,
+                    &[
+                        "-i",
+                        "0",
+                        ref_path.to_str().ok_or("non-UTF-8 ref path")?,
+                        test_path.to_str().ok_or("non-UTF-8 test path")?,
+                    ],
+                    &no_fpe_envs,
+                    Some(&afsp_root),
+                    CASE_TIMEOUT,
+                )?;
+                let (u_code, u_sig) = status_parts(unmasked.status);
+                let u_outcome =
+                    classify_outcome(unmasked.timed_out, u_code, u_sig, &unmasked.stderr);
+                let u_metrics = parse_afsp_output(&unmasked.stdout);
+                println!(
+                    "UNMASKED_ASAN_UBSAN {}: outcome={:?} code={:?} sig={:?} bounds={:?} odg={:?} adbb={:?} mod={:?}",
+                    spec.name,
+                    u_outcome,
+                    u_code,
+                    u_sig,
+                    u_metrics.boundaries,
+                    u_metrics.odg,
+                    u_metrics.adbb,
+                    u_metrics.avg_mod_diff_1b,
+                );
+            }
         }
 
         records.push(CaseRecord {
