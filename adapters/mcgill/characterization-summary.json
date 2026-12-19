@@ -153,7 +153,7 @@
           "max_abs_log10_diff_below_1e_6": 8.695715797202297e-6,
           "max_rel_diff_below_1e_6": 2.0022425116130065e-5,
           "one_zero_mismatch_count": 0,
-          "first_min_positive_trial": "DE_CosmosLandromat_remix1_LD6/Cocktail_mid.wav",
+          "first_min_positive_trial": "redacted",
           "first_min_positive_frame": 1,
           "first_min_positive_channel": 0,
           "first_min_positive_band": 103
@@ -192,7 +192,7 @@
           "max_abs_log10_diff_below_1e_6": 3.203658849315616e-8,
           "max_rel_diff_below_1e_6": 7.376696852356077e-8,
           "one_zero_mismatch_count": 0,
-          "first_min_positive_trial": "orig/female_inst_sim_1.wav -> Algo1/female_inst_sim_1.wav",
+          "first_min_positive_trial": "redacted",
           "first_min_positive_frame": 0,
           "first_min_positive_channel": 0,
           "first_min_positive_band": 92

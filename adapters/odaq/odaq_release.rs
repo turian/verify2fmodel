@@ -15,13 +15,12 @@ mod source;
 use std::env;
 use std::ffi::OsString;
 use std::fs;
-use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::Instant;
 
 #[cfg(unix)]
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 type StepResult<T> = std::result::Result<T, (u8, String)>;
@@ -77,9 +76,31 @@ struct Config {
     product_dir: PathBuf,
     observers_dir: PathBuf,
     stage_dir: Option<PathBuf>,
+    stage_dir_explicit: bool,
     python: Option<PathBuf>,
     save_answers: bool,
     reuse_answers: Option<String>,
+    hosted: bool,
+}
+
+impl Config {
+    fn resolved_against(&self, cwd: &Path) -> Self {
+        Self {
+            workers: self.workers,
+            odaq_source: self.odaq_source.clone(),
+            data_dir: self.data_dir.as_deref().map(|p| resolve_path(p, cwd)),
+            candidate_dir: resolve_path(&self.candidate_dir, cwd),
+            out_dir: resolve_path(&self.out_dir, cwd),
+            product_dir: resolve_path(&self.product_dir, cwd),
+            observers_dir: resolve_path(&self.observers_dir, cwd),
+            stage_dir: self.stage_dir.as_deref().map(|p| resolve_path(p, cwd)),
+            stage_dir_explicit: self.stage_dir_explicit,
+            python: self.python.as_deref().map(|p| resolve_path(p, cwd)),
+            save_answers: self.save_answers,
+            reuse_answers: self.reuse_answers.clone(),
+            hosted: self.hosted,
+        }
+    }
 }
 
 fn check_os(os: &str) -> StepResult<()> {
@@ -90,6 +111,87 @@ fn check_os(os: &str) -> StepResult<()> {
         ));
     }
     Ok(())
+}
+
+fn check_hosted_private_answers(
+    hosted: bool,
+    save_answers: bool,
+    reuse_answers: bool,
+) -> StepResult<()> {
+    if hosted && (save_answers || reuse_answers) {
+        return Err((
+            BLOCKED,
+            "private McGill answer saving/reuse is prohibited on GitHub Actions (GITHUB_ACTIONS is set)"
+                .to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn has_private_answer_arg(args: &[OsString]) -> bool {
+    args.iter().any(|arg| {
+        let s = arg.to_string_lossy();
+        s == "--save-answers"
+            || s == "--reuse-answers"
+            || s.starts_with("--save-answers=")
+            || s.starts_with("--reuse-answers=")
+    })
+}
+
+fn parse_cli_args(args: &[OsString], hosted: bool) -> StepResult<bool> {
+    if args.iter().any(|a| a == "-h" || a == "--help") {
+        return Ok(true);
+    }
+    if has_private_answer_arg(args) {
+        if hosted {
+            return Err((
+                BLOCKED,
+                "private McGill answer saving/reuse is prohibited on GitHub Actions (GITHUB_ACTIONS is set)"
+                    .to_owned(),
+            ));
+        }
+        return Err((
+            BLOCKED,
+            "configure private McGill answers via ODAQ_SAVE_ANSWERS / ODAQ_REUSE_ANSWERS environment variables, not CLI flags"
+                .to_owned(),
+        ));
+    }
+    if !args.is_empty() {
+        return Err((
+            BLOCKED,
+            "unexpected CLI arguments to odaq_release (configure via environment variables)"
+                .to_owned(),
+        ));
+    }
+    Ok(false)
+}
+
+fn normalize_lexical(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => match out.components().next_back() {
+                Some(Component::Normal(_)) => {
+                    out.pop();
+                }
+                Some(Component::RootDir | Component::Prefix(_)) => {}
+                _ => out.push(component.as_os_str()),
+            },
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+fn resolve_path(raw: impl AsRef<Path>, cwd: &Path) -> PathBuf {
+    let path = raw.as_ref();
+    let abs = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        cwd.join(path)
+    };
+    normalize_lexical(&abs)
 }
 
 fn nonempty(get: &impl Fn(&str) -> Option<String>, key: &str) -> Option<String> {
@@ -113,9 +215,10 @@ fn has_candidate_metadata(dir: &Path) -> bool {
 fn resolve_candidate_dir(
     explicit: Option<String>,
     data_dir: Option<&Path>,
+    cwd: &Path,
 ) -> StepResult<PathBuf> {
     if let Some(dir) = explicit {
-        return Ok(PathBuf::from(dir));
+        return Ok(resolve_path(dir, cwd));
     }
     if let Some(root) = data_dir {
         for sub in ["candidate", "qualified-dist"] {
@@ -136,6 +239,9 @@ fn resolve_candidate_dir(
 }
 
 fn resolve_config(get: impl Fn(&str) -> Option<String>, cwd: &Path) -> StepResult<Config> {
+    let cwd = normalize_lexical(cwd);
+    let hosted = get("GITHUB_ACTIONS").is_some();
+
     if nonempty(&get, "VERIFIER_SHA").is_some() || nonempty(&get, "OBSERVER_SHA").is_some() {
         return Err((
             BLOCKED,
@@ -166,11 +272,12 @@ fn resolve_config(get: impl Fn(&str) -> Option<String>, cwd: &Path) -> StepResul
         ));
     }
 
-    let data_dir = first_nonempty(&get, &["DEVBOX_DATA_DIR", "DEVBOX_DATA_IN"]).map(PathBuf::from);
+    let data_dir =
+        first_nonempty(&get, &["DEVBOX_DATA_DIR", "DEVBOX_DATA_IN"]).map(|p| resolve_path(p, &cwd));
     let candidate_dir =
-        resolve_candidate_dir(nonempty(&get, "CANDIDATE_DIR"), data_dir.as_deref())?;
+        resolve_candidate_dir(nonempty(&get, "CANDIDATE_DIR"), data_dir.as_deref(), &cwd)?;
     let out_dir = first_nonempty(&get, &["OUT_DIR", "DEVBOX_OUT_DIR", "DEVBOX_DATA_OUT"])
-        .map(PathBuf::from)
+        .map(|p| resolve_path(p, &cwd))
         .ok_or_else(|| {
             (
                 BLOCKED,
@@ -180,7 +287,7 @@ fn resolve_config(get: impl Fn(&str) -> Option<String>, cwd: &Path) -> StepResul
 
     let pick_dir = |env_key: &str, name: &str| -> PathBuf {
         if let Some(val) = nonempty(&get, env_key) {
-            return PathBuf::from(val);
+            return resolve_path(val, &cwd);
         }
         if let Some(ref root) = data_dir {
             let staged = root.join(name);
@@ -193,17 +300,20 @@ fn resolve_config(get: impl Fn(&str) -> Option<String>, cwd: &Path) -> StepResul
     let product_dir = pick_dir("PRODUCT_DIR", "product");
     let observers_dir = pick_dir("OBSERVERS", "observers");
 
-    let stage_dir = if let Some(val) = nonempty(&get, "STAGE_DIR") {
-        Some(PathBuf::from(val))
+    let (stage_dir, stage_dir_explicit) = if let Some(val) = nonempty(&get, "STAGE_DIR") {
+        (Some(resolve_path(val, &cwd)), true)
     } else {
-        data_dir
-            .as_ref()
-            .map(|root| root.join("stage"))
-            .filter(|p| is_dir_no_symlink(p))
+        (
+            data_dir
+                .as_ref()
+                .map(|root| root.join("stage"))
+                .filter(|p| is_dir_no_symlink(p)),
+            false,
+        )
     };
 
     let python = if let Some(val) = nonempty(&get, "PYTHON") {
-        Some(PathBuf::from(val))
+        Some(resolve_path(val, &cwd))
     } else {
         data_dir
             .as_ref()
@@ -233,6 +343,14 @@ fn resolve_config(get: impl Fn(&str) -> Option<String>, cwd: &Path) -> StepResul
         }
         None => None,
     };
+    let save_alias = nonempty(&get, "SAVE_ANSWERS")
+        .is_some_and(|v| !matches!(v.as_str(), "false" | "0"));
+    let reuse_alias = nonempty(&get, "REUSE_ANSWERS").is_some();
+    check_hosted_private_answers(
+        hosted,
+        save_answers || save_alias,
+        reuse_answers.is_some() || reuse_alias,
+    )?;
     if save_answers && reuse_answers.is_some() {
         return Err((
             BLOCKED,
@@ -249,9 +367,11 @@ fn resolve_config(get: impl Fn(&str) -> Option<String>, cwd: &Path) -> StepResul
         product_dir,
         observers_dir,
         stage_dir,
+        stage_dir_explicit,
         python,
         save_answers,
         reuse_answers,
+        hosted,
     })
 }
 
@@ -281,6 +401,13 @@ fn find_and_verify_file(
 
 struct PrivateWorkDir(PathBuf);
 
+fn create_private_dir(path: &Path) -> std::io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    builder.mode(0o700);
+    builder.create(path)
+}
+
 impl PrivateWorkDir {
     fn create() -> StepResult<Self> {
         let base = env::temp_dir();
@@ -289,7 +416,7 @@ impl PrivateWorkDir {
                 "verify2fmodel-odaq-release-{}-{attempt}",
                 std::process::id()
             ));
-            match fs::create_dir(&path) {
+            match create_private_dir(&path) {
                 Ok(()) => {
                     #[cfg(unix)]
                     {
@@ -379,35 +506,184 @@ fn check_out_dir_clean(out_dir: &Path, save_answers: bool) -> StepResult<()> {
     Ok(())
 }
 
-fn persist_saved_answers(stage: &Path, out_dir: &Path, expected_sha256: &str) -> StepResult<()> {
+fn load_verified_saved_answers(stage: &Path, expected_sha256: &str) -> StepResult<Vec<u8>> {
     let src = stage.join("mcgill-answers.json");
     let meta = fs::symlink_metadata(&src)
         .map_err(|_| (FAIL, "missing saved mcgill-answers.json in stage".to_owned()))?;
     if !meta.is_file() {
-        return Err((FAIL, "saved mcgill-answers.json must be a regular file".to_owned()));
+        return Err((
+            FAIL,
+            "saved mcgill-answers.json must be a regular file".to_owned(),
+        ));
     }
-    let bytes = fs::read(&src)
-        .map_err(|_| (FAIL, "cannot read saved mcgill-answers.json".to_owned()))?;
+    let bytes =
+        fs::read(&src).map_err(|_| (FAIL, "cannot read saved mcgill-answers.json".to_owned()))?;
     if candidate::sha256_hex(&bytes) != expected_sha256 {
         return Err((
             FAIL,
             "saved mcgill-answers.json digest disagrees with receipt answers_sha256".to_owned(),
         ));
     }
+    Ok(bytes)
+}
+
+#[cfg(test)]
+fn persist_saved_answers(stage: &Path, out_dir: &Path, expected_sha256: &str) -> StepResult<()> {
+    let bytes = load_verified_saved_answers(stage, expected_sha256)?;
     let dst = out_dir.join("mcgill-answers.json");
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        options.mode(0o600);
+    receipt::publish_file_atomic_no_overwrite(
+        &dst,
+        &bytes,
+        Some(0o600),
+        "cannot persist mcgill-answers.json",
+    )
+    .map_err(|e| (FAIL, e.to_string()))
+}
+
+fn validate_explicit_stage_dir(path: &Path) -> StepResult<()> {
+    if !is_dir_no_symlink(path) {
+        return Err((
+            BLOCKED,
+            "explicit STAGE_DIR is missing, a symlink, or not a directory".to_owned(),
+        ));
     }
-    let mut file = options
-        .open(&dst)
-        .map_err(|_| (FAIL, "cannot write mcgill-answers.json into output directory".to_owned()))?;
-    file.write_all(&bytes)
-        .and_then(|_| file.sync_all())
-        .map_err(|_| (FAIL, "cannot persist mcgill-answers.json".to_owned()))?;
+    let mut entries = fs::read_dir(path)
+        .map_err(|_| (BLOCKED, "explicit STAGE_DIR is unreadable".to_owned()))?;
+    if entries.next().is_none() {
+        return Err((BLOCKED, "explicit STAGE_DIR is empty".to_owned()));
+    }
+    let manifest = path.join("manifest.json");
+    let meta = fs::symlink_metadata(&manifest)
+        .map_err(|_| (BLOCKED, "explicit STAGE_DIR is missing manifest.json".to_owned()))?;
+    if !meta.is_file() || meta.len() == 0 {
+        return Err((
+            BLOCKED,
+            "explicit STAGE_DIR manifest.json must be a non-empty regular file".to_owned(),
+        ));
+    }
+    fs::File::open(&manifest)
+        .map_err(|_| (BLOCKED, "explicit STAGE_DIR manifest.json is unreadable".to_owned()))?;
     Ok(())
+}
+
+fn build_replay_command(
+    replay_bin: &Path,
+    work: &Path,
+    config: &Config,
+    verified: &candidate::VerifiedCandidate,
+    python: &Path,
+    args: &[OsString],
+    process_hosted: bool,
+) -> StepResult<Command> {
+    let hosted = process_hosted || config.hosted;
+    // Enforce the hosted private-answer ban BEFORE strip_env() clears GITHUB_ACTIONS.
+    check_hosted_private_answers(
+        hosted,
+        config.save_answers || has_private_answer_arg(args),
+        config.reuse_answers.is_some(),
+    )?;
+    let mut replay = Command::new(replay_bin);
+    strip_env(&mut replay);
+    if hosted {
+        // Preserve hosted context so replay_odaq's own guard also stays active.
+        replay.env("GITHUB_ACTIONS", "true");
+    }
+    replay
+        .current_dir(work)
+        .args(args)
+        .env("EXTEND", "true")
+        .env("TORCH2FMODEL_EXPECTED_VERSION", &verified.version)
+        .env("DEVBOX_DATA_DIR", work)
+        .env("OBSERVERS", &config.observers_dir)
+        .env("PYTHON", python)
+        .envs(THREADS.map(|k| (k, "1")))
+        .stdin(Stdio::null());
+    Ok(replay)
+}
+
+fn verify_and_publish_outputs(
+    staged_receipt: &Path,
+    staged_sha256: &Path,
+    stage: &Path,
+    stage_is_temporary: bool,
+    config: &Config,
+    verifier_sha: &str,
+    observer_sha: &str,
+    verified: &candidate::VerifiedCandidate,
+) -> StepResult<String> {
+    let (digest, verified_receipt) =
+        receipt::verify_release_receipt_files(staged_receipt, Some(staged_sha256))
+            .map_err(|e| (FAIL, format!("post-flight receipt verification failed: {e}")))?;
+    if verified_receipt["verifier_sha"].as_str() != Some(verifier_sha)
+        || verified_receipt["observer_sha"].as_str() != Some(observer_sha)
+        || verified_receipt["source_sha"].as_str() != Some(verified.source_sha.as_str())
+        || verified_receipt["candidate"]["wheel_sha256"].as_str()
+            != Some(verified.wheel_sha256.as_str())
+        || verified_receipt["candidate"]["sdist_sha256"].as_str()
+            != Some(verified.sdist_sha256.as_str())
+    {
+        return Err((
+            FAIL,
+            "post-flight receipt identity disagrees with observed run".to_owned(),
+        ));
+    }
+
+    let receipt_bytes = fs::read(staged_receipt)
+        .map_err(|_| (FAIL, "cannot read staged odaq.json".to_owned()))?;
+    let sha256_bytes = fs::read(staged_sha256)
+        .map_err(|_| (FAIL, "cannot read staged odaq.sha256".to_owned()))?;
+    let saved_answers_bytes = if config.save_answers && stage_is_temporary {
+        let answers_sha = verified_receipt["mcgill"]["answers_sha256"]
+            .as_str()
+            .ok_or_else(|| (FAIL, "saved-answers receipt missing answers_sha256".to_owned()))?;
+        Some(load_verified_saved_answers(stage, answers_sha)?)
+    } else {
+        None
+    };
+
+    check_out_dir_clean(&config.out_dir, saved_answers_bytes.is_some())?;
+    let mut published = Vec::new();
+    let publish_one = |name: &str,
+                       bytes: &[u8],
+                       mode: Option<u32>,
+                       err: &'static str,
+                       published: &mut Vec<PathBuf>|
+     -> StepResult<()> {
+        let dst = config.out_dir.join(name);
+        if let Err(e) = receipt::publish_file_atomic_no_overwrite(&dst, bytes, mode, err) {
+            for prev in published.drain(..) {
+                let _ = fs::remove_file(prev);
+            }
+            return Err((FAIL, e.to_string()));
+        }
+        published.push(dst);
+        Ok(())
+    };
+
+    if let Some(ref answer_bytes) = saved_answers_bytes {
+        publish_one(
+            "mcgill-answers.json",
+            answer_bytes,
+            Some(0o600),
+            "cannot persist mcgill-answers.json",
+            &mut published,
+        )?;
+    }
+    publish_one(
+        "odaq.json",
+        &receipt_bytes,
+        None,
+        "cannot publish odaq.json into output directory",
+        &mut published,
+    )?;
+    publish_one(
+        "odaq.sha256",
+        &sha256_bytes,
+        None,
+        "cannot publish odaq.sha256 into output directory",
+        &mut published,
+    )?;
+    Ok(digest)
 }
 
 trait Runner {
@@ -625,18 +901,16 @@ impl Runner for RealRunner {
         python: &Path,
         args: &[OsString],
     ) -> StepResult<()> {
-        let mut replay = Command::new(&self.replay_bin);
-        strip_env(&mut replay);
+        let mut replay = build_replay_command(
+            &self.replay_bin,
+            work,
+            config,
+            verified,
+            python,
+            args,
+            env::var_os("GITHUB_ACTIONS").is_some(),
+        )?;
         let status = replay
-            .current_dir(work)
-            .args(args)
-            .env("EXTEND", "true")
-            .env("TORCH2FMODEL_EXPECTED_VERSION", &verified.version)
-            .env("DEVBOX_DATA_DIR", work)
-            .env("OBSERVERS", &config.observers_dir)
-            .env("PYTHON", python)
-            .envs(THREADS.map(|k| (k, "1")))
-            .stdin(Stdio::null())
             .status()
             .map_err(|_| (BLOCKED, "cannot run replay_odaq".to_owned()))?;
         if !status.success() {
@@ -655,6 +929,13 @@ fn run_release_with(
     runner: &impl Runner,
 ) -> StepResult<String> {
     check_os(os)?;
+    let cwd = normalize_lexical(cwd);
+    let config = config.resolved_against(&cwd);
+    check_hosted_private_answers(
+        config.hosted,
+        config.save_answers,
+        config.reuse_answers.is_some(),
+    )?;
     check_out_dir_clean(&config.out_dir, config.save_answers)?;
 
     let expected_version = candidate::expected_version_from_env(
@@ -712,14 +993,25 @@ fn run_release_with(
     fs::write(work.0.join("extras/mcgill.tar.gz"), mcgill_bytes)
         .map_err(|_| (BLOCKED, "cannot stage mcgill.tar.gz in private workdir".to_owned()))?;
 
-    let python = runner.prepare_python(config, &verified, &work.0)?;
-    runner.run_preflight(&work.0, config, &verified, &python)?;
+    let python = runner.prepare_python(&config, &verified, &work.0)?;
+    runner.run_preflight(&work.0, &config, &verified, &python)?;
     let setup_s = setup_start.elapsed().as_secs_f64();
 
-    // Acquire or verify the private ODAQ stage.
+    // Acquire or verify the private ODAQ stage. Explicit STAGE_DIR fails closed
+    // and never silently falls back to fresh Hub acquisition.
     let acquire_start = Instant::now();
-    let (stage, stage_is_temporary) = if let Some(ref existing) = config.stage_dir
-        && existing.join("manifest.json").is_file()
+    let (stage, stage_is_temporary) = if config.stage_dir_explicit {
+        let existing = config
+            .stage_dir
+            .as_ref()
+            .ok_or_else(|| (BLOCKED, "explicit STAGE_DIR is missing".to_owned()))?;
+        validate_explicit_stage_dir(existing)?;
+        runner.check_stage(existing)?;
+        (existing.clone(), false)
+    } else if let Some(ref existing) = config.stage_dir
+        && is_dir_no_symlink(existing)
+        && fs::symlink_metadata(existing.join("manifest.json"))
+            .is_ok_and(|m| m.is_file() && m.len() > 0)
     {
         runner.check_stage(existing)?;
         (existing.clone(), false)
@@ -765,42 +1057,33 @@ fn run_release_with(
     };
     let acquire_s = acquire_start.elapsed().as_secs_f64();
 
-    // Run full 210-trial comparison and write cleared odaq.json + odaq.sha256 to OUT_DIR.
-    let receipt_path = config.out_dir.join("odaq.json");
-    let sha256_path = config.out_dir.join("odaq.sha256");
+    // Stage odaq.json + odaq.sha256 inside the private workdir and publish atomically
+    // into OUT_DIR only after post-flight verification and saved-answers checks pass.
+    let staged_out = work.0.join("staged-out");
+    create_private_dir(&staged_out)
+        .map_err(|_| (BLOCKED, "cannot create staged output directory".to_owned()))?;
+    let staged_receipt = staged_out.join("odaq.json");
+    let staged_sha256 = staged_out.join("odaq.sha256");
     let args = build_replay_args(
-        config,
+        &config,
         &stage,
         setup_s,
         acquire_s,
-        &receipt_path,
-        &sha256_path,
+        &staged_receipt,
+        &staged_sha256,
     );
-    runner.run_replay(&work.0, config, &verified, &python, &args)?;
+    runner.run_replay(&work.0, &config, &verified, &python, &args)?;
 
-    let (digest, verified_receipt) =
-        receipt::verify_release_receipt_files(&receipt_path, Some(&sha256_path))
-            .map_err(|e| (FAIL, format!("post-flight receipt verification failed: {e}")))?;
-    if verified_receipt["verifier_sha"].as_str() != Some(verifier_sha.as_str())
-        || verified_receipt["observer_sha"].as_str() != Some(observer_sha.as_str())
-        || verified_receipt["source_sha"].as_str() != Some(verified.source_sha.as_str())
-        || verified_receipt["candidate"]["wheel_sha256"].as_str()
-            != Some(verified.wheel_sha256.as_str())
-        || verified_receipt["candidate"]["sdist_sha256"].as_str()
-            != Some(verified.sdist_sha256.as_str())
-    {
-        return Err((
-            FAIL,
-            "post-flight receipt identity disagrees with observed run".to_owned(),
-        ));
-    }
-    if config.save_answers && stage_is_temporary {
-        let answers_sha = verified_receipt["mcgill"]["answers_sha256"]
-            .as_str()
-            .ok_or_else(|| (FAIL, "saved-answers receipt missing answers_sha256".to_owned()))?;
-        persist_saved_answers(&stage, &config.out_dir, answers_sha)?;
-    }
-    Ok(digest)
+    verify_and_publish_outputs(
+        &staged_receipt,
+        &staged_sha256,
+        &stage,
+        stage_is_temporary,
+        &config,
+        &verifier_sha,
+        &observer_sha,
+        &verified,
+    )
 }
 
 fn run_release(config: &Config, cwd: &Path) -> StepResult<String> {
@@ -817,13 +1100,23 @@ fn run_release(config: &Config, cwd: &Path) -> StepResult<String> {
 }
 
 fn main() -> ExitCode {
-    if env::args_os().skip(1).any(|a| a == "-h" || a == "--help") {
-        println!(
-            "odaq_release: run full 210-trial ODAQ release qualification on an approved Linux worker.\n\
-             Configure via WORKERS (default 32), ODAQ_SOURCE (default {}), CANDIDATE_DIR/DEVBOX_DATA_DIR, and OUT_DIR/DEVBOX_OUT_DIR.",
-            source::DEFAULT_HUB_REVISION
-        );
-        return ExitCode::SUCCESS;
+    let hosted = env::var_os("GITHUB_ACTIONS").is_some();
+    let cli_args: Vec<OsString> = env::args_os().skip(1).collect();
+    match parse_cli_args(&cli_args, hosted) {
+        Ok(true) => {
+            println!(
+                "odaq_release: run full 210-trial ODAQ release qualification on an approved Linux worker.\n\
+                 Configure via WORKERS (default 32), ODAQ_SOURCE (default {}), CANDIDATE_DIR/DEVBOX_DATA_DIR, and OUT_DIR/DEVBOX_OUT_DIR.",
+                source::DEFAULT_HUB_REVISION
+            );
+            return ExitCode::SUCCESS;
+        }
+        Ok(false) => {}
+        Err((code, message)) => {
+            let label = if code == BLOCKED { "BLOCKED" } else { "FAIL" };
+            eprintln!("{label} {message}");
+            return ExitCode::from(code);
+        }
     }
     if let Err((code, message)) = check_os(env::consts::OS) {
         eprintln!("BLOCKED {message}");
@@ -836,7 +1129,16 @@ fn main() -> ExitCode {
             return ExitCode::from(BLOCKED);
         }
     };
-    let config = match resolve_config(|key| env::var(key).ok(), &cwd) {
+    let config = match resolve_config(
+        |key| {
+            if key == "GITHUB_ACTIONS" {
+                env::var_os(key).map(|v| v.to_string_lossy().into_owned())
+            } else {
+                env::var(key).ok()
+            }
+        },
+        &cwd,
+    ) {
         Ok(cfg) => cfg,
         Err((code, message)) => {
             let label = if code == BLOCKED { "BLOCKED" } else { "FAIL" };
@@ -862,6 +1164,7 @@ mod tests {
     use super::*;
     use serde_json::json;
     use std::collections::HashMap;
+    use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     struct TempDir(PathBuf);
@@ -975,18 +1278,124 @@ mod tests {
         WriteNothing,
     }
 
+    #[derive(Default)]
+    struct StubRecord {
+        acquire_hub_calls: usize,
+        check_stage_paths: Vec<PathBuf>,
+        preflight_paths: Vec<(PathBuf, PathBuf, PathBuf, PathBuf)>,
+        replay_args: Vec<Vec<OsString>>,
+        replay_works: Vec<PathBuf>,
+    }
+
     struct StubRunner {
         verifier_sha: String,
         action: ReplayAction,
+        fail_check_stage: bool,
+        record: Mutex<StubRecord>,
+    }
+
+    impl StubRunner {
+        fn new(verifier_sha: String, action: ReplayAction) -> Self {
+            Self {
+                verifier_sha,
+                action,
+                fail_check_stage: false,
+                record: Mutex::new(StubRecord::default()),
+            }
+        }
+    }
+
+    fn arg_value(args: &[OsString], flag: &str) -> Option<PathBuf> {
+        args.windows(2)
+            .find(|w| w[0] == flag)
+            .map(|w| PathBuf::from(&w[1]))
+    }
+
+    fn make_valid_receipt(
+        verified: &candidate::VerifiedCandidate,
+        verifier_sha: &str,
+        workers: usize,
+        odaq_source: &str,
+        mcgill: &receipt::McgillProvenance<'_>,
+    ) -> serde_json::Value {
+        let zero = json!({
+            "avg_mod_diff_1b": 0.0,
+            "adb_b": 0.0,
+            "raw": 0.0,
+            "clipped": 0.0,
+        });
+        let by_cond = json!({
+            "DE": zero,
+            "LP": zero,
+            "PE": zero,
+            "SH": zero,
+            "TM": zero,
+            "UN": zero,
+        });
+        let aggregate = json!({
+            "trials": 210,
+            "unique": 194,
+            "references": 22,
+            "frames": 121191,
+            "by_condition": {"DE": 70, "LP": 28, "PE": 28, "SH": 28, "TM": 28, "UN": 28},
+            "max_abs": zero,
+            "max_abs_by_condition": by_cond,
+            "cpu_max_abs_by_condition": by_cond,
+        });
+        let runtime = json!({
+            "workers": workers,
+            "thread_limits": {
+                "OMP_NUM_THREADS": "1",
+                "MKL_NUM_THREADS": "1",
+                "OPENBLAS_NUM_THREADS": "1",
+            },
+            "python": "3.12.12",
+            "torch": "2.13.0+cpu",
+            "octave": "GNU Octave, version 9.4.0",
+            "ffmpeg": "ffmpeg version 7.1.1",
+            "mcgill_archive_sha256": receipt::PINNED_MCGILL_SHA256,
+            "observer_revision": candidate::PINNED_HISTORICAL_PRODUCT_SHA,
+        });
+        let host = receipt::HostInfo {
+            os: "linux".to_owned(),
+            arch: "x86_64".to_owned(),
+            cpu_cores: 32,
+            cpu_model: "AMD EPYC-Milan Processor".to_owned(),
+        };
+        receipt::release_receipt(&receipt::ReleaseReceiptInput {
+            candidate: verified,
+            observed_wheel: &verified.wheel_sha256,
+            verifier_sha,
+            observer_sha: candidate::PINNED_OBSERVER_SHA,
+            odaq_source,
+            manifest_sha256: receipt::PINNED_MANIFEST_SHA256,
+            runtime: &runtime,
+            host: &host,
+            aggregate: &aggregate,
+            cpu_errors: &zero,
+            mcgill,
+            timings: receipt::Timings {
+                setup_s: 0.5,
+                acquire_s: 1.0,
+                replay_s: 2.0,
+                cpu_s: 0.5,
+                mcgill_s: 1.5,
+                total_s: 3.5,
+            },
+        })
+        .unwrap()
     }
 
     impl Runner for StubRunner {
         fn prepare_python(
             &self,
-            _config: &Config,
+            config: &Config,
             _verified: &candidate::VerifiedCandidate,
             work: &Path,
         ) -> StepResult<PathBuf> {
+            if let Some(ref py) = config.python {
+                return Ok(py.clone());
+            }
             let py = work.join("python");
             fs::write(&py, b"").unwrap();
             Ok(py)
@@ -995,14 +1404,28 @@ mod tests {
         fn run_preflight(
             &self,
             _work: &Path,
-            _config: &Config,
+            config: &Config,
             _verified: &candidate::VerifiedCandidate,
-            _python: &Path,
+            python: &Path,
         ) -> StepResult<()> {
+            self.record.lock().unwrap().preflight_paths.push((
+                config.product_dir.clone(),
+                config.candidate_dir.clone(),
+                config.observers_dir.clone(),
+                python.to_path_buf(),
+            ));
             Ok(())
         }
 
-        fn check_stage(&self, _stage: &Path) -> StepResult<()> {
+        fn check_stage(&self, stage: &Path) -> StepResult<()> {
+            self.record
+                .lock()
+                .unwrap()
+                .check_stage_paths
+                .push(stage.to_path_buf());
+            if self.fail_check_stage {
+                return Err((FAIL, "staged ODAQ verification failed".to_owned()));
+            }
             Ok(())
         }
 
@@ -1015,6 +1438,7 @@ mod tests {
             _stderr_log: &Path,
             _revision: &str,
         ) -> StepResult<()> {
+            self.record.lock().unwrap().acquire_hub_calls += 1;
             fs::create_dir_all(stage).unwrap();
             fs::write(stage.join("manifest.json"), b"{}").unwrap();
             Ok(())
@@ -1022,14 +1446,20 @@ mod tests {
 
         fn run_replay(
             &self,
-            _work: &Path,
+            work: &Path,
             config: &Config,
             verified: &candidate::VerifiedCandidate,
             _python: &Path,
-            _args: &[OsString],
+            args: &[OsString],
         ) -> StepResult<()> {
-            let receipt_path = config.out_dir.join("odaq.json");
-            let sha_path = config.out_dir.join("odaq.sha256");
+            {
+                let mut rec = self.record.lock().unwrap();
+                rec.replay_args.push(args.to_vec());
+                rec.replay_works.push(work.to_path_buf());
+            }
+            let receipt_path = arg_value(args, "--receipt-out").expect("missing --receipt-out");
+            let sha_path =
+                arg_value(args, "--receipt-sha256-out").expect("missing --receipt-sha256-out");
             match self.action {
                 ReplayAction::WriteNothing => Ok(()),
                 ReplayAction::WriteTampered => {
@@ -1045,74 +1475,15 @@ mod tests {
                     Ok(())
                 }
                 ReplayAction::WriteValid => {
-                    let zero = json!({
-                        "avg_mod_diff_1b": 0.0,
-                        "adb_b": 0.0,
-                        "raw": 0.0,
-                        "clipped": 0.0,
-                    });
-                    let by_cond = json!({
-                        "DE": zero,
-                        "LP": zero,
-                        "PE": zero,
-                        "SH": zero,
-                        "TM": zero,
-                        "UN": zero,
-                    });
-                    let aggregate = json!({
-                        "trials": 210,
-                        "unique": 194,
-                        "references": 22,
-                        "frames": 121191,
-                        "by_condition": {"DE": 70, "LP": 28, "PE": 28, "SH": 28, "TM": 28, "UN": 28},
-                        "max_abs": zero,
-                        "max_abs_by_condition": by_cond,
-                        "cpu_max_abs_by_condition": by_cond,
-                    });
-                    let runtime = json!({
-                        "workers": config.workers,
-                        "thread_limits": {
-                            "OMP_NUM_THREADS": "1",
-                            "MKL_NUM_THREADS": "1",
-                            "OPENBLAS_NUM_THREADS": "1",
-                        },
-                        "python": "3.12.12",
-                        "torch": "2.13.0+cpu",
-                        "octave": "GNU Octave, version 9.4.0",
-                        "ffmpeg": "ffmpeg version 7.1.1",
-                        "mcgill_archive_sha256": receipt::PINNED_MCGILL_SHA256,
-                        "observer_revision": candidate::PINNED_HISTORICAL_PRODUCT_SHA,
-                    });
-                    let host = receipt::HostInfo {
-                        os: "linux".to_owned(),
-                        arch: "x86_64".to_owned(),
-                        cpu_cores: 32,
-                        cpu_model: "AMD EPYC-Milan Processor".to_owned(),
-                    };
-                    let doc = receipt::release_receipt(&receipt::ReleaseReceiptInput {
-                        candidate: verified,
-                        observed_wheel: &verified.wheel_sha256,
-                        verifier_sha: &self.verifier_sha,
-                        observer_sha: candidate::PINNED_OBSERVER_SHA,
-                        odaq_source: &config.odaq_source,
-                        manifest_sha256: receipt::PINNED_MANIFEST_SHA256,
-                        runtime: &runtime,
-                        host: &host,
-                        aggregate: &aggregate,
-                        cpu_errors: &zero,
-                        mcgill: &receipt::McgillProvenance::Fresh {
+                    let doc = make_valid_receipt(
+                        verified,
+                        &self.verifier_sha,
+                        config.workers,
+                        &config.odaq_source,
+                        &receipt::McgillProvenance::Fresh {
                             answers_sha256: None,
                         },
-                        timings: receipt::Timings {
-                            setup_s: 0.5,
-                            acquire_s: 1.0,
-                            replay_s: 2.0,
-                            cpu_s: 0.5,
-                            mcgill_s: 1.5,
-                            total_s: 3.5,
-                        },
-                    })
-                    .unwrap();
+                    );
                     receipt::write_release_receipt(&doc, &receipt_path, &sha_path).unwrap();
                     Ok(())
                 }
@@ -1300,14 +1671,13 @@ mod tests {
             product_dir: product.clone(),
             observers_dir: observers.clone(),
             stage_dir: Some(stage.clone()),
+            stage_dir_explicit: false,
             python: None,
             save_answers: false,
             reuse_answers: None,
+            hosted: false,
         };
-        let valid_runner = StubRunner {
-            verifier_sha: v_head.clone(),
-            action: ReplayAction::WriteValid,
-        };
+        let valid_runner = StubRunner::new(v_head.clone(), ReplayAction::WriteValid);
 
         // 0. Candidate wheel mismatch rejected before touching git checkouts.
         let wheel_path = cand.join(candidate::wheel_filename(candidate::CANDIDATE_VERSION));
@@ -1357,28 +1727,24 @@ mod tests {
         assert!(msg.contains("uncommitted changes"), "{msg}");
         fs::remove_file(observers.join("dirty.txt")).unwrap();
 
-        // 5. Post-flight verification rejects tampered receipt.
-        let tampered_runner = StubRunner {
-            verifier_sha: v_head.clone(),
-            action: ReplayAction::WriteTampered,
-        };
+        // 5. Post-flight verification rejects tampered receipt and leaves OUT_DIR untouched.
+        let tampered_runner = StubRunner::new(v_head.clone(), ReplayAction::WriteTampered);
         let (code, msg) =
             run_release_with(&cfg, &verifier, &root.0, "linux", &pins, &tampered_runner)
                 .unwrap_err();
         assert_eq!(code, FAIL);
         assert!(msg.contains("post-flight receipt verification failed"), "{msg}");
-        fs::remove_file(out.join("odaq.json")).unwrap();
-        fs::remove_file(out.join("odaq.sha256")).unwrap();
+        assert!(!out.join("odaq.json").exists());
+        assert!(!out.join("odaq.sha256").exists());
 
         // 6. Post-flight verification rejects missing receipt.
-        let noop_runner = StubRunner {
-            verifier_sha: v_head.clone(),
-            action: ReplayAction::WriteNothing,
-        };
+        let noop_runner = StubRunner::new(v_head.clone(), ReplayAction::WriteNothing);
         let (code, msg) =
             run_release_with(&cfg, &verifier, &root.0, "linux", &pins, &noop_runner).unwrap_err();
         assert_eq!(code, FAIL);
         assert!(msg.contains("post-flight receipt verification failed"), "{msg}");
+        assert!(!out.join("odaq.json").exists());
+        assert!(!out.join("odaq.sha256").exists());
 
         // 7. Pre-existing odaq.json or odaq.sha256 in OUT_DIR blocks start.
         for stale in ["odaq.json", "odaq.sha256"] {
@@ -1393,7 +1759,7 @@ mod tests {
         }
 
         // 8. Post-flight identity check rejects mismatched observer_sha when receipt pins differ
-        // from observed checkout.
+        // from observed checkout, without publishing anything into OUT_DIR.
         let (code, msg) =
             run_release_with(&cfg, &verifier, &root.0, "linux", &pins, &valid_runner).unwrap_err();
         assert_eq!(code, FAIL);
@@ -1401,8 +1767,8 @@ mod tests {
             msg.contains("post-flight receipt identity disagrees"),
             "{msg}"
         );
-        fs::remove_file(out.join("odaq.json")).unwrap();
-        fs::remove_file(out.join("odaq.sha256")).unwrap();
+        assert!(!out.join("odaq.json").exists());
+        assert!(!out.join("odaq.sha256").exists());
 
         // 9. Persisting saved answers from a Hub-acquired temporary stage copies
         // mcgill-answers.json into OUT_DIR with 0600 permissions and rejects digest mismatch.
@@ -1437,9 +1803,11 @@ mod tests {
             product_dir: PathBuf::from("/data/product"),
             observers_dir: PathBuf::from("/data/observers"),
             stage_dir: Some(PathBuf::from("/data/stage")),
+            stage_dir_explicit: true,
             python: Some(PathBuf::from("/data/env/bin/python")),
             save_answers: false,
             reuse_answers: Some("e".repeat(64)),
+            hosted: false,
         };
         let args = build_replay_args(
             &cfg,
@@ -1551,5 +1919,565 @@ mod tests {
             );
             assert!(!marker.exists(), "unbound staged binary must never run");
         }
+    }
+
+    #[test]
+    fn hosted_private_answers_are_blocked_before_strip_env_and_preserved_for_child() {
+        let root = TempDir::new("hosted-guard");
+        let cand = root.0.join("cand");
+        let out = root.0.join("out");
+        fs::create_dir_all(&out).unwrap();
+        let verified = write_test_candidate(&cand, candidate::CANDIDATE_VERSION);
+        let pin = "b".repeat(64);
+
+        let base: HashMap<&str, String> = [
+            ("CANDIDATE_DIR", cand.display().to_string()),
+            ("OUT_DIR", out.display().to_string()),
+        ]
+        .into_iter()
+        .collect();
+
+        // Positive control: outside GitHub Actions, save/reuse env vars resolve cleanly
+        // and build_replay_command succeeds with GITHUB_ACTIONS stripped.
+        let mut local_save = base.clone();
+        local_save.insert("ODAQ_SAVE_ANSWERS", "true".to_owned());
+        let local_cfg = resolve_config(|k| local_save.get(k).cloned(), &root.0).unwrap();
+        assert!(local_cfg.save_answers);
+        assert!(!local_cfg.hosted);
+        let local_args = build_replay_args(
+            &local_cfg,
+            &root.0.join("stage"),
+            0.1,
+            0.2,
+            &root.0.join("staged/odaq.json"),
+            &root.0.join("staged/odaq.sha256"),
+        );
+        let local_cmd = build_replay_command(
+            Path::new("/bin/true"),
+            &root.0,
+            &local_cfg,
+            &verified,
+            Path::new("/usr/bin/python3"),
+            &local_args,
+            false,
+        )
+        .unwrap();
+        let local_envs: HashMap<_, _> = local_cmd.get_envs().collect();
+        assert_eq!(local_envs.get(std::ffi::OsStr::new("GITHUB_ACTIONS")), Some(&None));
+
+        // Negative controls: any GITHUB_ACTIONS value (including empty string or "false")
+        // must block ODAQ_SAVE_ANSWERS, ODAQ_REUSE_ANSWERS, and legacy aliases.
+        for ga_val in ["true", "false", ""] {
+            for (key, val) in [
+                ("ODAQ_SAVE_ANSWERS", "true"),
+                ("ODAQ_SAVE_ANSWERS", "1"),
+                ("ODAQ_REUSE_ANSWERS", pin.as_str()),
+                ("SAVE_ANSWERS", "true"),
+                ("REUSE_ANSWERS", pin.as_str()),
+            ] {
+                let mut env_map = base.clone();
+                env_map.insert("GITHUB_ACTIONS", ga_val.to_owned());
+                env_map.insert(key, val.to_owned());
+                let (code, msg) = resolve_config(|k| env_map.get(k).cloned(), &root.0).unwrap_err();
+                assert_eq!(code, BLOCKED, "ga={ga_val:?} {key}={val}");
+                assert!(msg.contains("GITHUB_ACTIONS"), "{msg}");
+            }
+        }
+
+        // CLI private-answer flags are rejected under hosted and non-hosted contexts.
+        for bad_args in [
+            vec![OsString::from("--save-answers")],
+            vec![OsString::from("--reuse-answers"), OsString::from(&pin)],
+            vec![OsString::from(format!("--reuse-answers={pin}"))],
+        ] {
+            let (code, msg) = parse_cli_args(&bad_args, true).unwrap_err();
+            assert_eq!(code, BLOCKED);
+            assert!(msg.contains("GITHUB_ACTIONS"), "{msg}");
+            let (code_local, _) = parse_cli_args(&bad_args, false).unwrap_err();
+            assert_eq!(code_local, BLOCKED);
+        }
+
+        // Direct build_replay_command guard: even if config.hosted is false, process_hosted=true
+        // blocks private answer args BEFORE strip_env() runs.
+        let (code, msg) = build_replay_command(
+            Path::new("/bin/true"),
+            &root.0,
+            &local_cfg,
+            &verified,
+            Path::new("/usr/bin/python3"),
+            &local_args,
+            true,
+        )
+        .unwrap_err();
+        assert_eq!(code, BLOCKED);
+        assert!(msg.contains("GITHUB_ACTIONS"), "{msg}");
+
+        // Hosted fresh run (no private answers) succeeds and preserves GITHUB_ACTIONS=true
+        // for replay_odaq while still stripping summary/output/override variables.
+        let mut hosted_fresh = base;
+        hosted_fresh.insert("GITHUB_ACTIONS", "true".to_owned());
+        let hosted_cfg = resolve_config(|k| hosted_fresh.get(k).cloned(), &root.0).unwrap();
+        assert!(hosted_cfg.hosted);
+        let hosted_args = build_replay_args(
+            &hosted_cfg,
+            &root.0.join("stage"),
+            0.1,
+            0.2,
+            &root.0.join("staged/odaq.json"),
+            &root.0.join("staged/odaq.sha256"),
+        );
+        let hosted_cmd = build_replay_command(
+            Path::new("/bin/true"),
+            &root.0,
+            &hosted_cfg,
+            &verified,
+            Path::new("/usr/bin/python3"),
+            &hosted_args,
+            true,
+        )
+        .unwrap();
+        let hosted_envs: HashMap<_, _> = hosted_cmd.get_envs().collect();
+        assert_eq!(
+            hosted_envs.get(std::ffi::OsStr::new("GITHUB_ACTIONS")),
+            Some(&Some(std::ffi::OsStr::new("true")))
+        );
+        for stripped in [
+            "GITHUB_STEP_SUMMARY",
+            "GITHUB_OUTPUT",
+            "VERIFIER_SHA",
+            "OBSERVER_SHA",
+        ] {
+            assert_eq!(
+                hosted_envs.get(std::ffi::OsStr::new(stripped)),
+                Some(&None),
+                "expected {stripped} to be stripped"
+            );
+        }
+
+        // Direct run_release_with guard rejects hosted save/reuse before touching checkouts.
+        let mut bad_hosted_cfg = local_cfg.clone();
+        bad_hosted_cfg.hosted = true;
+        let runner = StubRunner::new("1".repeat(40), ReplayAction::WriteNothing);
+        let (code, msg) = run_release_with(
+            &bad_hosted_cfg,
+            &root.0,
+            &root.0,
+            "linux",
+            &DEFAULT_PINS,
+            &runner,
+        )
+        .unwrap_err();
+        assert_eq!(code, BLOCKED);
+        assert!(msg.contains("GITHUB_ACTIONS"), "{msg}");
+    }
+
+    #[test]
+    fn relative_paths_resolve_against_caller_cwd_before_running_in_private_workdir() {
+        // Check lexical normalization edge cases directly.
+        assert_eq!(normalize_lexical(Path::new("/a/b/../c/./d")), PathBuf::from("/a/c/d"));
+        assert_eq!(normalize_lexical(Path::new("/../etc/passwd")), PathBuf::from("/etc/passwd"));
+        assert_eq!(normalize_lexical(Path::new("../../rel/path")), PathBuf::from("../../rel/path"));
+
+        let root = TempDir::new("rel-paths");
+        let caller = root.0.join("caller/sub");
+        fs::create_dir_all(&caller).unwrap();
+        let verifier = root.0.join("verifier");
+        let observers = root.0.join("caller/rel-observers");
+        let product = root.0.join("caller/rel-product");
+        let data = caller.join("rel-data");
+        let cand = caller.join("rel-cand");
+        let out = root.0.join("caller/rel-out");
+        let stage = caller.join("rel-stage");
+        let py = caller.join("rel-python");
+
+        let (_, v_head) = init_git_repo(&verifier);
+        let (_, o_head) = init_git_repo(&observers);
+        let (_, p_head) = init_git_repo(&product);
+        write_test_candidate(&cand, candidate::CANDIDATE_VERSION);
+        fs::create_dir_all(&data).unwrap();
+        fs::create_dir_all(&out).unwrap();
+        fs::create_dir_all(&stage).unwrap();
+        fs::write(stage.join("manifest.json"), b"{}").unwrap();
+        fs::write(&py, b"").unwrap();
+
+        let reader_bytes = b"reader-rel";
+        let mcgill_bytes = b"mcgill-rel";
+        fs::write(data.join("reader.py"), reader_bytes).unwrap();
+        fs::create_dir_all(data.join("extras")).unwrap();
+        fs::write(data.join("extras/mcgill.tar.gz"), mcgill_bytes).unwrap();
+        let reader_sha = candidate::sha256_hex(reader_bytes);
+        let mcgill_sha = candidate::sha256_hex(mcgill_bytes);
+
+        let env_map: HashMap<&str, String> = [
+            ("DEVBOX_DATA_DIR", "./rel-data".to_owned()),
+            ("CANDIDATE_DIR", "./rel-cand".to_owned()),
+            ("OUT_DIR", "../rel-out".to_owned()),
+            ("PRODUCT_DIR", "../rel-product".to_owned()),
+            ("OBSERVERS", "../rel-observers".to_owned()),
+            ("STAGE_DIR", "./rel-stage".to_owned()),
+            ("PYTHON", "./rel-python".to_owned()),
+        ]
+        .into_iter()
+        .collect();
+        let cfg = resolve_config(|k| env_map.get(k).cloned(), &caller).unwrap();
+        assert_eq!(cfg.data_dir.as_deref(), Some(data.as_path()));
+        assert_eq!(cfg.candidate_dir, cand);
+        assert_eq!(cfg.out_dir, out);
+        assert_eq!(cfg.product_dir, product);
+        assert_eq!(cfg.observers_dir, observers);
+        assert_eq!(cfg.stage_dir.as_deref(), Some(stage.as_path()));
+        assert!(cfg.stage_dir_explicit);
+        assert_eq!(cfg.python.as_deref(), Some(py.as_path()));
+
+        // Even when Config carries raw relative paths directly, run_release_with resolves them
+        // against caller cwd before invoking preflight, check_stage, or replay inside workdir.
+        let raw_rel_cfg = Config {
+            workers: 32,
+            odaq_source: source::DEFAULT_HUB_REVISION.to_owned(),
+            data_dir: Some(PathBuf::from("./rel-data")),
+            candidate_dir: PathBuf::from("./rel-cand"),
+            out_dir: PathBuf::from("../rel-out"),
+            product_dir: PathBuf::from("../rel-product"),
+            observers_dir: PathBuf::from("../rel-observers"),
+            stage_dir: Some(PathBuf::from("./rel-stage")),
+            stage_dir_explicit: true,
+            python: Some(PathBuf::from("./rel-python")),
+            save_answers: false,
+            reuse_answers: None,
+            hosted: false,
+        };
+        let pins = Pins {
+            observer_sha: &o_head,
+            product_sha: &p_head,
+            reader_sha256: &reader_sha,
+            mcgill_sha256: &mcgill_sha,
+            collection_sha256: "",
+            prepare_sha256: "",
+        };
+        let runner = StubRunner::new(v_head, ReplayAction::WriteNothing);
+        let _ = run_release_with(&raw_rel_cfg, &verifier, &caller, "linux", &pins, &runner);
+        let rec = runner.record.lock().unwrap();
+        assert_eq!(rec.preflight_paths.len(), 1);
+        assert_eq!(rec.preflight_paths[0], (product.clone(), cand.clone(), observers.clone(), py));
+        assert_eq!(rec.check_stage_paths, vec![stage.clone()]);
+        assert_eq!(rec.replay_args.len(), 1);
+        let args = &rec.replay_args[0];
+        let work = &rec.replay_works[0];
+        assert_eq!(PathBuf::from(&args[0]), product);
+        assert_eq!(arg_value(args, "--candidate-dir"), Some(cand));
+        assert_eq!(arg_value(args, "--stage"), Some(stage));
+        let receipt_out = arg_value(args, "--receipt-out").unwrap();
+        let sha_out = arg_value(args, "--receipt-sha256-out").unwrap();
+        assert!(receipt_out.starts_with(work), "receipt not staged inside private workdir: {receipt_out:?}");
+        assert!(sha_out.starts_with(work), "sha256 not staged inside private workdir: {sha_out:?}");
+        assert!(!receipt_out.starts_with(&out));
+    }
+
+    #[test]
+    fn explicit_stage_dir_fails_closed_without_falling_back_to_hub() {
+        let root = TempDir::new("explicit-stage");
+        let verifier = root.0.join("verifier");
+        let observers = root.0.join("observers");
+        let product = root.0.join("product");
+        let data = root.0.join("data");
+        let cand = data.join("qualified-dist");
+        let out = root.0.join("out");
+
+        let (_, v_head) = init_git_repo(&verifier);
+        let (_, o_head) = init_git_repo(&observers);
+        let (_, p_head) = init_git_repo(&product);
+        write_test_candidate(&cand, candidate::CANDIDATE_VERSION);
+        fs::create_dir_all(&out).unwrap();
+
+        let reader_bytes = b"reader-stage";
+        let mcgill_bytes = b"mcgill-stage";
+        let collection_bytes = b"collection-stage";
+        let prepare_bytes = b"prepare-stage";
+        fs::write(data.join("reader.py"), reader_bytes).unwrap();
+        fs::create_dir_all(data.join("extras")).unwrap();
+        fs::write(data.join("extras/mcgill.tar.gz"), mcgill_bytes).unwrap();
+        fs::write(data.join("collection.py"), collection_bytes).unwrap();
+        fs::write(data.join("prepare.py"), prepare_bytes).unwrap();
+
+        let reader_sha = candidate::sha256_hex(reader_bytes);
+        let mcgill_sha = candidate::sha256_hex(mcgill_bytes);
+        let collection_sha = candidate::sha256_hex(collection_bytes);
+        let prepare_sha = candidate::sha256_hex(prepare_bytes);
+        let pins = Pins {
+            observer_sha: &o_head,
+            product_sha: &p_head,
+            reader_sha256: &reader_sha,
+            mcgill_sha256: &mcgill_sha,
+            collection_sha256: &collection_sha,
+            prepare_sha256: &prepare_sha,
+        };
+
+        let make_cfg = |stage: Option<PathBuf>, explicit: bool| Config {
+            workers: 32,
+            odaq_source: source::DEFAULT_HUB_REVISION.to_owned(),
+            data_dir: Some(data.clone()),
+            candidate_dir: cand.clone(),
+            out_dir: out.clone(),
+            product_dir: product.clone(),
+            observers_dir: observers.clone(),
+            stage_dir: stage,
+            stage_dir_explicit: explicit,
+            python: None,
+            save_answers: false,
+            reuse_answers: None,
+            hosted: false,
+        };
+
+        let missing_dir = root.0.join("does-not-exist");
+        let file_not_dir = root.0.join("stage-file");
+        fs::write(&file_not_dir, b"not a dir").unwrap();
+        let empty_dir = root.0.join("empty-stage");
+        fs::create_dir(&empty_dir).unwrap();
+        let no_manifest = root.0.join("no-manifest");
+        fs::create_dir(&no_manifest).unwrap();
+        fs::write(no_manifest.join("other.txt"), b"x").unwrap();
+        let empty_manifest = root.0.join("empty-manifest");
+        fs::create_dir(&empty_manifest).unwrap();
+        fs::write(empty_manifest.join("manifest.json"), b"").unwrap();
+        let valid_stage = root.0.join("valid-stage");
+        fs::create_dir(&valid_stage).unwrap();
+        fs::write(valid_stage.join("manifest.json"), b"{}").unwrap();
+
+        let mut bad_stages = vec![
+            ("missing", missing_dir),
+            ("file", file_not_dir),
+            ("empty_dir", empty_dir),
+            ("no_manifest", no_manifest),
+            ("empty_manifest", empty_manifest),
+        ];
+        #[cfg(unix)]
+        {
+            let symlink_dir = root.0.join("symlink-stage");
+            std::os::unix::fs::symlink(&valid_stage, &symlink_dir).unwrap();
+            bad_stages.push(("symlink_dir", symlink_dir));
+
+            let symlink_manifest_dir = root.0.join("symlink-manifest");
+            fs::create_dir(&symlink_manifest_dir).unwrap();
+            std::os::unix::fs::symlink(
+                valid_stage.join("manifest.json"),
+                symlink_manifest_dir.join("manifest.json"),
+            )
+            .unwrap();
+            bad_stages.push(("symlink_manifest", symlink_manifest_dir));
+        }
+
+        for (label, bad_stage) in bad_stages {
+            let runner = StubRunner::new(v_head.clone(), ReplayAction::WriteNothing);
+            let cfg = make_cfg(Some(bad_stage), true);
+            let (code, msg) =
+                run_release_with(&cfg, &verifier, &root.0, "linux", &pins, &runner).unwrap_err();
+            assert_eq!(code, BLOCKED, "case={label}: {msg}");
+            assert!(msg.contains("explicit STAGE_DIR"), "case={label}: {msg}");
+            assert_eq!(
+                runner.record.lock().unwrap().acquire_hub_calls,
+                0,
+                "case={label} silently fell back to Hub acquisition!"
+            );
+        }
+
+        // Invalid explicit stage content failing check_stage also fails closed without Hub fallback.
+        let mut failing_stage_runner = StubRunner::new(v_head.clone(), ReplayAction::WriteNothing);
+        failing_stage_runner.fail_check_stage = true;
+        let (code, _) = run_release_with(
+            &make_cfg(Some(valid_stage), true),
+            &verifier,
+            &root.0,
+            "linux",
+            &pins,
+            &failing_stage_runner,
+        )
+        .unwrap_err();
+        assert_eq!(code, FAIL);
+        assert_eq!(
+            failing_stage_runner.record.lock().unwrap().acquire_hub_calls,
+            0
+        );
+
+        // Positive control: when STAGE_DIR is not set explicitly and no DEVBOX_DATA_DIR/stage
+        // exists, Hub acquisition runs as expected.
+        let hub_runner = StubRunner::new(v_head, ReplayAction::WriteNothing);
+        let _ = run_release_with(
+            &make_cfg(None, false),
+            &verifier,
+            &root.0,
+            "linux",
+            &pins,
+            &hub_runner,
+        );
+        assert_eq!(hub_runner.record.lock().unwrap().acquire_hub_calls, 1);
+    }
+
+    #[test]
+    fn staged_verification_and_atomic_publication_leaves_out_dir_clean_on_failure_and_publishes_cleanly_on_success() {
+        let root = TempDir::new("atomic-publish");
+        let cand = root.0.join("cand");
+        let stage = root.0.join("stage");
+        let staged = root.0.join("staged");
+        let out = root.0.join("out");
+        fs::create_dir_all(&stage).unwrap();
+        fs::create_dir_all(&staged).unwrap();
+        fs::create_dir_all(&out).unwrap();
+
+        let verified = write_test_candidate(&cand, candidate::CANDIDATE_VERSION);
+        let verifier_sha = "3".repeat(40);
+        let observer_sha = candidate::PINNED_OBSERVER_SHA;
+        let answer_bytes = br#"{"rows":[1,2,3]}"#;
+        let answer_sha = candidate::sha256_hex(answer_bytes);
+
+        let doc = make_valid_receipt(
+            &verified,
+            &verifier_sha,
+            32,
+            source::DEFAULT_HUB_REVISION,
+            &receipt::McgillProvenance::Fresh {
+                answers_sha256: Some(&answer_sha),
+            },
+        );
+        let staged_json = staged.join("odaq.json");
+        let staged_sha = staged.join("odaq.sha256");
+        let expected_digest =
+            receipt::write_release_receipt(&doc, &staged_json, &staged_sha).unwrap();
+
+        let cfg = Config {
+            workers: 32,
+            odaq_source: source::DEFAULT_HUB_REVISION.to_owned(),
+            data_dir: None,
+            candidate_dir: cand.clone(),
+            out_dir: out.clone(),
+            product_dir: root.0.join("product"),
+            observers_dir: root.0.join("observers"),
+            stage_dir: None,
+            stage_dir_explicit: false,
+            python: None,
+            save_answers: true,
+            reuse_answers: None,
+            hosted: false,
+        };
+
+        // 1. Identity mismatch fails before touching OUT_DIR.
+        let (code, _) = verify_and_publish_outputs(
+            &staged_json,
+            &staged_sha,
+            &stage,
+            true,
+            &cfg,
+            &"9".repeat(40),
+            observer_sha,
+            &verified,
+        )
+        .unwrap_err();
+        assert_eq!(code, FAIL);
+        assert_eq!(fs::read_dir(&out).unwrap().count(), 0);
+
+        // 2. Missing saved mcgill-answers.json fails before publishing odaq.json or odaq.sha256.
+        let (code, msg) = verify_and_publish_outputs(
+            &staged_json,
+            &staged_sha,
+            &stage,
+            true,
+            &cfg,
+            &verifier_sha,
+            observer_sha,
+            &verified,
+        )
+        .unwrap_err();
+        assert_eq!(code, FAIL);
+        assert!(msg.contains("mcgill-answers.json"), "{msg}");
+        assert_eq!(fs::read_dir(&out).unwrap().count(), 0);
+
+        // 3. Corrupted saved mcgill-answers.json fails before publishing anything to OUT_DIR.
+        fs::write(stage.join("mcgill-answers.json"), b"corrupted").unwrap();
+        let (code, msg) = verify_and_publish_outputs(
+            &staged_json,
+            &staged_sha,
+            &stage,
+            true,
+            &cfg,
+            &verifier_sha,
+            observer_sha,
+            &verified,
+        )
+        .unwrap_err();
+        assert_eq!(code, FAIL);
+        assert!(msg.contains("digest disagrees"), "{msg}");
+        assert_eq!(fs::read_dir(&out).unwrap().count(), 0);
+
+        // 4. Pre-existing odaq.sha256 in OUT_DIR blocks publication and leaves sentinel untouched.
+        fs::write(stage.join("mcgill-answers.json"), answer_bytes).unwrap();
+        let pre_sha = out.join("odaq.sha256");
+        fs::write(&pre_sha, b"sentinel").unwrap();
+        let (code, _) = verify_and_publish_outputs(
+            &staged_json,
+            &staged_sha,
+            &stage,
+            true,
+            &cfg,
+            &verifier_sha,
+            observer_sha,
+            &verified,
+        )
+        .unwrap_err();
+        assert_eq!(code, BLOCKED);
+        assert_eq!(fs::read(&pre_sha).unwrap(), b"sentinel");
+        assert!(!out.join("odaq.json").exists());
+        assert!(!out.join("mcgill-answers.json").exists());
+        fs::remove_file(&pre_sha).unwrap();
+
+        // 5. Happy path publishes mcgill-answers.json (0600), odaq.json, and odaq.sha256
+        // atomically with zero leftover temporary files.
+        let published_digest = verify_and_publish_outputs(
+            &staged_json,
+            &staged_sha,
+            &stage,
+            true,
+            &cfg,
+            &verifier_sha,
+            observer_sha,
+            &verified,
+        )
+        .unwrap();
+        assert_eq!(published_digest, expected_digest);
+        let mut names: Vec<_> = fs::read_dir(&out)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        assert_eq!(names, vec!["mcgill-answers.json", "odaq.json", "odaq.sha256"]);
+        assert_eq!(fs::read(out.join("mcgill-answers.json")).unwrap(), answer_bytes);
+        #[cfg(unix)]
+        assert_eq!(
+            out.join("mcgill-answers.json")
+                .metadata()
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+        let (verified_digest, _) = receipt::verify_release_receipt_files(
+            &out.join("odaq.json"),
+            Some(&out.join("odaq.sha256")),
+        )
+        .unwrap();
+        assert_eq!(verified_digest, expected_digest);
+
+        // 6. Second publication into the same OUT_DIR refuses to overwrite existing files.
+        let (code, _) = verify_and_publish_outputs(
+            &staged_json,
+            &staged_sha,
+            &stage,
+            true,
+            &cfg,
+            &verifier_sha,
+            observer_sha,
+            &verified,
+        )
+        .unwrap_err();
+        assert_eq!(code, BLOCKED);
     }
 }
