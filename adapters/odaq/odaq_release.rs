@@ -15,6 +15,7 @@ mod source;
 use std::env;
 use std::ffi::OsString;
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::Instant;
@@ -35,6 +36,13 @@ const PINNED_PREPARE_SHA256: &str =
 const PINNED_COLLECTION_SHA256: &str =
     "6fe39832b43b94cf38b684eff626a6ca160ee06c7a556dcda8b301aed2a690a6";
 const PINNED_MCGILL_SHA256: &str = receipt::PINNED_MCGILL_SHA256;
+// Linux x86_64 CPython 3.13 on the Debian octave worker. These are the
+// torch2fmodel 0d820c6c2084be42e36869e0f654bdd11589ef0c runtime inputs.
+const TORCH_WHEEL: &str = "torch-2.13.0+cpu-cp313-cp313-manylinux_2_28_x86_64.whl";
+const TORCH_SHA256: &str = "3fbf9c9d1f3c10c2d59d04aca426dee9ccc6ceb32d255c61e93acc3b4f75fae6";
+const TORCH_BYTES: u64 = 191_815_667;
+const LOCK_SHA256: &str = "ddffc4e71a61e92e002bb81458e292c2264f896ce63804f039a9628e496b94ce";
+const PROJECT_SHA256: &str = "5c960dfcf6389842ba0b7e335c7aea923d29219641ff936c084f294fe75e7b81";
 const THREADS: [&str; 3] = ["OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"];
 const STRIPPED_ENV: [&str; 8] = [
     "GITHUB_ACTIONS",
@@ -555,6 +563,7 @@ fn build_replay_command(
         .env("EXTEND", "true")
         .env("TORCH2FMODEL_EXPECTED_VERSION", &verified.version)
         .env("DEVBOX_DATA_DIR", work)
+        .env("DEVBOX_OUT_DIR", work)
         .env("OBSERVERS", &config.observers_dir)
         .env("PYTHON", python)
         .envs(THREADS.map(|k| (k, "1")))
@@ -696,6 +705,67 @@ trait Runner {
     ) -> StepResult<()>;
 }
 
+// The octave worker accepts at most 128 MiB per file and cannot fetch
+// download-r2.pytorch.org. Verify the entire wheel before giving it to uv.
+fn torch_parts(runtime: &Path, size: u64, digest: &str) -> StepResult<Option<Vec<u8>>> {
+    let parts = ["torch.whl.aa", "torch.whl.ab"].map(|name| runtime.join(name));
+    if parts.iter().all(|p| {
+        fs::symlink_metadata(p).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+    }) {
+        return Ok(None);
+    }
+    let mut bytes = Vec::new();
+    for part in parts {
+        if !fs::symlink_metadata(&part)
+            .is_ok_and(|m| m.is_file() && m.len() > 0 && m.len() <= (128 << 20))
+        {
+            return Err((FAIL, "missing or invalid staged Torch wheel part".into()));
+        }
+        let remaining = size + 1 - bytes.len() as u64;
+        fs::File::open(part)
+            .and_then(|file| file.take(remaining).read_to_end(&mut bytes))
+            .map_err(|_| (FAIL, "cannot read staged Torch wheel".to_owned()))?;
+    }
+    if bytes.len() as u64 != size || candidate::sha256_hex(&bytes) != digest {
+        return Err((FAIL, "staged Torch wheel size or SHA-256 mismatch".into()));
+    }
+    Ok(Some(bytes))
+}
+
+fn stage_install(
+    runtime: &Path,
+    work: &Path,
+    verified: &candidate::VerifiedCandidate,
+) -> StepResult<bool> {
+    let mut requirements = format!(
+        "./{} --hash=sha256:{}\n",
+        verified.wheel_filename, verified.wheel_sha256
+    );
+    let wheel = find_and_verify_file(
+        std::slice::from_ref(&verified.wheel_path),
+        &verified.wheel_sha256,
+        "candidate wheel",
+    )?;
+    fs::write(work.join(&verified.wheel_filename), wheel)
+        .map_err(|_| (BLOCKED, "cannot stage candidate wheel".to_owned()))?;
+    let torch = torch_parts(runtime, TORCH_BYTES, TORCH_SHA256)?;
+    let staged = torch.is_some();
+    if let Some(bytes) = torch {
+        find_and_verify_file(&[runtime.join("uv.lock")], LOCK_SHA256, "uv.lock")?;
+        find_and_verify_file(
+            &[runtime.join("pyproject.toml")],
+            PROJECT_SHA256,
+            "pyproject.toml",
+        )?;
+        fs::write(work.join(TORCH_WHEEL), bytes)
+            .map_err(|_| (BLOCKED, "cannot stage Torch wheel".to_owned()))?;
+        requirements.push_str(&format!("./{TORCH_WHEEL} --hash=sha256:{TORCH_SHA256}\n"));
+    }
+    fs::write(work.join("wheels.txt"), requirements)
+        .map_err(|_| (BLOCKED, "cannot write verified wheel requirements".to_owned()))?;
+    Ok(staged)
+}
+
 struct RealRunner {
     replay_bin: PathBuf,
     check_stage_bin: PathBuf,
@@ -749,7 +819,9 @@ impl Runner for RealRunner {
                 )
             })?;
         let venv = work.join("env");
-        let sync = Command::new("uv")
+        let staged_torch = stage_install(&runtime_dir, work, verified)?;
+        let mut sync = Command::new("uv");
+        sync
             .current_dir(&runtime_dir)
             .env("UV_PROJECT_ENVIRONMENT", &venv)
             .args([
@@ -757,7 +829,12 @@ impl Runner for RealRunner {
                 "--locked",
                 "--no-default-groups",
                 "--no-install-project",
-            ])
+            ]);
+        if staged_torch {
+            // Keep Torch's transitive dependencies in the locked sync.
+            sync.args(["--no-install-package", "torch"]);
+        }
+        let sync = sync
             .status()
             .map_err(|_| {
                 (
@@ -770,10 +847,16 @@ impl Runner for RealRunner {
         }
         let python = venv.join("bin/python");
         let install = Command::new("uv")
+            .current_dir(work)
             .args(["pip", "install", "--python"])
             .arg(&python)
-            .args(["--no-deps", "--no-index"])
-            .arg(&verified.wheel_path)
+            .args([
+                "--no-deps",
+                "--no-index",
+                "--require-hashes",
+                "-r",
+                "wheels.txt",
+            ])
             .status()
             .map_err(|_| {
                 (
@@ -1213,6 +1296,52 @@ mod tests {
         fs::create_dir_all(dir).unwrap();
         candidate::tests::write_qualified_dist(dir, version, "public", false);
         candidate::load_candidate_dir(dir, version).unwrap()
+    }
+
+    #[test]
+    fn split_torch_wheel_requires_both_parts_with_exact_size_and_hash() {
+        let root = TempDir::new("split-torch");
+        let read = || torch_parts(&root.0, 6, &candidate::sha256_hex(b"onetwo"));
+        assert_eq!(read().unwrap(), None);
+        let first = root.0.join("torch.whl.aa");
+        let second = root.0.join("torch.whl.ab");
+        fs::write(&second, b"two").unwrap();
+        assert!(read().is_err());
+        fs::write(&first, b"one").unwrap();
+        assert_eq!(read().unwrap().unwrap(), b"onetwo");
+        for bad in [b"TwO".as_slice(), b"two!", b"tw", b""] {
+            fs::write(&second, bad).unwrap();
+            assert!(read().is_err());
+        }
+        fs::remove_file(&second).unwrap();
+        assert!(read().is_err());
+        #[cfg(unix)]
+        {
+            fs::write(root.0.join("target"), b"two").unwrap();
+            std::os::unix::fs::symlink("target", &second).unwrap();
+            assert!(read().is_err());
+        }
+    }
+
+    #[test]
+    fn install_requires_the_authenticated_candidate_hash_without_staged_torch_too() {
+        let root = TempDir::new("install");
+        let verified = write_test_candidate(&root.0.join("candidate"), candidate::CANDIDATE_VERSION);
+        assert!(!stage_install(&root.0, &root.0, &verified).unwrap());
+        let line = fs::read_to_string(root.0.join("wheels.txt")).unwrap();
+        assert_eq!(
+            line,
+            format!(
+                "./{} --hash=sha256:{}\n",
+                verified.wheel_filename, verified.wheel_sha256
+            )
+        );
+        assert_eq!(
+            fs::read(root.0.join(&verified.wheel_filename)).unwrap(),
+            fs::read(&verified.wheel_path).unwrap(),
+        );
+        fs::write(&verified.wheel_path, b"replaced").unwrap();
+        assert!(stage_install(&root.0, &root.0, &verified).is_err());
     }
 
     #[derive(Clone, Copy)]
@@ -1881,6 +2010,12 @@ mod tests {
         .unwrap();
         let local_envs: HashMap<_, _> = local_cmd.get_envs().collect();
         assert_eq!(local_envs.get(std::ffi::OsStr::new("GITHUB_ACTIONS")), Some(&None));
+        for variable in ["DEVBOX_DATA_DIR", "DEVBOX_OUT_DIR"] {
+            assert_eq!(
+                local_envs.get(std::ffi::OsStr::new(variable)),
+                Some(&Some(root.0.as_os_str()))
+            );
+        }
 
         // Negative controls: any GITHUB_ACTIONS value (including empty string or "false")
         // must block ODAQ_SAVE_ANSWERS, ODAQ_REUSE_ANSWERS, and legacy aliases.

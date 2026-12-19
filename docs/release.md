@@ -300,12 +300,42 @@ tracked in [torch2fmodel#395](https://github.com/turian/torch2fmodel/issues/395)
 and [torch2fmodel#393](https://github.com/turian/torch2fmodel/issues/393))
 switched release preflight to verify `odaq.json` directly.
 
-We still need a [clean end-to-end devbox run](https://github.com/turian/verify2fmodel/issues/362).
-The earlier live Hetzner probe passed the Linux guard and stopped before
-candidate checking. The `octave` provider plan now lists Rust, Cargo and
-FFmpeg. We still need to check the pinned toolchain, Hub and Torch access
-or staged inputs within the 128 MiB per-file transfer limit, and installation
-of the verified wheel with the worker's hash requirements.
+### Stage the inputs for a devbox replay
+
+The [octave profile](https://github.com/turian-2027/devbox/blob/6e9d3e99c66777d8fdb8ccbdc69363c3f7f4858e/workloads/octave.json)
+provides the Debian Rust and Cargo 1.96.0 packages, FFmpeg, Octave and the
+system Python. We use the profile's compiler pin for this measurement and
+record its difference from the repository toolchain. The worker can reach
+crates.io and PyPI. We supply the other inputs through `-data-in` with the
+following directories and files.
+
+- We put the authenticated candidate under `qualified-dist/` and the private
+  stage under `stage/`, including its original notices. For a fresh comparison
+  we omit all saved answers. We keep this directory outside Git and Actions.
+- We stage the [pinned reader](https://github.com/turian/torchzimtohrli/blob/ece944926a161d2cd4dab900d4e70b8ee0d942d8/benchmarks/odaq.py)
+  as `reader.py` and the [McGill archive](https://www.mmsp.ece.mcgill.ca/Documents/Downloads/PQevalAudio/PQevalAudio-v1r0.tar.gz)
+  as `extras/mcgill.tar.gz`. We use clean Git checkouts at the
+  [pinned commits](../adapters/odaq/candidate.rs) under `product/` and
+  `observers/`. We retain Git metadata and use sparse checkouts of
+  `/.gitignore` and `/experiments/` so the transfer contains no symlinks.
+- For the [0.9.4 candidate runtime](https://github.com/turian/torch2fmodel/tree/0d820c6c2084be42e36869e0f654bdd11589ef0c)
+  we put the exact `pyproject.toml` and `uv.lock` in `candidate-runtime/`.
+  We obtain the CPython 3.13 Linux x86_64 CPU wheel from the
+  [lock](https://github.com/turian/torch2fmodel/blob/0d820c6c2084be42e36869e0f654bdd11589ef0c/uv.lock)
+  and verify its SHA-256 against `TORCH_SHA256` in the
+  [runner](../adapters/odaq/odaq_release.rs). Its 191,815,667 bytes exceed
+  the 128 MiB per-file transfer limit. We run
+  `split -b 104857600 "$TORCH_WHEEL" "$DIR/candidate-runtime/torch.whl."`
+  to supply `torch.whl.aa` and `torch.whl.ab`.
+
+We verify both runtime files and the reassembled wheel on the worker.
+We sync the locked transitive dependencies, then install the two local
+wheels with required hashes, without an index. We check the installation
+and run the synthetic controls before reading the stage. We keep the
+[full replay result](https://github.com/turian/verify2fmodel/issues/362)
+separate from a successful staging check.
+
+### Hosted workflow
 
 The hosted `odaq.yml` workflow remains intact for manual/research runs (with
 `CANDIDATE_VERSION` currently pinned to `0.9.4`). Save the run ID and attempt
