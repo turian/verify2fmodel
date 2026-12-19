@@ -1,11 +1,36 @@
-//! Independent Rust verifier claim and planted-mistake negative controls for
-//! `TwoFModel` `load_state_dict` float64/int64 dtype preservation and atomic
-//! state validation (<https://github.com/turian/verify2fmodel/issues/271>,
-//! companion to <https://github.com/turian/torch2fmodel/issues/416>).
+#![forbid(unsafe_code)]
+//! Independent Rust verifier claims and planted-mistake negative controls for the
+//! `torch2fmodel` `TwoFModel` stateful metric contract:
+//! - Contract v1 (`metric-state-recipe-v1` / `metric-state-observation-v1`, replayed
+//!   live against pinned `torch2fmodel` `0.9.4`): `load_state_dict` `float64`/`int64`
+//!   dtype preservation and atomic state validation
+//!   (<https://github.com/turian/verify2fmodel/issues/271>,
+//!   <https://github.com/turian/verify2fmodel/issues/344>, companion to
+//!   <https://github.com/turian/torch2fmodel/issues/416>).
+//! - Contract v2 (`metric-state-recipe-v2` / `metric-state-observation-v2`, paired
+//!   with <https://github.com/turian/torch2fmodel/issues/478>, merged
+//!   <https://github.com/turian/torch2fmodel/pull/486>, sibling
+//!   <https://github.com/turian/verifyzimtohrli/issues/423> /
+//!   <https://github.com/turian/verifyzimtohrli/pull/427>, and tracked in
+//!   <https://github.com/turian/verify2fmodel/issues/353>):
+//!   1. `merge_state` semantic validation with atomic receiver state and cached
+//!      `compute()` preservation.
+//!   2. Checked `int64`/`float64` accumulation, partial `strict=False` rejection,
+//!      and `(sum_score > 0, total == 0)` invariant (paired with Lean theorem
+//!      `MetricState.metric_state_checked_addition_contract`).
+//!   3. Direct `load_state_dict(..., strict=True)` atomicity on unexpected keys,
+//!      missing buffer keys, and empty state dicts.
+//!   4. `MetricCollection` mono-then-stereo grouping safety across `TwoFModel()`
+//!      and `TwoFModel(channel_dim=-2)`.
+//!
+//! Reference probe: not applicable, because pinned McGill PQevalAudio has no
+//! stateful TorchMetrics wrapper.
 
+use serde::de::{self, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{Map, Number, Value, json};
 use sha2::{Digest, Sha256};
+use std::fmt;
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -14,6 +39,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 const RECIPE_SCHEMA: &str = "metric-state-recipe-v1";
 const OBSERVATION_SCHEMA: &str = "metric-state-observation-v1";
+const CONTRACT_V2_RECIPE_SCHEMA: &str = "metric-state-recipe-v2";
+const CONTRACT_V2_OBSERVATION_SCHEMA: &str = "metric-state-observation-v2";
 const PINNED_VERSION: &str = "0.9.4";
 const PINNED_WHEEL_SHA256: &str =
     "f018d40a87f03df919d33bddb0cec54a3fdb2ea3399ac9ef06c9a7a0d6193d6c";
@@ -21,6 +48,173 @@ const PINNED_OBSERVER_SHA256: &str =
     "1227b126109e4f5d9490ba30fe0feb49a8c5928b0dd400e3a65c3975c55b9758";
 const PINNED_INSTALLATION_HELPER_SHA256: &str =
     "de559a0d4ebe18dd8a2679a06103b7219a89e2d330f520d08c79266810608b5b";
+
+// Contract v2 (verify2fmodel#353 / torch2fmodel#486) constants.
+const V2_MERGE_PRIOR_SUM_F64: f64 = 100.0;
+const V2_MERGE_PRIOR_TOTAL: i64 = 2;
+const V2_MERGE_PRIOR_UPDATE_COUNT: i64 = 1;
+const V2_MERGE_PRIOR_COMPUTE_F64: f64 = 50.0;
+
+const V2_MERGE_CASES: [(&str, &str); 15] = [
+    ("merge_nan_sum", "ValueError"),
+    ("merge_pos_inf_sum", "ValueError"),
+    ("merge_neg_inf_sum", "ValueError"),
+    ("merge_neg_sum", "ValueError"),
+    ("merge_neg_total", "ValueError"),
+    ("merge_non_scalar_shape", "ValueError"),
+    ("merge_inconsistent_zero_total", "ValueError"),
+    ("merge_python_scalar", "TypeError"),
+    ("merge_non_float_sum_score", "TypeError"),
+    ("merge_non_canonical_dtype", "TypeError"),
+    ("merge_sparse_layout", "TypeError"),
+    ("merge_nested_layout", "TypeError"),
+    ("merge_forward_ad_dual", "RuntimeError"),
+    ("merge_requires_grad", "RuntimeError"),
+    ("merge_functorch_vmap", "RuntimeError"),
+];
+
+const V2_OVERFLOW_INT64_PRIOR_SUM_F64: f64 = 100.0;
+const V2_OVERFLOW_INT64_PRIOR_TOTAL: i64 = i64::MAX;
+const V2_OVERFLOW_INT64_PRIOR_UPDATE_COUNT: i64 = 1;
+const V2_OVERFLOW_INT64_PRIOR_COMPUTE_BITS_HEX: &str = "3c69000000000000"; // exact 100.0 / (2^63 - 1)
+
+const V2_SELF_MERGE_SEED_SUM_F64: f64 = 100.0;
+const V2_SELF_MERGE_SEED_TOTAL: i64 = 1;
+const V2_SELF_MERGE_EXPECTED_DOUBLINGS: i64 = 62;
+const V2_SELF_MERGE_PRE_OVERFLOW_TOTAL: i64 = 1_i64 << 62;
+const V2_SELF_MERGE_PRE_OVERFLOW_SUM_F64: f64 = 100.0 * ((1_u64 << 62) as f64);
+const V2_SELF_MERGE_PRE_OVERFLOW_SUM_BITS_HEX: &str = "4439000000000000"; // exact 100.0 * 2^62
+
+const V2_OVERFLOW_F64_PRIOR_SUM_F64: f64 = f64::MAX;
+const V2_OVERFLOW_F64_PRIOR_TOTAL: i64 = 1;
+const V2_OVERFLOW_F64_PRIOR_UPDATE_COUNT: i64 = 1;
+const V2_OVERFLOW_F64_INC_SUM_F64: f64 = 1.0e308;
+
+const V2_PARTIAL_PRIOR_SUM_F64: f64 = 100.0;
+const V2_PARTIAL_PRIOR_TOTAL: i64 = 2;
+const V2_PARTIAL_PRIOR_UPDATE_COUNT: i64 = 1;
+const V2_PARTIAL_PRIOR_COMPUTE_F64: f64 = 50.0;
+
+const V2_STRICT_PRIOR_SUM_F64: f64 = 150.0;
+const V2_STRICT_PRIOR_TOTAL: i64 = 3;
+const V2_STRICT_PRIOR_UPDATE_COUNT: i64 = 2;
+const V2_STRICT_PRIOR_COMPUTE_F64: f64 = 50.0;
+
+const V2_COLLECTION_BATCH_SIZE: i64 = 2;
+const V2_COLLECTION_MONO_CHANNELS: i64 = 1;
+const V2_COLLECTION_STEREO_CHANNELS: i64 = 2;
+const V2_COLLECTION_SAMPLES: i64 = 4096;
+const V2_COLLECTION_EXPECTED_GROUPS: i64 = 2;
+const V2_COLLECTION_MIN_COMPUTE_GAP: f64 = 0.1;
+
+struct UniqueValue(Value);
+
+impl<'de> Deserialize<'de> for UniqueValue {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct UniqueVisitor;
+
+        impl<'de> Visitor<'de> for UniqueVisitor {
+            type Value = UniqueValue;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a JSON value without duplicate object keys")
+            }
+
+            fn visit_bool<E>(self, v: bool) -> Result<Self::Value, E>
+            where
+                E: de::Error,
+            {
+                Ok(UniqueValue(Value::Bool(v)))
+            }
+
+            fn visit_i64<E>(self, v: i64) -> Result<Self::Value, E>
+            where
+                E: de::Error,
+            {
+                Ok(UniqueValue(Value::Number(Number::from(v))))
+            }
+
+            fn visit_u64<E>(self, v: u64) -> Result<Self::Value, E>
+            where
+                E: de::Error,
+            {
+                Ok(UniqueValue(Value::Number(Number::from(v))))
+            }
+
+            fn visit_f64<E>(self, v: f64) -> Result<Self::Value, E>
+            where
+                E: de::Error,
+            {
+                Number::from_f64(v)
+                    .map(|n| UniqueValue(Value::Number(n)))
+                    .ok_or_else(|| E::custom("non-finite JSON number"))
+            }
+
+            fn visit_str<E>(self, v: &str) -> Result<Self::Value, E>
+            where
+                E: de::Error,
+            {
+                Ok(UniqueValue(Value::String(v.to_owned())))
+            }
+
+            fn visit_string<E>(self, v: String) -> Result<Self::Value, E>
+            where
+                E: de::Error,
+            {
+                Ok(UniqueValue(Value::String(v)))
+            }
+
+            fn visit_none<E>(self) -> Result<Self::Value, E>
+            where
+                E: de::Error,
+            {
+                Ok(UniqueValue(Value::Null))
+            }
+
+            fn visit_unit<E>(self) -> Result<Self::Value, E>
+            where
+                E: de::Error,
+            {
+                Ok(UniqueValue(Value::Null))
+            }
+
+            fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
+            where
+                A: SeqAccess<'de>,
+            {
+                let mut values = Vec::new();
+                while let Some(elem) = seq.next_element::<UniqueValue>()? {
+                    values.push(elem.0);
+                }
+                Ok(UniqueValue(Value::Array(values)))
+            }
+
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: MapAccess<'de>,
+            {
+                let mut fields = Map::new();
+                while let Some((key, value)) = map.next_entry::<String, UniqueValue>()? {
+                    if fields.insert(key, value.0).is_some() {
+                        return Err(de::Error::custom("duplicate JSON key"));
+                    }
+                }
+                Ok(UniqueValue(Value::Object(fields)))
+            }
+        }
+
+        deserializer.deserialize_any(UniqueVisitor)
+    }
+}
+
+fn parse_unique_json(text: &str) -> Result<Value, String> {
+    serde_json::from_str::<UniqueValue>(text)
+        .map(|value| value.0)
+        .map_err(|err| format!("invalid observation JSON: {err}"))
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PinPolicy {
@@ -1187,30 +1381,1061 @@ impl Drop for TempDir {
     }
 }
 
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct FullStateSnapshot {
+    sum_score_dtype: String,
+    total_dtype: String,
+    sum_score: F64Obs,
+    total: i64,
+    update_count: i64,
+    cached_compute: Option<F64Obs>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct RejectedOpObs {
+    rejected: bool,
+    error: Option<ErrorObs>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct MergeValidationCaseObs {
+    name: String,
+    before: FullStateSnapshot,
+    merge: RejectedOpObs,
+    after: FullStateSnapshot,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct Int64OverflowObs {
+    before: FullStateSnapshot,
+    operation: RejectedOpObs,
+    after: FullStateSnapshot,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct SelfMergeDoublingObs {
+    successful_doublings: i64,
+    before_63rd: FullStateSnapshot,
+    merge_63rd: RejectedOpObs,
+    after_63rd: FullStateSnapshot,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct Float64OverflowObs {
+    before: FullStateSnapshot,
+    operation: RejectedOpObs,
+    after: FullStateSnapshot,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct PartialLoadCaseObs {
+    before: FullStateSnapshot,
+    load: RejectedOpObs,
+    after: FullStateSnapshot,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct PartialLoadRejectionObs {
+    sum_only_strict_false: PartialLoadCaseObs,
+    total_only_strict_false: PartialLoadCaseObs,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct InconsistentZeroTotalObs {
+    before: FullStateSnapshot,
+    empty_compute: F64Obs,
+    load_inconsistent: RejectedOpObs,
+    after_load: FullStateSnapshot,
+    compute_after_load: F64Obs,
+    merge_inconsistent: RejectedOpObs,
+    after_merge: FullStateSnapshot,
+    compute_after_merge: F64Obs,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct CheckedAccumulationObs {
+    int64_max_update_overflow: Int64OverflowObs,
+    self_merge_63x_doubling_overflow: SelfMergeDoublingObs,
+    float64_sum_overflow: Float64OverflowObs,
+    partial_non_strict_load_rejection: PartialLoadRejectionObs,
+    inconsistent_positive_sum_zero_total: InconsistentZeroTotalObs,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct StrictLoadCaseObs {
+    before: FullStateSnapshot,
+    load: RejectedOpObs,
+    after: FullStateSnapshot,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct StrictLoadAtomicityObs {
+    unexpected_key: StrictLoadCaseObs,
+    missing_buffer_key: StrictLoadCaseObs,
+    empty_strict_true: StrictLoadCaseObs,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct CollectionMemberObs {
+    sum_score_dtype: String,
+    total_dtype: String,
+    sum_score: F64Obs,
+    total: i64,
+    compute: F64Obs,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct CollectionPairObs {
+    two_f_mono: CollectionMemberObs,
+    two_f_stereo: CollectionMemberObs,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct MetricCollectionGroupingObs {
+    compute_groups: bool,
+    compute_group_count: i64,
+    mono_batch_shape: [i64; 3],
+    stereo_batch_shape: [i64; 3],
+    standalone: CollectionPairObs,
+    collection: CollectionPairObs,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct ContractV2Observation {
+    schema: String,
+    recipe_sha256: String,
+    python: String,
+    torch: String,
+    torchmetrics: String,
+    torch2fmodel_version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    wheel_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    observer_sha256: Option<String>,
+    merge_state_validation: Vec<MergeValidationCaseObs>,
+    checked_accumulation: CheckedAccumulationObs,
+    strict_load_atomicity: StrictLoadAtomicityObs,
+    metric_collection_grouping: MetricCollectionGroupingObs,
+}
+
+fn canonical_contract_v2_recipe_value() -> Value {
+    json!({
+        "schema": CONTRACT_V2_RECIPE_SCHEMA,
+        "merge_state_validation": {
+            "prior_state": {
+                "sum_score": {"dtype": "float64", "value": V2_MERGE_PRIOR_SUM_F64},
+                "total": {"dtype": "int64", "value": V2_MERGE_PRIOR_TOTAL},
+                "update_count": V2_MERGE_PRIOR_UPDATE_COUNT,
+                "populate_compute_cache": true
+            },
+            "cases": [
+                {"name": "merge_nan_sum", "incoming": {"sum_score": {"kind": "tensor", "dtype": "float64", "shape": [], "value": "nan"}, "total": {"kind": "tensor", "dtype": "int64", "shape": [], "value": 1}}},
+                {"name": "merge_pos_inf_sum", "incoming": {"sum_score": {"kind": "tensor", "dtype": "float64", "shape": [], "value": "+inf"}, "total": {"kind": "tensor", "dtype": "int64", "shape": [], "value": 1}}},
+                {"name": "merge_neg_inf_sum", "incoming": {"sum_score": {"kind": "tensor", "dtype": "float64", "shape": [], "value": "-inf"}, "total": {"kind": "tensor", "dtype": "int64", "shape": [], "value": 1}}},
+                {"name": "merge_neg_sum", "incoming": {"sum_score": {"kind": "tensor", "dtype": "float64", "shape": [], "value": -1.0}, "total": {"kind": "tensor", "dtype": "int64", "shape": [], "value": 1}}},
+                {"name": "merge_neg_total", "incoming": {"sum_score": {"kind": "tensor", "dtype": "float64", "shape": [], "value": 50.0}, "total": {"kind": "tensor", "dtype": "int64", "shape": [], "value": -1}}},
+                {"name": "merge_non_scalar_shape", "incoming": {"sum_score": {"kind": "tensor", "dtype": "float64", "shape": [1], "value": [50.0]}, "total": {"kind": "tensor", "dtype": "int64", "shape": [], "value": 1}}},
+                {"name": "merge_inconsistent_zero_total", "incoming": {"sum_score": {"kind": "tensor", "dtype": "float64", "shape": [], "value": 1.0}, "total": {"kind": "tensor", "dtype": "int64", "shape": [], "value": 0}}},
+                {"name": "merge_python_scalar", "incoming": {"sum_score": {"kind": "python_float", "value": 50.0}, "total": {"kind": "python_int", "value": 1}}},
+                {"name": "merge_non_float_sum_score", "incoming": {"sum_score": {"kind": "tensor", "dtype": "int64", "shape": [], "value": 50}, "total": {"kind": "tensor", "dtype": "int64", "shape": [], "value": 1}}},
+                {"name": "merge_non_canonical_dtype", "incoming": {"sum_score": {"kind": "tensor", "dtype": "float32", "shape": [], "value": 50.0}, "total": {"kind": "tensor", "dtype": "int32", "shape": [], "value": 1}}},
+                {"name": "merge_sparse_layout", "incoming": {"sum_score": {"kind": "sparse_coo", "dtype": "float64", "value": 50.0}, "total": {"kind": "tensor", "dtype": "int64", "shape": [], "value": 1}}},
+                {"name": "merge_nested_layout", "incoming": {"sum_score": {"kind": "nested_tensor", "dtype": "float64", "value": [50.0]}, "total": {"kind": "tensor", "dtype": "int64", "shape": [], "value": 1}}},
+                {"name": "merge_forward_ad_dual", "incoming": {"sum_score": {"kind": "forward_ad_dual", "dtype": "float64", "primal": 50.0, "tangent": 1.0}, "total": {"kind": "tensor", "dtype": "int64", "shape": [], "value": 1}}},
+                {"name": "merge_requires_grad", "incoming": {"sum_score": {"kind": "requires_grad_tensor", "dtype": "float64", "value": 50.0}, "total": {"kind": "tensor", "dtype": "int64", "shape": [], "value": 1}}},
+                {"name": "merge_functorch_vmap", "incoming": {"sum_score": {"kind": "functorch_vmap", "dtype": "float64", "value": 50.0}, "total": {"kind": "tensor", "dtype": "int64", "shape": [], "value": 1}}}
+            ]
+        },
+        "checked_accumulation": {
+            "int64_max_update_overflow": {
+                "prior_state": {
+                    "sum_score": {"dtype": "float64", "value": V2_OVERFLOW_INT64_PRIOR_SUM_F64},
+                    "total": {"dtype": "int64", "value": V2_OVERFLOW_INT64_PRIOR_TOTAL},
+                    "update_count": V2_OVERFLOW_INT64_PRIOR_UPDATE_COUNT,
+                    "populate_compute_cache": true
+                },
+                "update_waveforms": 1
+            },
+            "self_merge_63x_doubling_overflow": {
+                "seed_state": {
+                    "sum_score": {"dtype": "float64", "value": V2_SELF_MERGE_SEED_SUM_F64},
+                    "total": {"dtype": "int64", "value": V2_SELF_MERGE_SEED_TOTAL}
+                },
+                "doublings": 63
+            },
+            "float64_sum_overflow": {
+                "prior_state": {
+                    "sum_score": {"dtype": "float64", "value": V2_OVERFLOW_F64_PRIOR_SUM_F64},
+                    "total": {"dtype": "int64", "value": V2_OVERFLOW_F64_PRIOR_TOTAL},
+                    "update_count": V2_OVERFLOW_F64_PRIOR_UPDATE_COUNT
+                },
+                "incoming_sum_score": V2_OVERFLOW_F64_INC_SUM_F64,
+                "incoming_total": 1
+            },
+            "partial_non_strict_load_rejection": {
+                "prior_state": {
+                    "sum_score": {"dtype": "float64", "value": V2_PARTIAL_PRIOR_SUM_F64},
+                    "total": {"dtype": "int64", "value": V2_PARTIAL_PRIOR_TOTAL},
+                    "update_count": V2_PARTIAL_PRIOR_UPDATE_COUNT,
+                    "populate_compute_cache": true
+                },
+                "sum_only_strict_false": {
+                    "strict": false,
+                    "state_dict": {"sum_score": {"dtype": "float32", "value": 50.0}}
+                },
+                "total_only_strict_false": {
+                    "strict": false,
+                    "state_dict": {"total": {"dtype": "int32", "value": 5}}
+                }
+            },
+            "inconsistent_positive_sum_zero_total": {
+                "prior_state": {
+                    "sum_score": {"dtype": "float64", "value": 0.0},
+                    "total": {"dtype": "int64", "value": 0},
+                    "update_count": 0
+                },
+                "invalid_state": {
+                    "sum_score": {"dtype": "float64", "value": 1.0},
+                    "total": {"dtype": "int64", "value": 0}
+                }
+            }
+        },
+        "strict_load_atomicity": {
+            "prior_state": {
+                "sum_score": {"dtype": "float64", "value": V2_STRICT_PRIOR_SUM_F64},
+                "total": {"dtype": "int64", "value": V2_STRICT_PRIOR_TOTAL},
+                "update_count": V2_STRICT_PRIOR_UPDATE_COUNT,
+                "populate_compute_cache": true
+            },
+            "unexpected_key_checkpoint": {
+                "sum_score": {"dtype": "float32", "value": 50.0},
+                "total": {"dtype": "int32", "value": 2},
+                "unexpected_key": {"dtype": "int64", "value": 0}
+            },
+            "missing_buffer_key_checkpoint": {
+                "extra_buffer": "extra_buf",
+                "state_dict": {
+                    "sum_score": {"dtype": "float64", "value": 25.0},
+                    "total": {"dtype": "int64", "value": 1}
+                }
+            },
+            "empty_strict_true_checkpoint": {}
+        },
+        "metric_collection_grouping": {
+            "compute_groups": true,
+            "members": {
+                "two_f_mono": {"channel_dim": null},
+                "two_f_stereo": {"channel_dim": -2}
+            },
+            "mono_batch_shape": [
+                V2_COLLECTION_BATCH_SIZE,
+                V2_COLLECTION_MONO_CHANNELS,
+                V2_COLLECTION_SAMPLES
+            ],
+            "stereo_batch_shape": [
+                V2_COLLECTION_BATCH_SIZE,
+                V2_COLLECTION_STEREO_CHANNELS,
+                V2_COLLECTION_SAMPLES
+            ]
+        }
+    })
+}
+
+fn canonical_contract_v2_recipe_bytes() -> Vec<u8> {
+    let mut s =
+        serde_json::to_string(&canonical_contract_v2_recipe_value()).expect("serialize v2 recipe");
+    s.push('\n');
+    s.into_bytes()
+}
+
+fn canonical_contract_v2_recipe_sha256() -> String {
+    format!("{:x}", Sha256::digest(canonical_contract_v2_recipe_bytes()))
+}
+
+fn check_full_state_snapshot(
+    snap: &FullStateSnapshot,
+    expected_sum: f64,
+    expected_total: i64,
+    expected_update_count: i64,
+    expected_cached_compute: Option<f64>,
+    label: &str,
+) -> Result<(), String> {
+    check_dtypes(label, &snap.sum_score_dtype, &snap.total_dtype)?;
+    let sum_val = snap.sum_score.decode(&format!("{label}.sum_score"))?;
+    if !sum_val.is_finite() || sum_val < 0.0 {
+        return Err(format!(
+            "{label}.sum_score: expected finite non-negative float64, observed {sum_val}"
+        ));
+    }
+    if sum_val.to_bits() != expected_sum.to_bits() {
+        return Err(format!(
+            "{label}.sum_score: expected {expected_sum} ({:016x}), observed {sum_val} ({})",
+            expected_sum.to_bits(),
+            snap.sum_score.bits
+        ));
+    }
+    if snap.total < 0 {
+        return Err(format!(
+            "{label}.total: expected non-negative int64, observed {}",
+            snap.total
+        ));
+    }
+    if snap.total == 0 && sum_val > 0.0 {
+        return Err(format!(
+            "{label}: inconsistent state with sum_score={sum_val} > 0 and total=0"
+        ));
+    }
+    if snap.total != expected_total {
+        return Err(format!(
+            "{label}.total: expected {expected_total}, observed {}",
+            snap.total
+        ));
+    }
+    if snap.update_count < 0 || snap.update_count != expected_update_count {
+        return Err(format!(
+            "{label}.update_count: expected {expected_update_count}, observed {}",
+            snap.update_count
+        ));
+    }
+    match (expected_cached_compute, &snap.cached_compute) {
+        (None, None) => Ok(()),
+        (None, Some(_)) => Err(format!(
+            "{label}.cached_compute: expected None, observed cached value"
+        )),
+        (Some(_), None) => Err(format!(
+            "{label}.cached_compute: expected cached value, observed None"
+        )),
+        (Some(exp), Some(obs)) => {
+            let actual = obs.decode(&format!("{label}.cached_compute"))?;
+            if !actual.is_finite() || actual.to_bits() != exp.to_bits() {
+                return Err(format!(
+                    "{label}.cached_compute: expected {exp} ({:016x}), observed {actual} ({})",
+                    exp.to_bits(),
+                    obs.bits
+                ));
+            }
+            Ok(())
+        }
+    }
+}
+
+fn check_rejected_op(op: &RejectedOpObs, expected_error_type: &str, label: &str) -> Result<(), String> {
+    if !op.rejected {
+        return Err(format!(
+            "{label}: expected rejection with {expected_error_type}, observed rejected=false"
+        ));
+    }
+    let Some(err) = &op.error else {
+        return Err(format!(
+            "{label}: rejected operation missing error details"
+        ));
+    };
+    if err.error_type != expected_error_type {
+        return Err(format!(
+            "{label}: expected error_type {expected_error_type}, observed {}: {}",
+            err.error_type, err.message
+        ));
+    }
+    if err.message.is_empty() {
+        return Err(format!("{label}: expected non-empty error message"));
+    }
+    Ok(())
+}
+
+fn check_nan_obs(obs: &F64Obs, label: &str) -> Result<(), String> {
+    let actual = obs.decode(label)?;
+    if !actual.is_nan() {
+        return Err(format!(
+            "{label}: expected NaN sentinel (not +inf or finite), observed {} ({})",
+            obs.kind, obs.bits
+        ));
+    }
+    Ok(())
+}
+
+fn check_collection_member(
+    member: &CollectionMemberObs,
+    expected_total: i64,
+    label: &str,
+) -> Result<(f64, i64, f64), String> {
+    check_dtypes(label, &member.sum_score_dtype, &member.total_dtype)?;
+    let sum_val = member.sum_score.decode(&format!("{label}.sum_score"))?;
+    if !sum_val.is_finite() || !(sum_val > 0.0) {
+        return Err(format!(
+            "{label}.sum_score: expected finite strictly positive score sum, observed {sum_val}"
+        ));
+    }
+    if member.total != expected_total {
+        return Err(format!(
+            "{label}.total: expected {expected_total}, observed {}",
+            member.total
+        ));
+    }
+    let compute_val = member.compute.decode(&format!("{label}.compute"))?;
+    if !compute_val.is_finite() {
+        return Err(format!(
+            "{label}.compute: expected finite float64 compute value, observed {}",
+            member.compute.kind
+        ));
+    }
+    let expected_compute = sum_val / (member.total as f64);
+    if compute_val.to_bits() != expected_compute.to_bits() {
+        return Err(format!(
+            "{label}.compute: observed {compute_val} ({}) disagrees with float64(sum_score / total) = {expected_compute} ({:016x})",
+            member.compute.bits,
+            expected_compute.to_bits()
+        ));
+    }
+    Ok((sum_val, member.total, compute_val))
+}
+
+fn verify_v2_merge_state_validation(cases: &[MergeValidationCaseObs]) -> Result<(), String> {
+    if cases.len() != V2_MERGE_CASES.len() {
+        return Err(format!(
+            "merge_state_validation: expected {} cases, observed {}",
+            V2_MERGE_CASES.len(),
+            cases.len()
+        ));
+    }
+    for (case, &(expected_name, expected_err)) in cases.iter().zip(V2_MERGE_CASES.iter()) {
+        let ctx = format!("merge_state_validation.{expected_name}");
+        if case.name != expected_name {
+            return Err(format!(
+                "{ctx}: expected case name {expected_name:?}, observed {:?}",
+                case.name
+            ));
+        }
+        check_full_state_snapshot(
+            &case.before,
+            V2_MERGE_PRIOR_SUM_F64,
+            V2_MERGE_PRIOR_TOTAL,
+            V2_MERGE_PRIOR_UPDATE_COUNT,
+            Some(V2_MERGE_PRIOR_COMPUTE_F64),
+            &format!("{ctx}.before"),
+        )?;
+        check_rejected_op(&case.merge, expected_err, &format!("{ctx}.merge"))?;
+        if case.after != case.before {
+            return Err(format!(
+                "{ctx}.after: rejected merge_state mutated receiver state or cached compute"
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn verify_v2_checked_accumulation(acc: &CheckedAccumulationObs) -> Result<(), String> {
+    // 1. total = i64::MAX + update overflow.
+    {
+        let ctx = "checked_accumulation.int64_max_update_overflow";
+        if V2_OVERFLOW_INT64_PRIOR_TOTAL.checked_add(1).is_some() {
+            return Err(format!("{ctx}: internal i64::MAX overflow oracle failed"));
+        }
+        let expected_cached =
+            V2_OVERFLOW_INT64_PRIOR_SUM_F64 / (V2_OVERFLOW_INT64_PRIOR_TOTAL as f64);
+        if format!("{:016x}", expected_cached.to_bits()) != V2_OVERFLOW_INT64_PRIOR_COMPUTE_BITS_HEX
+        {
+            return Err(format!("{ctx}: internal 100.0 / i64::MAX bit oracle failed"));
+        }
+        let sub = &acc.int64_max_update_overflow;
+        check_full_state_snapshot(
+            &sub.before,
+            V2_OVERFLOW_INT64_PRIOR_SUM_F64,
+            V2_OVERFLOW_INT64_PRIOR_TOTAL,
+            V2_OVERFLOW_INT64_PRIOR_UPDATE_COUNT,
+            Some(expected_cached),
+            &format!("{ctx}.before"),
+        )?;
+        check_rejected_op(&sub.operation, "OverflowError", &format!("{ctx}.operation"))?;
+        if sub.after != sub.before {
+            return Err(format!(
+                "{ctx}.after: rejected int64 overflow mutated prior state or cached compute"
+            ));
+        }
+    }
+
+    // 2. 63x self-merge doubling overflow.
+    {
+        let ctx = "checked_accumulation.self_merge_63x_doubling_overflow";
+        let sub = &acc.self_merge_63x_doubling_overflow;
+        if sub.successful_doublings != V2_SELF_MERGE_EXPECTED_DOUBLINGS {
+            return Err(format!(
+                "{ctx}.successful_doublings: expected {V2_SELF_MERGE_EXPECTED_DOUBLINGS}, observed {}",
+                sub.successful_doublings
+            ));
+        }
+        check_full_state_snapshot(
+            &sub.before_63rd,
+            V2_SELF_MERGE_PRE_OVERFLOW_SUM_F64,
+            V2_SELF_MERGE_PRE_OVERFLOW_TOTAL,
+            1,
+            Some(V2_SELF_MERGE_SEED_SUM_F64),
+            &format!("{ctx}.before_63rd"),
+        )?;
+        if sub.before_63rd.sum_score.bits != V2_SELF_MERGE_PRE_OVERFLOW_SUM_BITS_HEX {
+            return Err(format!(
+                "{ctx}.before_63rd.sum_score: expected bits {V2_SELF_MERGE_PRE_OVERFLOW_SUM_BITS_HEX}, observed {}",
+                sub.before_63rd.sum_score.bits
+            ));
+        }
+        check_rejected_op(
+            &sub.merge_63rd,
+            "OverflowError",
+            &format!("{ctx}.merge_63rd"),
+        )?;
+        if sub.after_63rd != sub.before_63rd {
+            return Err(format!(
+                "{ctx}.after_63rd: rejected 63rd self-merge mutated prior state or cached compute"
+            ));
+        }
+    }
+
+    // 3. float64 sum overflow (f64::MAX + 1.0e308).
+    {
+        let ctx = "checked_accumulation.float64_sum_overflow";
+        if (V2_OVERFLOW_F64_PRIOR_SUM_F64 + V2_OVERFLOW_F64_INC_SUM_F64).is_finite() {
+            return Err(format!("{ctx}: internal float64 overflow oracle failed"));
+        }
+        let sub = &acc.float64_sum_overflow;
+        check_full_state_snapshot(
+            &sub.before,
+            V2_OVERFLOW_F64_PRIOR_SUM_F64,
+            V2_OVERFLOW_F64_PRIOR_TOTAL,
+            V2_OVERFLOW_F64_PRIOR_UPDATE_COUNT,
+            None,
+            &format!("{ctx}.before"),
+        )?;
+        check_rejected_op(&sub.operation, "OverflowError", &format!("{ctx}.operation"))?;
+        if sub.after != sub.before {
+            return Err(format!(
+                "{ctx}.after: rejected float64 overflow mutated prior state or cached compute"
+            ));
+        }
+    }
+
+    // 4. Partial strict=False cross-field corruption rejected atomically.
+    {
+        let partial = &acc.partial_non_strict_load_rejection;
+        for (name, case) in [
+            ("sum_only_strict_false", &partial.sum_only_strict_false),
+            ("total_only_strict_false", &partial.total_only_strict_false),
+        ] {
+            let ctx = format!("checked_accumulation.partial_non_strict_load_rejection.{name}");
+            check_full_state_snapshot(
+                &case.before,
+                V2_PARTIAL_PRIOR_SUM_F64,
+                V2_PARTIAL_PRIOR_TOTAL,
+                V2_PARTIAL_PRIOR_UPDATE_COUNT,
+                Some(V2_PARTIAL_PRIOR_COMPUTE_F64),
+                &format!("{ctx}.before"),
+            )?;
+            check_rejected_op(&case.load, "ValueError", &format!("{ctx}.load"))?;
+            if case.after != case.before {
+                return Err(format!(
+                    "{ctx}.after: rejected partial strict=False load mutated prior state or cached compute"
+                ));
+            }
+        }
+    }
+
+    // 5. Inconsistent (sum_score > 0, total == 0) rejected on load_state_dict and merge_state,
+    // preserving empty state whose compute() returns documented NaN (never +inf).
+    {
+        let ctx = "checked_accumulation.inconsistent_positive_sum_zero_total";
+        let sub = &acc.inconsistent_positive_sum_zero_total;
+        check_full_state_snapshot(&sub.before, 0.0, 0, 0, None, &format!("{ctx}.before"))?;
+        check_nan_obs(&sub.empty_compute, &format!("{ctx}.empty_compute"))?;
+
+        check_rejected_op(
+            &sub.load_inconsistent,
+            "ValueError",
+            &format!("{ctx}.load_inconsistent"),
+        )?;
+        if sub.after_load != sub.before {
+            return Err(format!(
+                "{ctx}.after_load: rejected inconsistent load mutated empty metric state"
+            ));
+        }
+        check_nan_obs(&sub.compute_after_load, &format!("{ctx}.compute_after_load"))?;
+
+        check_rejected_op(
+            &sub.merge_inconsistent,
+            "ValueError",
+            &format!("{ctx}.merge_inconsistent"),
+        )?;
+        if sub.after_merge != sub.before {
+            return Err(format!(
+                "{ctx}.after_merge: rejected inconsistent merge mutated empty metric state"
+            ));
+        }
+        check_nan_obs(
+            &sub.compute_after_merge,
+            &format!("{ctx}.compute_after_merge"),
+        )?;
+    }
+
+    Ok(())
+}
+
+fn verify_v2_strict_load_atomicity(strict: &StrictLoadAtomicityObs) -> Result<(), String> {
+    for (name, case) in [
+        ("unexpected_key", &strict.unexpected_key),
+        ("missing_buffer_key", &strict.missing_buffer_key),
+        ("empty_strict_true", &strict.empty_strict_true),
+    ] {
+        let ctx = format!("strict_load_atomicity.{name}");
+        check_full_state_snapshot(
+            &case.before,
+            V2_STRICT_PRIOR_SUM_F64,
+            V2_STRICT_PRIOR_TOTAL,
+            V2_STRICT_PRIOR_UPDATE_COUNT,
+            Some(V2_STRICT_PRIOR_COMPUTE_F64),
+            &format!("{ctx}.before"),
+        )?;
+        check_rejected_op(&case.load, "RuntimeError", &format!("{ctx}.load"))?;
+        if case.after != case.before {
+            return Err(format!(
+                "{ctx}.after: rejected strict=True load mutated prior state or cached compute"
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn verify_v2_metric_collection_grouping(col: &MetricCollectionGroupingObs) -> Result<(), String> {
+    let ctx = "metric_collection_grouping";
+    if !col.compute_groups {
+        return Err(format!(
+            "{ctx}.compute_groups: expected compute_groups=true to exercise _ScopedDefaults isolation"
+        ));
+    }
+    if col.compute_group_count != V2_COLLECTION_EXPECTED_GROUPS {
+        return Err(format!(
+            "{ctx}.compute_group_count: expected {V2_COLLECTION_EXPECTED_GROUPS} isolated compute groups, observed {}",
+            col.compute_group_count
+        ));
+    }
+    let expected_mono_shape = [
+        V2_COLLECTION_BATCH_SIZE,
+        V2_COLLECTION_MONO_CHANNELS,
+        V2_COLLECTION_SAMPLES,
+    ];
+    let expected_stereo_shape = [
+        V2_COLLECTION_BATCH_SIZE,
+        V2_COLLECTION_STEREO_CHANNELS,
+        V2_COLLECTION_SAMPLES,
+    ];
+    if col.mono_batch_shape != expected_mono_shape {
+        return Err(format!(
+            "{ctx}.mono_batch_shape: expected {expected_mono_shape:?}, observed {:?}",
+            col.mono_batch_shape
+        ));
+    }
+    if col.stereo_batch_shape != expected_stereo_shape {
+        return Err(format!(
+            "{ctx}.stereo_batch_shape: expected {expected_stereo_shape:?}, observed {:?}",
+            col.stereo_batch_shape
+        ));
+    }
+
+    let expected_mono_total = V2_COLLECTION_BATCH_SIZE * V2_COLLECTION_MONO_CHANNELS
+        + V2_COLLECTION_BATCH_SIZE * V2_COLLECTION_STEREO_CHANNELS;
+    let expected_stereo_total = V2_COLLECTION_BATCH_SIZE + V2_COLLECTION_BATCH_SIZE;
+
+    let (ref_mono_sum, ref_mono_total, ref_mono_val) = check_collection_member(
+        &col.standalone.two_f_mono,
+        expected_mono_total,
+        &format!("{ctx}.standalone.two_f_mono"),
+    )?;
+    let (ref_stereo_sum, ref_stereo_total, ref_stereo_val) = check_collection_member(
+        &col.standalone.two_f_stereo,
+        expected_stereo_total,
+        &format!("{ctx}.standalone.two_f_stereo"),
+    )?;
+
+    if (ref_mono_val - ref_stereo_val).abs() <= V2_COLLECTION_MIN_COMPUTE_GAP {
+        return Err(format!(
+            "{ctx}.standalone: two_f_mono ({ref_mono_val}) and two_f_stereo ({ref_stereo_val}) must differ by > {V2_COLLECTION_MIN_COMPUTE_GAP} so cross-contamination is observable"
+        ));
+    }
+
+    let (col_mono_sum, col_mono_total, col_mono_val) = check_collection_member(
+        &col.collection.two_f_mono,
+        expected_mono_total,
+        &format!("{ctx}.collection.two_f_mono"),
+    )?;
+    let (col_stereo_sum, col_stereo_total, col_stereo_val) = check_collection_member(
+        &col.collection.two_f_stereo,
+        expected_stereo_total,
+        &format!("{ctx}.collection.two_f_stereo"),
+    )
+    .map_err(|err| {
+        format!("{ctx}.collection.two_f_stereo disagrees with standalone two_f_stereo: {err}")
+    })?;
+
+    if col_mono_sum.to_bits() != ref_mono_sum.to_bits()
+        || col_mono_total != ref_mono_total
+        || col_mono_val.to_bits() != ref_mono_val.to_bits()
+    {
+        return Err(format!(
+            "{ctx}.collection.two_f_mono disagrees with standalone two_f_mono reference"
+        ));
+    }
+    if col_stereo_sum.to_bits() != ref_stereo_sum.to_bits()
+        || col_stereo_total != ref_stereo_total
+        || col_stereo_val.to_bits() != ref_stereo_val.to_bits()
+    {
+        return Err(format!(
+            "{ctx}.collection.two_f_stereo disagrees with standalone two_f_stereo reference"
+        ));
+    }
+    if col_stereo_total == col_mono_total || col_stereo_val.to_bits() == col_mono_val.to_bits() {
+        return Err(format!(
+            "{ctx}.collection: two_f_stereo was cross-contaminated by two_f_mono"
+        ));
+    }
+    Ok(())
+}
+
+fn verify_contract_v2_observation(
+    obs: &ContractV2Observation,
+    expected_recipe_sha: &str,
+    cli_prov: &ProvenanceInput,
+    pin_policy: PinPolicy,
+) -> Result<VerifiedProvenance, String> {
+    if obs.schema != CONTRACT_V2_OBSERVATION_SCHEMA {
+        return Err(format!(
+            "unexpected observation schema {:?} (expected {CONTRACT_V2_OBSERVATION_SCHEMA:?})",
+            obs.schema
+        ));
+    }
+    if obs.recipe_sha256 != expected_recipe_sha {
+        return Err(format!(
+            "recipe_sha256 mismatch: expected {expected_recipe_sha}, observed {}",
+            obs.recipe_sha256
+        ));
+    }
+    if obs.python.is_empty()
+        || obs.torch.is_empty()
+        || obs.torchmetrics.is_empty()
+        || obs.torch2fmodel_version.is_empty()
+    {
+        return Err("missing runtime version metadata in observation".into());
+    }
+
+    let wheel_sha256 = check_digest_pair(
+        "wheel_sha256",
+        cli_prov.wheel_sha256.as_deref(),
+        obs.wheel_sha256.as_deref(),
+        false,
+    )?;
+    let observer_sha256 = check_digest_pair(
+        "observer_sha256",
+        cli_prov.observer_sha256.as_deref(),
+        obs.observer_sha256.as_deref(),
+        false,
+    )?;
+    if let Some(h) = cli_prov.installation_helper_sha256.as_deref()
+        && !is_lower_hex_sha256(h)
+    {
+        return Err(format!(
+            "invalid installation.py sha256 (expected 64 lowercase hex): {h:?}"
+        ));
+    }
+
+    if pin_policy == PinPolicy::PinnedRelease {
+        return Err(
+            "metric-state-observation-v2 live release pins are not yet frozen (pending next torch2fmodel release after 0.9.4); pass --allow-candidate-pins for pre-release replay"
+                .into(),
+        );
+    }
+
+    verify_v2_merge_state_validation(&obs.merge_state_validation)?;
+    verify_v2_checked_accumulation(&obs.checked_accumulation)?;
+    verify_v2_strict_load_atomicity(&obs.strict_load_atomicity)?;
+    verify_v2_metric_collection_grouping(&obs.metric_collection_grouping)?;
+
+    Ok(VerifiedProvenance {
+        wheel_sha256,
+        observer_sha256,
+        installation_helper_sha256: cli_prov.installation_helper_sha256.clone(),
+    })
+}
+
+fn synthetic_passing_contract_v2_observation() -> ContractV2Observation {
+    let full_snap = |sum: f64, total: i64, update_count: i64, cached: Option<f64>| FullStateSnapshot {
+        sum_score_dtype: "torch.float64".into(),
+        total_dtype: "torch.int64".into(),
+        sum_score: F64Obs::from_f64(sum),
+        total,
+        update_count,
+        cached_compute: cached.map(F64Obs::from_f64),
+    };
+    let rejected = |err_type: &str, msg: &str| RejectedOpObs {
+        rejected: true,
+        error: Some(ErrorObs {
+            error_type: err_type.into(),
+            message: msg.into(),
+        }),
+    };
+
+    let merge_prior = full_snap(
+        V2_MERGE_PRIOR_SUM_F64,
+        V2_MERGE_PRIOR_TOTAL,
+        V2_MERGE_PRIOR_UPDATE_COUNT,
+        Some(V2_MERGE_PRIOR_COMPUTE_F64),
+    );
+    let merge_cases = V2_MERGE_CASES
+        .iter()
+        .map(|&(name, err_type)| MergeValidationCaseObs {
+            name: name.into(),
+            before: merge_prior.clone(),
+            merge: rejected(
+                err_type,
+                &format!("rejected invalid incoming state for {name}"),
+            ),
+            after: merge_prior.clone(),
+        })
+        .collect();
+
+    let int64_cached =
+        V2_OVERFLOW_INT64_PRIOR_SUM_F64 / (V2_OVERFLOW_INT64_PRIOR_TOTAL as f64);
+    let int64_prior = full_snap(
+        V2_OVERFLOW_INT64_PRIOR_SUM_F64,
+        V2_OVERFLOW_INT64_PRIOR_TOTAL,
+        V2_OVERFLOW_INT64_PRIOR_UPDATE_COUNT,
+        Some(int64_cached),
+    );
+    let doubling_prior = full_snap(
+        V2_SELF_MERGE_PRE_OVERFLOW_SUM_F64,
+        V2_SELF_MERGE_PRE_OVERFLOW_TOTAL,
+        1,
+        Some(V2_SELF_MERGE_SEED_SUM_F64),
+    );
+    let f64_prior = full_snap(
+        V2_OVERFLOW_F64_PRIOR_SUM_F64,
+        V2_OVERFLOW_F64_PRIOR_TOTAL,
+        V2_OVERFLOW_F64_PRIOR_UPDATE_COUNT,
+        None,
+    );
+    let partial_prior = full_snap(
+        V2_PARTIAL_PRIOR_SUM_F64,
+        V2_PARTIAL_PRIOR_TOTAL,
+        V2_PARTIAL_PRIOR_UPDATE_COUNT,
+        Some(V2_PARTIAL_PRIOR_COMPUTE_F64),
+    );
+    let empty_prior = full_snap(0.0, 0, 0, None);
+    let strict_prior = full_snap(
+        V2_STRICT_PRIOR_SUM_F64,
+        V2_STRICT_PRIOR_TOTAL,
+        V2_STRICT_PRIOR_UPDATE_COUNT,
+        Some(V2_STRICT_PRIOR_COMPUTE_F64),
+    );
+
+    let mono_member = CollectionMemberObs {
+        sum_score_dtype: "torch.float64".into(),
+        total_dtype: "torch.int64".into(),
+        sum_score: F64Obs::from_f64(480.0),
+        total: 6,
+        compute: F64Obs::from_f64(80.0),
+    };
+    let stereo_member = CollectionMemberObs {
+        sum_score_dtype: "torch.float64".into(),
+        total_dtype: "torch.int64".into(),
+        sum_score: F64Obs::from_f64(280.0),
+        total: 4,
+        compute: F64Obs::from_f64(70.0),
+    };
+    let pair = CollectionPairObs {
+        two_f_mono: mono_member,
+        two_f_stereo: stereo_member,
+    };
+
+    ContractV2Observation {
+        schema: CONTRACT_V2_OBSERVATION_SCHEMA.into(),
+        recipe_sha256: canonical_contract_v2_recipe_sha256(),
+        python: "3.12.12".into(),
+        torch: "2.13.0+cpu".into(),
+        torchmetrics: "1.9.0".into(),
+        torch2fmodel_version: "0.9.5.dev0".into(),
+        wheel_sha256: None,
+        observer_sha256: None,
+        merge_state_validation: merge_cases,
+        checked_accumulation: CheckedAccumulationObs {
+            int64_max_update_overflow: Int64OverflowObs {
+                before: int64_prior.clone(),
+                operation: rejected(
+                    "OverflowError",
+                    "Accumulated 'total' overflows int64 during update",
+                ),
+                after: int64_prior,
+            },
+            self_merge_63x_doubling_overflow: SelfMergeDoublingObs {
+                successful_doublings: V2_SELF_MERGE_EXPECTED_DOUBLINGS,
+                before_63rd: doubling_prior.clone(),
+                merge_63rd: rejected(
+                    "OverflowError",
+                    "Accumulated 'total' overflows int64 during state reduction",
+                ),
+                after_63rd: doubling_prior,
+            },
+            float64_sum_overflow: Float64OverflowObs {
+                before: f64_prior.clone(),
+                operation: rejected(
+                    "OverflowError",
+                    "Accumulated 'sum_score' overflows float64 during state reduction",
+                ),
+                after: f64_prior,
+            },
+            partial_non_strict_load_rejection: PartialLoadRejectionObs {
+                sum_only_strict_false: PartialLoadCaseObs {
+                    before: partial_prior.clone(),
+                    load: rejected(
+                        "ValueError",
+                        "Cannot load partial TwoFModel state_dict; missing 'total'",
+                    ),
+                    after: partial_prior.clone(),
+                },
+                total_only_strict_false: PartialLoadCaseObs {
+                    before: partial_prior.clone(),
+                    load: rejected(
+                        "ValueError",
+                        "Cannot load partial TwoFModel state_dict; missing 'sum_score'",
+                    ),
+                    after: partial_prior,
+                },
+            },
+            inconsistent_positive_sum_zero_total: InconsistentZeroTotalObs {
+                before: empty_prior.clone(),
+                empty_compute: F64Obs::from_f64(f64::NAN),
+                load_inconsistent: rejected(
+                    "ValueError",
+                    "Inconsistent loaded state: 'sum_score' (1.0) must be 0 when 'total' is 0",
+                ),
+                after_load: empty_prior.clone(),
+                compute_after_load: F64Obs::from_f64(f64::NAN),
+                merge_inconsistent: rejected(
+                    "ValueError",
+                    "Inconsistent incoming state: 'sum_score' (1.0) must be 0 when 'total' is 0",
+                ),
+                after_merge: empty_prior,
+                compute_after_merge: F64Obs::from_f64(f64::NAN),
+            },
+        },
+        strict_load_atomicity: StrictLoadAtomicityObs {
+            unexpected_key: StrictLoadCaseObs {
+                before: strict_prior.clone(),
+                load: rejected(
+                    "RuntimeError",
+                    "Error(s) in loading state_dict for TwoFModel: Unexpected key(s) in state_dict: \"unexpected_key\".",
+                ),
+                after: strict_prior.clone(),
+            },
+            missing_buffer_key: StrictLoadCaseObs {
+                before: strict_prior.clone(),
+                load: rejected(
+                    "RuntimeError",
+                    "Error(s) in loading state_dict for _MetricWithBuffer: Missing key(s) in state_dict: \"extra_buf\".",
+                ),
+                after: strict_prior.clone(),
+            },
+            empty_strict_true: StrictLoadCaseObs {
+                before: strict_prior.clone(),
+                load: rejected(
+                    "RuntimeError",
+                    "Error(s) in loading state_dict for TwoFModel: Missing key(s) in state_dict: \"sum_score\", \"total\".",
+                ),
+                after: strict_prior,
+            },
+        },
+        metric_collection_grouping: MetricCollectionGroupingObs {
+            compute_groups: true,
+            compute_group_count: V2_COLLECTION_EXPECTED_GROUPS,
+            mono_batch_shape: [
+                V2_COLLECTION_BATCH_SIZE,
+                V2_COLLECTION_MONO_CHANNELS,
+                V2_COLLECTION_SAMPLES,
+            ],
+            stereo_batch_shape: [
+                V2_COLLECTION_BATCH_SIZE,
+                V2_COLLECTION_STEREO_CHANNELS,
+                V2_COLLECTION_SAMPLES,
+            ],
+            standalone: pair.clone(),
+            collection: pair,
+        },
+    }
+}
+
 fn run_check_with_options(opts: &CheckCliOptions, stdin_json: &str) -> Result<String, String> {
     let cli_prov = resolve_cli_provenance(opts)?;
-    let obs: MetricStateObservation = serde_json::from_str(stdin_json)
-        .map_err(|err| format!("invalid observation JSON: {err}"))?;
-    let sha = canonical_recipe_sha256();
-    let prov = verify_observation(&obs, &sha, &cli_prov, opts.pin_policy)?;
-    let pin_note = if opts.pin_policy == PinPolicy::PinnedRelease {
-        format!("pinned release {PINNED_VERSION}")
-    } else {
-        "candidate pins (unpinned)".into()
-    };
-    let helper_note = match prov.installation_helper_sha256.as_deref() {
-        Some(h) => format!(", installation_sha256 {h}"),
-        None => String::new(),
-    };
-    Ok(format!(
-        "PASS metric-state-claims verified {} cases (recipe {sha}, {pin_note}, wheel_sha256 {}, observer_sha256 {}{helper_note}, torch2fmodel {}, torch {}, torchmetrics {})",
-        obs.results.len(),
-        prov.wheel_sha256.as_deref().unwrap_or("unprovided"),
-        prov.observer_sha256.as_deref().unwrap_or("unprovided"),
-        obs.torch2fmodel_version,
-        obs.torch,
-        obs.torchmetrics
-    ))
+    let root = parse_unique_json(stdin_json)?;
+    let schema = root
+        .get("schema")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "missing or non-string observation schema".to_owned())?;
+    match schema {
+        OBSERVATION_SCHEMA => {
+            let obs: MetricStateObservation = serde_json::from_str(stdin_json)
+                .map_err(|err| format!("invalid observation JSON: {err}"))?;
+            let sha = canonical_recipe_sha256();
+            let prov = verify_observation(&obs, &sha, &cli_prov, opts.pin_policy)?;
+            let pin_note = if opts.pin_policy == PinPolicy::PinnedRelease {
+                format!("pinned release {PINNED_VERSION}")
+            } else {
+                "candidate pins (unpinned)".into()
+            };
+            let helper_note = match prov.installation_helper_sha256.as_deref() {
+                Some(h) => format!(", installation_sha256 {h}"),
+                None => String::new(),
+            };
+            Ok(format!(
+                "PASS metric-state-claims verified {} cases (recipe {sha}, {pin_note}, wheel_sha256 {}, observer_sha256 {}{helper_note}, torch2fmodel {}, torch {}, torchmetrics {})",
+                obs.results.len(),
+                prov.wheel_sha256.as_deref().unwrap_or("unprovided"),
+                prov.observer_sha256.as_deref().unwrap_or("unprovided"),
+                obs.torch2fmodel_version,
+                obs.torch,
+                obs.torchmetrics
+            ))
+        }
+        CONTRACT_V2_OBSERVATION_SCHEMA => {
+            let obs: ContractV2Observation = serde_json::from_str(stdin_json)
+                .map_err(|err| format!("invalid observation JSON: {err}"))?;
+            let sha = canonical_contract_v2_recipe_sha256();
+            let prov = verify_contract_v2_observation(&obs, &sha, &cli_prov, opts.pin_policy)?;
+            let helper_note = match prov.installation_helper_sha256.as_deref() {
+                Some(h) => format!(", installation_sha256 {h}"),
+                None => String::new(),
+            };
+            Ok(format!(
+                "PASS metric-state-claims verified contract v2 (4 invariants, recipe {sha}, candidate pins (unpinned), wheel_sha256 {}, observer_sha256 {}{helper_note}, torch2fmodel {}, torch {}, torchmetrics {})",
+                prov.wheel_sha256.as_deref().unwrap_or("unprovided"),
+                prov.observer_sha256.as_deref().unwrap_or("unprovided"),
+                obs.torch2fmodel_version,
+                obs.torch,
+                obs.torchmetrics
+            ))
+        }
+        other => Err(format!(
+            "unexpected observation schema {other:?} (expected {OBSERVATION_SCHEMA:?} or {CONTRACT_V2_OBSERVATION_SCHEMA:?})"
+        )),
+    }
 }
 
 fn run_check_cli(args: &[&str], stdin_json: &str) -> Result<String, String> {
@@ -1378,6 +2603,30 @@ fn run_planted_controls() -> Result<usize, String> {
                 o.results[3].post_load.compute = Some(F64Obs::from_f64(100.0));
             }),
             "post_load.compute: expected None",
+        ),
+        (
+            "unexpected-valid-case-pre-load-compute",
+            Box::new(|o| {
+                o.results[0].pre_load.compute = Some(F64Obs::from_f64(0.0));
+            }),
+            "pre_load.compute: expected None",
+        ),
+        (
+            "unexpected-valid-case-post-load-compute",
+            Box::new(|o| {
+                o.results[0].post_load.compute = Some(F64Obs::from_f64(100.0));
+            }),
+            "post_load.compute: expected None",
+        ),
+        (
+            "unexpected-post-rejection-update-error",
+            Box::new(|o| {
+                o.results[3].update_error = Some(ErrorObs {
+                    error_type: "RuntimeError".into(),
+                    message: "unexpected".into(),
+                });
+            }),
+            "unexpected post-rejection update/merge",
         ),
         (
             "recipe-digest-mismatch",
@@ -1692,6 +2941,410 @@ fn run_planted_controls() -> Result<usize, String> {
         ));
     }
 
+    // Duplicate JSON key rejected on v1 observations.
+    let v1_dup_json = baseline_json.replacen(
+        "\"schema\":",
+        "\"schema\":\"metric-state-observation-v1\",\"schema\":",
+        1,
+    );
+    match run_check_cli(&["--allow-candidate-pins"], &v1_dup_json) {
+        Ok(msg) => {
+            return Err(format!(
+                "planted v1 duplicate-key control unexpectedly passed: {msg}"
+            ));
+        }
+        Err(reason) => {
+            if !reason.contains("duplicate JSON key") {
+                return Err(format!(
+                    "planted v1 duplicate-key control failed with unexpected reason {reason:?}"
+                ));
+            }
+        }
+    }
+    caught += 1;
+
+    caught += run_contract_v2_planted_controls()?;
+    Ok(caught)
+}
+
+fn run_contract_v2_planted_controls() -> Result<usize, String> {
+    // Independent Rust arithmetic oracles for Contract v2 bounds and example counts.
+    if V2_OVERFLOW_INT64_PRIOR_TOTAL.checked_add(1).is_some() {
+        return Err("int64 overflow oracle failed on i64::MAX + 1".into());
+    }
+    let mut doubled_total = V2_SELF_MERGE_SEED_TOTAL;
+    let mut doubled_sum = V2_SELF_MERGE_SEED_SUM_F64;
+    let mut succeeded = 0_i64;
+    for _ in 0..63 {
+        if let Some(next) = doubled_total.checked_add(doubled_total) {
+            doubled_total = next;
+            doubled_sum += doubled_sum;
+            succeeded += 1;
+        } else {
+            break;
+        }
+    }
+    if succeeded != V2_SELF_MERGE_EXPECTED_DOUBLINGS
+        || doubled_total != V2_SELF_MERGE_PRE_OVERFLOW_TOTAL
+        || doubled_sum.to_bits() != V2_SELF_MERGE_PRE_OVERFLOW_SUM_F64.to_bits()
+        || format!("{:016x}", doubled_sum.to_bits()) != V2_SELF_MERGE_PRE_OVERFLOW_SUM_BITS_HEX
+        || doubled_total.checked_add(doubled_total).is_some()
+    {
+        return Err("self-merge 63x doubling oracle mismatch".into());
+    }
+    let scaled_inv_i64_max =
+        V2_OVERFLOW_INT64_PRIOR_SUM_F64 / (V2_OVERFLOW_INT64_PRIOR_TOTAL as f64);
+    if format!("{:016x}", scaled_inv_i64_max.to_bits()) != V2_OVERFLOW_INT64_PRIOR_COMPUTE_BITS_HEX
+    {
+        return Err("100.0 / i64::MAX binary64 bit oracle mismatch".into());
+    }
+    if (V2_OVERFLOW_F64_PRIOR_SUM_F64 + V2_OVERFLOW_F64_INC_SUM_F64).is_finite() {
+        return Err("float64 overflow oracle failed on f64::MAX + 1e308".into());
+    }
+    if V2_COLLECTION_BATCH_SIZE * V2_COLLECTION_MONO_CHANNELS
+        + V2_COLLECTION_BATCH_SIZE * V2_COLLECTION_STEREO_CHANNELS
+        != 6
+        || V2_COLLECTION_BATCH_SIZE + V2_COLLECTION_BATCH_SIZE != 4
+    {
+        return Err("MetricCollection example-count oracle mismatch".into());
+    }
+
+    let v2_sha = canonical_contract_v2_recipe_sha256();
+    let v2_baseline = synthetic_passing_contract_v2_observation();
+    let v2_baseline_json = serde_json::to_string(&v2_baseline)
+        .map_err(|err| format!("serialize v2 baseline observation: {err}"))?;
+
+    // Baseline passes under CandidateFormat via both direct verifier and CLI dispatch.
+    verify_contract_v2_observation(
+        &v2_baseline,
+        &v2_sha,
+        &ProvenanceInput::default(),
+        PinPolicy::CandidateFormat,
+    )
+    .map_err(|err| format!("v2 baseline passing observation failed: {err}"))?;
+    let cli_pass = run_check_cli(&["--allow-candidate-pins"], &v2_baseline_json)?;
+    if !cli_pass.contains("verified contract v2") || !cli_pass.contains(&v2_sha) {
+        return Err(format!("unexpected v2 CLI PASS line: {cli_pass}"));
+    }
+
+    let mut caught = 0usize;
+
+    // Default PinnedRelease rejects v2 until next torch2fmodel release pins are frozen.
+    match run_check_cli(&[], &v2_baseline_json) {
+        Ok(msg) => {
+            return Err(format!(
+                "planted v2 control \"v2-pinned-release-unfrozen\" unexpectedly passed: {msg}"
+            ));
+        }
+        Err(reason) => {
+            if !reason.contains("not yet frozen") {
+                return Err(format!(
+                    "planted v2 control \"v2-pinned-release-unfrozen\" failed with unexpected reason {reason:?}"
+                ));
+            }
+        }
+    }
+    caught += 1;
+
+    // Duplicate JSON key rejected on v2 observations.
+    let v2_dup_json = v2_baseline_json.replacen(
+        "\"schema\":",
+        "\"schema\":\"metric-state-observation-v2\",\"schema\":",
+        1,
+    );
+    match run_check_cli(&["--allow-candidate-pins"], &v2_dup_json) {
+        Ok(msg) => {
+            return Err(format!(
+                "planted v2 control \"v2-duplicate-json-key\" unexpectedly passed: {msg}"
+            ));
+        }
+        Err(reason) => {
+            if !reason.contains("duplicate JSON key") {
+                return Err(format!(
+                    "planted v2 control \"v2-duplicate-json-key\" failed with unexpected reason {reason:?}"
+                ));
+            }
+        }
+    }
+    caught += 1;
+
+    // Malformed CLI wheel digest rejected on v2 even with --allow-candidate-pins.
+    match run_check_cli(
+        &["--allow-candidate-pins", "--wheel-sha256", "not-a-sha256"],
+        &v2_baseline_json,
+    ) {
+        Ok(msg) => {
+            return Err(format!(
+                "planted v2 control \"v2-malformed-wheel-sha256\" unexpectedly passed: {msg}"
+            ));
+        }
+        Err(reason) => {
+            if !reason.contains("invalid wheel_sha256") {
+                return Err(format!(
+                    "planted v2 control \"v2-malformed-wheel-sha256\" failed with unexpected reason {reason:?}"
+                ));
+            }
+        }
+    }
+    caught += 1;
+
+    let v2_controls: Vec<(&str, Box<dyn Fn(&mut ContractV2Observation)>, &str)> = vec![
+        (
+            "v2-merge-accept-nan",
+            Box::new(|o| {
+                o.merge_state_validation[0].merge.rejected = false;
+            }),
+            "expected rejection",
+        ),
+        (
+            "v2-merge-wrong-error-type-python-scalar",
+            Box::new(|o| {
+                o.merge_state_validation[7]
+                    .merge
+                    .error
+                    .as_mut()
+                    .unwrap()
+                    .error_type = "ValueError".into();
+            }),
+            "expected error_type TypeError",
+        ),
+        (
+            "v2-merge-accept-non-float-sum-score",
+            Box::new(|o| {
+                o.merge_state_validation[8].merge.rejected = false;
+            }),
+            "expected rejection",
+        ),
+        (
+            "v2-merge-accept-forward-ad-dual",
+            Box::new(|o| {
+                o.merge_state_validation[12].merge.rejected = false;
+            }),
+            "expected rejection",
+        ),
+        (
+            "v2-merge-accept-requires-grad",
+            Box::new(|o| {
+                o.merge_state_validation[13].merge.rejected = false;
+            }),
+            "expected rejection",
+        ),
+        (
+            "v2-merge-accept-functorch-vmap",
+            Box::new(|o| {
+                o.merge_state_validation[14].merge.rejected = false;
+            }),
+            "expected rejection",
+        ),
+        (
+            "v2-merge-cache-cleared-on-reject",
+            Box::new(|o| {
+                o.merge_state_validation[0].after.cached_compute = None;
+            }),
+            "mutated receiver state or cached compute",
+        ),
+        (
+            "v2-merge-state-mutated-on-reject",
+            Box::new(|o| {
+                o.merge_state_validation[9].after.total = 3;
+            }),
+            "mutated receiver state or cached compute",
+        ),
+        (
+            "v2-int64-max-update-wraps",
+            Box::new(|o| {
+                o.checked_accumulation
+                    .int64_max_update_overflow
+                    .operation
+                    .rejected = false;
+                o.checked_accumulation
+                    .int64_max_update_overflow
+                    .after
+                    .total = i64::MIN;
+            }),
+            "expected rejection",
+        ),
+        (
+            "v2-self-merge-63rd-wraps",
+            Box::new(|o| {
+                o.checked_accumulation
+                    .self_merge_63x_doubling_overflow
+                    .merge_63rd
+                    .rejected = false;
+            }),
+            "expected rejection",
+        ),
+        (
+            "v2-self-merge-wrong-doubling-count",
+            Box::new(|o| {
+                o.checked_accumulation
+                    .self_merge_63x_doubling_overflow
+                    .successful_doublings = 61;
+            }),
+            "successful_doublings: expected 62",
+        ),
+        (
+            "v2-float64-sum-overflow-accepted",
+            Box::new(|o| {
+                o.checked_accumulation
+                    .float64_sum_overflow
+                    .operation
+                    .rejected = false;
+            }),
+            "expected rejection",
+        ),
+        (
+            "v2-partial-strict-false-sum-only-accepted",
+            Box::new(|o| {
+                o.checked_accumulation
+                    .partial_non_strict_load_rejection
+                    .sum_only_strict_false
+                    .load
+                    .rejected = false;
+            }),
+            "expected rejection",
+        ),
+        (
+            "v2-partial-strict-false-total-only-mutates",
+            Box::new(|o| {
+                o.checked_accumulation
+                    .partial_non_strict_load_rejection
+                    .total_only_strict_false
+                    .after
+                    .total = 5;
+            }),
+            "mutated prior state or cached compute",
+        ),
+        (
+            "v2-inconsistent-zero-total-accepted-and-pos-inf",
+            Box::new(|o| {
+                let inc = &mut o.checked_accumulation.inconsistent_positive_sum_zero_total;
+                inc.load_inconsistent.rejected = false;
+                inc.compute_after_load = F64Obs::from_f64(f64::INFINITY);
+            }),
+            "expected rejection",
+        ),
+        (
+            "v2-inconsistent-zero-total-compute-pos-inf",
+            Box::new(|o| {
+                o.checked_accumulation
+                    .inconsistent_positive_sum_zero_total
+                    .compute_after_load = F64Obs::from_f64(f64::INFINITY);
+            }),
+            "expected NaN sentinel",
+        ),
+        (
+            "v2-strict-unexpected-key-mutates-state",
+            Box::new(|o| {
+                let u = &mut o.strict_load_atomicity.unexpected_key;
+                u.after.sum_score = F64Obs::from_f64(50.0);
+                u.after.total = 2;
+            }),
+            "mutated prior state or cached compute",
+        ),
+        (
+            "v2-strict-missing-buffer-key-clears-cache",
+            Box::new(|o| {
+                o.strict_load_atomicity
+                    .missing_buffer_key
+                    .after
+                    .cached_compute = None;
+            }),
+            "mutated prior state or cached compute",
+        ),
+        (
+            "v2-strict-empty-dict-accepted",
+            Box::new(|o| {
+                o.strict_load_atomicity.empty_strict_true.load.rejected = false;
+            }),
+            "expected rejection",
+        ),
+        (
+            "v2-collection-collapsed-single-compute-group",
+            Box::new(|o| {
+                o.metric_collection_grouping.compute_group_count = 1;
+            }),
+            "expected 2 isolated compute groups",
+        ),
+        (
+            "v2-collection-cross-contaminated-total-and-value",
+            Box::new(|o| {
+                o.metric_collection_grouping.collection.two_f_stereo =
+                    o.metric_collection_grouping.collection.two_f_mono.clone();
+            }),
+            "disagrees with standalone two_f_stereo",
+        ),
+        (
+            "v2-collection-cross-contaminated-value-only",
+            Box::new(|o| {
+                o.metric_collection_grouping
+                    .collection
+                    .two_f_stereo
+                    .compute = o
+                    .metric_collection_grouping
+                    .collection
+                    .two_f_mono
+                    .compute
+                    .clone();
+            }),
+            "float64(sum_score / total)",
+        ),
+        (
+            "v2-collection-insufficient-mono-stereo-gap",
+            Box::new(|o| {
+                let identical_stereo = CollectionMemberObs {
+                    sum_score_dtype: "torch.float64".into(),
+                    total_dtype: "torch.int64".into(),
+                    sum_score: F64Obs::from_f64(320.0),
+                    total: 4,
+                    compute: F64Obs::from_f64(80.0),
+                };
+                o.metric_collection_grouping.standalone.two_f_stereo = identical_stereo.clone();
+                o.metric_collection_grouping.collection.two_f_stereo = identical_stereo;
+            }),
+            "must differ by > 0.1",
+        ),
+        (
+            "v2-recipe-digest-mismatch",
+            Box::new(|o| {
+                o.recipe_sha256 = "0".repeat(64);
+            }),
+            "recipe_sha256 mismatch",
+        ),
+    ];
+
+    for (name, mutate, expected_substring) in &v2_controls {
+        let mut mutated = v2_baseline.clone();
+        mutate(&mut mutated);
+        match verify_contract_v2_observation(
+            &mutated,
+            &v2_sha,
+            &ProvenanceInput::default(),
+            PinPolicy::CandidateFormat,
+        ) {
+            Ok(_) => {
+                return Err(format!("planted v2 control {name:?} unexpectedly passed"));
+            }
+            Err(reason) => {
+                if !reason.contains(expected_substring) {
+                    return Err(format!(
+                        "planted v2 control {name:?} failed with unexpected reason {reason:?} (expected substring {expected_substring:?})"
+                    ));
+                }
+            }
+        }
+    }
+    caught += v2_controls.len();
+
+    // Restoring valid baseline passes again.
+    verify_contract_v2_observation(
+        &v2_baseline,
+        &v2_sha,
+        &ProvenanceInput::default(),
+        PinPolicy::CandidateFormat,
+    )
+    .map_err(|err| format!("restored v2 baseline observation failed: {err}"))?;
+
     Ok(caught)
 }
 
@@ -1699,11 +3352,15 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("inputs") => {
-            if args.len() != 1 {
-                eprintln!("Usage: metric-state-claims inputs");
-                return ExitCode::FAILURE;
-            }
-            let bytes = canonical_recipe_bytes();
+            let tail: Vec<&str> = args[1..].iter().map(String::as_str).collect();
+            let bytes = match tail.as_slice() {
+                [] | ["--contract", "v1"] => canonical_recipe_bytes(),
+                ["--contract", "v2"] => canonical_contract_v2_recipe_bytes(),
+                _ => {
+                    eprintln!("Usage: metric-state-claims inputs [--contract v1|v2]");
+                    return ExitCode::FAILURE;
+                }
+            };
             let stdout = io::stdout();
             let mut lock = stdout.lock();
             if let Err(err) = io::Write::write_all(&mut lock, &bytes) {
@@ -1757,7 +3414,7 @@ fn main() -> ExitCode {
         }
         _ => {
             eprintln!(
-                "Usage: metric-state-claims <inputs|check [--wheel <path>|--wheel-sha256 <hex>] [--observer <path>|--observer-sha256 <hex> --installation-sha256 <hex>] [--allow-candidate-pins]|--controls>"
+                "Usage: metric-state-claims <inputs [--contract v1|v2]|check [--wheel <path>|--wheel-sha256 <hex>] [--observer <path>|--observer-sha256 <hex> --installation-sha256 <hex>] [--allow-candidate-pins]|--controls>"
             );
             ExitCode::FAILURE
         }
@@ -1801,9 +3458,39 @@ mod tests {
     }
 
     #[test]
+    fn contract_v2_recipe_is_unique_key_json_covering_all_four_invariants() {
+        let bytes = canonical_contract_v2_recipe_bytes();
+        let text = std::str::from_utf8(&bytes).expect("v2 recipe UTF-8");
+        let parsed = parse_unique_json(text).expect("v2 recipe must be unique-key JSON");
+        assert_eq!(parsed["schema"], CONTRACT_V2_RECIPE_SCHEMA);
+        assert_eq!(
+            parsed["merge_state_validation"]["cases"]
+                .as_array()
+                .unwrap()
+                .len(),
+            V2_MERGE_CASES.len()
+        );
+        assert!(parsed["checked_accumulation"]["int64_max_update_overflow"].is_object());
+        assert!(parsed["checked_accumulation"]["self_merge_63x_doubling_overflow"].is_object());
+        assert!(parsed["checked_accumulation"]["float64_sum_overflow"].is_object());
+        assert!(parsed["checked_accumulation"]["partial_non_strict_load_rejection"].is_object());
+        assert!(parsed["checked_accumulation"]["inconsistent_positive_sum_zero_total"].is_object());
+        assert!(parsed["strict_load_atomicity"]["unexpected_key_checkpoint"].is_object());
+        assert!(parsed["strict_load_atomicity"]["missing_buffer_key_checkpoint"].is_object());
+        assert!(parsed["strict_load_atomicity"]["empty_strict_true_checkpoint"].is_object());
+        assert_eq!(
+            parsed["metric_collection_grouping"]["compute_groups"],
+            json!(true)
+        );
+        let sha = canonical_contract_v2_recipe_sha256();
+        assert!(is_lower_hex_sha256(&sha));
+        assert_eq!(sha, canonical_contract_v2_recipe_sha256());
+    }
+
+    #[test]
     fn planted_controls_all_fail_verifier() {
         let count = run_planted_controls().expect("controls should pass");
-        assert!(count >= 37);
+        assert!(count >= 68, "expected at least 68 controls, got {count}");
     }
 
     #[test]

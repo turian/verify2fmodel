@@ -114,11 +114,15 @@ cross-checked against `BANDS_HZ` and `BS1387_TABLE6_HZ` in
 [`constant_tables.rs`](../verification/constant_tables.rs) with planted-mistake
 negative controls on both `band-edges.tsv` and `edge_witnesses_exact`),
 [`BoundsSpec.lean`](../formal/lean/BoundsSpec.lean) (block-candidate list
-stability and delayed right-channel preservation), and
+stability and delayed right-channel preservation),
 [`WeightedMean.lean`](../formal/lean/WeightedMean.lean) (exact rational
 weighted-mean constant-slice zero weight derivative and canceling
 opposing-terms JVP stability for
-[torch2fmodel#479](https://github.com/turian/torch2fmodel/issues/479)) against
+[torch2fmodel#479](https://github.com/turian/torch2fmodel/issues/479)), and
+[`MetricState.lean`](../formal/lean/MetricState.lean) (checked `int64`
+count-addition preconditions and zero-count state-consistency invariants for
+[torch2fmodel#478](https://github.com/turian/torch2fmodel/issues/478) /
+[verify2fmodel#353](https://github.com/turian/verify2fmodel/issues/353)) against
 separately written statements in [`Challenge.lean`](../Challenge.lean). The two private-helper examples
 (`five201At1024` and `single201At1028`) remain outside Comparator because their
 statements name module-private definitions; we still verify their `#print axioms`
@@ -137,17 +141,18 @@ We run `lake check` and `lake comparator --paranoid`. The [configuration](../com
 permits only `propext`, `Quot.sound` and `Classical.choice`.
 
 On every run, [`check_statement.rs`](../scripts/check_statement.rs) replays the
-original proofs across all six kernels, injects ten provable weakenings and one
+original proofs across all six kernels, injects eleven provable weakenings and one
 undeclared axiom, requires Comparator to reject each with the exact expected
-error, and then replays the restored proofs across all six kernels. The ten
+error, and then replays the restored proofs across all six kernels. The eleven
 weakening controls add `a = b` to `fiveMagnitudeSum_le` (`PcmBounds`), `r ≠ []`
 to `bounds_exchange` (`PcmBounds`), `l = r` to `reverse_correct`
 (`ReverseEndpoint`), `r ≠ []` to `bounds_snd_eq_upper` (`EndpointBridge`),
 replace `wrapping_i16_abs_of_min_fails_activity` with `True` (`PcmSaturation`),
 add `left = right` to `onset_delay` (`McGillBlock`), `L = R` to
 `onset_of_winning` (`McGillWinning`), `l ≤ r` to `shared_edge` (`BandGeometry`),
-`pre ≠ []` to `laterBlocksPreserveStart` (`BoundsSpec`), and `d = c` to
-`canceling_opposing_jvp_zero` (`WeightedMean`); the extra-axiom
+`pre ≠ []` to `laterBlocksPreserveStart` (`BoundsSpec`), `d = c` to
+`canceling_opposing_jvp_zero` (`WeightedMean`), and `cur = inc` to
+`metric_state_checked_addition_contract` (`MetricState`); the extra-axiom
 control replaces the proof of the one-sample bound `pcm16MagnitudeBound` with an
 undeclared axiom. In the initial
 [boundary run](https://github.com/turian/verify2fmodel/actions/runs/49517757769/job/152448820660),
@@ -158,9 +163,9 @@ required all six outcomes twice and rejected the undeclared axiom. Alongside
 Comparator, [`scripts/check_axioms.rs`](../scripts/check_axioms.rs)
 ([verify2fmodel#331](https://github.com/turian/verify2fmodel/pull/331),
 [verify2fmodel#338](https://github.com/turian/verify2fmodel/pull/338)) runs a
-full-name JSON axiom audit (`-Dpp.fullNames=true`, `179` reports covering `72`
-`Model`, `67` `Challenge`, and `40` `StatementChecks` declarations), scans all
-`18` Lean files (recursively covering `formal/lean/` and `formal/aeneas/`, plus
+full-name JSON axiom audit (`-Dpp.fullNames=true`, `185` reports covering `75`
+`Model`, `70` `Challenge`, and `40` `StatementChecks` declarations), scans all
+`19` Lean files (recursively covering `formal/lean/` and `formal/aeneas/`, plus
 `Challenge.lean` and `formal/replay/Replay.lean`) with a comment-, string-, and
 guillemet-aware `41`-form escape scanner, rejects duplicate keys in
 `comparator.json`, enforces an exhaustive recursive file and theorem inventory,
@@ -229,7 +234,8 @@ our owned Rust code and which shares its structure:
   [`McGillWinning.lean`](../formal/lean/McGillWinning.lean),
   [`BandGeometry.lean`](../formal/lean/BandGeometry.lean),
   [`BoundsSpec.lean`](../formal/lean/BoundsSpec.lean),
-  [`WeightedMean.lean`](../formal/lean/WeightedMean.lean) and
+  [`WeightedMean.lean`](../formal/lean/WeightedMean.lean),
+  [`MetricState.lean`](../formal/lean/MetricState.lean) and
   [`Challenge.lean`](../Challenge.lean)) is checked by Lean Comparator and
   independent kernels without executing `src/lib.rs`. The publication
   reference in `profiles.rs` restates that global window search without

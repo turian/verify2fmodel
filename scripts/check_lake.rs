@@ -15,7 +15,7 @@ type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 const PACKAGE: &str = "verify2fmodel";
 const EXPECTED_TARGETS: [&str; 1] = ["Model"];
-const EXPECTED_LIBS: [&str; 12] = [
+const EXPECTED_LIBS: [&str; 13] = [
     "PcmBounds",
     "ReverseEndpoint",
     "EndpointBridge",
@@ -25,6 +25,7 @@ const EXPECTED_LIBS: [&str; 12] = [
     "BandGeometry",
     "BoundsSpec",
     "WeightedMean",
+    "MetricState",
     "Model",
     "Challenge",
     "StatementChecks",
@@ -48,6 +49,8 @@ import Model
 #check @TwoF.Bounds.laterBlocksPreserveStart
 #check @WeightedMean.constant_weightGrad_zero
 #check @WeightedMean.canceling_opposing_jvp_zero
+#check @MetricState.checked_int64_add_precondition
+#check @MetricState.metric_state_checked_addition_contract
 
 example : FirstSlice.PcmBounds.fiveSampleHit 40 40 40 40 40 = false := by decide
 example : FirstSlice.PcmBounds.fiveSampleHit 40 40 40 40 41 = true := by decide
@@ -702,6 +705,7 @@ fn check(root: &Path, work: &Path) -> Result {
         "formal/lean/band-edges.tsv",
         "formal/lean/BoundsSpec.lean",
         "formal/lean/WeightedMean.lean",
+        "formal/lean/MetricState.lean",
         "formal/lean/Model.lean",
         "formal/lean/StatementChecks.lean",
     ] {
