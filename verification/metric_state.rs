@@ -49,7 +49,7 @@ const PINNED_OBSERVER_SHA256: &str =
 const PINNED_INSTALLATION_HELPER_SHA256: &str =
     "de559a0d4ebe18dd8a2679a06103b7219a89e2d330f520d08c79266810608b5b";
 
-// Contract v2 (verify2fmodel#353 / torch2fmodel#486) constants.
+// Contract v2 (https://github.com/turian/verify2fmodel/issues/353 / https://github.com/turian/torch2fmodel/pull/486) constants.
 const V2_MERGE_PRIOR_SUM_F64: f64 = 100.0;
 const V2_MERGE_PRIOR_TOTAL: i64 = 2;
 const V2_MERGE_PRIOR_UPDATE_COUNT: i64 = 1;
@@ -1573,8 +1573,10 @@ fn canonical_contract_v2_recipe_value() -> Value {
             "self_merge_63x_doubling_overflow": {
                 "seed_state": {
                     "sum_score": {"dtype": "float64", "value": V2_SELF_MERGE_SEED_SUM_F64},
-                    "total": {"dtype": "int64", "value": V2_SELF_MERGE_SEED_TOTAL}
+                    "total": {"dtype": "int64", "value": V2_SELF_MERGE_SEED_TOTAL},
+                    "update_count": 1
                 },
+                "populate_compute_cache_before_last_merge": true,
                 "doublings": 63
             },
             "float64_sum_overflow": {
@@ -1608,6 +1610,7 @@ fn canonical_contract_v2_recipe_value() -> Value {
                     "total": {"dtype": "int64", "value": 0},
                     "update_count": 0
                 },
+                "compute_order": "fresh_instance_per_operation_snapshot_before_compute",
                 "invalid_state": {
                     "sum_score": {"dtype": "float64", "value": 1.0},
                     "total": {"dtype": "int64", "value": 0}
@@ -2081,10 +2084,7 @@ fn verify_v2_metric_collection_grouping(col: &MetricCollectionGroupingObs) -> Re
         &col.collection.two_f_stereo,
         expected_stereo_total,
         &format!("{ctx}.collection.two_f_stereo"),
-    )
-    .map_err(|err| {
-        format!("{ctx}.collection.two_f_stereo disagrees with standalone two_f_stereo: {err}")
-    })?;
+    )?;
 
     if col_mono_sum.to_bits() != ref_mono_sum.to_bits()
         || col_mono_total != ref_mono_total
@@ -2100,11 +2100,6 @@ fn verify_v2_metric_collection_grouping(col: &MetricCollectionGroupingObs) -> Re
     {
         return Err(format!(
             "{ctx}.collection.two_f_stereo disagrees with standalone two_f_stereo reference"
-        ));
-    }
-    if col_stereo_total == col_mono_total || col_stereo_val.to_bits() == col_mono_val.to_bits() {
-        return Err(format!(
-            "{ctx}.collection: two_f_stereo was cross-contaminated by two_f_mono"
         ));
     }
     Ok(())
@@ -2623,6 +2618,13 @@ fn run_planted_controls() -> Result<usize, String> {
                     error_type: "RuntimeError".into(),
                     message: "unexpected".into(),
                 });
+            }),
+            "unexpected post-rejection update/merge",
+        ),
+        (
+            "unexpected-post-rejection-merge",
+            Box::new(|o| {
+                o.results[3].merge_state = o.results[0].merge_state.clone();
             }),
             "unexpected post-rejection update/merge",
         ),
@@ -3149,6 +3151,30 @@ fn run_contract_v2_planted_controls() -> Result<usize, String> {
             "mutated receiver state or cached compute",
         ),
         (
+            "v2-int64-rejected-but-mutated",
+            Box::new(|o| o.checked_accumulation.int64_max_update_overflow.after.total = 0),
+            "rejected int64 overflow mutated",
+        ),
+        (
+            "v2-self-merge-rejected-but-mutated",
+            Box::new(|o| {
+                o.checked_accumulation.self_merge_63x_doubling_overflow.after_63rd.cached_compute = None;
+            }),
+            "rejected 63rd self-merge mutated",
+        ),
+        (
+            "v2-float64-rejected-but-mutated",
+            Box::new(|o| o.checked_accumulation.float64_sum_overflow.after.total = 2),
+            "rejected float64 overflow mutated",
+        ),
+        (
+            "v2-accepted-inconsistent-merge",
+            Box::new(|o| {
+                o.checked_accumulation.inconsistent_positive_sum_zero_total.merge_inconsistent.rejected = false;
+            }),
+            "merge_inconsistent: expected rejection",
+        ),
+        (
             "v2-int64-max-update-wraps",
             Box::new(|o| {
                 o.checked_accumulation
@@ -3269,6 +3295,15 @@ fn run_contract_v2_planted_controls() -> Result<usize, String> {
             Box::new(|o| {
                 o.metric_collection_grouping.collection.two_f_stereo =
                     o.metric_collection_grouping.collection.two_f_mono.clone();
+            }),
+            "collection.two_f_stereo.total: expected 4, observed 6",
+        ),
+        (
+            "v2-collection-wrong-stereo-parity",
+            Box::new(|o| {
+                let stereo = &mut o.metric_collection_grouping.collection.two_f_stereo;
+                stereo.sum_score = F64Obs::from_f64(4.0);
+                stereo.compute = F64Obs::from_f64(1.0);
             }),
             "disagrees with standalone two_f_stereo",
         ),
@@ -3490,14 +3525,16 @@ mod tests {
             json!(true)
         );
         let sha = canonical_contract_v2_recipe_sha256();
-        assert!(is_lower_hex_sha256(&sha));
-        assert_eq!(sha, canonical_contract_v2_recipe_sha256());
+        assert_eq!(
+            sha,
+            "1c1257578c8605a624a455a1864b02ff05aa51b5b9455045204bbd9a6d5d8335"
+        );
     }
 
     #[test]
     fn planted_controls_all_fail_verifier() {
         let count = run_planted_controls().expect("controls should pass");
-        assert!(count >= 68, "expected at least 68 controls, got {count}");
+        assert!(count >= 74, "expected at least 74 controls, got {count}");
     }
 
     #[test]
