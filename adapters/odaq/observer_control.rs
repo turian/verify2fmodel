@@ -2,6 +2,8 @@
 use super::*;
 use std::io::Write;
 
+// This control reproduces the removed import with a fixed pair of archives.
+const CONTROL_VERSION: &str = "0.9.4";
 const SOURCE: &str = "0d820c6c2084be42e36869e0f654bdd11589ef0c";
 const WHEEL: &str = "e8ead8c463b9357d0e18efb0abb847fcc230f6bcb6526660eee403bd5acf2525";
 const SDIST: &str = "9f31437d279961f733bdc5b0c52b5987a4081d6b5897f62b1dac3927a507f7c8";
@@ -50,7 +52,25 @@ fn installed_candidate() -> Result<()> {
             "verifier_sha": env::var("GITHUB_SHA")?, "mode": "public"
         }))?,
     )?;
-    let verified = candidate::load_candidate_dir(&dist, candidate::CANDIDATE_VERSION)?;
+    // The historical archives must fail as the new candidate, then pass with
+    // their own version, pinned source and both original digests.
+    let wrong = candidate::load_candidate_dir(&dist, candidate::CANDIDATE_VERSION).unwrap_err();
+    assert_eq!(wrong.to_string(), "unexpected candidate archive");
+    let verified = candidate::load_candidate_dir(&dist, CONTROL_VERSION)?;
+
+    // Check the two staged runtime pins independently of the product build.
+    // Only the package version and the approved build backend changed.
+    for (file, digest) in [("uv.lock", LOCK_SHA256), ("pyproject.toml", PROJECT_SHA256)] {
+        let original = fs::read_to_string(source.join(file))?;
+        assert_ne!(candidate::sha256_hex(original.as_bytes()), digest);
+        let updated = original
+            .replace("uv_build==0.13.8", "uv_build==0.13.10")
+            .replace(
+                "version = \"0.9.4\"",
+                &format!("version = \"{}\"", candidate::CANDIDATE_VERSION),
+            );
+        assert_eq!(candidate::sha256_hex(updated.as_bytes()), digest, "{file}");
+    }
     let config = Config {
         workers: 32,
         odaq_source: source::DEFAULT_HUB_REVISION.into(),
