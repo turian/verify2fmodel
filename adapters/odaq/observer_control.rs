@@ -9,6 +9,21 @@ const WHEEL: &str = "e8ead8c463b9357d0e18efb0abb847fcc230f6bcb6526660eee403bd5ac
 const SDIST: &str = "9f31437d279961f733bdc5b0c52b5987a4081d6b5897f62b1dac3927a507f7c8";
 const OLD_DRIVER: &str = "491f4d35d0210c5cdd0daead2003980547bd8a46";
 
+fn build(source: &Path, dist: &Path) -> Result<()> {
+    let built = Command::new("uv")
+        .current_dir(source)
+        .args([
+            "build",
+            "--no-sources",
+            "--no-create-gitignore",
+            "--out-dir",
+        ])
+        .arg(dist)
+        .status()?;
+    assert!(built.success());
+    Ok(())
+}
+
 #[test]
 #[ignore = "run explicitly in the installed archive job with four pinned checkouts"]
 fn installed_candidate() -> Result<()> {
@@ -28,49 +43,64 @@ fn installed_candidate() -> Result<()> {
 
     let input = PrivateWorkDir::create().unwrap();
     let work = PrivateWorkDir::create().unwrap();
-    let dist = input.0.join("dist");
-    let runtime = input.0.join("candidate-runtime");
-    fs::create_dir(&runtime)?;
-    for file in [".python-version", "pyproject.toml", "uv.lock"] {
-        fs::copy(source.join(file), runtime.join(file))?;
+    // Rebuild both pinned 0.9.4 archives before deriving a test fixture.
+    let historical = input.0.join("historical");
+    build(&source, &historical)?;
+    for (name, digest) in [
+        (candidate::wheel_filename(CONTROL_VERSION), WHEEL),
+        (candidate::sdist_filename(CONTROL_VERSION), SDIST),
+    ] {
+        assert_eq!(
+            candidate::sha256_hex(&fs::read(historical.join(name))?),
+            digest
+        );
     }
-    let built = Command::new("uv")
-        .current_dir(&source)
-        .args([
-            "build",
-            "--no-sources",
-            "--no-create-gitignore",
-            "--out-dir",
-        ])
-        .arg(&dist)
-        .status()?;
-    assert!(built.success());
     fs::write(
-        dist.join("identity.json"),
+        historical.join("identity.json"),
         serde_json::to_vec(&serde_json::json!({
             "source_sha": SOURCE, "wheel_sha256": WHEEL, "sdist_sha256": SDIST,
             "verifier_sha": env::var("GITHUB_SHA")?, "mode": "public"
         }))?,
     )?;
-    // The historical archives must fail as the new candidate, then pass with
-    // their own version, pinned source and both original digests.
-    let wrong = candidate::load_candidate_dir(&dist, candidate::CANDIDATE_VERSION).unwrap_err();
+    let version = candidate::CANDIDATE_VERSION;
+    let wrong = candidate::load_candidate_dir(&historical, version).unwrap_err();
     assert_eq!(wrong.to_string(), "unexpected candidate archive");
-    let verified = candidate::load_candidate_dir(&dist, CONTROL_VERSION)?;
 
-    // Check the two staged runtime pins independently of the product build.
-    // Only the package version and the approved build backend changed.
+    // Export a private copy. Only the version and build backend change.
+    // The two independently pinned runtime digests constrain those edits.
+    let runtime = input.0.join("candidate-runtime");
+    fs::create_dir(&runtime)?;
+    let export = Command::new("git")
+        .current_dir(&source)
+        .args(["checkout-index", "--all"])
+        .arg(format!("--prefix={}/", runtime.display()))
+        .status()?;
+    assert!(export.success());
     for (file, digest) in [("uv.lock", LOCK_SHA256), ("pyproject.toml", PROJECT_SHA256)] {
-        let original = fs::read_to_string(source.join(file))?;
+        let path = runtime.join(file);
+        let original = fs::read_to_string(&path)?;
         assert_ne!(candidate::sha256_hex(original.as_bytes()), digest);
         let updated = original
             .replace("uv_build==0.13.8", "uv_build==0.13.10")
-            .replace(
-                "version = \"0.9.4\"",
-                &format!("version = \"{}\"", candidate::CANDIDATE_VERSION),
-            );
+            .replace("version = \"0.9.4\"", &format!("version = \"{version}\""));
         assert_eq!(candidate::sha256_hex(updated.as_bytes()), digest, "{file}");
+        fs::write(path, updated)?;
     }
+
+    // No commit or release exists for this synthetic pair. Its temporary
+    // identity only checks the handoff from the build to the real replay.
+    let dist = input.0.join("dist");
+    build(&runtime, &dist)?;
+    let wheel = candidate::sha256_hex(&fs::read(dist.join(candidate::wheel_filename(version)))?);
+    let sdist = candidate::sha256_hex(&fs::read(dist.join(candidate::sdist_filename(version)))?);
+    fs::write(
+        dist.join("identity.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "source_sha": "0".repeat(40), "wheel_sha256": wheel, "sdist_sha256": sdist,
+            "version": version, "verifier_sha": env::var("GITHUB_SHA")?, "mode": "private"
+        }))?,
+    )?;
+    let verified = candidate::load_candidate_dir(&dist, version)?;
     let config = Config {
         workers: 32,
         odaq_source: source::DEFAULT_HUB_REVISION.into(),
@@ -125,7 +155,7 @@ fn installed_candidate() -> Result<()> {
         ),
         "expected the removed package-root scorer to fail"
     );
-    println!("Old driver failed at the missing package-root score_from_features for {WHEEL}");
+    println!("Old driver failed at the missing package-root score_from_features for {wheel}");
     runner
         .run_preflight(&work.0, &config, &verified, &python)
         .unwrap();

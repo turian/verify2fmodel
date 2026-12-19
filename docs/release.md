@@ -131,9 +131,12 @@ cross-repo prerequisites in three steps, strictly in order.
    [ODAQ score adapter](https://github.com/turian/torch2fmodel/blob/f22e46423100923636dc121b35275674caaffcab/experiments/odaq/score_stage.py)
    must import the scorer from `torch2fmodel.score` for candidates that
    omit the old top-level alias. We check both the old and new drivers
-   with [one pinned 0.9.4 build](../adapters/odaq/observer_control.rs).
-   The check first rejects those archives as 0.9.5. It then verifies both
-   0.9.4 digests and replays the synthetic inputs through both drivers.
+   with [a synthetic build](../adapters/odaq/observer_control.rs).
+   We reproduce both pinned 0.9.4 archive digests and reject the pair as
+   0.9.5. In a temporary copy we change the version and build backend,
+   verify both runtime files against their independent pins and build a
+   0.9.5 test pair. We replay synthetic inputs through both drivers. This
+   checks the handoff and the imports. It cannot qualify release files.
 2. **Candidate pin in verify2fmodel.** We update `CANDIDATE` in
    [bundle.rs](../adapters/release/bundle.rs) and `CANDIDATE_VERSION` in
    [candidate.rs](../adapters/odaq/candidate.rs). We bump
