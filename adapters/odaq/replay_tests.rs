@@ -493,7 +493,11 @@ fn observer_responses_reject_duplicate_keys_and_unknown_fields() {
         "observation": trace, "calls": ["batch", "scalar"], "seconds": 0.25
     })
     .to_string();
-    parse_measure(&measure_response).unwrap();
+    let mut changed = parse_measure(&measure_response).unwrap();
+    changed["seconds"] = json!(0.0);
+    parse_measure(&changed.to_string()).unwrap();
+    changed["seconds"] = json!(f64::from_bits(1 << 63));
+    assert_eq!(parse_measure(&changed.to_string()).unwrap_err().to_string(), "synthetic timing");
     let dup_measure = measure_response.replacen(
         r#""calls":["batch","scalar"]"#,
         r#""calls":["bad"],"calls":["batch","scalar"]"#,
@@ -1247,7 +1251,14 @@ fn cli_options_reject_duplicate_flags_and_inline_values_on_booleans() {
     }
     assert!(parse("product --check-wheel-only", false, false).unwrap().wheel_only);
     assert!(parse("product --stage s --timing-only --workers 16", false, false).unwrap().timing);
-    assert_eq!(parse_non_negative_seconds("0.0").unwrap(), 0.0);
+    assert_eq!(parse_non_negative_seconds("0.0").unwrap().to_bits(), 0);
+    assert_eq!(retained_probability(&json!(0.0)).unwrap().to_bits(), 0);
+    for token in ["-0", "-0.0", "-0e0", "-1e-400"] {
+        let negative_zero = parse_observer_line(token).unwrap();
+        assert_eq!(negative_zero.as_f64().unwrap().to_bits(), 1 << 63);
+        assert!(parse_non_negative_seconds(token).is_err(), "{token}");
+        assert!(retained_probability(&negative_zero).is_err(), "{token}");
+    }
     assert!(parse_non_negative_seconds("-0.001").is_err());
     assert!(parse_non_negative_seconds("inf").is_err());
 }

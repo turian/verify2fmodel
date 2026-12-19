@@ -10,19 +10,13 @@ pub fn sha256(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
-fn parse_json(text: &str, integer_neg_zero: bool) -> Result<Value> {
+pub fn parse(text: &str) -> Result<Value> {
     let value = serde_json::from_str(text)?;
     // Value keeps only the last occurrence of a key. Check the validated
     // document too, letting serde_json decode escapes in names and strings.
     let mut objects: Vec<BTreeSet<String>> = Vec::new();
     let mut rest = text;
-    let mut normalized = None;
-    let needles: &[char] = if integer_neg_zero {
-        &['{', '}', '"', '-']
-    } else {
-        &['{', '}', '"']
-    };
-    while let Some(i) = rest.find(needles) {
+    while let Some(i) = rest.find(['{', '}', '"']) {
         rest = &rest[i..];
         match rest.as_bytes()[0] {
             b'"' => {
@@ -38,35 +32,11 @@ fn parse_json(text: &str, integer_neg_zero: bool) -> Result<Value> {
             b'}' => {
                 objects.pop();
             }
-            // JSON integer -0 is index zero only for index rows. Keep -0.0 and -0e0
-            // as floats, and leave binary64 score fields untouched.
-            b'-' if integer_neg_zero
-                && rest.starts_with("-0")
-                && !rest[2..].starts_with(['.', 'e', 'E'])
-                && !text[..text.len() - rest.len()].ends_with(['e', 'E']) =>
-            {
-                let offset = text.len() - rest.len();
-                normalized
-                    .get_or_insert_with(|| text.to_owned())
-                    .replace_range(offset..offset + 1, " ");
-            }
             _ => {}
         }
         rest = &rest[1..];
     }
-    match normalized {
-        Some(text) => Ok(serde_json::from_str(&text)?),
-        None => Ok(value),
-    }
-}
-
-pub fn parse(text: &str) -> Result<Value> {
-    parse_json(text, false)
-}
-
-#[allow(dead_code)]
-pub fn parse_indices(text: &str) -> Result<Value> {
-    parse_json(text, true)
+    Ok(value)
 }
 
 pub fn pack() -> Result<Value> {

@@ -166,7 +166,10 @@ fn run_cli(args: &[OsString]) -> (u8, String, String) {
                 return (2, String::new(), USAGE.to_owned());
             }
             let policy = policy_for(odaq);
-            let channels = if odaq { Some(2) } else { None };
+            // Do not pass `-ac 2` on `--odaq` so non-WAV inputs (such as a mono FLAC)
+            // cannot be silently upmixed to stereo; `odaq_stereo_48k()` enforces 2 channels
+            // fail-closed on the decoded output.
+            let channels = None;
             match strict_ffmpeg_decode(
                 &ffmpeg_bin,
                 &positionals[0],
@@ -1869,5 +1872,47 @@ mod tests {
             check_negative_control("valid_rejected", &valid_wav, &policy, "empty_file").is_err(),
             "negative control must reject valid WAV bytes"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn decode_strict_odaq_does_not_force_ac_2_and_rejects_mono_flac() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = TempDir::new("odaq_no_upmix");
+        let fake_flac = tmp.0.join("mono.flac");
+        let out_wav = tmp.0.join("out.wav");
+        let mono_template = tmp.0.join("mono_template.wav");
+        let mono_wav = build_wav_bytes(SampleFormat::Pcm16, 1, 48_000, &[0_u8; 16], &[], &[], false);
+        fs::write(&fake_flac, b"fLaCmock").unwrap();
+        fs::write(&mono_template, &mono_wav).unwrap();
+
+        let fake_ffmpeg = tmp.0.join("fake_ffmpeg_check_no_ac.sh");
+        // Fail loudly with exit 88 if `-ac` is passed; otherwise emit the mono WAV so
+        // `odaq_stereo_48k()` must reject it fail-closed.
+        fs::write(
+            &fake_ffmpeg,
+            "#!/bin/sh\ncat >/dev/null && for a do [ \"$a\" = -ac ] && exit 88; last=$a; done; exec cp \"${0%/*}/mono_template.wav\" \"${last#file:}\"\n",
+        )
+        .unwrap();
+        fs::set_permissions(&fake_ffmpeg, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let (code, stdout, stderr) = run_cli(&[
+            OsString::from("decode-strict"),
+            OsString::from("--odaq"),
+            OsString::from("--codec"),
+            OsString::from("pcm16"),
+            OsString::from("--ffmpeg"),
+            fake_ffmpeg.as_os_str().to_owned(),
+            fake_flac.as_os_str().to_owned(),
+            out_wav.as_os_str().to_owned(),
+        ]);
+        assert_eq!(code, 1, "mono FLAC must fail closed under --odaq");
+        assert!(stdout.is_empty());
+        assert!(
+            stderr.contains("unsupported channel count 1"),
+            "expected UnsupportedChannels(1), got stderr={stderr}"
+        );
+        assert!(!out_wav.exists());
     }
 }

@@ -30,7 +30,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::fs;
-use std::io::{self, Read};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -81,10 +81,8 @@ fn is_lower_hex_sha256(s: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-fn sha256_file(path: &Path) -> Result<String, String> {
-    let bytes = fs::read(path).map_err(|err| format!("read {}: {err}", path.display()))?;
-    Ok(format!("{:x}", Sha256::digest(&bytes)))
-}
+mod observation_input;
+use observation_input::sha256_file;
 
 fn check_digest_pair(
     label: &str,
@@ -1567,7 +1565,7 @@ fn check_oracle_f64(label: &str, obs: &F64Obs, expected: f64, rtol: f64) -> Resu
     if expected.is_nan() {
         return Err(format!("{label}: invalid NaN oracle expectation"));
     }
-    if !rtol.is_finite() || rtol < 0.0 {
+    if !rtol.is_finite() || rtol.is_sign_negative() {
         return Err(format!("{label}: invalid relative tolerance {rtol:?}"));
     }
     if expected == 0.0 {
@@ -2982,6 +2980,11 @@ fn run_planted_controls() -> Result<usize, String> {
     {
         return Err("check_oracle_f64 silently accepted negative rtol".into());
     }
+    let one = F64Obs::from_f64(1.0);
+    check_oracle_f64("positive-zero-rtol", &one, 1.0, 0.0)?;
+    if check_oracle_f64("negative-zero-rtol", &one, 1.0, f64::from_bits(1 << 63)).is_ok() {
+        return Err("check_oracle_f64 silently accepted negative-zero rtol".into());
+    }
 
     let sha = canonical_recipe_sha256();
     let baseline = synthetic_passing_observation();
@@ -4155,11 +4158,13 @@ fn main() -> ExitCode {
                     return ExitCode::FAILURE;
                 }
             };
-            let mut buf = String::new();
-            if let Err(err) = io::stdin().read_to_string(&mut buf) {
-                eprintln!("FAIL read stdin: {err}");
-                return ExitCode::FAILURE;
-            }
+            let buf = match observation_input::observation(io::stdin().lock()) {
+                Ok(buf) => buf,
+                Err(err) => {
+                    eprintln!("FAIL read stdin: {err}");
+                    return ExitCode::FAILURE;
+                }
+            };
             match run_check_with_options(&opts, &buf) {
                 Ok(msg) => {
                     println!("{msg}");

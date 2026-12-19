@@ -216,6 +216,7 @@ fn parse_measure(line: &str) -> Result<Value> {
     let value = parse_observer_line(line)?;
     check_fields(&value, &MEASURE_FIELDS, true)?;
     check_trace(&value["observation"], true)?;
+    require(value["seconds"].as_f64().is_some_and(non_negative), "synthetic timing")?;
     Ok(value)
 }
 
@@ -256,9 +257,13 @@ struct Options {
     acquire_seconds: f64,
 }
 
+fn non_negative(value: f64) -> bool {
+    value.is_finite() && !value.is_sign_negative()
+}
+
 fn parse_non_negative_seconds(raw: &str) -> Result<f64> {
     let val: f64 = raw.parse().map_err(|_| USAGE)?;
-    require(val.is_finite() && val >= 0.0, USAGE)?;
+    require(non_negative(val), USAGE)?;
     Ok(val)
 }
 
@@ -683,7 +688,7 @@ fn batches(pairs: &[Value]) -> Result<Vec<Vec<Value>>> {
 
 fn retained_probability(p: &Value) -> Result<f64> {
     p.as_f64()
-        .filter(|v| v.is_finite() && (0.0..=1.0).contains(v))
+        .filter(|v| non_negative(*v) && *v <= 1.0)
         .ok_or_else(|| "invalid retained probability".into())
 }
 

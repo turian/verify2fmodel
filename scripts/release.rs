@@ -81,6 +81,43 @@ const LEGACY_STUDY: Study<'static> = (
     152359485312,
 );
 
+const MAX_JSON_BYTES: u64 = 8 * 1024 * 1024;
+const MAX_LOG_BYTES: u64 = 32 * 1024 * 1024;
+const MAX_LOG_LINE_BYTES: u64 = 1024 * 1024;
+
+fn read_evidence(input: impl Read, log: bool) -> Evidence<String> {
+    let limit = if log { MAX_LOG_BYTES } else { MAX_JSON_BYTES };
+    read_bounded(input, limit, log.then_some(MAX_LOG_LINE_BYTES))
+}
+
+fn read_bounded(input: impl Read, limit: u64, line_limit: Option<u64>) -> Evidence<String> {
+    use std::io::{BufRead, BufReader};
+    let mut input = BufReader::new(input.take(limit + 1));
+    let mut bytes = Vec::new();
+    if let Some(line_limit) = line_limit {
+        loop {
+            let n = input.by_ref().take(line_limit + 1)
+                .read_until(b'\n', &mut bytes).map_err(|_| "OSError")?;
+            if n as u64 > line_limit {
+                return Err("log line exceeds byte limit");
+            }
+            if n == 0 {
+                break;
+            }
+        }
+    } else {
+        input.read_to_end(&mut bytes).map_err(|_| "OSError")?;
+    }
+    if bytes.len() as u64 > limit {
+        return Err("release evidence exceeds byte limit");
+    }
+    String::from_utf8(bytes).map_err(|_| "UnicodeDecodeError")
+}
+
+fn evidence_file(path: &str, log: bool) -> Result<String, String> {
+    read_evidence(fs::File::open(path).map_err(|e| e.to_string())?, log).map_err(str::to_owned)
+}
+
 fn github(path: &str, raw: bool) -> Evidence<String> {
     let mut command = Command::new("gh");
     command.arg("api");
@@ -99,24 +136,28 @@ fn github(path: &str, raw: bool) -> Evidence<String> {
             _ => "OSError",
         })?;
     // Drain large logs while waiting, with a deadline for both the pipe and gh.
-    let mut stdout = child.stdout.take().unwrap();
-    let reader = thread::spawn(move || {
-        let mut bytes = Vec::new();
-        stdout.read_to_end(&mut bytes).map(|_| bytes)
-    });
+    let stdout = child.stdout.take().unwrap();
+    let mut reader = Some(thread::spawn(move || read_evidence(stdout, raw)));
+    let mut text = None;
     let start = Instant::now();
     loop {
-        if reader.is_finished()
+        if reader.as_ref().is_some_and(|r| r.is_finished()) {
+            match reader.take().unwrap().join().unwrap_or(Err("OSError")) {
+                Ok(body) => text = Some(body),
+                Err(reason) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(reason);
+                }
+            }
+        }
+        if text.is_some()
             && let Some(status) = child.try_wait().map_err(|_| "OSError")?
         {
             if !status.success() {
                 return Err("CalledProcessError");
             }
-            let bytes = reader
-                .join()
-                .map_err(|_| "OSError")?
-                .map_err(|_| "OSError")?;
-            return String::from_utf8(bytes).map_err(|_| "UnicodeDecodeError");
+            return Ok(text.unwrap());
         }
         if start.elapsed() >= Duration::from_secs(60) {
             let _ = child.kill();
@@ -276,7 +317,7 @@ fn maxima(label: &str, errors: &Value) -> Result<[f64; 4], Verdict> {
         let Some(observed) = value.as_f64() else {
             return Err((FAIL, format!("invalid {label} {key} maximum")));
         };
-        if !(0.0..=limit).contains(&observed) {
+        if observed.is_sign_negative() || !(0.0..=limit).contains(&observed) {
             return Err((
                 FAIL,
                 format!("invalid {label} {key} maximum {observed:e} outside 0..={limit:e}"),
@@ -292,7 +333,7 @@ fn maxima(label: &str, errors: &Value) -> Result<[f64; 4], Verdict> {
 
 fn match_maxima(label: &str, observed: [f64; 4], expected: [f64; 4]) -> Result<(), Verdict> {
     for (i, (key, _)) in LIMITS.into_iter().enumerate() {
-        if observed[i] != expected[i] {
+        if observed[i].to_bits() != expected[i].to_bits() {
             return Err((
                 FAIL,
                 format!(
@@ -392,6 +433,8 @@ fn study_totals(
         return Err((BLOCKED, "missing McGill CPU condition maxima".into()));
     };
     let original = &groups["max_abs_by_condition"];
+    // serde_json treats equal-magnitude signed zeros as equal. Validate the
+    // copied maxima independently even when the aggregate objects compare equal.
     if copied != original {
         for condition in counts.as_object().unwrap().keys() {
             for (key, _) in LIMITS {
@@ -406,6 +449,9 @@ fn study_totals(
             }
         }
         return Err((FAIL, "inconsistent CPU condition maxima".into()));
+    }
+    for values in copied.as_object().unwrap().values() {
+        maxima("McGill CPU", values)?;
     }
     Ok(())
 }
@@ -729,7 +775,7 @@ fn validate_gradient_component(
     }
     let max_abs = obj["max_abs"]
         .as_f64()
-        .filter(|v| v.is_finite() && *v >= 0.0)
+        .filter(|v| v.is_finite() && !v.is_sign_negative())
         .ok_or_else(|| format!("{label}.max_abs: expected finite non-negative number"))?;
     let _ = max_abs;
     for key in ["scalar", "batch"] {
@@ -826,7 +872,7 @@ fn validate_bilateral_finite_differences(value: &Value) -> Result<(), String> {
     }
     let observed_max_rel_err = obj["max_rel_err"]
         .as_f64()
-        .filter(|v| v.is_finite() && *v >= 0.0 && *v <= BILATERAL_REL_TOL)
+        .filter(|v| v.is_finite() && !v.is_sign_negative() && *v <= BILATERAL_REL_TOL)
         .ok_or("bilateral_finite_differences.max_rel_err: expected finite value within tolerance")?;
     if (observed_max_rel_err - expected_max_rel_err).abs() > 1.0e-12 {
         return Err(format!(
@@ -1250,7 +1296,7 @@ fn run_cuda_cli(args: &[String]) -> Option<ExitCode> {
         return None;
     }
     let result: Result<String, String> = match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
-        ["--cuda-extract", log_path] => fs::read_to_string(log_path)
+        ["--cuda-extract", log_path] => evidence_file(log_path, true)
             .map_err(|e| format!("read {log_path}: {e}"))
             .and_then(|log| extract_cuda_structured_evidence(&log))
             .and_then(|ev| {
@@ -1258,14 +1304,14 @@ fn run_cuda_cli(args: &[String]) -> Option<ExitCode> {
                     .map_err(|e| format!("serialize structured CUDA evidence: {e}"))
             }),
         ["--cuda-apply", entry_path, log_path] => {
-            let entry_text = match fs::read_to_string(entry_path) {
+            let entry_text = match evidence_file(entry_path, false) {
                 Ok(t) => t,
                 Err(e) => {
                     eprintln!("FAIL read {entry_path}: {e}");
                     return Some(ExitCode::FAILURE);
                 }
             };
-            let log_text = match fs::read_to_string(log_path) {
+            let log_text = match evidence_file(log_path, true) {
                 Ok(t) => t,
                 Err(e) => {
                     eprintln!("FAIL read {log_path}: {e}");
@@ -1282,12 +1328,12 @@ fn run_cuda_cli(args: &[String]) -> Option<ExitCode> {
                         .map_err(|e| format!("serialize updated CUDA entry: {e}"))
                 })
         }
-        ["--cuda-check", cuda_path] => fs::read_to_string(cuda_path)
+        ["--cuda-check", cuda_path] => evidence_file(cuda_path, false)
             .map_err(|e| format!("read {cuda_path}: {e}"))
             .and_then(|text| json(&text).map_err(|e| format!("parse {cuda_path}: {e}")))
             .and_then(|gpu| validate_cuda_receipt(&gpu, false))
             .map(|()| format!("PASS cuda receipt schema valid (backward-compatible): {cuda_path}")),
-        ["--cuda-check", cuda_path, "--require-structured"] => fs::read_to_string(cuda_path)
+        ["--cuda-check", cuda_path, "--require-structured"] => evidence_file(cuda_path, false)
             .map_err(|e| format!("read {cuda_path}: {e}"))
             .and_then(|text| json(&text).map_err(|e| format!("parse {cuda_path}: {e}")))
             .and_then(|gpu| validate_cuda_receipt(&gpu, true))
@@ -1346,6 +1392,43 @@ mod tests {
     use sha2::{Digest, Sha256};
     use std::collections::HashSet;
     use std::path::Path;
+
+    #[test]
+    fn release_evidence_limits_reject_truncated_json_and_logs() {
+        for lines in [None, Some(3)] {
+            let valid = "{}\n{}\n";
+            assert_eq!(read_bounded(valid.as_bytes(), 6, lines).unwrap(), valid);
+            assert_eq!(read_bounded(valid.as_bytes(), 5, lines), Err("release evidence exceeds byte limit"));
+        }
+        assert_eq!(read_bounded(b"{}  ".as_slice(), 6, Some(3)), Err("log line exceeds byte limit"));
+        assert_eq!(read_bounded(&[0xff][..], 1, None), Err("UnicodeDecodeError"));
+    }
+
+    #[test]
+    fn error_fields_distinguish_zero_signs_before_aggregation() {
+        let mut maxima_row = json!({"raw":0.0,"clipped":0.0,"adb_b":0.0,"avg_mod_diff_1b":0.0});
+        let mut gradient = json!({"failed":0,"max_abs":0.0,"index":[0,0],"scalar":0.0,"batch":0.0});
+        let mut fd = json!({
+            "fixture":"sustained","autograd":1.0,"fixed_steps":2,"max_rel_err":0.0,"status":"PASS",
+            "steps":[{"h":1e-6,"centered":1.0,"fixed":true},{"h":1e-7,"centered":1.0,"fixed":true}]
+        });
+        assert_eq!(maxima("CPU", &maxima_row).unwrap().map(f64::to_bits), [0; 4]);
+        validate_gradient_component("gradient", &gradient, true).unwrap();
+        validate_bilateral_finite_differences(&fd).unwrap();
+        for token in ["-0", "-0.0", "-0e0", "-1e-400"] {
+            let zero = json(token).unwrap();
+            assert_eq!(zero.as_f64().unwrap().to_bits(), 1 << 63);
+            for (key, _) in LIMITS {
+                maxima_row[key] = zero.clone();
+                assert_eq!(maxima("CPU", &maxima_row).unwrap_err().0, FAIL, "{token} {key}");
+                maxima_row[key] = json!(0.0);
+            }
+            gradient["max_abs"] = zero.clone();
+            fd["max_rel_err"] = zero;
+            assert!(validate_gradient_component("gradient", &gradient, true).is_err());
+            assert!(validate_bilateral_finite_differences(&fd).is_err());
+        }
+    }
 
     #[test]
     fn records_describe_the_same_candidate() {
@@ -1970,6 +2053,13 @@ mod tests {
         lines[5] = format!("McGill full {full}");
         let complete = log(&lines);
         assert_eq!(verdict(&complete), PASS);
+        let mut copied = full.clone();
+        let mut original = groups.clone();
+        original["max_abs_by_condition"]["LP"]["raw"] = json!(0.0);
+        copied["cpu_max_abs_by_condition"]["LP"]["raw"] = json!(0.0);
+        study_totals(&cpu, &pilot, &copied, Some(&original), false).unwrap();
+        copied["cpu_max_abs_by_condition"]["LP"]["raw"] = json!(-0.0);
+        assert_eq!(study_totals(&cpu, &pilot, &copied, Some(&original), false).unwrap_err().0, FAIL);
         for index in [0, 1, 2, 3, 5] {
             lines.push(lines[index].clone());
             assert_eq!(
