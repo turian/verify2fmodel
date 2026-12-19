@@ -437,7 +437,6 @@ pub struct ReleaseReceiptInput<'a> {
     pub observed_wheel: &'a str,
     pub verifier_sha: &'a str,
     pub observer_sha: &'a str,
-    pub odaq_source: &'a str,
     pub manifest_sha256: &'a str,
     pub runtime: &'a Value,
     pub host: &'a HostInfo,
@@ -554,11 +553,6 @@ pub fn release_receipt(input: &ReleaseReceiptInput<'_>) -> Result<Value> {
     if input.manifest_sha256 != PINNED_MANIFEST_SHA256 {
         return Err("unexpected ODAQ manifest".into());
     }
-    let source_kind = source::select_source(input.odaq_source).map_err(|()| "invalid odaq_source")?;
-    let (dataset, revision) = match source_kind {
-        source::SourceKind::Hub => (source::DEFAULT_HUB_DATASET, input.odaq_source),
-        source::SourceKind::Zenodo => (source::EXPLICIT_ZENODO_SOURCE, source::EXPLICIT_ZENODO_SOURCE),
-    };
     let historical_product_sha = input.runtime["observer_revision"]
         .as_str()
         .filter(|&s| s == PINNED_HISTORICAL_PRODUCT_SHA)
@@ -664,8 +658,8 @@ pub fn release_receipt(input: &ReleaseReceiptInput<'_>) -> Result<Value> {
         "candidate": candidate_obj,
         "manifest_sha256": input.manifest_sha256,
         "odaq_source": {
-            "dataset": dataset,
-            "revision": revision,
+            "dataset": "unknown",
+            "revision": "unknown",
             "manifest_sha256": input.manifest_sha256,
         },
         "mcgill": mcgill_obj,
@@ -798,6 +792,7 @@ pub fn validate_release_receipt_value(receipt: &Value) -> Result<()> {
     ) {
         (Some(source::DEFAULT_HUB_DATASET), Some(rev)) if is_lower_hex(rev, 40) => {}
         (Some(source::EXPLICIT_ZENODO_SOURCE), Some(source::EXPLICIT_ZENODO_SOURCE)) => {}
+        (Some("unknown"), Some("unknown")) => {}
         _ => return Err("receipt odaq_source".into()),
     }
 
@@ -1076,6 +1071,26 @@ pub fn publish_file_atomic_no_overwrite(
     Ok(())
 }
 
+/// The replay sees a staged manifest, regardless of who obtained the audio.
+/// Only the caller that performed a fresh download can attest its revision.
+#[allow(dead_code)]
+pub fn publication_bytes(
+    mut receipt: Value,
+    acquired_hub_revision: Option<&str>,
+) -> Result<Vec<u8>> {
+    if receipt["odaq_source"]["dataset"] != "unknown"
+        || receipt["odaq_source"]["revision"] != "unknown"
+    {
+        return Err("replay asserted an unobserved ODAQ origin".into());
+    }
+    if let Some(revision) = acquired_hub_revision {
+        receipt["odaq_source"]["dataset"] = json!(source::DEFAULT_HUB_DATASET);
+        receipt["odaq_source"]["revision"] = json!(revision);
+    }
+    validate_release_receipt_value(&receipt)?;
+    Ok(receipt_line(&receipt)?.into_bytes())
+}
+
 pub fn write_release_receipt(
     receipt: &Value,
     receipt_path: &Path,
@@ -1107,7 +1122,7 @@ pub fn write_release_receipt(
         let _ = fs::remove_file(receipt_path);
         return Err(err);
     }
-    print!("ODAQ release receipt {digest} {line}");
+    print!("ODAQ replay receipt {digest} {line}");
     std::io::stdout().flush().map_err(|_| "receipt log")?;
     Ok(digest)
 }
@@ -1392,7 +1407,6 @@ mod tests {
             run_attempt: Some("1".to_owned()),
             artifact_id: None,
             artifact_digest: None,
-            odaq_source: None,
         }
     }
 
@@ -1528,7 +1542,6 @@ mod tests {
                 observed_wheel: &candidate.wheel_sha256,
                 verifier_sha: &verifier_sha,
                 observer_sha,
-                odaq_source: source::DEFAULT_HUB_REVISION,
                 manifest_sha256: PINNED_MANIFEST_SHA256,
                 runtime: &runtime,
                 host: &host,
@@ -1543,14 +1556,8 @@ mod tests {
             assert_eq!(receipt["verifier_sha"], verifier_sha);
             assert_eq!(receipt["observer_sha"], observer_sha);
             assert_eq!(receipt["source_sha"], candidate.source_sha);
-            assert_eq!(
-                receipt["odaq_source"]["dataset"],
-                source::DEFAULT_HUB_DATASET
-            );
-            assert_eq!(
-                receipt["odaq_source"]["revision"],
-                source::DEFAULT_HUB_REVISION
-            );
+            assert_eq!(receipt["odaq_source"]["dataset"], "unknown");
+            assert_eq!(receipt["odaq_source"]["revision"], "unknown");
             assert_eq!(receipt["mcgill"]["provenance"], expected_prov);
             assert_eq!(receipt["mcgill"]["fresh_pairs"], expected_fresh);
             assert_eq!(receipt["mcgill"]["reused_pairs"], expected_reused);
@@ -1625,7 +1632,6 @@ mod tests {
                 observed_wheel: &"0".repeat(64),
                 verifier_sha: &verifier_sha,
                 observer_sha,
-                odaq_source: source::DEFAULT_HUB_REVISION,
                 manifest_sha256: PINNED_MANIFEST_SHA256,
                 runtime: &runtime,
                 host: &host,
@@ -1646,7 +1652,6 @@ mod tests {
                 observed_wheel: &candidate.wheel_sha256,
                 verifier_sha: &verifier_sha,
                 observer_sha: &"8".repeat(40),
-                odaq_source: source::DEFAULT_HUB_REVISION,
                 manifest_sha256: PINNED_MANIFEST_SHA256,
                 runtime: &runtime,
                 host: &host,
@@ -1669,7 +1674,6 @@ mod tests {
                 observed_wheel: &candidate.wheel_sha256,
                 verifier_sha: &verifier_sha,
                 observer_sha,
-                odaq_source: source::DEFAULT_HUB_REVISION,
                 manifest_sha256: PINNED_MANIFEST_SHA256,
                 runtime: &wrong_hist_runtime,
                 host: &host,
@@ -1690,7 +1694,6 @@ mod tests {
             observed_wheel: &candidate.wheel_sha256,
             verifier_sha: &verifier_sha,
             observer_sha,
-            odaq_source: source::DEFAULT_HUB_REVISION,
             manifest_sha256: PINNED_MANIFEST_SHA256,
             runtime: &runtime,
             host: &host,
@@ -1825,7 +1828,6 @@ mod tests {
                 observed_wheel: &candidate.wheel_sha256,
                 verifier_sha: &"3".repeat(40),
                 observer_sha: super::super::candidate::PINNED_OBSERVER_SHA,
-                odaq_source: source::DEFAULT_HUB_REVISION,
                 manifest_sha256: PINNED_MANIFEST_SHA256,
                 runtime: &runtime,
                 host: &host,
@@ -2000,7 +2002,6 @@ mod tests {
                 observed_wheel: &candidate.wheel_sha256,
                 verifier_sha: &verifier_sha,
                 observer_sha,
-                odaq_source: source::DEFAULT_HUB_REVISION,
                 manifest_sha256: PINNED_MANIFEST_SHA256,
                 runtime: &runtime,
                 host: &host,
@@ -2026,7 +2027,6 @@ mod tests {
                 observed_wheel: &candidate.wheel_sha256,
                 verifier_sha: &verifier_sha,
                 observer_sha,
-                odaq_source: source::DEFAULT_HUB_REVISION,
                 manifest_sha256: PINNED_MANIFEST_SHA256,
                 runtime: &runtime,
                 host: &host,
@@ -2049,7 +2049,6 @@ mod tests {
             observed_wheel: &candidate.wheel_sha256,
             verifier_sha: &verifier_sha,
             observer_sha,
-            odaq_source: source::DEFAULT_HUB_REVISION,
             manifest_sha256: PINNED_MANIFEST_SHA256,
             runtime: &runtime,
             host: &host,
@@ -2197,7 +2196,6 @@ mod tests {
             observed_wheel: &candidate.wheel_sha256,
             verifier_sha: &"3".repeat(40),
             observer_sha: super::super::candidate::PINNED_OBSERVER_SHA,
-            odaq_source: source::DEFAULT_HUB_REVISION,
             manifest_sha256: PINNED_MANIFEST_SHA256,
             runtime: &runtime,
             host: &host,

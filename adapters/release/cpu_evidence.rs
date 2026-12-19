@@ -1,0 +1,215 @@
+//! Independent checks on the CPU observations preserved in the release record.
+//! We can check recorded extrema and slopes, not unreported gradient coordinates.
+use serde_json::{Value, json};
+
+fn number(x: &Value) -> Result<f64, String> {
+    x.as_f64()
+        .filter(|v| v.is_finite())
+        .ok_or_else(|| "expected finite CPU observation".into())
+}
+
+fn sweep(report: &Value, key: &str, stable: &str) -> Result<(), String> {
+    let slope = number(&report["autograd"])?;
+    let steps = report[key].as_array().ok_or("missing CPU sweep")?;
+    if (slope + 2.804049439).abs() > 2.804049439 * 2e-4 || steps.len() != 3 {
+        return Err("CPU prefix derivative or step count".into());
+    }
+    let mut count = 0;
+    for (row, h) in steps.iter().zip([1e-4, 1e-5, 1e-6]) {
+        let fixed = row["changes"] == json!({"minus":{}, "plus":{}});
+        let estimate = number(&row["centered"])?;
+        if number(&row["h"])? != h
+            || row[stable] != fixed
+            || (fixed && (estimate - slope).abs() > slope.abs() * 2e-4)
+        {
+            return Err(format!("inconsistent CPU {key} at h={h}"));
+        }
+        count += usize::from(fixed);
+    }
+    if count < 2 {
+        return Err("need two stable CPU steps".into());
+    }
+    Ok(())
+}
+
+fn vector(row: &Value, fixture: &str, active: u64) -> Result<(), String> {
+    if row["device"] != "cpu" || row["fixture"] != fixture || row["active"] != active {
+        return Err("CPU gradient fixture".into());
+    }
+    let sustained = fixture == "sustained";
+    let changes = row["branch_changes"]
+        .as_object()
+        .ok_or("missing branch changes")?;
+    if changes.keys().any(|k| {
+        !sustained
+            || !matches!(
+                k.as_str(),
+                "modulation difference" | "envelope change" | "signed dB"
+            )
+    }) {
+        return Err("unexpected gradient branch change".into());
+    }
+    for side in ["scalar", "batch"] {
+        let raw = number(&row[side]["raw"])?;
+        if !(raw > 0.0 && raw < 100.0) {
+            return Err("expected interior CPU score".into());
+        }
+    }
+    for (key, tolerance) in [("AvgModDiff1B", 1e-8), ("ADBB", 1e-9), ("raw", 4e-8)] {
+        let g = &row["gradients"][key];
+        let a = number(&g["scalar"])?;
+        let b = number(&g["batch"])?;
+        let error = number(&g["max_abs"])?;
+        let failed = g["failed"]
+            .as_u64()
+            .ok_or("missing gradient failure count")?;
+        let cap = match key {
+            "AvgModDiff1B" if sustained => Some(4.8e-6),
+            "raw" if sustained => Some(4.31e-6),
+            _ => None,
+        };
+        if (number(&row["scalar"][key])? - number(&row["batch"][key])?).abs() > tolerance
+            || error != (a - b).abs()
+            || (failed == 0 && error > 1e-10 + 1e-6 * a.abs())
+            || cap.map_or(failed != 0, |limit| error > limit)
+        {
+            return Err(format!("inconsistent {fixture} CPU gradient for {key}"));
+        }
+    }
+    let g = &row["gradients"];
+    // The two earliest releases retain a documented sustained-vector exception.
+    let mismatch = g["raw"]["failed"] != 0;
+    if row["full_gradient_trial"] != (if mismatch { "FAIL" } else { "PASS" })
+        || (mismatch
+            && (g["AvgModDiff1B"]["failed"] == 0
+                || !["modulation difference", "envelope change"]
+                    .iter()
+                    .any(|k| {
+                        row["branch_changes"][*k]["count"]
+                            .as_u64()
+                            .is_some_and(|n| n > 0)
+                    })))
+    {
+        return Err("inconsistent CPU vector verdict".into());
+    }
+    Ok(())
+}
+
+pub(super) fn validate(cpu: &Value) -> Result<(), String> {
+    // The released matrix and frame schedule are fixed inputs to this replay.
+    let frozen: Value = serde_json::from_str(include_str!(
+        "../../results/torch2fmodel/0.9.4/evidence.json"
+    ))
+    .map_err(|e| e.to_string())?;
+    let expected = &frozen["reference_cpu"];
+    if cpu["status"] != "passed"
+        || cpu["batch"]["order_chunk_matrix"] != expected["batch"]["order_chunk_matrix"]
+        || cpu["frozen_challenge"] != expected["frozen_challenge"]
+    {
+        return Err("CPU status, layout matrix or frozen frame schedule".into());
+    }
+    let [first, faults, prefix, carry, left, right] = cpu["gradient_diagnostics"]
+        .as_array()
+        .ok_or("missing CPU gradient records")?
+        .as_slice()
+    else {
+        return Err("expected six CPU gradient records".into());
+    };
+    vector(first, "sustained", 0)?;
+    vector(left, "asymmetric", 0)?;
+    vector(right, "asymmetric", 1)?;
+    let rejected = &faults["rejected_gradient_faults"];
+    // Historical records store the two nonfinite errors with identical text.
+    let legacy = rejected.as_array().is_some_and(|v| {
+        v.len() == 3
+            && v[0] == "Nonfinite raw at [0, 0]"
+            && v[1] == v[0]
+            && v[2]
+                .as_str()
+                .is_some_and(|s| s.starts_with("Exceeded sustained raw ceiling: "))
+    });
+    if faults["fixture"] != "sustained"
+        || prefix["fixture"] != "sustained"
+        || prefix["device"] != "cpu"
+        || !(legacy || *rejected == json!(["nan", "infinity", "over_budget"]))
+    {
+        return Err("CPU gradient fault controls".into());
+    }
+    sweep(prefix, "bilateral_steps", "fixed")?;
+    sweep(&cpu["scalar_gradient"], "sweep", "stable")?;
+    let rows = carry["cross_chunk"]
+        .as_array()
+        .ok_or("missing CPU carry control")?;
+    if carry["fixture"] != "sustained"
+        || carry["device"] != "cpu"
+        || carry["chunk_frames"] != 1
+        || carry["absolute_frame"] != 1
+        || carry["test_left_band"] != 63
+        || rows.len() != 3
+        || (number(&rows[0]["slope"])? - 46338071.166).abs() > 46338071.166e-6
+    {
+        return Err("CPU carried-state probe".into());
+    }
+    for (row, mode) in rows.iter().zip(["connected", "detached", "restored"]) {
+        let expected = if mode == "detached" {
+            0.
+        } else {
+            number(&rows[0]["slope"])?
+        };
+        if row["mode"] != mode
+            || number(&row["slope"])? != expected
+            || row["neighbor_nonzero"] != 0
+            || number(&row["band"])? != number(&rows[0]["band"])?
+            || row["scores"] != rows[0]["scores"]
+            || row["scores"].as_array().is_none_or(|v| {
+                v.len() != 2
+                    || v.iter().any(|pair| {
+                        pair.as_array()
+                            .is_none_or(|p| p.len() != 2 || p.iter().any(|v| number(v).is_err()))
+                    })
+            })
+        {
+            return Err(format!("CPU carried-state {mode} control"));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn archived_cpu_observations_and_planted_false_passes() {
+        for patch in 0..=4 {
+            let path = format!("results/torch2fmodel/0.9.{patch}/evidence.json");
+            let record: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+            let cpu = &record["reference_cpu"];
+            validate(cpu).unwrap();
+            for (path, wrong) in [
+                ("/status", json!("failed")),
+                ("/batch/order_chunk_matrix/10/chunk", json!(6)),
+                ("/frozen_challenge/retained_frames/4", json!(173)),
+                ("/gradient_diagnostics/0/gradients/raw/max_abs", json!(1.0)),
+                (
+                    "/gradient_diagnostics/1/rejected_gradient_faults",
+                    json!([]),
+                ),
+                ("/gradient_diagnostics/2/bilateral_steps/2/h", json!(1e-5)),
+                ("/gradient_diagnostics/3/cross_chunk/1/slope", json!(1.0)),
+                ("/gradient_diagnostics/3/cross_chunk/2/slope", json!(0.0)),
+                ("/gradient_diagnostics/4/gradients/raw/failed", json!(1)),
+                ("/gradient_diagnostics/5/active", json!(0)),
+                ("/scalar_gradient/sweep/1/centered", json!(0.0)),
+            ] {
+                let mut changed = cpu.clone();
+                *changed.pointer_mut(path).unwrap() = wrong;
+                assert!(validate(&changed).is_err(), "accepted alteration to {path}");
+            }
+            let mut upgraded = cpu.clone();
+            upgraded["gradient_diagnostics"][1]["rejected_gradient_faults"] =
+                json!(["nan", "infinity", "over_budget"]);
+            validate(&upgraded).unwrap();
+        }
+    }
+}

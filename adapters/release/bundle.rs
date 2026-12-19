@@ -2,6 +2,12 @@
 #[allow(dead_code)]
 #[path = "../../verification/fixtures.rs"]
 mod fixtures;
+#[path = "cpu_evidence.rs"]
+mod cpu_evidence;
+
+pub(crate) fn validate_cpu_evidence(evidence: &serde_json::Value) -> std::result::Result<(), String> {
+    cpu_evidence::validate(&evidence["reference_cpu"])
+}
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -1018,6 +1024,17 @@ fn check_sdist(data: &[u8]) -> Result<bool> {
     Ok(has_metrics.unwrap_or(false))
 }
 
+/// Apply the same release policy on hosted and offline candidate bytes.
+pub(crate) fn check_archives(wheel: &Path, bytes: &[u8], source: Option<&[u8]>) -> Result<()> {
+    let wheel_metrics = CANDIDATE.check_wheel_metrics(wheel, bytes)?;
+    if let Some(source) = source
+        && check_sdist(source)? != wheel_metrics
+    {
+        return Err("sdist and wheel metrics extra disagree".into());
+    }
+    Ok(())
+}
+
 fn unpack(data: &[u8], req: &Request, reference: &str, dest: &Path) -> Result<String> {
     let wheel = CANDIDATE.wheel();
     let source = format!("{}.tar.gz", CANDIDATE.base());
@@ -1078,6 +1095,7 @@ fn unpack(data: &[u8], req: &Request, reference: &str, dest: &Path) -> Result<St
         &evidence["reference_cpu"]["status"],
         json!("passed"),
     )?;
+    validate_cpu_evidence(&evidence).map_err(|e| format!("CPU evidence: {e}"))?;
     equal(
         "evidence commit",
         &evidence["commit"],
@@ -1130,11 +1148,7 @@ fn unpack(data: &[u8], req: &Request, reference: &str, dest: &Path) -> Result<St
     };
     let source_bytes = verify(&source, &req.sdist_sha256)?;
     let wheel_bytes = verify(&wheel, &req.wheel_sha256)?;
-    let sdist_metrics = check_sdist(&source_bytes)?;
-    let wheel_metrics = CANDIDATE.check_wheel_metrics(Path::new(&wheel), &wheel_bytes)?;
-    if sdist_metrics != wheel_metrics {
-        return Err("sdist and wheel metrics extra disagree".into());
-    }
+    check_archives(Path::new(&wheel), &wheel_bytes, Some(&source_bytes))?;
     fs::write(dest.join(source), source_bytes)?;
     fs::write(dest.join(wheel), wheel_bytes)?;
     Ok(mode.to_owned())
@@ -1184,7 +1198,7 @@ fn main() -> Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use zip::{
         CompressionMethod, ZipWriter,
@@ -1215,7 +1229,7 @@ mod tests {
         Ok(zip.finish()?.into_inner())
     }
 
-    fn wheel_bytes(changed: &str) -> Result<Vec<u8>> {
+    pub(crate) fn wheel_bytes(changed: &str) -> Result<Vec<u8>> {
         let info = match changed {
             "wheel directory 0.9.0" => "torch2fmodel-0.9.0.dist-info",
             "wheel directory" => "torch2fmodel-0.9.3.dist-info",
@@ -1248,7 +1262,7 @@ mod tests {
         Ok(zip.finish()?.into_inner())
     }
 
-    fn source_bytes(changed: &str) -> Result<Vec<u8>> {
+    pub(crate) fn source_bytes(changed: &str) -> Result<Vec<u8>> {
         let dir = env::temp_dir().join(format!(
             "source-{}-{:?}",
             std::process::id(),
@@ -1430,6 +1444,11 @@ mod tests {
         rejected(req.validate(), "Invalid workflow");
     }
 
+    pub(crate) fn cpu_fixture() -> Value {
+        serde_json::from_str::<Value>(include_str!("../../results/torch2fmodel/0.9.4/evidence.json"))
+            .unwrap()["reference_cpu"].clone()
+    }
+
     fn handoff(
         mode: &str,
         reference: &str,
@@ -1456,7 +1475,7 @@ mod tests {
             manifest = manifest.replace("0.9.4", "0.9.0");
         }
         let mut cpu = json!({
-            "schema":1, "reference_cpu":{"status":"passed"},
+            "schema":1, "reference_cpu":cpu_fixture(),
             "commit":req.source_sha, "version":"0.9.4",
             "artifacts":{(WHEEL):req.wheel_sha256, (SDIST):req.sdist_sha256},
             "build_manifest_sha256":sha256(manifest.as_bytes()),
@@ -2048,6 +2067,7 @@ mod tests {
         for (key, value, diagnostic) in [
             ("schema", json!(true), "evidence schema"),
             ("reference_cpu", json!({"status":"failed"}), "CPU evidence"),
+            ("reference_cpu", json!({"status":"passed"}), "CPU evidence"),
             ("commit", json!("0".repeat(40)), "evidence commit"),
             ("version", json!("0.9.0"), "evidence version"),
             ("version", json!("0.9.1"), "evidence version"),

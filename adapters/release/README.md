@@ -46,6 +46,10 @@ The product pins [our workflow](../../.github/workflows/verify-candidate.yml)
 to a commit and supplies `qualified-dist` in the same manual run.
 We [check](bundle.rs) the run, attempt, source, artifact ID, ZIP digest,
 wheel and sdist digests, and the identity of the accompanying CPU evidence.
+We [check the recorded CPU observations](cpu_evidence.rs), including the
+layout matrix, frozen frame schedule, gradient extrema, finite-difference
+steps and cross-chunk slopes. Aggregate records leave individual unreported
+gradient coordinates unmeasured.
 We install only the supplied wheel. The product checks its sdist build and
 any later download from a package index separately.
 
@@ -77,8 +81,10 @@ score. We also require the observed `clipped` score to equal
 observes the public read plan separately from the waveform
 calls to `features` and `score`. We run outside the checkouts, reject a missing
 feature, reordered frames, a changed wheel digest and an installed scorer
-that compares the reference to itself. After reinstalling the original wheel
-we require byte-identical observations. [Scope and remaining work](https://github.com/turian/verify2fmodel/issues/7)
+that compares the reference to itself. Even if the mutation installation or
+observation fails, we attempt to reinstall the approved wheel, rerun the
+checker and require byte-identical observations. Failure of either step blocks
+the receipt. When both fail, we report both errors. [Scope and remaining work](https://github.com/turian/verify2fmodel/issues/7)
 
 ## Separate five-sample check
 

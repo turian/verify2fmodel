@@ -146,6 +146,23 @@ fn receipt(suite: &Path, restored: &str, identity: &Value) -> Result<()> {
     Ok(())
 }
 
+// Even a failed install can leave the environment changed. Both closures
+// must finish before either result can decide whether to publish a receipt.
+fn with_restoration<T>(
+    mutate: impl FnOnce() -> Result<()>,
+    restore: impl FnOnce() -> Result<T>,
+) -> Result<T> {
+    let control = mutate();
+    match (control, restore()) {
+        (Ok(()), Ok(value)) => Ok(value),
+        (Err(error), Ok(_)) => Err(error),
+        (Ok(()), Err(error)) => Err(format!("approved wheel restoration failed: {error}").into()),
+        (Err(error), Err(restore_error)) => {
+            Err(format!("{error}\napproved wheel restoration also failed: {restore_error}").into())
+        }
+    }
+}
+
 fn main() -> Result<()> {
     let verifier = Path::new(env!("CARGO_MANIFEST_DIR"));
     let suite = verifier.join("adapters/release");
@@ -200,23 +217,63 @@ fn main() -> Result<()> {
         .ok_or("A modified wheel passed the approved digest")?;
     fs::write("difference", format!("{difference}\n"))?;
     println!("{difference}");
-    install(&python, &wrong, &sha256(&mutated))?;
-    observe(&python, &pcm, "wrong.tsv")?;
-    reject(Command::new("./check").arg("wrong.tsv"), "raw: expected")?;
-
-    install(&python, &wheel, &replay.approved)?;
-    observe(&python, &pcm, "restored.tsv")?;
-    run(Command::new("./check").arg("restored.tsv"))?;
-    let restored = fs::read_to_string("restored.tsv")?;
-    if original != restored {
-        return Err("restored.tsv differs from original.tsv".into());
-    }
+    let restored = with_restoration(
+        || {
+            install(&python, &wrong, &sha256(&mutated))?;
+            observe(&python, &pcm, "wrong.tsv")?;
+            reject(Command::new("./check").arg("wrong.tsv"), "raw: expected")
+        },
+        || {
+            replay.verify_wheel(Path::new(&wheel))?;
+            install(&python, &wheel, &replay.approved)?;
+            observe(&python, &pcm, "restored.tsv")?;
+            run(Command::new("./check").arg("restored.tsv"))?;
+            let restored = fs::read_to_string("restored.tsv")?;
+            if original != restored {
+                return Err("restored.tsv differs from original.tsv".into());
+            }
+            Ok(restored)
+        },
+    )?;
     receipt(&suite, &restored, &replay.identity)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restoration_runs_after_control_errors_and_preserves_both_failures() {
+        for mutation_fails in [false, true] {
+            for restore_fails in [false, true] {
+                let installed = std::cell::Cell::new("approved");
+                let result = with_restoration(
+                    || {
+                        installed.set("changed");
+                        if mutation_fails {
+                            return Err("observer failed".into());
+                        }
+                        Ok(())
+                    },
+                    || {
+                        assert_eq!(installed.replace("approved"), "changed");
+                        if restore_fails {
+                            return Err("verification failed".into());
+                        }
+                        Ok("replayed")
+                    },
+                );
+                assert_eq!(installed.get(), "approved");
+                if mutation_fails || restore_fails {
+                    let error = result.unwrap_err().to_string();
+                    assert_eq!(error.contains("observer failed"), mutation_fails);
+                    assert_eq!(error.contains("verification failed"), restore_fails);
+                } else {
+                    assert_eq!(result.unwrap(), "replayed");
+                }
+            }
+        }
+    }
 
     #[test]
     fn changes_only_the_intended_operands() {
