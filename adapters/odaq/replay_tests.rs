@@ -1775,10 +1775,10 @@ fn measure_rejected_report_faults_and_synthetic_harness_enforce_controls() {
                 obs["plans"][2] = plan.clone();
                 obs["singles"][2]["plan"] = plan;
                 obs["singles"][2]["reads"] = json!(reads_25);
-                obs["singles"][2]["probability"] = json!([0.5; 25]);
-                obs["retained"][2] = json!([true; 25]);
+                obs["singles"][2]["probability"] = json!(vec![0.5; 25]);
+                obs["retained"][2] = json!(vec![true; 25]);
                 obs["eligible"][2] = json!(eligible);
-                obs["probability"][2] = json!([0.5; 25]);
+                obs["probability"][2] = json!(vec![0.5; 25]);
             }),
         ),
         (

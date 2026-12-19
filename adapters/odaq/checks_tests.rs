@@ -486,6 +486,11 @@ fn calibration_rejects_matching_inconsistent_scores_and_bounds_rounding() {
     // Planted negative control: matching reference and candidate reporting (1.5, 2.5) -> 50.0
     // agree with each other yet violate the April 2020 formula R(1.5, 2.5) = 49.345343311276494.
     let bogus = json!({"avg_mod_diff_1b": 1.5, "adb_b": 2.5, "raw": 50.0, "clipped": 50.0});
+    assert_eq!(
+        check_score_calibration(&bogus).unwrap_err().to_string(),
+        "calibration"
+    );
+    check_score_calibration(&calibrated_scores(1.5, 2.5)).unwrap();
     let bogus_row = row(pair, &bogus);
     let err = compare(&bogus_row, &bogus_row).unwrap_err();
     assert_eq!(err.to_string(), "calibration");
