@@ -1160,16 +1160,8 @@ end TwoF.Bounds
 -- Frozen exact rational weighted-mean, weight-gradient, and JVP statements.
 namespace WeightedMean
 
-private theorem int_mul_pos {a b : Int} (ha : 0 < a) (hb : 0 < b) : 0 < a * b := by
-  cases a with
-  | ofNat m =>
-    cases b with
-    | ofNat n =>
-      have hmn : 0 < m * n := Nat.mul_pos (by omega) (by omega)
-      change (0 : Int) < Int.ofNat (m * n)
-      omega
-    | negSucc _ => omega
-  | negSucc _ => omega
+private theorem int_mul_pos {a b : Int} (ha : 0 < a) (hb : 0 < b) : 0 < a * b :=
+  Int.mul_pos ha hb
 
 private theorem int_mul_nonneg_of_pos {a b : Int} (ha : 0 ≤ a) (hb : 0 < b) : 0 ≤ a * b := by
   by_cases hz : a = 0
@@ -1229,31 +1221,32 @@ private theorem eqv_trans {a b c : Frac} (hab : Frac.eqv a b) (hbc : Frac.eqv b 
   apply int_mul_right_cancel b.den_pos
   calc
     (a.num * c.den) * b.den = (a.num * b.den) * c.den := by
-      simp only [Int.mul_assoc, int_mul_left_comm, Int.mul_comm]
+      simp only [int_mul_left_comm, Int.mul_comm]
     _ = (b.num * a.den) * c.den := by rw [hab]
     _ = (b.num * c.den) * a.den := by
-      simp only [Int.mul_assoc, int_mul_left_comm, Int.mul_comm]
+      simp only [int_mul_left_comm, Int.mul_comm]
     _ = (c.num * b.den) * a.den := by rw [hbc]
     _ = (c.num * a.den) * b.den := by
-      simp only [Int.mul_assoc, int_mul_left_comm, Int.mul_comm]
+      simp only [int_mul_left_comm, Int.mul_comm]
 
 private theorem add_eqv {a a' b b' : Frac} (ha : Frac.eqv a a') (hb : Frac.eqv b b') :
     Frac.eqv (Frac.add a b) (Frac.add a' b') := by
-  unfold Frac.eqv Frac.add at ha hb ⊢
+  unfold Frac.eqv at ha hb ⊢
+  dsimp only [Frac.add]
   have h1 : (a.num * b.den) * (a'.den * b'.den) = (a'.num * b'.den) * (a.den * b.den) := by
     calc
       (a.num * b.den) * (a'.den * b'.den) = (a.num * a'.den) * (b.den * b'.den) := by
-        simp only [Int.mul_assoc, int_mul_left_comm, Int.mul_comm]
+        simp only [int_mul_left_comm, Int.mul_comm]
       _ = (a'.num * a.den) * (b.den * b'.den) := by rw [ha]
       _ = (a'.num * b'.den) * (a.den * b.den) := by
-        simp only [Int.mul_assoc, int_mul_left_comm, Int.mul_comm]
+        simp only [int_mul_left_comm, Int.mul_comm]
   have h2 : (b.num * a.den) * (a'.den * b'.den) = (b'.num * a'.den) * (a.den * b.den) := by
     calc
       (b.num * a.den) * (a'.den * b'.den) = (b.num * b'.den) * (a.den * a'.den) := by
-        simp only [Int.mul_assoc, int_mul_left_comm, Int.mul_comm]
+        simp only [int_mul_left_comm, Int.mul_comm]
       _ = (b'.num * b.den) * (a.den * a'.den) := by rw [hb]
       _ = (b'.num * a'.den) * (a.den * b.den) := by
-        simp only [Int.mul_assoc, int_mul_left_comm, Int.mul_comm]
+        simp only [int_mul_left_comm, Int.mul_comm]
   rw [Int.add_mul, Int.add_mul, h1, h2]
 
 private theorem add_zero_eqv (a : Frac) : Frac.eqv (Frac.add a Frac.zero) a := by
@@ -1262,47 +1255,50 @@ private theorem add_zero_eqv (a : Frac) : Frac.eqv (Frac.add a Frac.zero) a := b
 
 private theorem sub_eqv_right (x : Frac) {a b : Frac} (h : Frac.eqv a b) :
     Frac.eqv (Frac.sub x a) (Frac.sub x b) := by
-  unfold Frac.eqv Frac.sub at h ⊢
+  unfold Frac.eqv at h ⊢
+  dsimp only [Frac.sub]
   have h1 : (x.num * a.den) * (x.den * b.den) = (x.num * b.den) * (x.den * a.den) := by
-    simp only [Int.mul_assoc, int_mul_left_comm, Int.mul_comm]
+    simp only [int_mul_left_comm, Int.mul_comm]
   have h2 : (a.num * x.den) * (x.den * b.den) = (b.num * x.den) * (x.den * a.den) := by
     calc
       (a.num * x.den) * (x.den * b.den) = (a.num * b.den) * (x.den * x.den) := by
-        simp only [Int.mul_assoc, int_mul_left_comm, Int.mul_comm]
+        simp only [int_mul_left_comm, Int.mul_comm]
       _ = (b.num * a.den) * (x.den * x.den) := by rw [h]
       _ = (b.num * x.den) * (x.den * a.den) := by
-        simp only [Int.mul_assoc, int_mul_left_comm, Int.mul_comm]
+        simp only [int_mul_left_comm, Int.mul_comm]
   rw [Int.sub_mul, Int.sub_mul, h1, h2]
 
 private theorem mul_eqv_right (w : Frac) {a b : Frac} (h : Frac.eqv a b) :
     Frac.eqv (Frac.mul w a) (Frac.mul w b) := by
-  unfold Frac.eqv Frac.mul at h ⊢
+  unfold Frac.eqv at h ⊢
+  dsimp only [Frac.mul]
   calc
     (w.num * a.num) * (w.den * b.den) = (w.num * w.den) * (a.num * b.den) := by
-      simp only [Int.mul_assoc, int_mul_left_comm, Int.mul_comm]
+      simp only [int_mul_left_comm, Int.mul_comm]
     _ = (w.num * w.den) * (b.num * a.den) := by rw [h]
     _ = (w.num * b.num) * (w.den * a.den) := by
-      simp only [Int.mul_assoc, int_mul_left_comm, Int.mul_comm]
+      simp only [int_mul_left_comm, Int.mul_comm]
 
 private theorem mul_add_eqv (a b c : Frac) :
     Frac.eqv (Frac.add (Frac.mul a c) (Frac.mul b c)) (Frac.mul (Frac.add a b) c) := by
   unfold Frac.eqv Frac.add Frac.mul
-  simp only [Int.add_mul, Int.mul_add, Int.mul_assoc, int_mul_left_comm, Int.mul_comm]
+  simp only [Int.mul_add, int_mul_left_comm, Int.mul_comm]
 
 private theorem mul_add_left_eqv (w a b : Frac) :
     Frac.eqv (Frac.add (Frac.mul w a) (Frac.mul w b)) (Frac.mul w (Frac.add a b)) := by
   unfold Frac.eqv Frac.add Frac.mul
-  simp only [Int.add_mul, Int.mul_add, Int.mul_assoc, int_mul_left_comm, Int.mul_comm]
+  simp only [Int.mul_add, int_mul_left_comm, Int.mul_comm]
 
 private theorem divPos_eqv_left {a b totalW : Frac} (h : Frac.eqv a b) (hW : Frac.pos totalW) :
     Frac.eqv (Frac.divPos a totalW hW) (Frac.divPos b totalW hW) := by
-  unfold Frac.eqv Frac.divPos at h ⊢
+  unfold Frac.eqv at h ⊢
+  dsimp only [Frac.divPos]
   calc
     (a.num * totalW.den) * (b.den * totalW.num) = (a.num * b.den) * (totalW.den * totalW.num) := by
-      simp only [Int.mul_assoc, int_mul_left_comm, Int.mul_comm]
+      simp only [int_mul_left_comm, Int.mul_comm]
     _ = (b.num * a.den) * (totalW.den * totalW.num) := by rw [h]
     _ = (b.num * totalW.den) * (a.den * totalW.num) := by
-      simp only [Int.mul_assoc, int_mul_left_comm, Int.mul_comm]
+      simp only [int_mul_left_comm, Int.mul_comm]
 
 private theorem divPos_eqv_of_mul_eqv {num totalW c : Frac} (hW : Frac.pos totalW)
     (h : Frac.eqv num (Frac.mul totalW c)) :
@@ -1313,7 +1309,7 @@ private theorem divPos_eqv_of_mul_eqv {num totalW c : Frac} (hW : Frac.pos total
     (num.num * totalW.den) * c.den = num.num * (totalW.den * c.den) := by rw [Int.mul_assoc]
     _ = (totalW.num * c.num) * num.den := h
     _ = c.num * (num.den * totalW.num) := by
-      simp only [Int.mul_assoc, int_mul_left_comm, Int.mul_comm]
+      simp only [int_mul_left_comm, Int.mul_comm]
 
 def weightSum : List (Frac × Frac) → Frac
   | [] => Frac.zero
@@ -1340,13 +1336,13 @@ theorem weightSum_nonneg (obs : List (Frac × Frac)) (hnn : ∀ p ∈ obs, Frac.
     Frac.nonneg (weightSum obs) := by
   induction obs with
   | nil =>
-    unfold weightSum Frac.nonneg Frac.zero
+    dsimp only [weightSum, Frac.nonneg, Frac.zero]
     omega
   | cons p rest ih =>
     rcases p with ⟨x, w⟩
     have hw : 0 ≤ w.num := hnn (x, w) (List.Mem.head rest)
     have hr : 0 ≤ (weightSum rest).num := ih (fun q hq => hnn q (List.Mem.tail _ hq))
-    unfold weightSum Frac.nonneg Frac.add
+    dsimp only [weightSum, Frac.nonneg, Frac.add]
     have h1 := int_mul_nonneg_of_pos hw (weightSum rest).den_pos
     have h2 := int_mul_nonneg_of_pos hr w.den_pos
     omega
@@ -1362,10 +1358,11 @@ theorem weightSum_pos (obs : List (Frac × Frac)) (hnn : ∀ p ∈ obs, Frac.non
     have hw : 0 ≤ w.num := hnn (x, w) (List.Mem.head rest)
     have hrest_nn : ∀ q ∈ rest, Frac.nonneg q.2 := fun q hq => hnn q (List.Mem.tail _ hq)
     have hr : 0 ≤ (weightSum rest).num := weightSum_nonneg rest hrest_nn
-    unfold weightSum Frac.pos Frac.add
+    dsimp only [weightSum, Frac.pos, Frac.add]
     rcases hex with ⟨q, hq, hqpos⟩
     cases hq with
     | head =>
+      dsimp only [Frac.pos] at hqpos
       have h1 := int_mul_pos hqpos (weightSum rest).den_pos
       have h2 := int_mul_nonneg_of_pos hr w.den_pos
       omega
@@ -1380,7 +1377,7 @@ theorem constant_weightedNum (obs : List (Frac × Frac)) (c : Frac)
   induction obs with
   | nil =>
     unfold weightedNum weightSum Frac.eqv Frac.mul Frac.zero
-    simp only [Int.zero_mul, Int.mul_zero]
+    simp only [Int.zero_mul]
   | cons p rest ih =>
     rcases p with ⟨x, w⟩
     have hx : Frac.eqv x c := hconst (x, w) (List.Mem.head rest)
@@ -1485,7 +1482,7 @@ private theorem opposing_add_eqv_double (c d : Frac) :
     rw [Int.sub_mul, Int.add_mul]
     omega
   rw [hcancel]
-  simp only [Int.add_mul, Int.mul_assoc, int_mul_left_comm, Int.mul_comm]
+  simp only [Int.mul_add, int_mul_left_comm, Int.mul_comm]
 
 private theorem opposing_jvp_num_zero (c d dw : Frac) :
     (jvpWeightNum [(Frac.sub c d, dw), (Frac.add c d, dw)] c).num = 0 := by
@@ -1493,13 +1490,13 @@ private theorem opposing_jvp_num_zero (c d dw : Frac) :
   have h1 : (c.num * d.den - d.num * c.den) * c.den - c.num * (c.den * d.den) =
       -(d.num * c.den * c.den) := by
     have hm : (c.num * d.den) * c.den = c.num * (c.den * d.den) := by
-      simp only [Int.mul_assoc, int_mul_left_comm, Int.mul_comm]
+      simp only [int_mul_left_comm, Int.mul_comm]
     rw [Int.sub_mul, hm]
     omega
   have h2 : (c.num * d.den + d.num * c.den) * c.den - c.num * (c.den * d.den) =
       d.num * c.den * c.den := by
     have hm : (c.num * d.den) * c.den = c.num * (c.den * d.den) := by
-      simp only [Int.mul_assoc, int_mul_left_comm, Int.mul_comm]
+      simp only [int_mul_left_comm, Int.mul_comm]
     rw [Int.add_mul, hm]
     omega
   change (dw.num * ((c.num * d.den - d.num * c.den) * c.den - c.num * (c.den * d.den))) *
@@ -1531,20 +1528,21 @@ theorem canceling_opposing_jvp_zero (c d w dw : Frac) (hw : Frac.pos w) :
     eqv_trans (mul_add_left_eqv w x1 x2) (mul_eqv_right w (opposing_add_eqv_double c d))
   have hnum_step3 : Frac.eqv (Frac.mul w (Frac.add c c)) (Frac.mul (Frac.add w w) c) := by
     unfold Frac.eqv Frac.mul Frac.add
-    simp only [Int.add_mul, Int.mul_add, Int.mul_assoc, int_mul_left_comm, Int.mul_comm]
+    simp only [Int.mul_add, int_mul_left_comm, Int.mul_comm]
   have hws_step : Frac.eqv (weightSum obs) (Frac.add w w) := by
     dsimp only [obs, weightSum]
     exact add_eqv rfl (add_zero_eqv w)
   have hnum_step4 : Frac.eqv (Frac.mul (Frac.add w w) c) (Frac.mul (weightSum obs) c) := by
     have hsym := eqv_symm hws_step
-    unfold Frac.eqv Frac.mul at hsym ⊢
+    unfold Frac.eqv at hsym ⊢
+    dsimp only [Frac.mul]
     calc
       ((Frac.add w w).num * c.num) * ((weightSum obs).den * c.den)
           = ((Frac.add w w).num * (weightSum obs).den) * (c.num * c.den) := by
-        simp only [Int.mul_assoc, int_mul_left_comm, Int.mul_comm]
+        simp only [int_mul_left_comm, Int.mul_comm]
       _ = ((weightSum obs).num * (Frac.add w w).den) * (c.num * c.den) := by rw [hsym]
       _ = ((weightSum obs).num * c.num) * ((Frac.add w w).den * c.den) := by
-        simp only [Int.mul_assoc, int_mul_left_comm, Int.mul_comm]
+        simp only [int_mul_left_comm, Int.mul_comm]
   have hnum : Frac.eqv (weightedNum obs) (Frac.mul (weightSum obs) c) :=
     eqv_trans hnum_step1 (eqv_trans hnum_step2 (eqv_trans hnum_step3 hnum_step4))
   have hmean : Frac.eqv (weightedMean obs hW) c :=
