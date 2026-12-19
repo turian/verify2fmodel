@@ -595,7 +595,7 @@ fn canonical_recipe_value() -> Value {
                 "call_pre_load_compute": true,
                 "state_dict": {
                     "sum_score": {"dtype": "float64", "value": 250.0},
-                    "total": {"dtype": "float32", "value": 1.0}
+                    "total": {"dtype": "float32", "value": 7.0}
                 },
                 "run_silent_update": false,
                 "run_merge_state": false
@@ -623,7 +623,7 @@ fn canonical_recipe_value() -> Value {
                 "call_pre_load_compute": true,
                 "state_dict": {
                     "sum_score": {"dtype": "float64", "value": 250.0},
-                    "total": {"dtype": "uint64", "value": 1}
+                    "total": {"dtype": "uint64", "value": 7}
                 },
                 "run_silent_update": false,
                 "run_merge_state": false
@@ -636,7 +636,7 @@ fn canonical_recipe_value() -> Value {
                 "silent_samples": 4096,
                 "call_pre_load_compute": true,
                 "state_dict": {
-                    "sum_score": {"dtype": "int64", "value": 100},
+                    "sum_score": {"dtype": "int64", "value": 250},
                     "total": {"dtype": "int64", "value": 7}
                 },
                 "run_silent_update": false,
@@ -650,7 +650,7 @@ fn canonical_recipe_value() -> Value {
                 "silent_samples": 4096,
                 "call_pre_load_compute": true,
                 "state_dict": {
-                    "sum_score": {"dtype": "float64", "value": [100.0]},
+                    "sum_score": {"dtype": "float64", "value": [250.0]},
                     "total": {"dtype": "int64", "value": 7}
                 },
                 "run_silent_update": false,
