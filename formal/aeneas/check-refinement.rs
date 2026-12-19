@@ -1,4 +1,8 @@
-//! Run under "lake env" in the staged Aeneas backend. Keep extract beside this binary.
+//! Run under "lake env" in the staged Aeneas backend, or pass --compare outside "lake env".
+//! Keep extract beside this binary.
+mod compare_gate;
+mod controls;
+
 use std::collections::BTreeMap;
 use std::env;
 use std::fs;
@@ -430,7 +434,7 @@ fn same(a: &Path, b: &Path) -> Result<()> {
     Ok(())
 }
 
-fn main() -> Result<()> {
+fn check_refinement() -> Result<()> {
     // Lake sets the working directory to the backend, so resolve inputs from the checkout.
     let formal = PathBuf::from(env::var_os("GITHUB_WORKSPACE").unwrap_or_else(|| ".".into()))
         .join("formal")
@@ -516,6 +520,17 @@ fn main() -> Result<()> {
         &original.join("PcmStart.lean"),
         &generated.join("PcmStart.lean"),
     )?;
+    let restored_copy = original.join("restored-PcmStart.lean");
+    fs::copy(generated.join("PcmStart.lean"), &restored_copy)?;
+    same(&original.join("PcmStart.lean"), &restored_copy)?;
+    let digest = compare_gate::hash(&restored_copy)?;
+    if digest != compare_gate::PCM_START_SHA256 {
+        return Err(format!(
+            "restored PcmStart.lean digest {digest} differs from frozen {}",
+            compare_gate::PCM_START_SHA256
+        )
+        .into());
+    }
     let restored_log = work.join("restored.log");
     run(proof(&generated, &work)?
         .arg(&gate)
@@ -525,6 +540,15 @@ fn main() -> Result<()> {
     }
     println!("Restored Rust gate, generated Lean and both refinement checks passed.");
     Ok(())
+}
+
+fn main() -> Result<()> {
+    let args: Vec<_> = env::args().skip(1).collect();
+    match args.as_slice() {
+        [] => check_refinement(),
+        [flag] if flag == "--compare" => compare_gate::compare(),
+        _ => Err("usage: check-refinement [--compare]".into()),
+    }
 }
 
 #[test]

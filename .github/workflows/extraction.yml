@@ -89,3 +89,10 @@ jobs:
           cd "$AENEAS_BACKEND"
           lake env lean -DwarningAsError=true --root="$dir" -o "$dir/PcmStart.olean" "$dir/PcmStart.lean"
           lake env "$GITHUB_WORKSPACE/target/debug/check-refinement"
+
+      - name: Replay the extracted theorems across all six Lean Comparator kernels
+        env:
+          CARGO_NET_OFFLINE: "true"
+        run: |
+          set -euo pipefail
+          "$GITHUB_WORKSPACE/target/debug/check-refinement" --compare

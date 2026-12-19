@@ -1,0 +1,13 @@
+{
+  "challenge_module": "GateChallenge",
+  "solution_module": "GateRefinement",
+  "theorem_names": [
+    "FirstSlice.Extracted.pcm_magnitude_refines",
+    "FirstSlice.Extracted.five_sample_hit_refines"
+  ],
+  "permitted_axioms": [
+    "propext",
+    "Quot.sound",
+    "Classical.choice"
+  ]
+}
