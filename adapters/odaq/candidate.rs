@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 // The reviewed verifier pins the candidate release version and observer revisions.
-pub const CANDIDATE_VERSION: &str = "0.9.4";
+pub const CANDIDATE_VERSION: &str = "0.9.5";
 pub const PINNED_OBSERVER_SHA: &str = "1be924f9123d69a8c0b8a310e7c750f53eb7ef38";
 // This driver imports the scorer from torch2fmodel.score. The older 0.9.0
 // checkout calls a package-root alias absent from newer wheels.
@@ -673,7 +673,7 @@ pub(crate) mod tests {
         // Wrong version in qualification.json.
         {
             let dir = TempDir::new("wrong-version");
-            write_qualified_dist(&dir.0, "0.9.3", "public", true);
+            write_qualified_dist(&dir.0, "0.9.4", "public", true);
             assert_eq!(
                 load_candidate_dir(&dir.0, CANDIDATE_VERSION)
                     .unwrap_err()
@@ -687,10 +687,10 @@ pub(crate) mod tests {
             ("qualification.json", "missing candidate metadata"),
             ("checksums.sha256", "missing candidate checksums.sha256"),
             (
-                "torch2fmodel-0.9.4-py3-none-any.whl",
+                "torch2fmodel-0.9.5-py3-none-any.whl",
                 "missing candidate wheel",
             ),
-            ("torch2fmodel-0.9.4.tar.gz", "missing candidate sdist"),
+            ("torch2fmodel-0.9.5.tar.gz", "missing candidate sdist"),
         ] {
             let dir = TempDir::new("missing");
             write_qualified_dist(&dir.0, CANDIDATE_VERSION, "public", false);
@@ -753,7 +753,7 @@ pub(crate) mod tests {
         {
             let dir = TempDir::new("extra-wheel");
             write_qualified_dist(&dir.0, CANDIDATE_VERSION, "public", false);
-            fs::write(dir.0.join("torch2fmodel-0.9.3-py3-none-any.whl"), b"other").unwrap();
+            fs::write(dir.0.join("torch2fmodel-0.9.4-py3-none-any.whl"), b"other").unwrap();
             assert_eq!(
                 load_candidate_dir(&dir.0, CANDIDATE_VERSION)
                     .unwrap_err()
@@ -1039,7 +1039,9 @@ pub(crate) mod tests {
             expected_version_from_env(Some(CANDIDATE_VERSION)).unwrap(),
             CANDIDATE_VERSION
         );
-        for wrong in ["0.9.0", "0.9.1", "0.9.2", "0.9.3", "0.9.5", "", "0.9.4 "] {
+        for wrong in [
+            "0.9.0", "0.9.1", "0.9.2", "0.9.3", "0.9.4", "0.9.6", "0.9.5rc1", "", "0.9.5 ",
+        ] {
             assert_eq!(
                 expected_version_from_env(Some(wrong))
                     .unwrap_err()

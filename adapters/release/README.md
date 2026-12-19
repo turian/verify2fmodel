@@ -28,7 +28,7 @@ We hash that UTF-8 line including its final LF to obtain `receipt_sha256`.
 | `private` | The product can rehearse on a branch. We check the caller's exact qualification bundle and use the candidate's own locked configuration. |
 | `public` | We require the same handoff on `main` with public metadata. A change of archive bytes or verifier revision requires a separate receipt. |
 
-The current candidate adapter pins **0.9.4** (`adapters/release/bundle.rs`) in
+The current candidate adapter pins **0.9.5** (`adapters/release/bundle.rs`) in
 the source archive, wheel metadata and CPU evidence. **0.9.4** is already
 qualified on `main` at [`results/torch2fmodel/0.9.4/independent.json`](../../results/torch2fmodel/0.9.4/independent.json).
 The two historical controls still require **0.9.0**. We select the
