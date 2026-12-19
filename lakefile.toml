@@ -48,6 +48,10 @@ name = "WeightedMean"
 srcDir = "formal/lean"
 
 [[lean_lib]]
+name = "MetricState"
+srcDir = "formal/lean"
+
+[[lean_lib]]
 name = "Model"
 srcDir = "formal/lean"
 

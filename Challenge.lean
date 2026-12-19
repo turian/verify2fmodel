@@ -1554,3 +1554,70 @@ theorem canceling_opposing_jvp_zero (c d w dw : Frac) (hw : Frac.pos w) :
   exact ⟨hmean, hjvp_mean, hjvp_c⟩
 
 end WeightedMean
+
+namespace MetricState
+
+def int64Max : Nat := 9223372036854775807
+
+def stateConsistent (sumScaled total : Nat) : Prop :=
+  total = 0 → sumScaled = 0
+
+theorem checked_int64_add_precondition (cur inc : Nat)
+    (hcur : cur ≤ int64Max) (hinc : inc ≤ int64Max) :
+    (cur + inc ≤ int64Max ↔ cur ≤ int64Max - inc) ∧
+    (cur + inc ≤ int64Max ↔ inc ≤ int64Max - cur) ∧
+    (int64Max - inc < cur → int64Max < cur + inc) ∧
+    (cur = int64Max → 0 < inc → int64Max < cur + inc) ∧
+    (cur = inc → int64Max / 2 < cur → int64Max < cur + inc) ∧
+    2 ^ 63 = int64Max + 1 := by
+  refine ⟨?_, ?_, ?_, ?_, ?_, by decide⟩
+  · constructor <;> intro h <;> omega
+  · constructor <;> intro h <;> omega
+  · intro h
+    omega
+  · intro hEq hPos
+    omega
+  · intro hEq hHalf
+    omega
+
+theorem metric_state_consistency_preserved (s1 t1 s2 t2 : Nat)
+    (h1 : stateConsistent s1 t1) (h2 : stateConsistent s2 t2) :
+    stateConsistent 0 0 ∧
+    (0 < s1 → ¬ stateConsistent s1 0) ∧
+    ((t1 = 0 ∧ s1 = 0) ∨ 0 < t1) ∧
+    stateConsistent (s1 + s2) (t1 + t2) ∧
+    (0 < t1 → 0 < t1 + t2) := by
+  refine ⟨fun _ => rfl, ?_, ?_, ?_, ?_⟩
+  · intro hs hcon
+    have hEq := hcon rfl
+    omega
+  · by_cases ht : t1 = 0
+    · exact Or.inl ⟨ht, h1 ht⟩
+    · exact Or.inr (by omega)
+  · intro hsum
+    have ht1 : t1 = 0 := by omega
+    have ht2 : t2 = 0 := by omega
+    have hs1 : s1 = 0 := h1 ht1
+    have hs2 : s2 = 0 := h2 ht2
+    omega
+  · intro ht
+    omega
+
+theorem metric_state_checked_addition_contract (cur inc s1 t1 s2 t2 : Nat)
+    (hcur : cur ≤ int64Max) (hinc : inc ≤ int64Max)
+    (h1 : stateConsistent s1 t1) (h2 : stateConsistent s2 t2) :
+    ((cur + inc ≤ int64Max ↔ cur ≤ int64Max - inc) ∧
+     (cur + inc ≤ int64Max ↔ inc ≤ int64Max - cur) ∧
+     (int64Max - inc < cur → int64Max < cur + inc) ∧
+     (cur = int64Max → 0 < inc → int64Max < cur + inc) ∧
+     (cur = inc → int64Max / 2 < cur → int64Max < cur + inc) ∧
+     2 ^ 63 = int64Max + 1) ∧
+    (stateConsistent 0 0 ∧
+     (0 < s1 → ¬ stateConsistent s1 0) ∧
+     ((t1 = 0 ∧ s1 = 0) ∨ 0 < t1) ∧
+     stateConsistent (s1 + s2) (t1 + t2) ∧
+     (0 < t1 → 0 < t1 + t2)) :=
+  ⟨checked_int64_add_precondition cur inc hcur hinc,
+   metric_state_consistency_preserved s1 t1 s2 t2 h1 h2⟩
+
+end MetricState

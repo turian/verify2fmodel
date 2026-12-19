@@ -16,6 +16,7 @@ const MCGILL_WINNING: &str = "formal/lean/McGillWinning.lean";
 const BAND_GEOMETRY: &str = "formal/lean/BandGeometry.lean";
 const BOUNDS_SPEC: &str = "formal/lean/BoundsSpec.lean";
 const WEIGHTED_MEAN: &str = "formal/lean/WeightedMean.lean";
+const METRIC_STATE: &str = "formal/lean/MetricState.lean";
 const MODEL: &str = "formal/lean/Model.lean";
 const STATEMENT_CHECKS: &str = "formal/lean/StatementChecks.lean";
 const CHALLENGE: &str = "Challenge.lean";
@@ -29,12 +30,13 @@ const GATE_RULES: &str = "formal/aeneas/GateRules.lean";
 const ALLOWED: [&str; 3] = ["propext", "Classical.choice", "Quot.sound"];
 const CONFIGS: [&str; 1] = ["comparator.json"];
 
-const FORMAL_LEAN_FILES: [&str; 11] = [
+const FORMAL_LEAN_FILES: [&str; 12] = [
     "BandGeometry.lean",
     "BoundsSpec.lean",
     "EndpointBridge.lean",
     "McGillBlock.lean",
     "McGillWinning.lean",
+    "MetricState.lean",
     "Model.lean",
     "PcmBounds.lean",
     "PcmSaturation.lean",
@@ -222,6 +224,12 @@ const WEIGHTED_MEAN_PRIVATE: &[&str] = &[
     "opposing_jvp_num_zero",
 ];
 
+const METRIC_STATE_PUBLIC: &[&str] = &[
+    "MetricState.checked_int64_add_precondition",
+    "MetricState.metric_state_consistency_preserved",
+    "MetricState.metric_state_checked_addition_contract",
+];
+
 const STATEMENT_CHECKS_PUBLIC: &[&str] = &[
     "FirstSlice.Historical.Checks.mass_local",
     "FirstSlice.Historical.Checks.rev_local",
@@ -335,6 +343,9 @@ const CHALLENGE_THEOREMS: &[&str] = &[
     "WeightedMean.single_observation_mean_and_zero_deriv",
     "WeightedMean.pairSameWeightPos",
     "WeightedMean.canceling_opposing_jvp_zero",
+    "MetricState.checked_int64_add_precondition",
+    "MetricState.metric_state_consistency_preserved",
+    "MetricState.metric_state_checked_addition_contract",
 ];
 
 const CHALLENGE_PRIVATE: &[&str] = &[
@@ -419,7 +430,7 @@ const STATEMENT_CHECKS_SPEC: FileSpec = FileSpec {
     allowed_challenge_sorries: 0,
 };
 
-const FILE_SPECS: [FileSpec; 18] = [
+const FILE_SPECS: [FileSpec; 19] = [
     FileSpec {
         path: PCM_BOUNDS,
         public_theorems: PCM_BOUNDS_PUBLIC,
@@ -490,6 +501,14 @@ const FILE_SPECS: [FileSpec; 18] = [
         private_theorems: WEIGHTED_MEAN_PRIVATE,
         inline_prints: WEIGHTED_MEAN_PUBLIC,
         rename_probe: Some("canceling_opposing_jvp_zero"),
+        allowed_challenge_sorries: 0,
+    },
+    FileSpec {
+        path: METRIC_STATE,
+        public_theorems: METRIC_STATE_PUBLIC,
+        private_theorems: &[],
+        inline_prints: METRIC_STATE_PUBLIC,
+        rename_probe: Some("metric_state_checked_addition_contract"),
         allowed_challenge_sorries: 0,
     },
     FileSpec {
@@ -1363,6 +1382,7 @@ fn all_model_theorems() -> Vec<&'static str> {
         BAND_GEOMETRY_PUBLIC,
         BOUNDS_SPEC_PUBLIC,
         WEIGHTED_MEAN_PUBLIC,
+        METRIC_STATE_PUBLIC,
     ] {
         all.extend_from_slice(list);
     }

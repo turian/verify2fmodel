@@ -68,7 +68,10 @@
     "WeightedMean.singleWeightPos",
     "WeightedMean.single_observation_mean_and_zero_deriv",
     "WeightedMean.pairSameWeightPos",
-    "WeightedMean.canceling_opposing_jvp_zero"
+    "WeightedMean.canceling_opposing_jvp_zero",
+    "MetricState.checked_int64_add_precondition",
+    "MetricState.metric_state_consistency_preserved",
+    "MetricState.metric_state_checked_addition_contract"
   ],
   "permitted_axioms": [
     "propext",

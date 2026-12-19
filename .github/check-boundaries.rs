@@ -13,7 +13,7 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const CRATE: &str = "formal/rust";
 const I686_TARGET: &str = "i686-unknown-linux-gnu";
 const OVERFLOW_RUSTFLAGS: &str = "-C overflow-checks=yes";
-const REQUIRED_LEAN_LIBS: [&str; 12] = [
+const REQUIRED_LEAN_LIBS: [&str; 13] = [
     "PcmBounds",
     "ReverseEndpoint",
     "EndpointBridge",
@@ -23,11 +23,12 @@ const REQUIRED_LEAN_LIBS: [&str; 12] = [
     "BandGeometry",
     "BoundsSpec",
     "WeightedMean",
+    "MetricState",
     "Model",
     "Challenge",
     "StatementChecks",
 ];
-const FROZEN_OPTION_FILES: [&str; 11] = [
+const FROZEN_OPTION_FILES: [&str; 12] = [
     "formal/lean/PcmBounds.lean",
     "formal/lean/ReverseEndpoint.lean",
     "formal/lean/EndpointBridge.lean",
@@ -37,6 +38,7 @@ const FROZEN_OPTION_FILES: [&str; 11] = [
     "formal/lean/BandGeometry.lean",
     "formal/lean/BoundsSpec.lean",
     "formal/lean/WeightedMean.lean",
+    "formal/lean/MetricState.lean",
     "formal/lean/Model.lean",
     "Challenge.lean",
 ];
@@ -1228,6 +1230,10 @@ fn lakefile_requires_package_auto_implicit_off_and_rejects_overrides() {
             include_str!("../formal/lean/WeightedMean.lean"),
         ),
         (
+            "formal/lean/MetricState.lean",
+            include_str!("../formal/lean/MetricState.lean"),
+        ),
+        (
             "formal/lean/Model.lean",
             include_str!("../formal/lean/Model.lean"),
         ),
@@ -1291,6 +1297,10 @@ fn check_lakefile_at_rejects_root_lakefile_lean() {
         (
             "formal/lean/WeightedMean.lean",
             include_str!("../formal/lean/WeightedMean.lean"),
+        ),
+        (
+            "formal/lean/MetricState.lean",
+            include_str!("../formal/lean/MetricState.lean"),
         ),
         (
             "formal/lean/Model.lean",
