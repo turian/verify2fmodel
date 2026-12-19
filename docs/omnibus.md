@@ -1,5 +1,7 @@
 # Research guide
 
+This guide shows how to reproduce our checks, where the hosted evidence for
+each claim lives, and what each proof covers and still trusts.
 We [install the checker or import the proofs](../README.md#use-the-verifier) directly from Git.
 See the [verification roadmap](https://github.com/turian/verify2fmodel/issues/1) for the current scope and
 the [product release tracker](https://github.com/turian/torch2fmodel/issues/138) for the installation and release gates.
@@ -94,42 +96,51 @@ It reports PASS (0), FAIL (1), BLOCKED (2) or PENDING (3). Make returns
 ## Independent statement check
 
 Five signed PCM16 samples have a total magnitude of at most 163,840 counts.
-Five copies of −32,768 attain the bound. We compare
-[`PcmBounds.lean`](../formal/lean/PcmBounds.lean) (including
-`fiveMagnitudeSum_le`, stereo channel-exchange symmetry, first-window
-characterizations and concrete boundary witnesses),
-[`ReverseEndpoint.lean`](../formal/lean/ReverseEndpoint.lean) (unconditional
-correctness and stereo channel-exchange symmetry) and
-[`EndpointBridge.lean`](../formal/lean/EndpointBridge.lean) (last-window and
-`bounds` characterizations, interval validity and equivalence of the forward
-and reverse upper endpoints), [`PcmSaturation.lean`](../formal/lean/PcmSaturation.lean)
-(PCM16 clamping and two's-complement wrapping `abs` bounds),
-[`McGillBlock.lean`](../formal/lean/McGillBlock.lean) and
-[`McGillWinning.lean`](../formal/lean/McGillWinning.lean) (2,044-stride block
-ownership, winning-block equivalence and the 2,043-sample maximum onset lag),
-[`BandGeometry.lean`](../formal/lean/BandGeometry.lean) (exact critical-band and
-FFT-bin overlap bounds, disjointness, shared-edge additivity and Table 6
-numerator witnesses against [`band-edges.tsv`](../formal/lean/band-edges.tsv),
-cross-checked against `BANDS_HZ` and `BS1387_TABLE6_HZ` in
-[`constant_tables.rs`](../verification/constant_tables.rs) with planted-mistake
-negative controls on both `band-edges.tsv` and `edge_witnesses_exact`),
-[`BoundsSpec.lean`](../formal/lean/BoundsSpec.lean) (block-candidate list
-stability and delayed right-channel preservation),
-[`WeightedMean.lean`](../formal/lean/WeightedMean.lean) (exact rational
-weighted-mean constant-slice zero weight derivative and canceling
-opposing-terms JVP stability for
-[torch2fmodel#479](https://github.com/turian/torch2fmodel/issues/479)),
-[`MetricState.lean`](../formal/lean/MetricState.lean) (checked `int64`
-count-addition preconditions and zero-count state-consistency invariants for
-[torch2fmodel#478](https://github.com/turian/torch2fmodel/issues/478) /
-[verify2fmodel#353](https://github.com/turian/verify2fmodel/issues/353)),
-[numerical contracts](numerical-contracts.md) and
-[two algebraic identities](../formal/lean/Model.lean) against
-separately written statements in [`Challenge.lean`](../Challenge.lean). Under the real sign laws, reversing the signs of both spectral components preserves squared magnitude. For symmetric zero-diagonal distances in common integer units, the quadratic form at (1, −2, 1) equals 2D₀₂ − 4D₀₁ − 4D₁₂. We use this expansion to check the six directed distances in [the triangle witness](https://github.com/turian/verify2fmodel/issues/162) separately from binary64 rounding.
+Five copies of −32,768 attain the bound. We compare the following model
+statements against separately written statements in
+[`Challenge.lean`](../Challenge.lean).
+
+- [`PcmBounds.lean`](../formal/lean/PcmBounds.lean), including
+  `fiveMagnitudeSum_le`, stereo channel-exchange symmetry, first-window
+  characterizations and concrete boundary witnesses.
+- [`ReverseEndpoint.lean`](../formal/lean/ReverseEndpoint.lean), with
+  unconditional correctness and stereo channel-exchange symmetry.
+- [`EndpointBridge.lean`](../formal/lean/EndpointBridge.lean), with last-window and
+  `bounds` characterizations, interval validity and equivalence of the forward
+  and reverse upper endpoints.
+- [`PcmSaturation.lean`](../formal/lean/PcmSaturation.lean), with
+  PCM16 clamping and two's-complement wrapping `abs` bounds.
+- [`McGillBlock.lean`](../formal/lean/McGillBlock.lean) and
+  [`McGillWinning.lean`](../formal/lean/McGillWinning.lean), with 2,044-stride block
+  ownership, winning-block equivalence and the 2,043-sample maximum onset lag.
+- [`BandGeometry.lean`](../formal/lean/BandGeometry.lean), with exact critical-band and
+  FFT-bin overlap bounds, disjointness, shared-edge additivity and Table 6
+  numerator witnesses against [`band-edges.tsv`](../formal/lean/band-edges.tsv).
+  We cross-check these against `BANDS_HZ` and `BS1387_TABLE6_HZ` in
+  [`constant_tables.rs`](../verification/constant_tables.rs), with planted-mistake
+  negative controls on both `band-edges.tsv` and `edge_witnesses_exact`.
+- [`BoundsSpec.lean`](../formal/lean/BoundsSpec.lean), with block-candidate list
+  stability and delayed right-channel preservation.
+- [`WeightedMean.lean`](../formal/lean/WeightedMean.lean), with the exact rational
+  weighted-mean constant-slice zero weight derivative and canceling
+  opposing-terms JVP stability for
+  [torch2fmodel#479](https://github.com/turian/torch2fmodel/issues/479).
+- [`MetricState.lean`](../formal/lean/MetricState.lean), with checked `int64`
+  count-addition preconditions and zero-count state-consistency invariants for
+  [torch2fmodel#478](https://github.com/turian/torch2fmodel/issues/478) /
+  [verify2fmodel#353](https://github.com/turian/verify2fmodel/issues/353).
+- The [numerical contracts](numerical-contracts.md).
+- [Two algebraic identities](../formal/lean/Model.lean). Under the real sign
+  laws, reversing the signs of both spectral components preserves squared
+  magnitude. For symmetric zero-diagonal distances in common integer units, the
+  quadratic form at (1, −2, 1) equals 2D₀₂ − 4D₀₁ − 4D₁₂. We use this expansion
+  to check the six directed distances in
+  [the triangle witness](https://github.com/turian/verify2fmodel/issues/162)
+  separately from binary64 rounding.
 
 The two private-helper examples
 (`five201At1024` and `single201At1028`) remain outside Comparator because their
-statements name module-private definitions; we still verify their `#print axioms`
+statements name module-private definitions. We still verify their `#print axioms`
 reports in [`scripts/check_axioms.rs`](../scripts/check_axioms.rs) (`PCM_BOUNDS_PUBLIC`
 in the `Model` driver).
 
@@ -144,39 +155,46 @@ and writes `COMPARATOR_BWRAP` to `GITHUB_ENV` for subsequent steps.
 We run `lake check` and `lake comparator --paranoid`. The [configuration](../comparator.json)
 permits only `propext`, `Quot.sound` and `Classical.choice`.
 
-On every run, [`check_statement.rs`](../scripts/check_statement.rs) replays the
-original proofs across all six kernels, injects eighteen provable weakenings and one
-undeclared axiom, requires Comparator to reject each with the exact expected
-error, and then replays the restored proofs across all six kernels. The eighteen
-weakening controls add `a = b` to `fiveMagnitudeSum_le` (`PcmBounds`), `r ≠ []`
-to `bounds_exchange` (`PcmBounds`), `l = r` to `reverse_correct`
-(`ReverseEndpoint`), `r ≠ []` to `bounds_snd_eq_upper` (`EndpointBridge`),
-replace `wrapping_i16_abs_of_min_fails_activity` with `True` (`PcmSaturation`),
-add `left = right` to `onset_delay` (`McGillBlock`), `L = R` to
-`onset_of_winning` (`McGillWinning`), `l ≤ r` to `shared_edge` (`BandGeometry`),
-`pre ≠ []` to `laterBlocksPreserveStart` (`BoundsSpec`), `d = c` to
-`canceling_opposing_jvp_zero` (`WeightedMean`), `cur = inc` to
-`metric_state_checked_addition_contract` (`MetricState`), and `re = im` to
-`polarity_invariant` (`SpectralPower`). We also restrict `frame_displacement`
-to equal onsets, `detection_margin` to zero error, `ulp_order` to a nonnegative
-first encoding, `accumulator_range` to squares and `score_bounds` to the unit
-argument (`Verification`). For `ScoreDistance.symmetric_quadratic_form`
-we add `d01 = d12`. The extra-axiom
-control replaces the proof of the one-sample bound `pcm16MagnitudeBound` with an
-undeclared axiom. In the initial
+Each run tests whether the check can fail.
+[`check_statement.rs`](../scripts/check_statement.rs) replays the original
+proofs across all six kernels and then injects eighteen provable weakenings and
+one undeclared axiom. Comparator must reject each with the exact expected error.
+The script then replays the restored proofs across all six kernels. The eighteen
+weakening controls are listed below.
+
+- `a = b` added to `fiveMagnitudeSum_le` (`PcmBounds`).
+- `r ≠ []` added to `bounds_exchange` (`PcmBounds`).
+- `l = r` added to `reverse_correct` (`ReverseEndpoint`).
+- `r ≠ []` added to `bounds_snd_eq_upper` (`EndpointBridge`).
+- `wrapping_i16_abs_of_min_fails_activity` replaced with `True` (`PcmSaturation`).
+- `left = right` added to `onset_delay` (`McGillBlock`).
+- `L = R` added to `onset_of_winning` (`McGillWinning`).
+- `l ≤ r` added to `shared_edge` (`BandGeometry`).
+- `pre ≠ []` added to `laterBlocksPreserveStart` (`BoundsSpec`).
+- `d = c` added to `canceling_opposing_jvp_zero` (`WeightedMean`).
+- `cur = inc` added to `metric_state_checked_addition_contract` (`MetricState`).
+- `re = im` added to `polarity_invariant` (`SpectralPower`).
+- `frame_displacement` restricted to equal onsets, `detection_margin` to zero
+  error, `ulp_order` to a nonnegative first encoding, `accumulator_range` to
+  squares and `score_bounds` to the unit argument (`Verification`).
+- `d01 = d12` added to `ScoreDistance.symmetric_quadratic_form`.
+
+The extra-axiom control replaces the proof of the one-sample bound
+`pcm16MagnitudeBound` with an undeclared axiom. In the initial
 [boundary run](https://github.com/turian/verify2fmodel/actions/runs/49517757769/job/152448820660),
 Lean’s default and paranoid kernels, lean4lean, nanoda, con-leche and con-ron
-accepted the original and restored proofs, and a
+accepted the original and restored proofs. A
 [separate control run](https://github.com/turian/verify2fmodel/actions/runs/49538025204/job/152519421359)
-required all six outcomes twice and rejected the undeclared axiom. Alongside
-Comparator, [`scripts/check_axioms.rs`](../scripts/check_axioms.rs)
+required all six outcomes twice and rejected the undeclared axiom.
+
+Alongside Comparator, [`scripts/check_axioms.rs`](../scripts/check_axioms.rs)
 ([verify2fmodel#331](https://github.com/turian/verify2fmodel/pull/331),
 [verify2fmodel#338](https://github.com/turian/verify2fmodel/pull/338)) runs a
 full-name JSON axiom audit (`-Dpp.fullNames=true`, `223` reports covering `94`
-`Model`, `89` `Challenge`, and `40` `StatementChecks` declarations), scans all
+`Model`, `89` `Challenge`, and `40` `StatementChecks` declarations). It scans all
 `19` Lean files (recursively covering `formal/lean/` and `formal/aeneas/`, plus
 `Challenge.lean` and `formal/replay/Replay.lean`) with a comment-, string-, and
-guillemet-aware `41`-form escape scanner, rejects duplicate keys in
+guillemet-aware `41`-form escape scanner. It also rejects duplicate keys in
 `comparator.json`, enforces an exhaustive recursive file and theorem inventory,
 and verifies definitional `propOf ... := rfl` bindings in
 [`StatementChecks.lean`](../formal/lean/StatementChecks.lean).
@@ -204,19 +222,20 @@ statements without entering the Comparator challenge. The scan and its
 conclusion read only samples below `n`, and the fuel `n − 4` (which truncates
 to zero for `n ≤ 3`) keeps every evaluated window inside the reversed prefix,
 so truncated subtraction never applies to the reversed sample index `n − 1 − j`.
-The hypothesis `5 ≤ n` is redundant: with four or fewer samples both
+The hypothesis `5 ≤ n` is redundant. With four or fewer samples both
 publication models report no activity, while the McGill rule tests the sum of
-the available samples. Every hypothesis of the magnitude bound is necessary,
-and the two-impulse onset grid includes a separate negative control for the
-start, end and reverse `upper` columns. Lake builds every library with
-`autoImplicit` and `relaxedAutoImplicit` off, and
+the available samples. Every hypothesis of the magnitude bound is necessary.
+The two-impulse onset grid includes a separate negative control for the
+start, end and reverse `upper` columns.
+
+Lake builds every library with `autoImplicit` and `relaxedAutoImplicit` off.
 [`check-boundaries.rs`](../.github/check-boundaries.rs) verifies that
 [`lakefile.toml`](../lakefile.toml) disables both at package scope with no
-per-library override, so a misspelled name in a statement is an error rather
-than a new variable. By inference from Lean’s elaborator (unmeasured on a
-synthetic overloaded header), turning `autoImplicit` off could still change
-elaboration if an unknown name appeared inside a failing overload alternative;
-no current statement header contains an overloaded name.
+per-library override. A misspelled name in a statement is therefore an error
+and cannot silently become a new variable. By inference from Lean’s elaborator,
+turning `autoImplicit` off could still change elaboration if an unknown name
+appeared inside a failing overload alternative. We have not measured this on a
+synthetic overloaded header. No current statement header contains an overloaded name.
 
 ### Boundary sweeps and evidence independence
 
@@ -224,15 +243,15 @@ In [`profiles.rs`](../formal/rust/tests/profiles.rs) and
 [`differential.rs`](../formal/rust/tests/differential.rs), we sweep both boundary
 scanners in [`formal/rust/src/lib.rs`](../formal/rust/src/lib.rs) against
 naive references across block edges, block-end lengths, short inputs and
-threshold values, and we check that eight targeted source mutants of `src/lib.rs`
-(three block-rule mutants plus frame-hop alignment, narrow wrapping `abs`,
+threshold values. Eight targeted source mutants of `src/lib.rs` must fail.
+They are three block-rule mutants plus frame-hop alignment, narrow wrapping `abs`,
 skipped-window stride, ignored right channel, and inclusive threshold with
-explicit restoration) fail. We also replay 32 sparse stereo PCM16 pilot fixtures
+explicit restoration. We also replay 32 sparse stereo PCM16 pilot fixtures
 and three channel controls from [`formal/replay/fixtures.json`](../formal/replay/fixtures.json)
 across compiled Rust ([`replay.rs`](../formal/rust/examples/replay.rs)) and
 executable Lean ([`Replay.lean`](../formal/replay/Replay.lean)) against an
-independent running-sum oracle. We distinguish which evidence is independent of
-our owned Rust code and which shares its structure:
+independent running-sum oracle. We separate evidence that is independent of
+our owned Rust code from evidence that shares its structure.
 
 - **Independent of our owned Rust.** The Lean model
   ([`PcmBounds.lean`](../formal/lean/PcmBounds.lean),
@@ -264,7 +283,7 @@ our owned Rust code and which shares its structure:
   `src/lib.rs` (including the three block-rule mutants), but it would miss a
   misreading of McGill v1r0 shared by both the reference and `src/lib.rs`.
   The cross-check against the global publication search covers that gap only
-  in part; closing it for a given input requires an observation from the
+  in part. Closing it for a given input requires an observation from the
   original McGill program. Similarly, `prediction` rows in
   `verification/fixtures.json` and inputs shorter than five samples have no
   direct McGill observation, and [`verification/observe.rs`](../verification/observe.rs)
@@ -306,28 +325,33 @@ shows workflow commands and elapsed times per Actions step. The replay
 scripts print intermediate and generated file hashes and axiom reports.
 We do not time individual commands within the replay step.
 
-We now replay the two extracted-gate refinement theorems
+We replay the two extracted-gate refinement theorems
 (`FirstSlice.Extracted.pcm_magnitude_refines` and
 `FirstSlice.Extracted.five_sample_hit_refines`) across all six independent
 kernels via `lake comparator --paranoid` inside a Bubblewrap sandbox
-([verify2fmodel#330](https://github.com/turian/verify2fmodel/pull/330)),
-configured by [`formal/aeneas/GateRules.lean`](../formal/aeneas/GateRules.lean),
+([verify2fmodel#330](https://github.com/turian/verify2fmodel/pull/330)).
+The replay is configured by [`formal/aeneas/GateRules.lean`](../formal/aeneas/GateRules.lean),
 [`formal/aeneas/GateChallenge.lean`](../formal/aeneas/GateChallenge.lean),
 [`formal/aeneas/comparator.json`](../formal/aeneas/comparator.json),
 [`formal/aeneas/controls.rs`](../formal/aeneas/controls.rs),
 [`formal/aeneas/compare_gate.rs`](../formal/aeneas/compare_gate.rs), and
 [`formal/aeneas/check-refinement.rs`](../formal/aeneas/check-refinement.rs).
-The extraction check pins the frozen `PcmStart.lean` SHA-256 digest (and
+
+The extraction check pins the frozen `PcmStart.lean` SHA-256 digest, and
 [`formal/inputs.sha256`](../formal/inputs.sha256) pins `GateChallenge.lean` and
-`GateRules.lean`), runs nine Comparator policy/schema controls (rejecting
-unknown top-level keys, duplicate keys, disallowed axioms, and module drift) and
-exact-order six-kernel receipt controls (with damaged-log and adjacent-swap
-negative controls), and verifies that Comparator rejects two planted statement
-weakenings (`_same : a = b` on `five_sample_hit_refines` and dropping
-`∧ r.val ≤ 32768` on `pcm_magnitude_refines`), a `GateRules.lean` transitive
-definition-mismatch control (`200 <` → `199 <` in `fiveSampleHit`), and a
-planted fourth axiom (`axiom fourth : False` in `MagnitudeRefinement.lean`)
-before replaying the restored proofs on all six kernels. Across the core model (`57` statements) and the extracted gate (`2`
+`GateRules.lean`. The check runs nine Comparator policy/schema controls, which
+reject unknown top-level keys, duplicate keys, disallowed axioms and module
+drift. It runs exact-order six-kernel receipt controls, with damaged-log and
+adjacent-swap negative controls. Before replaying the restored proofs on all
+six kernels, it verifies that Comparator rejects each planted change below.
+
+- Two statement weakenings, `_same : a = b` on `five_sample_hit_refines` and
+  dropping `∧ r.val ≤ 32768` on `pcm_magnitude_refines`.
+- A `GateRules.lean` transitive definition-mismatch control (`200 <` → `199 <`
+  in `fiveSampleHit`).
+- A planted fourth axiom (`axiom fourth : False` in `MagnitudeRefinement.lean`).
+
+Across the core model (`57` statements) and the extracted gate (`2`
 statements), `59` Comparator-frozen theorems are replayed across all six
 independent kernels.
 

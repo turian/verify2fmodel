@@ -29,9 +29,9 @@ We hash that UTF-8 line including its final LF to obtain `receipt_sha256`.
 | `public` | We require the same handoff on `main` with public metadata. A change of archive bytes or verifier revision requires a separate receipt. |
 
 The current candidate adapter pins **0.9.4** (`adapters/release/bundle.rs`) in
-the source archive, wheel metadata and CPU evidence (with **0.9.4** already
-qualified on `main` at [`results/torch2fmodel/0.9.4/independent.json`](../../results/torch2fmodel/0.9.4/independent.json)),
-while the two historical controls still require **0.9.0**. We select the
+the source archive, wheel metadata and CPU evidence. **0.9.4** is already
+qualified on `main` at [`results/torch2fmodel/0.9.4/independent.json`](../../results/torch2fmodel/0.9.4/independent.json).
+The two historical controls still require **0.9.0**. We select the
 version from the caller before reading the archives. We use the same version
 when observing the original, altered and restored installations. The public
 0.9.0, 0.9.1, 0.9.2, 0.9.3 and 0.9.4 qualifications remain reproducible at
@@ -96,21 +96,24 @@ absolute tolerances of 1e−8 for AvgModDiff1B, 1e−9 for ADBB and 4e−8 for e
 score. We also require the observed `clipped` score to equal
 `raw.clamp(0.0, 100.0)` with non-negative zero (rejecting `-0.0`). The adapter
 observes the public read plan separately from the waveform
-calls to `features` and `score`. We run outside the checkouts, reject a missing
-feature, reordered frames, a changed wheel digest and an installed scorer
-that compares the reference to itself. Even if the mutation installation or
-observation fails, we attempt to reinstall the approved wheel, rerun the
-checker and require byte-identical observations. Failure of either step blocks
-the receipt. When both fail, we report both errors. [Scope and remaining work](https://github.com/turian/verify2fmodel/issues/7)
+calls to `features` and `score`. We run outside the checkouts. The checker must
+reject a missing feature, reordered frames, a changed wheel digest and an
+installed scorer that compares the reference to itself. Even if the mutation
+installation or observation fails, we attempt to reinstall the approved wheel,
+rerun the checker and require byte-identical observations. Failure of either
+step blocks the receipt. When both fail, we report both errors. We track
+[scope and remaining work](https://github.com/turian/verify2fmodel/issues/7) separately.
 
 ## Separate five-sample check
 
 We use [four complete mono windows](gate.rs) to check the installed
 `mcgill_frames` against the [frozen gate decisions](https://github.com/turian/verify2fmodel/issues/51).
-Every frame list is empty, so we compare the inclusive bounds. We require
-an inclusive threshold to change only the sum of 200 and absolute value
-before widening to change only the sum of 32,768. We log this finite check
-separately. The 0.9.0 stereo receipt above predates it.
+The windows sum to 199, 200, 201 and 32,768. Every frame list is empty, so we
+compare the inclusive bounds. Each of two mutations must change exactly one
+decision. An inclusive threshold must change only the window that sums to 200.
+Taking the absolute value before widening must change only the window that sums
+to 32,768. We log this finite check separately. The 0.9.0 stereo receipt above
+predates it.
 
 ## Compare portable results from the installed wheel
 

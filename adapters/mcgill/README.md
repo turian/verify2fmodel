@@ -1,10 +1,10 @@
 # McGill PQevalAudio characterization claims and pin-keyed summary gate
 
-We lock in the measured McGill PQevalAudio Basic v1r0 findings from
+[claims.rs](claims.rs) turns the measured McGill PQevalAudio Basic v1r0 findings from
 [verify2fmodel#246](https://github.com/turian/verify2fmodel/issues/246) and
 [verify2fmodel#259](https://github.com/turian/verify2fmodel/issues/259#issuecomment-7817981458)
-as compact deterministic Rust checks in [claims.rs](claims.rs), running inside
-the existing PR test suite without adding a new CI workflow.
+into compact deterministic Rust checks. They run inside the existing PR test
+suite, so they need no new CI workflow.
 
 ## Pin-keyed summary gate
 
@@ -12,7 +12,8 @@ the existing PR test suite without adding a new CI workflow.
 (`3ea1d0d6edc72ca5a13566369e011c35a485c81d72b0d4812e6025252a175b7a`), GNU Octave
 `8.4.0`, and `ffmpeg 6.1.1-3ubuntu5`.
 [characterization-summary.json](characterization-summary.json) is keyed by the
-exact SHA-256 of `pins.json`, and [claims.rs](claims.rs) binds it directly to:
+exact SHA-256 of `pins.json`, and [claims.rs](claims.rs) binds it directly to
+two release-path sources.
 
 - the authoritative release-path McGill archive constants
   `PINNED_MCGILL_SHA256` in [adapters/odaq/receipt.rs](../odaq/receipt.rs) and
@@ -20,14 +21,14 @@ exact SHA-256 of `pins.json`, and [claims.rs](claims.rs) binds it directly to:
 - the newest committed release record under
   `results/torch2fmodel/*/odaq.json` (`0.9.4` today).
 
-We do **not** read `.github/workflows/odaq.yml` (scheduled for retirement in
-[verify2fmodel#233](https://github.com/turian/verify2fmodel/issues/233)) and do
-**not** hardcode the frozen historical `0.9.1` record. Any change to the
-release-path McGill pin, any newer release record using an updated Octave or
-`ffmpeg` runtime, or any bump to `pins.json` without updating
-`characterization-summary.json` fails `cargo test --locked --bins` in
-milliseconds, while an honest forward re-pin of both `pins.json` and
-`characterization-summary.json` succeeds cleanly.
+The gate reads neither `.github/workflows/odaq.yml`, which is scheduled for
+retirement in [verify2fmodel#233](https://github.com/turian/verify2fmodel/issues/233),
+nor a hardcoded copy of the frozen historical `0.9.1` record.
+`cargo test --locked --bins` fails within milliseconds on any change to the
+release-path McGill pin, on any newer release record that uses an updated Octave
+or `ffmpeg` runtime, and on any bump to `pins.json` without a matching update to
+`characterization-summary.json`. A forward re-pin that updates both `pins.json`
+and `characterization-summary.json` passes.
 
 ## Unequal-length witness and `PQopt.DataBounds`
 
@@ -39,22 +40,27 @@ milliseconds, while an honest forward re-pin of both `pins.json` and
   - `N = 8192` (`16428` bytes, SHA-256 `eb3ab317d2f2676c32d591f6cc595e41630e2bc0b569d26d5ba74e5367c0cdc2`)
   - `N = 4096` (`8236` bytes, SHA-256 `bc9a4977e54c80620d129fd41076e5fbcc4edac14742e127c9b7e9704736853f`)
 
-  Unmodified McGill under GNU Octave `8.4.0` pinned to `OMP_NUM_THREADS=1`,
-  `OPENBLAS_NUM_THREADS=1`, `MKL_NUM_THREADS=1`, `OPENBLAS_CORETYPE=Haswell`,
-  `fftw('threads', 1)`, and `fftw('planner', 'estimate')` on FMA-capable x86-64
-  hosts scores `ADBB = 3.3609510895500123` (`0x400ae33a5328953d`,
-  `ODG = -1.1729434965884389`, `0xbff2c460665e73a4`) on `(8192, 4096)` and
-  `ADBB = 3.335251796975415` (`0x400aae987e7f7a24`,
-  `ODG = -0.73566682851724075`, `0xbfe78a9529277990`) on `(4096, 8192)`, versus
-  `ADBB = 0.0` on equal-length `(8192, 8192)` and `(4096, 4096)` controls
-  (reproduced at `0 ULP` across 6 independent Modal sandboxes spanning Zen 3
-  without AVX-512 and Zen 4 with AVX-512 in `ap-SzmOhiX3C8RMpw9OL4tTcb`;
-  leaving `OMP_NUM_THREADS` unset defaults GNU Octave `8.4.0` to
+  The shorter WAV is a prefix of the longer one, so the two streams are
+  identical over the minimum length that McGill announces. Unmodified McGill
+  under GNU Octave `8.4.0` nevertheless reports a nonzero `ADBB` whenever the
+  lengths differ. We pinned `OMP_NUM_THREADS=1`, `OPENBLAS_NUM_THREADS=1`,
+  `MKL_NUM_THREADS=1`, `OPENBLAS_CORETYPE=Haswell`, `fftw('threads', 1)`, and
+  `fftw('planner', 'estimate')` on FMA-capable x86-64 hosts.
+  - `(8192, 4096)` scores `ADBB = 3.3609510895500123` (`0x400ae33a5328953d`,
+    `ODG = -1.1729434965884389`, `0xbff2c460665e73a4`).
+  - `(4096, 8192)` scores `ADBB = 3.335251796975415` (`0x400aae987e7f7a24`,
+    `ODG = -0.73566682851724075`, `0xbfe78a9529277990`).
+  - The equal-length `(8192, 8192)` and `(4096, 4096)` controls score `ADBB = 0.0`.
+
+  These values reproduced at `0 ULP` across 6 independent Modal sandboxes
+  spanning Zen 3 without AVX-512 and Zen 4 with AVX-512 in
+  `ap-SzmOhiX3C8RMpw9OL4tTcb`. Two runtime settings move them. Leaving
+  `OMP_NUM_THREADS` unset defaults GNU Octave `8.4.0` to
   `fftw('threads') = min(nproc, 3)` (`3` on `nproc >= 3` hosts), shifting those
   three outputs to `0xbff2c460665e731a`,
-  `0x400aae987e7f7a25`, and `0xbfe78a95292777d8`, while disabling FMA in glibc
-  `libm` shifts `(4096, 8192)` `ADBB` by `-1 ULP` to `0x400aae987e7f7a23`; see
-  [verify2fmodel#268#issuecomment-7823611582](https://github.com/turian/verify2fmodel/issues/268#issuecomment-7823611582)).
+  `0x400aae987e7f7a25`, and `0xbfe78a95292777d8`. Disabling FMA in glibc
+  `libm` shifts `(4096, 8192)` `ADBB` by `-1 ULP` to `0x400aae987e7f7a23`
+  ([verify2fmodel#268#issuecomment-7823611582](https://github.com/turian/verify2fmodel/issues/268#issuecomment-7823611582)).
   [claims.rs](claims.rs) regenerates both WAVs in memory and verifies their exact
   byte lengths, prefix identity, SHA-256 digests, and pinned runtime contract on
   every test run. The live fail-closed WAV ingestion guard is tracked separately
@@ -68,45 +74,50 @@ milliseconds, while an honest forward re-pin of both `pins.json` and
 ## Band-probability qualification receipts, guard checks, and numerical budget notes
 
 - **Qualification-corpus band-probability receipts (`MEASURED`, Modal `ap-Uuy0ryep5XLTC8RdJ5ts84`).**
-  Across all `392` stereo qualification trials (`210` ODAQ trials / `194` distinct
-  pairs, `121,191` retained frames, `26,419,638` band evaluations, manifest
-  `42ad571d…`; and `182` SASSEC pairs, `81,094` retained frames, `17,678,492`
-  band evaluations, `SASSEC.zip` `775de730…`), both `torch2fmodel` (`origin/main`
-  `eb8e1038`, pre-guard and post-guard) and pinned McGill `MOV/PQmovPD.m` line
-  `40` (`df2ffcbe…`, verified `0 ULP` observer invariance) produced `0` negative
-  probabilities, `0` `-0.0` sign bits, `0` `[-4*eps, 0)` guard triggers, `0`
-  values `> 1`, `0` non-finite values, and `0` zero/non-zero disagreements
-  ([verify2fmodel#259#issuecomment-7824821714](https://github.com/turian/verify2fmodel/issues/259#issuecomment-7824821714)):
+  On real qualification audio, no band probability left `[0, 1]`. Both
+  `torch2fmodel` (`origin/main` `eb8e1038`, pre-guard and post-guard) and pinned
+  McGill `MOV/PQmovPD.m` line `40` (`df2ffcbe…`, verified `0 ULP` observer
+  invariance) produced `0` negative probabilities, `0` `-0.0` sign bits, `0`
+  `[-4*eps, 0)` guard triggers, `0` values `> 1`, `0` non-finite values, and `0`
+  zero/non-zero disagreements
+  ([verify2fmodel#259#issuecomment-7824821714](https://github.com/turian/verify2fmodel/issues/259#issuecomment-7824821714)).
+  The corpus covers all `392` stereo qualification trials. These are `210` ODAQ
+  trials / `194` distinct pairs (`121,191` retained frames, `26,419,638` band
+  evaluations, manifest `42ad571d…`) and `182` SASSEC pairs (`81,094` retained
+  frames, `17,678,492` band evaluations, `SASSEC.zip` `775de730…`).
   - **ODAQ (`26,419,638` bands):** `min(raw_p) = 0.0`, `min(p > 0) = 2^-53 = 1.1102230246251565e-16` (`0x3ca0000000000000`), `zero_count = 3,883,904` (`14.701%`, all from `1 - 0.5^x` cancellation with `max(-expm1) = 5.5511e-17`), `p0.1 = p1 = 0.0` (`2^-53` / `2^-53` on `p > 0`), `min(1 - p) = 0.0` (`4,162,861` ones), max Torch-vs-McGill diff `1.4688e-13` overall and `2^-53` below `1e-6` (`max |Δ log10 p| = 8.6957e-6`, `max rel diff = 2.0022e-5`).
   - **SASSEC (`17,678,492` bands):** `min(raw_p) = 0.0`, `min(p > 0) = 2^-53 = 1.1102230246251565e-16` (`0x3ca0000000000000`), `zero_count = 4,869,302` (`27.544%`: `3,509,365` from `1 - 0.5^x` cancellation plus `1,359,937` with `x = 0`, comprising `1,359,884` (`218 × 6,238`) from the 14 identity pairs and `53` additional `x = 0` bands from non-identity pairs), `p0.1 = p1 = 0.0` (`2^-53` / `3·2^-53` on `p > 0`), `min(1 - p) = 0.0` (`4,555,293` ones), max Torch-vs-McGill diff `8.4754e-13` overall and `2^-53` below `1e-6` (`max |Δ log10 p| = 3.2037e-8`, `max rel diff = 7.3767e-8`).
   - All `1,522` McGill preroll frames (`469` ODAQ + `1,053` SASSEC) also had `0` negative and `0` non-finite probabilities (`min = 0.0`).
 - **Missing-guard injection witness and guard checks.** Across a 7,194-band
   synthetic sweep under Octave `8.4.0` IEEE-754 round-to-nearest-even, `PQmovPD`
   produced `0` negative probabilities. However, `MOV/PQmovPD.m` has no `[0, 1]`
-  guard: injecting `-2^-52 = -2.220446049250313e-16` (`0xbcb0000000000000`,
-  `1 ULP` above `1.0` reflected via `1.0 - (1.0 + 2^-52)`, distinct from
-  `1 ULP` below `0.0`, which is `-2^-1074 ≈ -4.9406564584124654e-324`;
-  [torch2fmodel#401](https://github.com/turian/torch2fmodel/issues/401)) across
-  all 109 bands is silently amplified `109×` by McGill's `PQframeMOV` to
-  `Pc = -2.4202861936828413e-14` (`ADBB = 0`), whereas
-  `torch2fmodel.detection.pool_detection` raises `ValueError`.
+  guard. We injected `-2^-52 = -2.220446049250313e-16` (`0xbcb0000000000000`)
+  across all 109 bands. This value is `1 ULP` above `1.0` reflected via
+  `1.0 - (1.0 + 2^-52)`, distinct from `1 ULP` below `0.0`, which is
+  `-2^-1074 ≈ -4.9406564584124654e-324`
+  ([torch2fmodel#401](https://github.com/turian/torch2fmodel/issues/401)).
+  McGill's `PQframeMOV` silently amplifies it `109×` to
+  `Pc = -2.4202861936828413e-14` (`ADBB = 0`).
+  `torch2fmodel.detection.pool_detection` raises `ValueError` on the same input.
   `validate_band_probabilities` enforces finite values in `[0, 1]` and rejects
   `-0.0`, matching the forward clamp in
-  [torch2fmodel#408](https://github.com/turian/torch2fmodel/pull/408), and
+  [torch2fmodel#408](https://github.com/turian/torch2fmodel/pull/408).
   [claims.rs](claims.rs) checks both the synthetic boundary witnesses and the
   seven transcribed summary boundary values from each committed ODAQ and SASSEC
   qualification receipt on every test run.
 - **`1 - 0.5^x` cancellation and `L -> 0+` pole.** At `x = 1e-16`, exact
-  `1 - 0.5^(1e-16) ≈ 6.931471805599453e-17 > 2^-54 ≈ 5.551115123125783e-17`, so
-  correctly rounded IEEE-754 binary64 evaluates `0.5^(1e-16) = 1 - 2^-53` and
-  naive `1 - 0.5^(1e-16) = 2^-53 ≈ 1.1102230246251565e-16` (`~60.2%` relative
-  error, not `0.0` / `100%` cancellation), while outward-rounded interval
-  arithmetic (`octave-interval`) encloses `[0, 2^-53]` (width `1.11e-16`)
-  versus `[6.9314718055994503e-17, 6.931471805599454e-17]` for
+  `1 - 0.5^(1e-16) ≈ 6.931471805599453e-17 > 2^-54 ≈ 5.551115123125783e-17`.
+  Correctly rounded IEEE-754 binary64 therefore evaluates `0.5^(1e-16) = 1 - 2^-53`,
+  and naive `1 - 0.5^(1e-16) = 2^-53 ≈ 1.1102230246251565e-16`. The relative
+  error is `~60.2%`, short of complete (`0.0` / `100%`) cancellation.
+  Outward-rounded interval arithmetic (`octave-interval`) encloses the naive
+  form in `[0, 2^-53]` (width `1.11e-16`), compared with
+  `[6.9314718055994503e-17, 6.931471805599454e-17]` for
   `-expm1(x * ln(0.5))` (`3.0 × 10^15×` tighter). Complete binary64
   cancellation to `0.0` (`100%` relative error) begins once
-  `1 - 0.5^x <= 2^-54`, i.e. `x <= -ln(1 - 2^-54) / ln(2) ≈ 8.008566259537294e-17`
-  (checked in [claims.rs](claims.rs) at `x = 5e-17` and `8e-17`). In a
+  `1 - 0.5^x <= 2^-54`, that is, for
+  `x <= -ln(1 - 2^-54) / ln(2) ≈ 8.008566259537294e-17`.
+  [claims.rs](claims.rs) checks this at `x = 5e-17` and `8e-17`. In a
   [direct Octave evaluation](https://modal.com/apps/turian/main/ap-dB4pxeImxr5tnRYmTh4his),
   `1 - 0.5^x` returned zero for both, while `-expm1(x * ln(0.5))` gave
   `3.4657359027997264e-17` and `5.545177444479563e-17`. The smaller input
@@ -136,8 +147,8 @@ milliseconds, while an honest forward re-pin of both `pins.json` and
   McGill's analytical `1019.5 Hz` Hann-window gain differs from the literal
   ITU-R BS.1387-1 §2.1.3 10-frame maximum DFT modulus calibration on a
   zero-phase binary64 sine by `-5.68 × 10^-7` (`-0.000005 dB` for
-  `literal / analytical`; equivalently, analytical gain is `+5.68 × 10^-7` /
-  `+0.000005 dB` higher). For the sampled phases `45°` and `90°`, analytical gain was higher
+  `literal / analytical`). Equivalently, analytical gain is `+5.68 × 10^-7` /
+  `+0.000005 dB` higher. For the sampled phases `45°` and `90°`, analytical gain was higher
   by `+1.24 × 10^-7` and `+5.69 × 10^-7`, respectively. Zero-phase PCM16
   quantization increased this difference to `+1.02 × 10^-6`
   (`+0.000009 dB`). End-to-end 2f score impact across corpora remains
@@ -145,12 +156,13 @@ milliseconds, while an honest forward re-pin of both `pins.json` and
 
 ## Bidirectional `torch2fmodel` mirror record
 
-Recorded in full at
-[verify2fmodel#259#issuecomment-7817981458](https://github.com/turian/verify2fmodel/issues/259#issuecomment-7817981458)
+We replayed unequal-length, negative-EHS and non-finite inputs against
+`torch2fmodel` on CPU and CUDA. All `80/80` cases (`40` CPU + `40` CUDA) raised
+`ValueError`. These were `40/40` CPU semantic rejections, `27/40` CUDA semantic
+rejections on `two_f_model`, `TwoFModel`, and `score_batch`, and `13/40` CUDA
+CPU-only tensor-guard rejections on `score`, `mcgill_detection`, and
+`pool_detection`. The full record is at
+[verify2fmodel#259#issuecomment-7817981458](https://github.com/turian/verify2fmodel/issues/259#issuecomment-7817981458),
 with Modal L4 spend receipt
 [torchzimtohrli#229#issuecomment-7817831234](https://github.com/turian/torchzimtohrli/issues/229#issuecomment-7817831234)
-(`ap-3Dp4wbBITrXRtwBY2DhRfx`, `torch2fmodel` `ef6edea87b3ed6e8956377584dab9821bd0407ba`):
-`80/80` cases (`40` CPU + `40` CUDA) raised `ValueError` (`40/40` CPU semantic
-rejections; `27/40` CUDA semantic rejections on `two_f_model`, `TwoFModel`, and
-`score_batch` plus `13/40` CUDA CPU-only tensor-guard rejections on `score`,
-`mcgill_detection`, and `pool_detection`).
+(`ap-3Dp4wbBITrXRtwBY2DhRfx`, `torch2fmodel` `ef6edea87b3ed6e8956377584dab9821bd0407ba`).

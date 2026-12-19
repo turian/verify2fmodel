@@ -12,11 +12,11 @@ with the [April 2020 AudioLabs supplement](https://www.audiolabs-erlangen.de/res
 (which recalibrated the 2f regression for McGill `PQevalAudio` Basic v1r0). The
 [archive and CSV digests](https://github.com/turian/torch2fmodel/blob/7d41aacdf1c23d6891f7e429d2929910298824c2/experiments/six-pairs/results/sassec-182-79007e9.jsonl#L1)
 identify 182 ordered reference/test pairs of aligned 48 kHz stereo PCM16
-sharing 14 references. Because these 182 SASSEC pairs are the published
-April 2020 AudioLabs calibration targets, matching them verifies numerical
-parity against the historical reference rather than unseen perceptual
-generalization (primary-text auditing of Kastner 2024 is tracked in
-[verify2fmodel#294](https://github.com/turian/verify2fmodel/issues/294)).
+sharing 14 references. These 182 SASSEC pairs are the published
+April 2020 AudioLabs calibration targets. Matching them verifies numerical
+parity with the historical reference and does not test perceptual
+generalization to unseen audio. A primary-text audit of Kastner 2024 is tracked in
+[verify2fmodel#294](https://github.com/turian/verify2fmodel/issues/294).
 In McGill `PQevalAudio` Basic v1r0 ([Kabal, 2002](https://www.mmsp.ece.mcgill.ca/Documents/Reports/2002/KabalR2002v2.pdf))
 and [torch2fmodel (`v0.9.3` `power.py#L26`)](https://github.com/turian/torch2fmodel/blob/151f26571a025bab0f99623c0cbd24ce830db983/torch2fmodel/power.py#L26),
 the default playback-level scaling assumes `Lp = 92 dB SPL` for a full-scale
@@ -39,8 +39,8 @@ With [OMP and OpenBLAS each limited to one thread](https://github.com/turian/tor
 the two Algo7 features differed from their archived values by one and ten
 binary64 steps. The rounded score agreed. Our 6-sandbox GNU Octave 8.4.0
 bisect ([verify2fmodel#268#issuecomment-7823611582](https://github.com/turian/verify2fmodel/issues/268#issuecomment-7823611582))
-explains the one-step `AvgModDiff1B` shift (`fftw("threads") = min(nproc, 3)`
-with `OMP_NUM_THREADS` unset vs `1` with `OMP_NUM_THREADS=1`), while the
+explains the one-step `AvgModDiff1B` shift. Octave uses `fftw("threads") = min(nproc, 3)`
+with `OMP_NUM_THREADS` unset and `1` with `OMP_NUM_THREADS=1`. The
 ten-step shift remains unexplained (`cause UNMEASURED, not reproduced by the bisect`).
 
 ### What failed on our wheel
@@ -104,10 +104,10 @@ remains unmeasured.
 
 **Publication interpretation.** [Clause 3 of our frozen reading](https://github.com/turian/torch2fmodel/blob/68a921c33b9aa064972b028e36e310fc595cde0e/research/publications-only/spec.md#reference-samples-and-frame-coordinates)
 retains every candidate frame on the chosen grid that intersects the active
-bound, while clause 4 leaves complete-frame vs right-padded end policies
-underspecified (our verified Rust scanner in
+bound. Clause 4 leaves the choice between complete-frame and right-padded end
+policies underspecified. Our verified Rust scanner in
 [`formal/rust/src/lib.rs`](../formal/rust/src/lib.rs#L67-L70) treats all
-zero-origin frame starts before EOF as candidates, allowing right padding). On
+zero-origin frame starts before EOF as candidates, allowing right padding. On
 a separate late-tail fixture, both the complete-frame and right-padded
 zero-origin candidate grids keep frames 6–12, whereas [McGill, audioeval-rs
 and PyEvalAudio kept 7–11, and Seabass kept 7–10](https://github.com/turian/torch2fmodel/blob/7d41aacdf1c23d6891f7e429d2929910298824c2/experiments/upstream-paper/README.md#results-on-four-pinned-implementations).

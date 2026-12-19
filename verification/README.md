@@ -1,8 +1,9 @@
 # Which decision differs?
 
-We compare supplied features and synthetic reference signals with the
-[portable fixtures](fixtures.json). A caller can submit only the stages it
-exposes. We check the unrounded score before clipping, distinguish an absent
+Any 2f-model implementation can check its decisions on the supplied features
+and synthetic reference signals in the [portable fixtures](fixtures.json).
+A caller can submit only the stages it exposes, and the checker names the first
+differing field. We check the unrounded score before clipping, distinguish an absent
 window from a start at sample zero and compare every retained frame in order.
 This covers part of [the compatibility study](https://github.com/turian/verify2fmodel/issues/6).
 The [installed Torch adapter](../adapters/release/README.md#compare-portable-results-from-the-installed-wheel)
@@ -31,9 +32,9 @@ target/debug/portable-controls "$work/bin/portable-check" --example "$work/resul
 The [JSON reader](check.rs) checks identity, order, types, input digests and
 completeness. The [Rust comparator](compare.rs) receives the two sets of
 operands and reports the first differing field in each failing row. Exit 0
-requires all requested cases to pass. We report each omitted stage's cases as
-`NOT MEASURED`. A mismatch exits 1. An incomplete or invalid submission exits
-2 before numerical comparison. The installed checker embeds the fixtures and
+requires all requested cases to pass. A mismatch exits 1. An incomplete or
+invalid submission exits 2 before numerical comparison. We report each omitted
+stage's cases as `NOT MEASURED`. The installed checker embeds the fixtures and
 comparator. We run the positive, changed and restored cases outside the checkout.
 The submission supplies data only.
 
