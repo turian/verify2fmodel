@@ -672,8 +672,28 @@ fn check_lakefile_at(root: &Path) -> Result<()> {
     Ok(())
 }
 
+fn json_members(valid_json: &str) -> usize {
+    let mut quoted = false;
+    let mut count = 0;
+    let mut bytes = valid_json.bytes();
+    while let Some(b) = bytes.next() {
+        match b {
+            b'\\' => {
+                bytes.next();
+            }
+            b'"' => quoted = !quoted,
+            b':' if !quoted => count += 1,
+            _ => {}
+        }
+    }
+    count
+}
+
 fn read_comparator_config(text: &str) -> Result<(Vec<String>, BTreeSet<String>)> {
     let doc: serde_json::Value = serde_json::from_str(text)?;
+    if json_members(text) != json_members(&doc.to_string()) {
+        return Err("comparator.json contains a duplicate JSON key".into());
+    }
     let theorems = doc
         .get("theorem_names")
         .and_then(serde_json::Value::as_array)
@@ -695,77 +715,133 @@ fn read_comparator_config(text: &str) -> Result<(Vec<String>, BTreeSet<String>)>
         .get("permitted_axioms")
         .and_then(serde_json::Value::as_array)
         .ok_or("comparator.json missing permitted_axioms array")?;
+    if raw_axioms.len() != allowed.len() {
+        return Err("comparator.json must permit exactly the three standard axioms".into());
+    }
     for val in raw_axioms {
         let axiom = val
             .as_str()
             .ok_or("comparator.json permitted_axioms must contain strings")?;
-        if !allowed.contains(axiom) {
-            return Err(format!("comparator.json permits disallowed axiom {axiom}").into());
+        if !allowed.contains(axiom) || !permitted.insert(axiom.to_owned()) {
+            return Err(
+                format!("comparator.json permits disallowed or duplicate axiom {axiom}").into(),
+            );
         }
-        permitted.insert(axiom.to_owned());
     }
     Ok((theorems, permitted))
 }
 
+fn axiom_name_char(c: char) -> bool {
+    c.is_alphanumeric() || matches!(c, '_' | '\'' | '.' | '?')
+}
+
+fn parse_axiom_report_data(data: &str) -> Option<(&str, Option<Vec<&str>>)> {
+    let (name, tail) = data
+        .trim_end_matches('\n')
+        .strip_prefix('\'')?
+        .split_once("' ")?;
+    if name.is_empty() || !name.chars().all(axiom_name_char) {
+        return None;
+    }
+    if tail == "does not depend on any axioms" {
+        return Some((name, None));
+    }
+    let deps = tail
+        .strip_prefix("depends on axioms: [")?
+        .strip_suffix(']')?;
+    if deps.is_empty() || deps.contains(']') {
+        return None;
+    }
+    let mut axioms = Vec::new();
+    for (idx, part) in deps.split(',').enumerate() {
+        let axiom = if idx == 0 {
+            part
+        } else {
+            let trimmed = part.trim_start_matches([' ', '\n']);
+            if trimmed.len() == part.len() {
+                return None;
+            }
+            trimmed
+        };
+        if axiom.is_empty() || !axiom.chars().all(axiom_name_char) {
+            return None;
+        }
+        axioms.push(axiom);
+    }
+    Some((name, Some(axioms)))
+}
+
+fn parse_lean_json_messages(stdout: &[u8], stderr: &[u8]) -> Result<Vec<serde_json::Value>> {
+    let mut messages = Vec::new();
+    for bytes in [stdout, stderr] {
+        let text = std::str::from_utf8(bytes)?;
+        for line in text.lines().filter(|s| !s.trim().is_empty()) {
+            messages.push(
+                serde_json::from_str(line)
+                    .map_err(|err| format!("Lean JSON diagnostic error: {err}: {line}"))?,
+            );
+        }
+    }
+    Ok(messages)
+}
+
 fn check_axiom_report(
-    output: &str,
+    script_path: &Path,
+    messages: &[serde_json::Value],
     expected_theorems: &[&str],
     permitted_axioms: &BTreeSet<String>,
 ) -> Result<()> {
-    let mut seen = BTreeSet::new();
-    let mut lines = output.lines();
-    while let Some(line) = lines.next() {
-        if let Some((prefix, _)) = line.split_once("' does not depend on any axioms") {
-            let name = prefix
-                .rsplit('\'')
-                .next()
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| format!("malformed axiom line: {line}"))?;
-            if !seen.insert(name.to_owned()) {
-                return Err(format!("duplicate axiom report for {name}").into());
-            }
-        } else if let Some((prefix, rest)) = line.split_once("' depends on axioms: [") {
-            let name = prefix
-                .rsplit('\'')
-                .next()
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| format!("malformed axiom line: {line}"))?;
-            let mut joined = rest.to_owned();
-            while !joined.ends_with(']') {
-                let Some(next) = lines.next() else {
-                    return Err(format!("unclosed axiom list: {line}").into());
-                };
-                if next.contains("' depends on axioms: [")
-                    || next.contains("' does not depend on any axioms")
-                {
-                    return Err(format!("unclosed axiom list: {line}").into());
-                }
-                joined.push(' ');
-                joined.push_str(next.trim());
-            }
-            let body = joined
-                .strip_suffix(']')
-                .ok_or_else(|| format!("unclosed axiom list: {line}"))?;
-            for raw in body.split(',') {
-                let axiom = raw.trim();
-                if axiom.is_empty() {
-                    continue;
-                }
+    let expected_source = fs::canonicalize(script_path)?;
+    let mut expected_commands: BTreeMap<(u64, u64), &str> = expected_theorems
+        .iter()
+        .enumerate()
+        .map(|(idx, &theorem)| ((idx as u64 + 2, 0), theorem))
+        .collect();
+    let mut missing: BTreeSet<&str> = expected_theorems.iter().copied().collect();
+    for message in messages {
+        let file = message["fileName"]
+            .as_str()
+            .and_then(|s| fs::canonicalize(s).ok());
+        if message["severity"] != "information" || file.as_ref() != Some(&expected_source) {
+            return Err(format!("unexpected Lean diagnostic source or severity: {message}").into());
+        }
+        let (name, dependencies) = message["data"]
+            .as_str()
+            .and_then(parse_axiom_report_data)
+            .ok_or_else(|| format!("unrecognized Lean axiom report: {}", message["data"]))?;
+        if !missing.remove(name) {
+            return Err(format!("duplicate or unexpected axiom report for {name}").into());
+        }
+        let pos = &message["pos"];
+        let target = pos["line"]
+            .as_u64()
+            .zip(pos["column"].as_u64())
+            .and_then(|key| expected_commands.remove(&key));
+        if target != Some(name) {
+            return Err(format!(
+                "axiom report for {name} outside its #print axioms command at {pos}"
+            )
+            .into());
+        }
+        if let Some(deps) = dependencies {
+            for axiom in deps {
                 if !permitted_axioms.contains(axiom) {
                     return Err(
                         format!("theorem {name} depends on disallowed axiom {axiom}").into(),
                     );
                 }
             }
-            if !seen.insert(name.to_owned()) {
-                return Err(format!("duplicate axiom report for {name}").into());
-            }
         }
     }
-    for &theorem in expected_theorems {
-        if !seen.contains(theorem) {
-            return Err(format!("missing #print axioms report for {theorem}").into());
-        }
+    if !missing.is_empty() {
+        return Err(format!("missing #print axioms report for {missing:?}").into());
+    }
+    if !expected_commands.is_empty() {
+        return Err(format!(
+            "unmatched #print axioms commands at {:?}",
+            expected_commands.keys().collect::<Vec<_>>()
+        )
+        .into());
     }
     Ok(())
 }
@@ -787,24 +863,35 @@ fn run_axiom_check(
         .args([
             "env",
             "lean",
+            "--json",
             "-DwarningAsError=true",
+            "-Dpp.fullNames=true",
             "-DautoImplicit=false",
             "-DrelaxedAutoImplicit=false",
         ])
         .arg(&path)
         .output()?;
-    let combined = String::from_utf8([output.stdout, output.stderr].concat())?;
-    print!("{combined}");
     if !output.status.success() {
+        eprint!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
         return Err(format!(
             "lake env lean axiom check for {module} failed with {}",
             output.status
         )
         .into());
     }
-    check_axiom_report(&combined, theorems, permitted)?;
+    let messages = parse_lean_json_messages(&output.stdout, &output.stderr)?;
+    check_axiom_report(&path, &messages, theorems, permitted)?;
+    for msg in &messages {
+        if let Some(data) = msg["data"].as_str() {
+            println!("{data}");
+        }
+    }
     println!(
-        "Verified #print axioms for {} theorems in {module}.",
+        "Verified #print axioms (--json -Dpp.fullNames=true) for {} theorems in {module}.",
         theorems.len()
     );
     Ok(())
@@ -1596,21 +1683,40 @@ fn axiom_report_accepts_permitted_axioms_and_rejects_disallowed_or_missing() {
         );
     }
 
-    let ok_report = "\
-'FirstSlice.PcmBounds.bounds_exchange' depends on axioms: [propext]\n\
-info: /tmp/check.lean:3:0: 'FirstSlice.PcmBounds.signedMinimum' does not depend on any axioms\n\
-'FirstSlice.PcmBounds.starts_head_some_iff' depends on axioms: [propext, Classical.choice, Quot.sound]\n";
+    let script = Path::new("formal/lean/BoundsSpec.lean");
+    let other = Path::new("formal/lean/BandGeometry.lean");
     let expected = [
         "FirstSlice.PcmBounds.bounds_exchange",
         "FirstSlice.PcmBounds.signedMinimum",
         "FirstSlice.PcmBounds.starts_head_some_iff",
     ];
-    check_axiom_report(ok_report, &expected, &permitted).unwrap();
+    let ok_messages = vec![
+        serde_json::json!({
+            "fileName": script.to_string_lossy(),
+            "severity": "information",
+            "pos": {"line": 2, "column": 0},
+            "data": "'FirstSlice.PcmBounds.bounds_exchange' depends on axioms: [propext]\n"
+        }),
+        serde_json::json!({
+            "fileName": script.to_string_lossy(),
+            "severity": "information",
+            "pos": {"line": 3, "column": 0},
+            "data": "'FirstSlice.PcmBounds.signedMinimum' does not depend on any axioms\n"
+        }),
+        serde_json::json!({
+            "fileName": script.to_string_lossy(),
+            "severity": "information",
+            "pos": {"line": 4, "column": 0},
+            "data": "'FirstSlice.PcmBounds.starts_head_some_iff' depends on axioms: [propext, Classical.choice, Quot.sound]\n"
+        }),
+    ];
+    check_axiom_report(script, &ok_messages, &expected, &permitted).unwrap();
 
     // Missing theorem must fail.
     assert!(
         check_axiom_report(
-            ok_report,
+            script,
+            &ok_messages,
             &[
                 "FirstSlice.PcmBounds.bounds_exchange",
                 "FirstSlice.PcmBounds.missing_theorem",
@@ -1620,47 +1726,86 @@ info: /tmp/check.lean:3:0: 'FirstSlice.PcmBounds.signedMinimum' does not depend 
         .is_err()
     );
 
-    // Disallowed axioms (sorryAx, native_decide, custom axiom) must fail.
-    for bad in [
-        "'FirstSlice.PcmBounds.bounds_exchange' depends on axioms: [propext, sorryAx]\n",
-        "'FirstSlice.PcmBounds.bounds_exchange' depends on axioms: [Lean.ofReduceBool, Lean.trustCompiler]\n",
-        "'FirstSlice.PcmBounds.bounds_exchange' depends on axioms: [FirstSlice.PcmBounds.pcm16MagnitudeBound]\n",
+    // Wrong source file, severity, or command position must fail.
+    for (field, value) in [
+        ("fileName", serde_json::json!(other.to_string_lossy())),
+        ("severity", serde_json::json!("warning")),
+        ("pos", serde_json::json!({"line": 99, "column": 0})),
     ] {
+        let mut altered = ok_messages.clone();
+        altered[0][field] = value;
         assert!(
-            check_axiom_report(bad, &["FirstSlice.PcmBounds.bounds_exchange"], &permitted).is_err()
+            check_axiom_report(script, &altered, &expected, &permitted).is_err(),
+            "field {field} mutation must fail"
         );
     }
 
-    // Reject a comparator config permitting sorryAx.
+    // Disallowed axioms (sorryAx, native_decide, shadowed Audit.propext, custom axiom) must fail.
+    for bad in [
+        "'FirstSlice.PcmBounds.bounds_exchange' depends on axioms: [propext, sorryAx]\n",
+        "'FirstSlice.PcmBounds.bounds_exchange' depends on axioms: [Lean.ofReduceBool, Lean.trustCompiler]\n",
+        "'FirstSlice.PcmBounds.bounds_exchange' depends on axioms: [Audit.propext]\n",
+        "'FirstSlice.PcmBounds.bounds_exchange' depends on axioms: [FirstSlice.PcmBounds.pcm16MagnitudeBound]\n",
+    ] {
+        let msg = vec![serde_json::json!({
+            "fileName": script.to_string_lossy(),
+            "severity": "information",
+            "pos": {"line": 2, "column": 0},
+            "data": bad
+        })];
+        assert!(
+            check_axiom_report(script, &msg, &["FirstSlice.PcmBounds.bounds_exchange"], &permitted)
+                .is_err()
+        );
+    }
+
+    // Reject a comparator config permitting sorryAx or containing duplicate JSON keys.
     assert!(
         read_comparator_config(
-            r#"{"theorem_names":["A"],"permitted_axioms":["propext","sorryAx"]}"#
+            r#"{"theorem_names":["A"],"permitted_axioms":["propext","sorryAx","Quot.sound"]}"#
         )
         .is_err()
     );
+    let duplicate = include_str!("../comparator.json")
+        .replacen('{', r#"{"permitted_axioms":["sorryAx"],"#, 1);
+    assert!(read_comparator_config(&duplicate).is_err());
 }
 
 #[test]
 fn wrapped_multiline_axiom_reports_are_parsed_and_enforced() {
+    let script = Path::new("formal/lean/BoundsSpec.lean");
     let permitted: BTreeSet<String> = ALLOWED_AXIOMS.iter().map(|s| (*s).to_owned()).collect();
     let expected = [
         "FirstSlice.PcmSaturation.wrappingInt16Abs_nonneg_except_min",
         "FirstSlice.PcmSaturation.wrapping_i16_abs_of_min_fails_activity",
     ];
-    let wrapped_ok = "\
-'FirstSlice.PcmSaturation.wrappingInt16Abs_nonneg_except_min' depends on axioms: [propext,\n\
- Classical.choice,\n\
- Quot.sound]\n\
-'FirstSlice.PcmSaturation.wrapping_i16_abs_of_min_fails_activity' does not depend on any axioms\n";
-    check_axiom_report(wrapped_ok, &expected, &permitted).unwrap();
+    let wrapped_ok = vec![
+        serde_json::json!({
+            "fileName": script.to_string_lossy(),
+            "severity": "information",
+            "pos": {"line": 2, "column": 0},
+            "data": "'FirstSlice.PcmSaturation.wrappingInt16Abs_nonneg_except_min' depends on axioms: [propext,\n Classical.choice,\n Quot.sound]\n"
+        }),
+        serde_json::json!({
+            "fileName": script.to_string_lossy(),
+            "severity": "information",
+            "pos": {"line": 3, "column": 0},
+            "data": "'FirstSlice.PcmSaturation.wrapping_i16_abs_of_min_fails_activity' does not depend on any axioms\n"
+        }),
+    ];
+    check_axiom_report(script, &wrapped_ok, &expected, &permitted).unwrap();
 
-    let wrapped_sorry = wrapped_ok.replace("Quot.sound]", "sorryAx]");
-    assert!(check_axiom_report(&wrapped_sorry, &expected, &permitted).is_err());
+    let mut wrapped_sorry = wrapped_ok.clone();
+    wrapped_sorry[0]["data"] = serde_json::json!(
+        "'FirstSlice.PcmSaturation.wrappingInt16Abs_nonneg_except_min' depends on axioms: [propext,\n Classical.choice,\n sorryAx]\n"
+    );
+    assert!(check_axiom_report(script, &wrapped_sorry, &expected, &permitted).is_err());
 
-    let unclosed_before_next = "\
-'FirstSlice.PcmSaturation.wrappingInt16Abs_nonneg_except_min' depends on axioms: [propext,\n\
-'FirstSlice.PcmSaturation.wrapping_i16_abs_of_min_fails_activity' does not depend on any axioms\n";
-    assert!(check_axiom_report(unclosed_before_next, &expected, &permitted).is_err());
+    let mut unclosed = wrapped_ok;
+    unclosed[0]["data"] = serde_json::json!(
+        "'FirstSlice.PcmSaturation.wrappingInt16Abs_nonneg_except_min' depends on axioms: [propext,\n"
+    );
+    assert!(check_axiom_report(script, &unclosed, &expected, &permitted).is_err());
 }
 
 #[cfg(test)]
