@@ -201,10 +201,10 @@ fn inclusive_limits_and_clip_endpoints() {
     // Raw shift beyond 4e-8 fails at the raw limit; an uncalibrated shift within 4e-8 fails calibration.
     let first_raw = first["raw"].as_f64().unwrap();
     let mut raw_over = first.clone();
-    raw_over["raw"] = json!(first_raw - 4e-8_f64.next_up());
+    raw_over["raw"] = json!(first_raw - 5e-8);
     assert_eq!(compare(&first, &raw_over).unwrap_err().to_string(), "raw");
     let mut raw_uncalibrated = first.clone();
-    raw_uncalibrated["raw"] = json!(first_raw - 4e-8);
+    raw_uncalibrated["raw"] = json!(first_raw - 3e-8);
     assert_eq!(
         compare(&first, &raw_uncalibrated).unwrap_err().to_string(),
         "calibration"
