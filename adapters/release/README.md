@@ -50,6 +50,23 @@ We [check the recorded CPU observations](cpu_evidence.rs), including the
 layout matrix, frozen frame schedule, gradient extrema, finite-difference
 steps and cross-chunk slopes. Aggregate records leave individual unreported
 gradient coordinates unmeasured.
+
+For each full vector we use `gradients.raw.failed`, the number of raw-score
+gradient coordinates outside tolerance. Zero requires `full_gradient_trial`
+to read `PASS`. A positive count requires `FAIL`. We retain the sustained
+disagreements in [0.9.0](../../results/torch2fmodel/0.9.0/evidence.json)
+and [0.9.1](../../results/torch2fmodel/0.9.1/evidence.json), with 29,165 and
+41,495 failures respectively. Accepting the record preserves the failed
+trial. We require a concurrent AvgModDiff1B discrepancy, a modulation
+difference or envelope branch change and bounded maxima. The three later
+records through 0.9.4 report zero raw failures. The five archived fault
+records omit `device`. When present, we require `cpu`.
+
+In the development replay we install the wrong wheel and observe its
+incorrect raw score, then force an observation write to fail. We reinstall
+the approved wheel, run the reader and require byte-identical observations
+before continuing with the ordinary replay.
+
 We install only the supplied wheel. The product checks its sdist build and
 any later download from a package index separately.
 

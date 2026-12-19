@@ -16,7 +16,7 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 #[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 const FULL: &str = "ODAQ-v1-BSU-full";
@@ -932,47 +932,24 @@ pub fn default_sha256_path(receipt_path: &Path) -> PathBuf {
     }
 }
 
-fn normalize_lexical(path: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    for component in path.components() {
-        match component {
-            Component::CurDir => {}
-            Component::ParentDir => match out.components().next_back() {
-                Some(Component::Normal(_)) => {
-                    out.pop();
-                }
-                Some(Component::RootDir | Component::Prefix(_)) => {}
-                _ => out.push(component.as_os_str()),
-            },
-            other => out.push(other.as_os_str()),
+// Resolve symlinks before interpreting "..". Keep the final name intact so
+// directory and file checks can still reject a symlink at that location.
+pub(super) fn resolve_existing_prefix(path: &Path) -> PathBuf {
+    let skip_leaf = usize::from(path.file_name().is_some());
+    for prefix in path.ancestors().skip(skip_leaf) {
+        if let Ok(mut resolved) = fs::canonicalize(prefix)
+            && let Ok(tail) = path.strip_prefix(prefix)
+        {
+            resolved.extend(tail.components());
+            return resolved;
         }
     }
-    out
+    path.components().collect()
 }
 
 fn resolve_for_alias_check(path: &Path) -> PathBuf {
-    let abs = if path.is_absolute() {
-        path.to_path_buf()
-    } else if let Ok(cwd) = std::env::current_dir() {
-        cwd.join(path)
-    } else {
-        path.to_path_buf()
-    };
-    let normalized = normalize_lexical(&abs);
-    let mut tail = Vec::new();
-    let mut cur = normalized.as_path();
-    while let (Some(parent), Some(name)) = (cur.parent(), cur.file_name()) {
-        tail.push(name.to_os_string());
-        if let Ok(canon) = fs::canonicalize(parent) {
-            let mut resolved = canon;
-            for part in tail.into_iter().rev() {
-                resolved.push(part);
-            }
-            return resolved;
-        }
-        cur = parent;
-    }
-    normalized
+    let cwd = std::env::current_dir().unwrap_or_default();
+    resolve_existing_prefix(&cwd.join(path))
 }
 
 pub fn validate_receipt_output_paths(receipt_path: &Path, sha256_path: &Path) -> Result<()> {
@@ -2245,6 +2222,19 @@ mod tests {
                 .to_string(),
                 "receipt path aliases digest path"
             );
+            let child = real_dir.join("child");
+            fs::create_dir(&child).unwrap();
+            let nested = dir.join("nested");
+            std::os::unix::fs::symlink(&child, &nested).unwrap();
+            assert_eq!(
+                validate_receipt_output_paths(
+                    &real_dir.join("new/odaq.json"),
+                    &nested.join("../new/odaq.json"),
+                )
+                .unwrap_err()
+                .to_string(),
+                "receipt path aliases digest path"
+            );
         }
 
         // 3. Atomic no-overwrite: existing receipt or sidecar must never be clobbered, and
@@ -2279,6 +2269,16 @@ mod tests {
         fs::create_dir(&clean_dir).unwrap();
         let out_json = clean_dir.join("odaq.json");
         let out_sha = clean_dir.join("odaq.sha256");
+        // Neither path exists at preflight. Publishing the receipt makes
+        // the sidecar's parent a regular file, forcing the second write to fail.
+        let impossible = out_json.join("odaq.sha256");
+        assert_eq!(
+            write_release_receipt(&receipt, &out_json, &impossible)
+                .unwrap_err()
+                .to_string(),
+            "receipt digest file"
+        );
+        assert_eq!(fs::read_dir(&clean_dir).unwrap().count(), 0);
         let digest = write_release_receipt(&receipt, &out_json, &out_sha).unwrap();
         let entries: Vec<_> = fs::read_dir(&clean_dir)
             .unwrap()
