@@ -1539,10 +1539,10 @@ theorem canceling_opposing_jvp_zero (c d w dw : Frac) (hw : Frac.pos w) :
     calc
       ((Frac.add w w).num * c.num) * ((weightSum obs).den * c.den)
           = ((Frac.add w w).num * (weightSum obs).den) * (c.num * c.den) := by
-        simp only [int_mul_left_comm, Int.mul_comm]
+        simp only [Int.mul_assoc, int_mul_left_comm, Int.mul_comm]
       _ = ((weightSum obs).num * (Frac.add w w).den) * (c.num * c.den) := by rw [hsym]
       _ = ((weightSum obs).num * c.num) * ((Frac.add w w).den * c.den) := by
-        simp only [int_mul_left_comm, Int.mul_comm]
+        simp only [Int.mul_assoc, int_mul_left_comm, Int.mul_comm]
   have hnum : Frac.eqv (weightedNum obs) (Frac.mul (weightSum obs) c) :=
     eqv_trans hnum_step1 (eqv_trans hnum_step2 (eqv_trans hnum_step3 hnum_step4))
   have hmean : Frac.eqv (weightedMean obs hW) c :=
