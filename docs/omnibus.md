@@ -148,7 +148,15 @@ undeclared axiom. In the initial
 Lean’s default and paranoid kernels, lean4lean, nanoda, con-leche and con-ron
 accepted the original and restored proofs, and a
 [separate control run](https://github.com/turian/verify2fmodel/actions/runs/49538025204/job/152519421359)
-required all six outcomes twice and rejected the undeclared axiom.
+required all six outcomes twice and rejected the undeclared axiom. Alongside
+Comparator, [`scripts/check_axioms.rs`](../scripts/check_axioms.rs)
+([verify2fmodel#331](https://github.com/turian/verify2fmodel/pull/331)) runs a
+full-name JSON axiom audit (`-Dpp.fullNames=true`, `159` reports covering `62`
+`Model`, `57` `Challenge`, and `40` `StatementChecks` declarations), scans all
+`12` Lean files with a comment-, string-, and guillemet-aware `40`-keyword
+escape scanner, rejects duplicate keys in `comparator.json`, enforces an
+exhaustive file and theorem inventory, and verifies definitional
+`propOf ... := rfl` bindings in [`StatementChecks.lean`](../formal/lean/StatementChecks.lean).
 
 ### Where does the final active window end?
 
@@ -272,8 +280,26 @@ Lean’s kernel and the three axioms above. The [extraction log](https://github.
 shows workflow commands and elapsed times per Actions step. The replay
 scripts print intermediate and generated file hashes and axiom reports.
 We do not time individual commands within the replay step.
-The independent kernel results above concern the model bound.
-We have no corresponding independent kernel replay of the extracted gate.
+
+We now replay the two extracted-gate refinement theorems
+(`FirstSlice.Extracted.pcm_magnitude_refines` and
+`FirstSlice.Extracted.five_sample_hit_refines`) across all six independent
+kernels via `lake comparator --paranoid` inside a Bubblewrap sandbox
+([verify2fmodel#330](https://github.com/turian/verify2fmodel/pull/330)),
+configured by [`formal/aeneas/GateRules.lean`](../formal/aeneas/GateRules.lean),
+[`formal/aeneas/GateChallenge.lean`](../formal/aeneas/GateChallenge.lean),
+[`formal/aeneas/comparator.json`](../formal/aeneas/comparator.json),
+[`formal/aeneas/controls.rs`](../formal/aeneas/controls.rs),
+[`formal/aeneas/compare_gate.rs`](../formal/aeneas/compare_gate.rs), and
+[`formal/aeneas/check-refinement.rs`](../formal/aeneas/check-refinement.rs).
+The extraction check pins the frozen `PcmStart.lean` SHA-256 digest, runs six
+Comparator policy controls and damaged-log kernel-receipt controls, and verifies
+that Comparator rejects both a planted statement weakening (`_same : a = b` on
+`five_sample_hit_refines`) and a planted fourth axiom (`axiom fourth : False` in
+`MagnitudeRefinement.lean`) before replaying the restored proofs on all six
+kernels. Across the core model (`57` statements) and the extracted gate (`2`
+statements), `59` Comparator-frozen theorems are replayed across all six
+independent kernels.
 
 ## Checking dependencies
 
