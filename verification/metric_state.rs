@@ -3376,7 +3376,7 @@ fn main() -> ExitCode {
                     return ExitCode::FAILURE;
                 }
             };
-            let buf = match observation_input::observation(io::stdin().lock()) {
+            let buf = match observation_input::observation::<8>(io::stdin().lock()) {
                 Ok(buf) => buf,
                 Err(err) => {
                     eprintln!("FAIL read stdin: {err}");

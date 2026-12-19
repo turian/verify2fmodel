@@ -1,19 +1,19 @@
-//! Input limits for the pinned metric-state and autograd observer protocols.
+//! Input limits for the pinned observer protocols.
 use sha2::{Digest, Sha256};
 use std::fs::File;
 use std::io::{self, Read};
 use std::path::Path;
 
-const MAX_OBSERVATION: u64 = 8 * 1024 * 1024;
 const MAX_ARTIFACT: u64 = 128 * 1024 * 1024;
 
-pub fn observation(input: impl Read) -> io::Result<String> {
+pub fn observation<const MAX_MIB: u32>(input: impl Read) -> io::Result<String> {
+    let max_bytes = u64::from(MAX_MIB) * 1024 * 1024;
     let mut text = String::new();
-    let n = input.take(MAX_OBSERVATION + 1).read_to_string(&mut text)?;
-    if n as u64 > MAX_OBSERVATION {
+    let n = input.take(max_bytes + 1).read_to_string(&mut text)?;
+    if n as u64 > max_bytes {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "observation exceeds 8 MiB",
+            format!("observation exceeds {MAX_MIB} MiB"),
         ));
     }
     Ok(text)
@@ -48,13 +48,14 @@ mod tests {
 
     #[test]
     fn observation_rejects_an_overlong_stream_even_with_a_valid_json_prefix() {
+        const MAX_OBSERVATION: u64 = 8 * 1024 * 1024;
         let input = || b"{}".as_slice().chain(io::repeat(b' '));
         assert_eq!(
-            observation(input().take(MAX_OBSERVATION)).unwrap().len() as u64,
+            observation::<8>(input().take(MAX_OBSERVATION)).unwrap().len() as u64,
             MAX_OBSERVATION
         );
         assert_eq!(
-            observation(input().take(MAX_OBSERVATION + 1))
+            observation::<8>(input().take(MAX_OBSERVATION + 1))
                 .unwrap_err()
                 .kind(),
             io::ErrorKind::InvalidData

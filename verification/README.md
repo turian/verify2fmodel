@@ -46,6 +46,7 @@ qualify on its own.
 | --- | --- |
 | Portable JSONL | 64 KiB per row including any CR/LF. The selected fixtures fix the row count. |
 | [Detection and autograd](detection_and_autograd.rs) and [metric-state](metric_state.rs) observations | 8 MiB per JSON document. We stream the hashes of wheels and observer files, allowing 128 MiB per file. |
+| [Waveform gradients](waveform_gradient.rs) | 64 MiB per JSON document to accommodate both batch and standalone gradient vectors in hexadecimal. We use the same 128 MiB per-file limit for streaming hashes. |
 | [Release evidence](../scripts/release.rs) from GitHub or local CUDA files | 8 MiB per JSON document or 32 MiB per log, with at most 1 MiB per log line including any LF. |
 
 We require unsigned JSON integer indices, including `0` for the first index.
@@ -61,7 +62,10 @@ retain their own comparison rules. For example, we can observe a raw
 score of `-0.0` and require a clipped score of `+0.0`.
 
 For [strict WAV decoding](wav.rs) we give FFmpeg 120 seconds and capture
-at most 64 KiB on each output stream. We require success and empty stdout
+at most 64 KiB on each output stream. On Unix we stop the decoder's process
+group on timeout or overflow, including descendants holding a pipe after
+the leader exits. We allow one second for the pipes to close and report a
+cleanup failure if they remain open. We require success and empty stdout
 and stderr, including no whitespace. Before replacing the destination we
 validate the staged WAV and check the requested codec, sample rate and any
 requested channel count. With `wav-guard decode-strict --odaq` we require

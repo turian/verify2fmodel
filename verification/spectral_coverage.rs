@@ -189,6 +189,7 @@ fn verify(receipt: &Receipt) -> Result<(), String> {
         if obs.stock.bounds != limits
             || obs.planned_bounds != limits
             || obs.stock.adb != format!("{:.5e}", obs.afsp.adb).parse::<f64>().unwrap()
+            || obs.stock.modulation.is_sign_negative()
             || obs.stock.modulation
                 != format!("{:.5e}", obs.afsp.modulation)
                     .parse::<f64>()
@@ -204,7 +205,7 @@ fn verify(receipt: &Receipt) -> Result<(), String> {
             let raw = calibrated(reference.adb, reference.modulation);
             if !raw.is_finite()
                 || !reference.modulation.is_finite()
-                || reference.modulation < 0.0
+                || reference.modulation.is_sign_negative()
                 || (blind && (reference.adb != 0.0 || reference.modulation != 0.0 || raw <= 100.0))
                 || (frames <= 24 && (reference.modulation != 0.0 || reference.adb == 0.0))
                 || (matches!(from, "late" | "early") && raw >= 0.0)
@@ -224,13 +225,13 @@ fn verify(receipt: &Receipt) -> Result<(), String> {
             if !details.has_active_reference || details.active_frames != frames {
                 return Err(format!("{label} active frames"));
             }
-            if release.public != release.values.clipped {
+            if release.public.is_sign_negative() || release.public != release.values.clipped {
                 return Err(format!("{label} public score"));
             }
             for values in [&details.values, &release.values] {
                 if !values.adb_b.is_finite()
                     || !values.avg_mod_diff_1b.is_finite()
-                    || values.avg_mod_diff_1b < 0.0
+                    || values.avg_mod_diff_1b.is_sign_negative()
                     || (obs.mcgill.adb - values.adb_b).abs() > 1e-12
                     || (obs.mcgill.modulation - values.avg_mod_diff_1b).abs() > 1e-12
                     || (blind && (values.adb_b != 0.0 || values.avg_mod_diff_1b != 0.0))
@@ -277,6 +278,11 @@ fn replay_both_orders_and_reject_planted_mistakes() {
         (5, |o| o.cpu.active_frames = 32, "active frames"),
         (4, |o| o.wheel_cpu.public = 99.0, "public score"),
         (6, |o| o.afsp.adb = f64::NAN, "features"),
+        (8, |o| o.mcgill.modulation = -0.0, "McGill features"),
+        (8, |o| o.afsp.modulation = -0.0, "AFsp features"),
+        (8, |o| o.stock.modulation = -0.0, "stock AFsp features"),
+        (8, |o| o.cuda.values.avg_mod_diff_1b = -0.0, "CUDA features"),
+        (8, |o| o.wheel_cpu.values.avg_mod_diff_1b = -0.0, "CPU features"),
         (8, |o| o.cuda.values.avg_mod_diff_1b = 1e-14, "short clip"),
     ] {
         let mut planted = load();
