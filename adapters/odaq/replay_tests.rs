@@ -3263,3 +3263,118 @@ fn record_and_study_reject_matching_uncalibrated_april_2020_scores() {
 
     fs::remove_dir_all(&root).unwrap();
 }
+
+#[test]
+fn runtime_provenance_is_validated_before_logging_and_aliased_receipt_paths_are_rejected() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+
+    // 1. CLI option parsing rejects aliased receipt/sidecar paths immediately.
+    let parse =
+        |s: &str, extend, hosted| options(s.split_whitespace().map(String::from), extend, hosted);
+    for bad in [
+        "product --candidate-dir cand --stage stage --receipt-out out/odaq.sha256",
+        "product --candidate-dir cand --stage stage --receipt-out out/odaq.SHA256",
+        "product --candidate-dir cand --stage stage --receipt-out out/odaq.json --receipt-sha256-out out/./odaq.json",
+    ] {
+        assert_eq!(
+            parse(bad, true, false).err().unwrap().to_string(),
+            "receipt path aliases digest path",
+            "expected alias rejection for {bad}"
+        );
+    }
+
+    // 2. Planted negative controls: unsanitized observer runtime_provenance MUST fail
+    // BEFORE study() logs anything to stdout and MUST NOT echo the untrusted value.
+    let (rows, expected) = build_study_fixture(false);
+    let root = std::env::temp_dir().join(format!(
+        "odaq-runtime-sanitize-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    fs::create_dir(&root).unwrap();
+    let stage = root.join("stage");
+    fs::create_dir(&stage).unwrap();
+    let pin = write_stage_manifest(&stage, &rows);
+    let args = Options {
+        product: root.clone(),
+        candidate: None,
+        stage,
+        workers: 4,
+        wheel_only: false,
+        timing: false,
+        extend: false,
+        compare: false,
+        answers: None,
+        receipt_out: None,
+        receipt_sha256_out: None,
+        odaq_source: None,
+        setup_seconds: 0.0,
+        acquire_seconds: 0.0,
+    };
+
+    // Positive control: clean runtime metadata logs exactly one sanitized Inputs line.
+    let clean_log = Arc::new(Mutex::new(Vec::new()));
+    let mut clean_env = ReplayEnv::live();
+    clean_env.stage_pin = Some(pin.clone());
+    clean_env.inputs_log_hook = Some(clean_log.clone());
+    let clean_obs = fake_study_observer(
+        None,
+        rows.clone(),
+        expected.clone(),
+        candidate::PINNED_HISTORICAL_PRODUCT_SHA.to_owned(),
+        PINNED_MCGILL.to_owned(),
+        || {},
+    );
+    study(&args, None, clean_obs, &"a".repeat(64), None, &clean_env).unwrap();
+    assert_eq!(clean_log.lock().unwrap().len(), 1);
+
+    let bad_cases: [(&str, Value); 11] = [
+        ("python", json!("/home/alice/venv/bin/python")),
+        ("torch", json!("/Users/bob/torch")),
+        ("octave", json!("GNU Octave from /tmp/odaq/octave")),
+        ("ffmpeg", json!("C:\\Users\\bob\\ffmpeg.exe")),
+        ("ffmpeg", json!("~/local/ffmpeg")),
+        ("octave", json!("GNU Octave $HOME/bin")),
+        ("python", json!("3.12.12\nINJECTED_LOG")),
+        ("torch", json!("2.13.0+cpu\x1b[31m")),
+        ("octave", json!("GNU Octave\x00nul")),
+        ("python", json!(312)),
+        ("observer_revision", json!("not-a-40-char-sha")),
+    ];
+    for (field, bad_value) in bad_cases {
+        let mut info = json!({
+            "pairs": rows,
+            "python": "3.12.12",
+            "torch": "2.13.0+cpu",
+            "octave": "GNU Octave, version 9.4.0",
+            "ffmpeg": "ffmpeg version 7.1.1",
+            "mcgill_archive_sha256": PINNED_MCGILL,
+            "observer_revision": candidate::PINNED_HISTORICAL_PRODUCT_SHA,
+        });
+        info[field] = bad_value.clone();
+        let captured = Arc::new(Mutex::new(Vec::new()));
+        let mut env = ReplayEnv::live();
+        env.stage_pin = Some(pin.clone());
+        env.inputs_log_hook = Some(captured.clone());
+        let info_line = info.to_string();
+        let malicious_obs = Observer::fake(vec![], move |req| {
+            if req.get("manifest").is_some() {
+                return Ok(vec![info_line.clone()]);
+            }
+            panic!("observer must not receive study commands after invalid runtime_provenance");
+        });
+        let err = study(&args, None, malicious_obs, &"a".repeat(64), None, &env)
+            .err()
+            .expect("invalid runtime_provenance must fail")
+            .to_string();
+        assert_eq!(err, "runtime provenance", "field={field} val={bad_value:?}");
+        assert!(
+            captured.lock().unwrap().is_empty(),
+            "unsanitized runtime_provenance leaked to log before rejection for {field}={bad_value:?}"
+        );
+    }
+
+    fs::remove_dir_all(&root).unwrap();
+}

@@ -75,13 +75,20 @@ jobs:
       - name: Reject unconfirmed candidate studies
         if: github.repository == 'turian/torch2fmodel' && (github.event_name != 'workflow_dispatch' || !inputs.source_sha || !inputs.noncommercial_research)
         run: echo "Candidate ODAQ requires a manual product dispatch with explicit research confirmation." >&2 && exit 2
-      - name: Reject a non-commit Hub source before touching candidate files or audio
-        if: inputs.odaq_source != 'zenodo'
+      - name: Validate the requested ODAQ source case-sensitively before touching candidate files or audio
+        id: odaq_source
         shell: bash
         env:
           LC_ALL: C
-          REVISION: ${{ inputs.odaq_source }}
-        run: '[[ "$REVISION" =~ ^[0-9a-f]{40}$ ]] || (echo "ODAQ acquisition failed: bad_revision" >&2 && exit 2)'
+          ODAQ_SOURCE: ${{ inputs.odaq_source }}
+        run: >-
+          if [ "$ODAQ_SOURCE" = "zenodo" ]; then
+          printf 'source=zenodo\n' >> "$GITHUB_OUTPUT";
+          elif [ "${#ODAQ_SOURCE}" -eq 40 ] && [[ "$ODAQ_SOURCE" =~ ^[0-9a-f]{40}$ ]]; then
+          printf 'source=hub\nrevision=%s\n' "$ODAQ_SOURCE" >> "$GITHUB_OUTPUT";
+          else
+          echo "ODAQ acquisition failed: bad_revision" >&2 && exit 2;
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: turian/verify2fmodel
@@ -185,7 +192,7 @@ jobs:
         working-directory: ${{ runner.temp }}
         run: umask 077 && echo '0a48b80c61e71ab6cda813679a7c699a1bc679565fdb717f8be33a63c7ee37c3  reader.py' | sha256sum -c -
       - name: Fetch the shared ODAQ collection reader
-        if: &hub inputs.noncommercial_research && !inputs.wheel_only && inputs.odaq_source != 'zenodo'
+        if: &hub inputs.noncommercial_research && !inputs.wheel_only && steps.odaq_source.outputs.source == 'hub'
         working-directory: ${{ runner.temp }}
         run: umask 077 && curl --proto '=https' --proto-redir '=https' -fsSL -o collection.py https://raw.githubusercontent.com/turian/torchzimtohrli/5fbaf1bf30a3ecb42384e8ad6705c1fd4fd935ae/benchmarks/odaq_collection.py
       - if: *hub
@@ -195,9 +202,9 @@ jobs:
         if: *hub
         working-directory: ${{ runner.temp }}
         env:
-          REVISION: ${{ inputs.odaq_source }}
+          REVISION: ${{ steps.odaq_source.outputs.revision }}
         run: umask 077 && "$GITHUB_WORKSPACE/target/debug/replay_odaq" --acquire-hub collection.py prepare.py stage stage.stderr --revision "$REVISION"
-      - if: &zenodo inputs.noncommercial_research && !inputs.wheel_only && inputs.odaq_source == 'zenodo'
+      - if: &zenodo inputs.noncommercial_research && !inputs.wheel_only && steps.odaq_source.outputs.source == 'zenodo'
         working-directory: ${{ runner.temp }}
         run: umask 077 && curl --proto '=https' --proto-redir '=https' -fsSL -o ODAQ.zip https://zenodo.org/api/records/10405774/files/ODAQ.zip/content
       - if: *zenodo

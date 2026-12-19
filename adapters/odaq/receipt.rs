@@ -14,7 +14,10 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
-use std::path::{Path, PathBuf};
+#[cfg(unix)]
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 const FULL: &str = "ODAQ-v1-BSU-full";
 pub const RELEASE_SCHEMA_VERSION: u64 = 2;
@@ -100,7 +103,52 @@ const TIMING_FIELDS: [&str; 6] = [
     "setup_s",
     "total_s",
 ];
-const PRIVATE_PATH_MARKERS: [&str; 4] = ["/home/", "/Users/", "/tmp/", "/var/folders/"];
+pub const RUNTIME_SHORT_MAX_LEN: usize = 64;
+pub const RUNTIME_BANNER_MAX_LEN: usize = 256;
+pub const CPU_MODEL_MAX_LEN: usize = 128;
+const PRIVATE_PATH_MARKERS: [&str; 41] = [
+    "/home/",
+    "/users/",
+    "/tmp/",
+    "/var/folders/",
+    "/var/tmp/",
+    "/private/tmp/",
+    "/private/var/",
+    "/root/",
+    "/dev/shm/",
+    "/volumes/",
+    "/mnt/",
+    "/media/",
+    "/srv/",
+    "/opt/",
+    "/etc/",
+    "/proc/",
+    "/sys/",
+    "/run/",
+    "/runner/",
+    "/work/",
+    "/workspace/",
+    "/workspaces/",
+    "/github/",
+    "/data/",
+    "/scratch/",
+    "~/",
+    "~\\",
+    "file://",
+    "$home",
+    "${home}",
+    "$tmpdir",
+    "${tmpdir}",
+    "$user",
+    "${user}",
+    "%userprofile%",
+    "%temp%",
+    "%tmp%",
+    "%appdata%",
+    "\\users\\",
+    "\\temp\\",
+    "\\appdata\\",
+];
 
 pub fn timing_receipt(
     observed_wheel: &str,
@@ -171,6 +219,18 @@ pub fn candidate_receipt(
     }
 
     // Keep individual inputs, grades, scores and traces on the worker.
+    if let Some(rt) = runtime.as_object() {
+        for (field, max_len) in [
+            ("python", RUNTIME_SHORT_MAX_LEN),
+            ("torch", RUNTIME_SHORT_MAX_LEN),
+            ("octave", RUNTIME_BANNER_MAX_LEN),
+            ("ffmpeg", RUNTIME_BANNER_MAX_LEN),
+        ] {
+            if let Some(val) = rt.get(field) {
+                validate_runtime_string(val, max_len)?;
+            }
+        }
+    }
     let mut candidate = json!({});
     for field in [
         "source_sha",
@@ -316,10 +376,7 @@ pub fn sanitize_cpu_model(raw: &str) -> String {
         .take(128)
         .collect();
     let trimmed = cleaned.trim();
-    if trimmed.is_empty()
-        || trimmed.contains(['/', '\\'])
-        || PRIVATE_PATH_MARKERS.iter().any(|m| trimmed.contains(m))
-    {
+    if trimmed.is_empty() || trimmed.contains(['/', '\\']) || has_private_path(trimmed) {
         "unknown".to_owned()
     } else {
         trimmed.to_owned()
@@ -390,8 +447,41 @@ pub struct ReleaseReceiptInput<'a> {
     pub timings: Timings,
 }
 
-fn has_private_path(text: &str) -> bool {
-    PRIVATE_PATH_MARKERS.iter().any(|m| text.contains(m))
+pub fn has_private_path(text: &str) -> bool {
+    if text.contains('\\') {
+        return true;
+    }
+    let lower = text.to_ascii_lowercase();
+    if PRIVATE_PATH_MARKERS.iter().any(|m| lower.contains(m)) {
+        return true;
+    }
+    let bytes = lower.as_bytes();
+    for win in bytes.windows(3) {
+        if win[0].is_ascii_alphabetic() && win[1] == b':' && matches!(win[2], b'/' | b'\\') {
+            return true;
+        }
+    }
+    for token in text.split(|c: char| {
+        c.is_whitespace() || matches!(c, '=' | '(' | ')' | '[' | ']' | ':' | ',' | '"' | '\'' | ';')
+    }) {
+        if token.starts_with('/') || token.starts_with('~') {
+            return true;
+        }
+    }
+    false
+}
+
+pub fn validate_runtime_string<'a>(value: &'a Value, max_len: usize) -> Result<&'a str> {
+    let s = value.as_str().ok_or("runtime provenance")?;
+    if s.is_empty()
+        || s.len() > max_len
+        || s != s.trim()
+        || !s.bytes().all(|b| (0x20..=0x7e).contains(&b))
+        || has_private_path(s)
+    {
+        return Err("runtime provenance".into());
+    }
+    Ok(s)
 }
 
 fn check_exact_keys(obj: &serde_json::Map<String, Value>, expected: &[&str], err: &'static str) -> Result<()> {
@@ -776,11 +866,16 @@ pub fn validate_release_receipt_value(receipt: &Value) -> Result<()> {
     {
         return Err("receipt runtime thread_limits".into());
     }
-    for key in ["python", "torch", "octave", "ffmpeg", "cpu_model", "os", "arch"] {
-        let s = runtime[key].as_str().ok_or("receipt runtime")?;
-        if s.is_empty() || has_private_path(s) {
-            return Err("receipt runtime".into());
-        }
+    for (key, max_len) in [
+        ("python", RUNTIME_SHORT_MAX_LEN),
+        ("torch", RUNTIME_SHORT_MAX_LEN),
+        ("octave", RUNTIME_BANNER_MAX_LEN),
+        ("ffmpeg", RUNTIME_BANNER_MAX_LEN),
+        ("cpu_model", CPU_MODEL_MAX_LEN),
+        ("os", RUNTIME_SHORT_MAX_LEN),
+        ("arch", RUNTIME_SHORT_MAX_LEN),
+    ] {
+        validate_runtime_string(&runtime[key], max_len).map_err(|_| "receipt runtime")?;
     }
 
     // Validate coverage, budgets, overall and per-condition maxima.
@@ -842,18 +937,143 @@ pub fn default_sha256_path(receipt_path: &Path) -> PathBuf {
     }
 }
 
-fn write_regular_file(path: &Path, bytes: &[u8], err: &'static str) -> Result<()> {
-    if let Ok(meta) = fs::symlink_metadata(path)
-        && !meta.is_file()
+fn normalize_lexical(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => match out.components().next_back() {
+                Some(Component::Normal(_)) => {
+                    out.pop();
+                }
+                Some(Component::RootDir | Component::Prefix(_)) => {}
+                _ => out.push(component.as_os_str()),
+            },
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+fn resolve_for_alias_check(path: &Path) -> PathBuf {
+    let abs = if path.is_absolute() {
+        path.to_path_buf()
+    } else if let Ok(cwd) = std::env::current_dir() {
+        cwd.join(path)
+    } else {
+        path.to_path_buf()
+    };
+    let normalized = normalize_lexical(&abs);
+    let mut tail = Vec::new();
+    let mut cur = normalized.as_path();
+    while let (Some(parent), Some(name)) = (cur.parent(), cur.file_name()) {
+        tail.push(name.to_os_string());
+        if let Ok(canon) = fs::canonicalize(parent) {
+            let mut resolved = canon;
+            for part in tail.into_iter().rev() {
+                resolved.push(part);
+            }
+            return resolved;
+        }
+        cur = parent;
+    }
+    normalized
+}
+
+pub fn validate_receipt_output_paths(receipt_path: &Path, sha256_path: &Path) -> Result<()> {
+    let receipt_name = receipt_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|n| !n.is_empty())
+        .ok_or("receipt filename")?;
+    let sha_name = sha256_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|n| !n.is_empty())
+        .ok_or("receipt digest filename")?;
+    if receipt_name == "." || receipt_name == ".." || sha_name == "." || sha_name == ".." {
+        return Err("receipt filename".into());
+    }
+    if receipt_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("sha256"))
     {
+        return Err("receipt path aliases digest path".into());
+    }
+    if resolve_for_alias_check(receipt_path) == resolve_for_alias_check(sha256_path) {
+        return Err("receipt path aliases digest path".into());
+    }
+    Ok(())
+}
+
+struct TempLinkGuard(PathBuf);
+
+impl Drop for TempLinkGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+pub fn publish_file_atomic_no_overwrite(
+    path: &Path,
+    bytes: &[u8],
+    mode: Option<u32>,
+    err: &'static str,
+) -> Result<()> {
+    if fs::symlink_metadata(path).is_ok() {
         return Err(err.into());
     }
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        fs::create_dir_all(parent).map_err(|_| err)?;
+    let filename = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|n| !n.is_empty())
+        .ok_or(err)?;
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent).map_err(|_| err)?;
+    if !fs::metadata(parent).is_ok_and(|m| m.is_dir()) {
+        return Err(err.into());
     }
-    fs::write(path, bytes).map_err(|_| err.into())
+    static NEXT_TMP: AtomicUsize = AtomicUsize::new(0);
+    let pid = std::process::id();
+    let mut tmp_file = None;
+    let mut tmp_guard = None;
+    for _ in 0..1024 {
+        let seq = NEXT_TMP.fetch_add(1, Ordering::Relaxed);
+        let candidate = parent.join(format!(".{filename}.tmp.{pid}.{seq}"));
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        if let Some(m) = mode {
+            options.mode(m);
+        }
+        #[cfg(not(unix))]
+        let _ = mode;
+        match options.open(&candidate) {
+            Ok(file) => {
+                tmp_guard = Some(TempLinkGuard(candidate));
+                tmp_file = Some(file);
+                break;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(_) => return Err(err.into()),
+        }
+    }
+    let (mut file, guard) = match (tmp_file, tmp_guard) {
+        (Some(f), Some(g)) => (f, g),
+        _ => return Err(err.into()),
+    };
+    file.write_all(bytes)
+        .and_then(|_| file.sync_all())
+        .map_err(|_| err)?;
+    drop(file);
+    // Atomically link into place without overwriting any pre-existing file or symlink.
+    fs::hard_link(&guard.0, path).map_err(|_| err)?;
+    drop(guard);
+    Ok(())
 }
 
 pub fn write_release_receipt(
@@ -861,7 +1081,14 @@ pub fn write_release_receipt(
     receipt_path: &Path,
     sha256_path: &Path,
 ) -> Result<String> {
+    validate_receipt_output_paths(receipt_path, sha256_path)?;
     validate_release_receipt_value(receipt)?;
+    if fs::symlink_metadata(receipt_path).is_ok() {
+        return Err("receipt file already exists".into());
+    }
+    if fs::symlink_metadata(sha256_path).is_ok() {
+        return Err("receipt digest file already exists".into());
+    }
     let filename = receipt_path
         .file_name()
         .and_then(|n| n.to_str())
@@ -869,9 +1096,17 @@ pub fn write_release_receipt(
         .ok_or("receipt filename")?;
     let line = receipt_line(receipt)?;
     let digest = sha256_hex(line.as_bytes());
-    write_regular_file(receipt_path, line.as_bytes(), "receipt file")?;
     let sha_line = format!("{digest}  {filename}\n");
-    write_regular_file(sha256_path, sha_line.as_bytes(), "receipt digest file")?;
+    publish_file_atomic_no_overwrite(receipt_path, line.as_bytes(), None, "receipt file")?;
+    if let Err(err) = publish_file_atomic_no_overwrite(
+        sha256_path,
+        sha_line.as_bytes(),
+        None,
+        "receipt digest file",
+    ) {
+        let _ = fs::remove_file(receipt_path);
+        return Err(err);
+    }
     print!("ODAQ release receipt {digest} {line}");
     std::io::stdout().flush().map_err(|_| "receipt log")?;
     Ok(digest)
@@ -1858,5 +2093,208 @@ mod tests {
         mutated_cpu["maximum_absolute_error_between_cpu_modes_by_condition"]["DE"]["raw"] =
             json!(neg_zero);
         assert_eq!(reverify(&mutated_cpu).unwrap_err().to_string(), "raw");
+    }
+
+    #[test]
+    fn runtime_metadata_validation_rejects_broad_private_paths_control_chars_and_non_strings() {
+        for ok in [
+            "3.12.12",
+            "2.13.0+cpu",
+            "GNU Octave, version 8.4.0",
+            "ffmpeg version 6.1.1-3ubuntu5 Copyright (c) 2000-2023 the FFmpeg developers",
+            "AMD EPYC-Milan Processor",
+            "linux",
+            "x86_64",
+        ] {
+            assert_eq!(
+                validate_runtime_string(&json!(ok), RUNTIME_BANNER_MAX_LEN).unwrap(),
+                ok
+            );
+            assert!(!has_private_path(ok), "false positive on {ok:?}");
+        }
+
+        // Planted negative controls: private paths, Windows paths, home/env/URI markers,
+        // arbitrary absolute paths, control characters, non-ASCII, padding, length, and types.
+        for bad_path in [
+            "/home/alice/odaq",
+            "/HOME/ALICE/odaq",
+            "/Users/bob/venv/bin/python",
+            "/tmp/odaq/stage",
+            "/var/folders/xx/yy/T/work",
+            "/private/var/folders/xx/tmp",
+            "/var/tmp/odaq",
+            "/root/secret",
+            "/runner/_work/verify2fmodel",
+            "/workspace/odaq",
+            "/github/workspace",
+            "/mnt/private/odaq",
+            "/ephemeral/custom/stage",
+            "ffmpeg (/secret/host/dir)",
+            "C:\\Users\\bob\\python.exe",
+            "D:/work/odaq",
+            "\\\\fileserver\\share\\odaq",
+            "~/venv/bin/python",
+            "file:///etc/passwd",
+            "$HOME/odaq",
+            "${TMPDIR}/odaq",
+            "%USERPROFILE%\\odaq",
+        ] {
+            assert!(has_private_path(bad_path), "missed private path {bad_path:?}");
+            assert_eq!(
+                validate_runtime_string(&json!(bad_path), RUNTIME_BANNER_MAX_LEN)
+                    .unwrap_err()
+                    .to_string(),
+                "runtime provenance",
+                "accepted {bad_path:?}"
+            );
+        }
+
+        for bad_val in [
+            Value::Null,
+            json!(123),
+            json!(true),
+            json!(["3.12.12"]),
+            json!({"v": "3.12.12"}),
+            json!(""),
+            json!("  3.12.12"),
+            json!("3.12.12 "),
+            json!("3.12.12\nfake"),
+            json!("3.12.12\rfake"),
+            json!("3.12.12\tfoo"),
+            json!("3.12.12\x1b[31mred"),
+            json!("3.12.12\x00nul"),
+            json!("3.12.12\x7fdel"),
+            json!("é"),
+            json!("x".repeat(RUNTIME_SHORT_MAX_LEN + 1)),
+        ] {
+            assert_eq!(
+                validate_runtime_string(&bad_val, RUNTIME_SHORT_MAX_LEN)
+                    .unwrap_err()
+                    .to_string(),
+                "runtime provenance",
+                "accepted {bad_val:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn write_release_receipt_rejects_aliased_paths_and_existing_files_atomically() {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "odaq-receipt-atomic-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&dir).unwrap();
+
+        let candidate = sample_candidate();
+        let (aggregate, cpu_errors) = sample_aggregate();
+        let runtime = sample_runtime();
+        let host = sample_host();
+        let timings = sample_timings();
+        let receipt = release_receipt(&ReleaseReceiptInput {
+            candidate: &candidate,
+            observed_wheel: &candidate.wheel_sha256,
+            verifier_sha: &"3".repeat(40),
+            observer_sha: super::super::candidate::PINNED_OBSERVER_SHA,
+            odaq_source: source::DEFAULT_HUB_REVISION,
+            manifest_sha256: PINNED_MANIFEST_SHA256,
+            runtime: &runtime,
+            host: &host,
+            aggregate: &aggregate,
+            cpu_errors: &cpu_errors,
+            mcgill: &McgillProvenance::Fresh {
+                answers_sha256: None,
+            },
+            timings,
+        })
+        .unwrap();
+
+        // 1. Receipt path ending in .sha256 aliases its default sidecar and must be rejected.
+        for bad_name in ["odaq.sha256", "odaq.SHA256"] {
+            let bad_receipt = dir.join(bad_name);
+            let default_sidecar = default_sha256_path(&bad_receipt);
+            assert_eq!(
+                write_release_receipt(&receipt, &bad_receipt, &default_sidecar)
+                    .unwrap_err()
+                    .to_string(),
+                "receipt path aliases digest path"
+            );
+            assert!(!bad_receipt.exists());
+        }
+
+        // 2. Explicit identical paths (including lexical `.` and symlinked parent) must fail.
+        let r_path = dir.join("odaq.json");
+        assert_eq!(
+            write_release_receipt(&receipt, &r_path, &dir.join(".").join("odaq.json"))
+                .unwrap_err()
+                .to_string(),
+            "receipt path aliases digest path"
+        );
+        #[cfg(unix)]
+        {
+            let link_dir = dir.join("alias-dir");
+            let real_dir = dir.join("real-dir");
+            fs::create_dir(&real_dir).unwrap();
+            std::os::unix::fs::symlink(&real_dir, &link_dir).unwrap();
+            assert_eq!(
+                write_release_receipt(
+                    &receipt,
+                    &real_dir.join("odaq.json"),
+                    &link_dir.join("odaq.json"),
+                )
+                .unwrap_err()
+                .to_string(),
+                "receipt path aliases digest path"
+            );
+        }
+
+        // 3. Atomic no-overwrite: existing receipt or sidecar must never be clobbered, and
+        // failing sidecar publication must not leave an orphaned receipt file behind.
+        let existing_receipt = dir.join("existing-receipt.json");
+        let fresh_sha = dir.join("existing-receipt.sha256");
+        fs::write(&existing_receipt, b"sentinel-receipt").unwrap();
+        assert_eq!(
+            write_release_receipt(&receipt, &existing_receipt, &fresh_sha)
+                .unwrap_err()
+                .to_string(),
+            "receipt file already exists"
+        );
+        assert_eq!(fs::read(&existing_receipt).unwrap(), b"sentinel-receipt");
+        assert!(!fresh_sha.exists());
+
+        let fresh_receipt = dir.join("existing-sha.json");
+        let existing_sha = dir.join("existing-sha.sha256");
+        fs::write(&existing_sha, b"sentinel-sha").unwrap();
+        assert_eq!(
+            write_release_receipt(&receipt, &fresh_receipt, &existing_sha)
+                .unwrap_err()
+                .to_string(),
+            "receipt digest file already exists"
+        );
+        assert_eq!(fs::read(&existing_sha).unwrap(), b"sentinel-sha");
+        assert!(!fresh_receipt.exists());
+
+        // 4. First publication succeeds cleanly with zero leftover temporary files;
+        // immediate second call to the same paths fails without clobbering.
+        let clean_dir = dir.join("clean");
+        fs::create_dir(&clean_dir).unwrap();
+        let out_json = clean_dir.join("odaq.json");
+        let out_sha = clean_dir.join("odaq.sha256");
+        let digest = write_release_receipt(&receipt, &out_json, &out_sha).unwrap();
+        let entries: Vec<_> = fs::read_dir(&clean_dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(entries.len(), 2, "leftover temp files: {entries:?}");
+        let orig_json = fs::read(&out_json).unwrap();
+        let orig_sha = fs::read(&out_sha).unwrap();
+        assert!(write_release_receipt(&receipt, &out_json, &out_sha).is_err());
+        assert_eq!(fs::read(&out_json).unwrap(), orig_json);
+        assert_eq!(fs::read(&out_sha).unwrap(), orig_sha);
+        let (verified_digest, _) = verify_release_receipt_files(&out_json, Some(&out_sha)).unwrap();
+        assert_eq!(verified_digest, digest);
+
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

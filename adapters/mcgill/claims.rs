@@ -517,7 +517,7 @@ fn check_corpus_band_receipt(
         || corpus.max_rel_diff_below_1e_6 < 0.0
         || corpus.max_rel_diff_below_1e_6 > 1.0e-4
         || corpus.one_zero_mismatch_count != 0
-        || corpus.first_min_positive_trial.is_empty()
+        || corpus.first_min_positive_trial != "redacted"
         || corpus.first_min_positive_frame >= corpus.retained_frames
         || corpus.first_min_positive_channel >= 2
         || corpus.first_min_positive_band >= BASIC_BANDS
@@ -1700,6 +1700,11 @@ mod tests {
             summary.lanes.probability_range_and_interval.qualification_corpora.odaq
         };
         let base = load_odaq();
+        let summary_text = std::str::from_utf8(SUMMARY_BYTES).unwrap();
+        assert!(
+            !summary_text.contains(".wav"),
+            "characterization-summary.json must not expose individual audio trial filenames"
+        );
         check_corpus_band_receipt(&base, PINNED_ODAQ_MANIFEST_SHA256, 210, 194)
             .expect("committed ODAQ band-probability receipt must pass");
 
@@ -1795,6 +1800,19 @@ mod tests {
             ("max_rel_diff_high", Box::new(|r| r.max_rel_diff_below_1e_6 = 2.0e-4)),
             ("one_zero_mismatch_count", Box::new(|r| r.one_zero_mismatch_count = 1)),
             ("first_min_positive_trial_empty", Box::new(|r| r.first_min_positive_trial.clear())),
+            (
+                "first_min_positive_trial_unredacted_odaq",
+                Box::new(|r| {
+                    r.first_min_positive_trial = "DE_SampleClip_LD0/Track.wav".to_owned();
+                }),
+            ),
+            (
+                "first_min_positive_trial_unredacted_sassec",
+                Box::new(|r| {
+                    r.first_min_positive_trial =
+                        "orig/sample_1.wav -> Algo1/sample_1.wav".to_owned();
+                }),
+            ),
             ("first_min_positive_frame_oob", Box::new(|r| r.first_min_positive_frame = r.retained_frames)),
             ("first_min_positive_channel_oob", Box::new(|r| r.first_min_positive_channel = 2)),
             ("first_min_positive_band_oob", Box::new(|r| r.first_min_positive_band = BASIC_BANDS)),

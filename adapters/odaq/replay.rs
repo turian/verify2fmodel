@@ -328,11 +328,15 @@ fn options(mut args: impl Iterator<Item = String>, extend: bool, hosted: bool) -
     if receipt_sha256_out.is_some() {
         require(receipt_out.is_some(), USAGE)?;
     }
-    if receipt_out.is_some() {
+    if let Some(ref receipt_path) = receipt_out {
         require(
             candidate.is_some() && extend && !timing && !wheel_only && !compare,
             USAGE,
         )?;
+        let sha256_path = receipt_sha256_out
+            .clone()
+            .unwrap_or_else(|| receipt::default_sha256_path(receipt_path));
+        receipt::validate_receipt_output_paths(receipt_path, &sha256_path)?;
     }
     let env_seconds = |key: &str| -> Result<f64> {
         match env::var(key) {
@@ -1081,22 +1085,33 @@ fn complete_originals(
 }
 
 fn runtime_provenance(workers: usize, info: &Value) -> Result<Value> {
+    require(matches!(workers, 4 | 16 | 24 | 32), "runtime provenance")?;
     let limits: HashMap<_, _> = THREADS.map(|k| (k, "1")).into_iter().collect();
     let mut runtime = json!({"workers": workers, "thread_limits": limits});
-    for field in [
-        "python",
-        "torch",
-        "octave",
-        "ffmpeg",
-        "mcgill_archive_sha256",
-        "observer_revision",
+    for (field, max_len) in [
+        ("python", receipt::RUNTIME_SHORT_MAX_LEN),
+        ("torch", receipt::RUNTIME_SHORT_MAX_LEN),
+        ("octave", receipt::RUNTIME_BANNER_MAX_LEN),
+        ("ffmpeg", receipt::RUNTIME_BANNER_MAX_LEN),
     ] {
-        runtime[field] = info.get(field).ok_or("runtime provenance")?.clone();
+        let value = info.get(field).ok_or("runtime provenance")?;
+        let clean = receipt::validate_runtime_string(value, max_len)?;
+        runtime[field] = json!(clean);
     }
+    let mcgill = info
+        .get("mcgill_archive_sha256")
+        .ok_or("runtime provenance")?;
     require(
-        runtime["mcgill_archive_sha256"].as_str() == Some(PINNED_MCGILL),
+        mcgill.as_str() == Some(PINNED_MCGILL),
         "McGill archive digest",
     )?;
+    runtime["mcgill_archive_sha256"] = json!(PINNED_MCGILL);
+    let observer_revision = info
+        .get("observer_revision")
+        .and_then(Value::as_str)
+        .filter(|s| candidate::is_lower_hex(s, 40))
+        .ok_or("runtime provenance")?;
+    runtime["observer_revision"] = json!(observer_revision);
     Ok(runtime)
 }
 
@@ -1237,6 +1252,8 @@ struct ReplayEnv {
     provenance_hook: Option<Box<dyn Fn() -> Result<(String, String)>>>,
     #[cfg(test)]
     answers_source_override: Option<Value>,
+    #[cfg(test)]
+    inputs_log_hook: Option<std::sync::Arc<std::sync::Mutex<Vec<String>>>>,
 }
 
 impl ReplayEnv {
@@ -1264,7 +1281,18 @@ impl ReplayEnv {
             provenance_hook: None,
             #[cfg(test)]
             answers_source_override: None,
+            #[cfg(test)]
+            inputs_log_hook: None,
         }
+    }
+
+    fn log_inputs_line(&self, line: &str) {
+        #[cfg(test)]
+        if let Some(ref hook) = self.inputs_log_hook {
+            hook.lock().unwrap().push(line.to_owned());
+            return;
+        }
+        println!("{line}");
     }
 
     fn answers_source(
@@ -1393,7 +1421,7 @@ fn study(
         .collect::<HashSet<_>>()
         .len();
     let runtime = runtime_provenance(args.workers, &info)?;
-    println!("Inputs {pin} {wheel} {runtime}");
+    env.log_inputs_line(&format!("Inputs {pin} {wheel} {runtime}"));
     let provenance = (args.compare || args.answers.is_some())
         .then(|| env.answers_source(&args.product, pin, &runtime, inventory))
         .transpose()?;
