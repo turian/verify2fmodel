@@ -241,10 +241,19 @@ stay byte-identical, and downstream release checks decide whether public
 qualification requires `mcgill.provenance == "fresh"` or accepts a traced
 `reused` receipt.
 
-No end-to-end devbox run has completed yet. A live Hetzner `devbox -workload octave`
-run confirmed that devbox admits `make odaq-release` and passes the Linux guard,
-then stopped before candidate checking or replay because the current `octave`
-profile still needs:
+Standalone `make odaq-release` has completed end to end on a 32-vCPU Ubuntu
+24.04 Modal worker for `torch2fmodel 0.9.4` (committed at
+[`results/torch2fmodel/0.9.4/odaq.json`](../results/torch2fmodel/0.9.4/odaq.json),
+`1,790.95 s`, `mcgill.provenance: "fresh"`, `verdict: "PASS"`), and
+[torch2fmodel#396](https://github.com/turian/torch2fmodel/pull/396) (merged;
+tracked in [torch2fmodel#395](https://github.com/turian/torch2fmodel/issues/395)
+and [torch2fmodel#393](https://github.com/turian/torch2fmodel/issues/393))
+switched release preflight to verify `odaq.json` directly.
+
+No end-to-end Hetzner `devbox` run has completed yet. A live Hetzner
+`devbox -workload octave` probe confirmed that devbox admits `make odaq-release`
+and passes the Linux guard, then stopped before candidate checking or replay
+because the current `octave` devbox profile still needs:
 
 1. a pinned Rust toolchain (`rustc`/`cargo`) on the box (or hash-verified CI
    binaries bound to `verifier_sha` in a follow-up);
@@ -254,17 +263,11 @@ profile still needs:
    128 MiB per-file limit), plus `zenodo.org` only if using the explicit opt-in
    fallback;
 4. `uv pip` `--require-hashes` compatibility when installing the verified
-   candidate wheel;
-5. a `0.9.4` candidate directory (`CANDIDATE_VERSION` is pinned to `0.9.4`), so
-   no non-0.9.4 control run has yet exercised the full pipeline end to end.
+   candidate wheel.
 
-The hosted `odaq.yml` workflow remains intact and is still the only producer
-that has run end to end until
-[torch2fmodel#396](https://github.com/turian/torch2fmodel/pull/396) (tracked in
-[torch2fmodel#395](https://github.com/turian/torch2fmodel/issues/395) and
-[torch2fmodel#393](https://github.com/turian/torch2fmodel/issues/393)) switches
-release preflight to verify `odaq.json` directly and removes the hosted ODAQ
-gate. Save the run ID and attempt when using Actions. Export aggregates only.
+The hosted `odaq.yml` workflow remains intact for manual/research runs (with
+`CANDIDATE_VERSION` currently pinned to `0.9.4`). Save the run ID and attempt
+when using Actions. Export aggregates only.
 
 ```sh
 (

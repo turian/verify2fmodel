@@ -53,14 +53,42 @@ fn interior(row: &Row) -> bool {
     row.raw > 0.0 && row.raw < 100.0
 }
 
+fn mean_quadratic_form(m: &Matrix) -> f64 {
+    let d = |i: usize, j: usize| 100.0 - m[i][j].clipped;
+    let mean = |i: usize, j: usize| (d(i, j) + d(j, i)) / 2.0;
+    let v = [1.0_f64, -2.0_f64, 1.0_f64];
+    let mut quad = 0.0_f64;
+    for i in 0..3 {
+        for j in 0..3 {
+            quad += v[i] * mean(i, j) * v[j];
+        }
+    }
+    quad
+}
+
 fn triangle(m: &Matrix) -> bool {
     let d = |i: usize, j: usize| 100.0 - m[i][j].clipped;
     let mean = |i, j| (d(i, j) + d(j, i)) / 2.0;
     let direct = d(0, 2).min(d(2, 0));
     let legs = d(0, 1).max(d(1, 0)) + d(1, 2).max(d(2, 1));
     let excess = mean(0, 2).sqrt() - mean(0, 1).sqrt() - mean(1, 2).sqrt();
-    println!("triangle direct min {direct}, legs max sum {legs}, sqrt(mean) excess {excess}");
-    (0..3).all(|i| (0..3).all(|j| i == j || interior(&m[i][j]))) && direct > legs && excess > 0.0
+    let quad = mean_quadratic_form(m);
+    println!(
+        "triangle directed distances d(0,1)={} d(1,0)={} d(1,2)={} d(2,1)={} d(0,2)={} d(2,0)={}",
+        d(0, 1),
+        d(1, 0),
+        d(1, 2),
+        d(2, 1),
+        d(0, 2),
+        d(2, 0)
+    );
+    println!(
+        "triangle direct min {direct}, legs max sum {legs}, sqrt(mean) excess {excess}, v^T D v {quad}"
+    );
+    (0..3).all(|i| (0..3).all(|j| i == j || interior(&m[i][j])))
+        && direct > legs
+        && excess > 0.0
+        && quad > 0.0
 }
 
 fn studies() -> [Study; 4] {
@@ -289,6 +317,26 @@ fn run_stream(
                     return Err("accepted changed raw self score".into());
                 }
                 matrix[1][1].raw = original;
+            }
+            if name == "triangle" {
+                // Planted negative control isolating `v^T D v > 0`: symmetric distances
+                // D01=1, D12=16, D02=26 satisfy direct > legs and sqrt(mean) excess > 0,
+                // yet v^T D v = -16 < 0 and must be rejected.
+                let saved = matrix.clone();
+                let planted = [[0.0, 1.0, 26.0], [1.0, 0.0, 16.0], [26.0, 16.0, 0.0]];
+                for i in 0..3 {
+                    for j in 0..3 {
+                        if i != j {
+                            let score = 100.0 - planted[i][j];
+                            matrix[i][j].raw = score;
+                            matrix[i][j].clipped = score;
+                        }
+                    }
+                }
+                if (study.witness)(&matrix) {
+                    return Err("triangle accepted negative quadratic form".into());
+                }
+                matrix = saved;
             }
             // Keep hashes and frames in place, exchange two entire scoring results.
             writeln!(out, "{name} negative control: swap outputs [0,1] and [0,2]")?;
@@ -849,6 +897,86 @@ mod tests {
         t[0][2].clipped = 50.0; // d(0,2)=50
         t[2][0].clipped = 20.0; // d(2,0)=80 -> direct=50 == legs, mean=65 -> sqrt(65) - 2*sqrt(13) > 0
         assert!(!triangle(&t));
+    }
+
+    #[test]
+    fn quadratic_form_witness_and_negative_controls() {
+        let all = studies();
+        let h3: Vec<_> = all[3].clips.iter().map(|c| hash(c)).collect();
+        let make_tri_matrix = |d: [[f64; 3]; 3]| -> Vec<Vec<Row>> {
+            (0..3)
+                .map(|i| {
+                    (0..3)
+                        .map(|j| {
+                            if i == j {
+                                self_row(&h3[i], &h3[j], all[3].retained)
+                            } else {
+                                let score = 100.0 - d[i][j];
+                                let mut r = row_with_target_raw(&h3[i], &h3[j], all[3].retained, score);
+                                r.raw = score;
+                                r.clipped = score;
+                                r
+                            }
+                        })
+                        .collect()
+                })
+                .collect()
+        };
+
+        // Pinned 6-distance table from verify2fmodel#162 (square waves, amplitudes 8, 12, 16;
+        // 65,536 samples, 64 retained frames): v^T D v = +0.41723 for v = (1, -2, 1).
+        let measured = make_tri_matrix([
+            [0.0, 4.951_138_31, 16.725_526_47],
+            [3.287_043_20, 0.0, 4.072_627_16],
+            [14.542_698_40, 3.114_689_30, 0.0],
+        ]);
+        let quad = mean_quadratic_form(&measured);
+        assert!(
+            (quad - 0.417_228_93).abs() < 1e-8,
+            "unexpected v^T D v: {quad}"
+        );
+        assert_eq!(format!("{quad:+.5}"), "+0.41723");
+        assert!(triangle(&measured));
+
+        // Negative control 1: squared Euclidean distances of collinear points (0, 2, 4)
+        // satisfy v^T D v == 0.0 and fail the triangle witness.
+        let euclidean_collinear =
+            make_tri_matrix([[0.0, 4.0, 16.0], [4.0, 0.0, 4.0], [16.0, 4.0, 0.0]]);
+        assert_eq!(mean_quadratic_form(&euclidean_collinear), 0.0);
+        assert!(!triangle(&euclidean_collinear));
+
+        // Negative control 2: squared Euclidean distances of non-collinear points
+        // (0,0), (1,1), (2,0) give v^T D v = -8.0 < 0 and fail the triangle witness.
+        let euclidean_planar =
+            make_tri_matrix([[0.0, 2.0, 4.0], [2.0, 0.0, 2.0], [4.0, 2.0, 0.0]]);
+        assert_eq!(mean_quadratic_form(&euclidean_planar), -8.0);
+        assert!(!triangle(&euclidean_planar));
+
+        // Negative control 3: isolates `quad > 0.0` from both `direct > legs` and
+        // `sqrt(mean) excess > 0.0` (D01=1, D12=16, D02=26 -> direct=26 > legs=17,
+        // excess = sqrt(26) - 5 > 0, yet v^T D v = -16.0 < 0).
+        let neg_quad_only =
+            make_tri_matrix([[0.0, 1.0, 26.0], [1.0, 0.0, 16.0], [26.0, 16.0, 0.0]]);
+        assert_eq!(mean_quadratic_form(&neg_quad_only), -16.0);
+        assert!(!triangle(&neg_quad_only));
+
+        // Negative control 4: tight zero boundary `v^T D v == 0.0` while `direct > legs`
+        // and `sqrt(mean) excess > 0.0` still hold (D01=1, D12=16, D02=34 -> v^T D v = 0.0),
+        // rejecting `quad > 0.0` -> `quad >= 0.0`.
+        let zero_quad_only =
+            make_tri_matrix([[0.0, 1.0, 34.0], [1.0, 0.0, 16.0], [34.0, 16.0, 0.0]]);
+        assert_eq!(mean_quadratic_form(&zero_quad_only), 0.0);
+        assert!(!triangle(&zero_quad_only));
+
+        // Negative control 5: permuting points 0 and 1 flips the sign of v^T D v
+        // on the measured #162 table and must be rejected.
+        let permuted = make_tri_matrix([
+            [0.0, 3.287_043_20, 4.072_627_16],
+            [4.951_138_31, 0.0, 16.725_526_47],
+            [3.114_689_30, 14.542_698_40, 0.0],
+        ]);
+        assert!(mean_quadratic_form(&permuted) < 0.0);
+        assert!(!triangle(&permuted));
     }
 
     #[test]
