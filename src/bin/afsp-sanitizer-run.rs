@@ -603,7 +603,7 @@ fn fetch_and_build_afsp(stage: &Path) -> Result<(PathBuf, PathBuf, bool)> {
     run_status(
         Command::new("make")
             .current_dir(afsp_root.join("audio/PQevalAudio"))
-            .args([&cc_arg, "LDFLAGS="]),
+            .args([&cc_arg, "LDFLAGS=-lm"]),
         "make audio/PQevalAudio",
     )?;
 
