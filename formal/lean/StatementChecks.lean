@@ -1,4 +1,3 @@
-import Lean
 import Model
 
 /-!
@@ -6,30 +5,41 @@ We test what the frozen model statements mean without changing them. Nothing
 here is imported by `Challenge.lean` or `Model.lean`, so Comparator checks the
 frozen statements independently of these probes.
 
-* L1: the Lake package sets `autoImplicit` and `relaxedAutoImplicit` to false.
-  Lean 4.36.0 defaults both to true. If any model or challenge statement had
-  bound a name automatically, its build would now fail with an unknown
-  identifier. We probe that the option is off and show the hazard it removes.
-* L2, L3: an inhabitant of each hypothesis and a counterexample without it,
-  or a proof that the hypothesis is redundant.
-* L5, L6: the reverse scan reads only the prefix `[0, n)`, and for `n ≤ 4` both
-  publication models report no activity. The McGill rule differs there.
-* VF4, VF8: a threshold table and an exhaustive two-impulse onset grid
-  compared with independently computed bounds.
+* Auto-bound names: the Lake package sets `autoImplicit` and `relaxedAutoImplicit`
+  to false. Lean 4.36.0 defaults both to true. If any model or challenge statement
+  had bound a name automatically, its build would now fail with an unknown
+  identifier. We guard both single-letter and multi-letter misspelled names with
+  `#guard_msgs` so enabling either option fails elaboration.
+* Hypothesis satisfiability and necessity: an inhabitant of each hypothesis and
+  a counterexample without it (bound definitionally to the model statement via
+  `propOf ... := rfl`), or a proof that the hypothesis is redundant.
+* Reverse-scan locality and short prefixes: the reverse scan reads only the prefix
+  `[0, n)`, and for `n ≤ 4` both publication models report no activity. The McGill
+  rule differs there.
+* Threshold table and exhaustive two-impulse onset grid compared with
+  independently computed bounds.
 -/
 
-open Lean Elab Command in
-run_cmd do
-  let opts ← getOptions
-  if Lean.Elab.autoImplicit.get opts || Lean.Elab.relaxedAutoImplicit.get opts then
-    throwError "lakefile.toml must set autoImplicit and relaxedAutoImplicit to false"
+namespace FirstSlice
 
--- The probe reads the option that the elaborator uses, so it can fail.
-set_option autoImplicit true in
-open Lean Elab Command in
-run_cmd do
-  unless Lean.Elab.autoImplicit.get (← getOptions) do
-    throwError "the option probe did not observe set_option"
+/-- Extract the proposition proved by a theorem so each refutation family is
+checked definitionally equal to the theorem statement it tests. -/
+abbrev propOf {P : Prop} (_ : P) : Prop := P
+
+/-- Toggle one hypothesis of a statement without changing its structure.
+`Keep true P` reduces definitionally to `P`; `Keep false P` reduces to `True`. -/
+abbrev Keep (keep : Bool) (P : Prop) : Prop :=
+  @Bool.rec (fun _ => Prop) True P keep
+
+/-- `autoImplicit` option is set to -/
+#guard_msgs (error, substring := true) in
+example (f : Nat → Nat) (_ : f B = 0) : True := trivial
+
+/-- Unknown identifier `Refrence` -/
+#guard_msgs (error, substring := true) in
+example (f : Nat → Nat) (_ : f Refrence = 0) : True := trivial
+
+end FirstSlice
 
 namespace FirstSlice.Historical.Checks
 
@@ -205,6 +215,14 @@ theorem reverse_correct_any_length (l r : Channel) (n : Nat) :
     obtain ⟨lo, hi, _⟩ := he
     omega
 
+abbrev ReverseCorrectProp (useLong : Bool) : Prop :=
+  ∀ (l r : Channel) (n : Nat), Keep useLong (5 ≤ n) → Correct l r n (upper l r n)
+
+example : propOf (@reverse_correct) = ReverseCorrectProp true := rfl
+
+example : ReverseCorrectProp false :=
+  fun l r n _ => FirstSlice.Historical.Checks.reverse_correct_any_length l r n
+
 /-- The hypothesis is satisfiable and the conclusion is not vacuous: a
 complete window can qualify, so `none` is refutable. -/
 theorem reverse_correct_inhabited :
@@ -239,18 +257,7 @@ end FirstSlice.Historical.Checks
 
 namespace FirstSlice.PcmBounds.Checks
 
-/-! ## L1 · The hazard removed by `autoImplicit false`
-
-With Lean's defaults a misspelled type becomes a universally quantified
-variable. The statement below quantifies over every type `Refrence`. -/
-
-set_option relaxedAutoImplicit true in
-set_option autoImplicit true in
-theorem misspelledTypeIsBound : ∀ _ : Refrence, True := fun _ => trivial
-
-example : ∀ α : Type, ∀ _ : α, True := fun α => @misspelledTypeIsBound α
-
-/-! ## L2, L3 · `fiveMagnitudeSum_le` -/
+/-! ## `fiveMagnitudeSum_le` satisfiability and hypothesis necessity -/
 
 /-- Five signed minima satisfy every hypothesis and attain the bound, which
 fits in a signed 32-bit accumulator. -/
@@ -259,49 +266,43 @@ theorem fiveMagnitudeSum_le_inhabited :
       fiveMagnitudeSum (-32768) (-32768) (-32768) (-32768) (-32768) = 163840 ∧
       (163840 : Int) ≤ 2147483647 := by decide
 
-/-- Each half of each hypothesis is needed. We drop one half for `a`. -/
-theorem needs_a_upper :
-    ¬ ∀ a b c d e : Int, -32768 ≤ a → (-32768 ≤ b ∧ b ≤ 32767) →
-      (-32768 ≤ c ∧ c ≤ 32767) → (-32768 ≤ d ∧ d ≤ 32767) → (-32768 ≤ e ∧ e ≤ 32767) →
-      fiveMagnitudeSum a b c d e ≤ 163840 := fun h =>
-  absurd (h 32769 (-32768) (-32768) (-32768) (-32768)
-    (by decide) (by decide) (by decide) (by decide) (by decide)) (by decide)
+abbrev FiveMagnitudeSumProp (useALo useAHi useB useC useD useE : Bool) : Prop :=
+  ∀ (a b c d e : Int),
+    (Keep useALo (-32768 ≤ a) ∧ Keep useAHi (a ≤ 32767)) →
+    Keep useB (-32768 ≤ b ∧ b ≤ 32767) →
+    Keep useC (-32768 ≤ c ∧ c ≤ 32767) →
+    Keep useD (-32768 ≤ d ∧ d ≤ 32767) →
+    Keep useE (-32768 ≤ e ∧ e ≤ 32767) →
+    fiveMagnitudeSum a b c d e ≤ 163840
 
-theorem needs_a_lower :
-    ¬ ∀ a b c d e : Int, a ≤ 32767 → (-32768 ≤ b ∧ b ≤ 32767) →
-      (-32768 ≤ c ∧ c ≤ 32767) → (-32768 ≤ d ∧ d ≤ 32767) → (-32768 ≤ e ∧ e ≤ 32767) →
-      fiveMagnitudeSum a b c d e ≤ 163840 := fun h =>
+example : propOf (@fiveMagnitudeSum_le) =
+    FiveMagnitudeSumProp true true true true true true := rfl
+
+/-- Each half of each hypothesis is needed. We drop one half for `a`. -/
+theorem needs_a_upper : ¬ FiveMagnitudeSumProp true false true true true true := fun h =>
+  absurd (h 32769 (-32768) (-32768) (-32768) (-32768)
+    ⟨by decide, trivial⟩ (by decide) (by decide) (by decide) (by decide)) (by decide)
+
+theorem needs_a_lower : ¬ FiveMagnitudeSumProp false true true true true true := fun h =>
   absurd (h (-32769) (-32768) (-32768) (-32768) (-32768)
-    (by decide) (by decide) (by decide) (by decide) (by decide)) (by decide)
+    ⟨trivial, by decide⟩ (by decide) (by decide) (by decide) (by decide)) (by decide)
 
 /-- Dropping the whole hypothesis at any other position also fails. -/
-theorem needs_b :
-    ¬ ∀ a b c d e : Int, (-32768 ≤ a ∧ a ≤ 32767) →
-      (-32768 ≤ c ∧ c ≤ 32767) → (-32768 ≤ d ∧ d ≤ 32767) → (-32768 ≤ e ∧ e ≤ 32767) →
-      fiveMagnitudeSum a b c d e ≤ 163840 := fun h =>
+theorem needs_b : ¬ FiveMagnitudeSumProp true true false true true true := fun h =>
   absurd (h (-32768) 32769 (-32768) (-32768) (-32768)
-    (by decide) (by decide) (by decide) (by decide)) (by decide)
+    (by decide) trivial (by decide) (by decide) (by decide)) (by decide)
 
-theorem needs_c :
-    ¬ ∀ a b c d e : Int, (-32768 ≤ a ∧ a ≤ 32767) → (-32768 ≤ b ∧ b ≤ 32767) →
-      (-32768 ≤ d ∧ d ≤ 32767) → (-32768 ≤ e ∧ e ≤ 32767) →
-      fiveMagnitudeSum a b c d e ≤ 163840 := fun h =>
+theorem needs_c : ¬ FiveMagnitudeSumProp true true true false true true := fun h =>
   absurd (h (-32768) (-32768) 32769 (-32768) (-32768)
-    (by decide) (by decide) (by decide) (by decide)) (by decide)
+    (by decide) (by decide) trivial (by decide) (by decide)) (by decide)
 
-theorem needs_d :
-    ¬ ∀ a b c d e : Int, (-32768 ≤ a ∧ a ≤ 32767) → (-32768 ≤ b ∧ b ≤ 32767) →
-      (-32768 ≤ c ∧ c ≤ 32767) → (-32768 ≤ e ∧ e ≤ 32767) →
-      fiveMagnitudeSum a b c d e ≤ 163840 := fun h =>
+theorem needs_d : ¬ FiveMagnitudeSumProp true true true true false true := fun h =>
   absurd (h (-32768) (-32768) (-32768) (-32769) (-32768)
-    (by decide) (by decide) (by decide) (by decide)) (by decide)
+    (by decide) (by decide) (by decide) trivial (by decide)) (by decide)
 
-theorem needs_e :
-    ¬ ∀ a b c d e : Int, (-32768 ≤ a ∧ a ≤ 32767) → (-32768 ≤ b ∧ b ≤ 32767) →
-      (-32768 ≤ c ∧ c ≤ 32767) → (-32768 ≤ d ∧ d ≤ 32767) →
-      fiveMagnitudeSum a b c d e ≤ 163840 := fun h =>
+theorem needs_e : ¬ FiveMagnitudeSumProp true true true true true false := fun h =>
   absurd (h (-32768) (-32768) (-32768) (-32768) (-32769)
-    (by decide) (by decide) (by decide) (by decide)) (by decide)
+    (by decide) (by decide) (by decide) (by decide) trivial) (by decide)
 
 /-! ## L2 · Both sides of the `starts_head_*_iff` lemmas are satisfiable and refutable
 
@@ -491,7 +492,6 @@ theorem oneSampleProfiles :
       Historical.upper (leftChannel [(-32768, 0)]) (rightChannel [(-32768, 0)]) 1 = none := by
   decide
 
-#print axioms misspelledTypeIsBound
 #print axioms fiveMagnitudeSum_le_inhabited
 #print axioms needs_a_upper
 #print axioms needs_a_lower

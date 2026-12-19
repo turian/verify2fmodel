@@ -54,9 +54,9 @@ theorem edge_witnesses_exact :
 /-- Render exact numerators in the same order as the four rows in `band-edges.tsv`.
 Frequencies in the historical and alternate table are integer millihertz. -/
 def edgeRow (bin band : Nat) (lo hi newLo newHi : Int) : String :=
-  let native := binNumerator bin (4 * lo) (4 * hi)
+  let historical := binNumerator bin (4 * lo) (4 * hi)
   let printed := binNumerator bin (4 * newLo) (4 * newHi)
-  s!"{bin}\t{band}\t{native}\t{printed}\n"
+  s!"{bin}\t{band}\t{historical}\t{printed}\n"
 
 def edgeRows : String :=
   edgeRow 40 28 893091 933113 893091 933119 ++

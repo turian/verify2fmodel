@@ -90,5 +90,7 @@ jobs:
           make help
           lean --version
           target/debug/check-boundaries
+      - name: Audit Lean axioms, escapes, comparator policy and theorem inventory
+        run: target/debug/check_axioms
       - name: Replay the model and reject a weaker theorem in a clean sandbox
         run: target/debug/check_statement
