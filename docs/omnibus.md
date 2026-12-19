@@ -118,7 +118,8 @@ stability and delayed right-channel preservation) against separately written
 statements in [`Challenge.lean`](../Challenge.lean). The two private-helper examples
 (`five201At1024` and `single201At1028`) remain outside Comparator because their
 statements name module-private definitions; we still verify their `#print axioms`
-reports in [`check-boundaries.rs`](../.github/check-boundaries.rs).
+reports in [`scripts/check_axioms.rs`](../scripts/check_axioms.rs) (`PCM_BOUNDS_PUBLIC`
+in the `Model` driver).
 
 We use [Rust 1.100.1](../rust-toolchain.toml) for the boundary examples and
 [Lean 4.36.0](../lean-toolchain) for the model. The [hosted script](../scripts/check_statement.rs)
@@ -150,13 +151,16 @@ accepted the original and restored proofs, and a
 [separate control run](https://github.com/turian/verify2fmodel/actions/runs/49538025204/job/152519421359)
 required all six outcomes twice and rejected the undeclared axiom. Alongside
 Comparator, [`scripts/check_axioms.rs`](../scripts/check_axioms.rs)
-([verify2fmodel#331](https://github.com/turian/verify2fmodel/pull/331)) runs a
+([verify2fmodel#331](https://github.com/turian/verify2fmodel/pull/331),
+[verify2fmodel#338](https://github.com/turian/verify2fmodel/pull/338)) runs a
 full-name JSON axiom audit (`-Dpp.fullNames=true`, `159` reports covering `62`
 `Model`, `57` `Challenge`, and `40` `StatementChecks` declarations), scans all
-`12` Lean files with a comment-, string-, and guillemet-aware `40`-keyword
-escape scanner, rejects duplicate keys in `comparator.json`, enforces an
-exhaustive file and theorem inventory, and verifies definitional
-`propOf ... := rfl` bindings in [`StatementChecks.lean`](../formal/lean/StatementChecks.lean).
+`17` Lean files (recursively covering `formal/lean/` and `formal/aeneas/`, plus
+`Challenge.lean` and `formal/replay/Replay.lean`) with a comment-, string-, and
+guillemet-aware `41`-form escape scanner, rejects duplicate keys in
+`comparator.json`, enforces an exhaustive recursive file and theorem inventory,
+and verifies definitional `propOf ... := rfl` bindings in
+[`StatementChecks.lean`](../formal/lean/StatementChecks.lean).
 
 ### Where does the final active window end?
 
@@ -292,12 +296,17 @@ configured by [`formal/aeneas/GateRules.lean`](../formal/aeneas/GateRules.lean),
 [`formal/aeneas/controls.rs`](../formal/aeneas/controls.rs),
 [`formal/aeneas/compare_gate.rs`](../formal/aeneas/compare_gate.rs), and
 [`formal/aeneas/check-refinement.rs`](../formal/aeneas/check-refinement.rs).
-The extraction check pins the frozen `PcmStart.lean` SHA-256 digest, runs six
-Comparator policy controls and damaged-log kernel-receipt controls, and verifies
-that Comparator rejects both a planted statement weakening (`_same : a = b` on
-`five_sample_hit_refines`) and a planted fourth axiom (`axiom fourth : False` in
-`MagnitudeRefinement.lean`) before replaying the restored proofs on all six
-kernels. Across the core model (`57` statements) and the extracted gate (`2`
+The extraction check pins the frozen `PcmStart.lean` SHA-256 digest (and
+[`formal/inputs.sha256`](../formal/inputs.sha256) pins `GateChallenge.lean` and
+`GateRules.lean`), runs nine Comparator policy/schema controls (rejecting
+unknown top-level keys, duplicate keys, disallowed axioms, and module drift) and
+exact-order six-kernel receipt controls (with damaged-log and adjacent-swap
+negative controls), and verifies that Comparator rejects two planted statement
+weakenings (`_same : a = b` on `five_sample_hit_refines` and dropping
+`∧ r.val ≤ 32768` on `pcm_magnitude_refines`), a `GateRules.lean` transitive
+definition-mismatch control (`200 <` → `199 <` in `fiveSampleHit`), and a
+planted fourth axiom (`axiom fourth : False` in `MagnitudeRefinement.lean`)
+before replaying the restored proofs on all six kernels. Across the core model (`57` statements) and the extracted gate (`2`
 statements), `59` Comparator-frozen theorems are replayed across all six
 independent kernels.
 
