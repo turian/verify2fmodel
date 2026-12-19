@@ -123,6 +123,7 @@ opposing-terms JVP stability for
 count-addition preconditions and zero-count state-consistency invariants for
 [torch2fmodel#478](https://github.com/turian/torch2fmodel/issues/478) /
 [verify2fmodel#353](https://github.com/turian/verify2fmodel/issues/353)), and
+[numerical and spectral contracts](numerical-contracts.md) and
 [the spectral power identity](../formal/lean/Model.lean) (sign reversal of both
 components leaves squared magnitude unchanged under the real sign laws) against
 separately written statements in [`Challenge.lean`](../Challenge.lean). The two private-helper examples
@@ -143,9 +144,9 @@ We run `lake check` and `lake comparator --paranoid`. The [configuration](../com
 permits only `propext`, `Quot.sound` and `Classical.choice`.
 
 On every run, [`check_statement.rs`](../scripts/check_statement.rs) replays the
-original proofs across all six kernels, injects twelve provable weakenings and one
+original proofs across all six kernels, injects seventeen provable weakenings and one
 undeclared axiom, requires Comparator to reject each with the exact expected
-error, and then replays the restored proofs across all six kernels. The twelve
+error, and then replays the restored proofs across all six kernels. The seventeen
 weakening controls add `a = b` to `fiveMagnitudeSum_le` (`PcmBounds`), `r ≠ []`
 to `bounds_exchange` (`PcmBounds`), `l = r` to `reverse_correct`
 (`ReverseEndpoint`), `r ≠ []` to `bounds_snd_eq_upper` (`EndpointBridge`),
@@ -155,7 +156,10 @@ add `left = right` to `onset_delay` (`McGillBlock`), `L = R` to
 `pre ≠ []` to `laterBlocksPreserveStart` (`BoundsSpec`), `d = c` to
 `canceling_opposing_jvp_zero` (`WeightedMean`), `cur = inc` to
 `metric_state_checked_addition_contract` (`MetricState`), and `re = im` to
-`polarity_invariant` (`SpectralPower`). The extra-axiom
+`polarity_invariant` (`SpectralPower`). We also restrict `frame_displacement`
+to equal onsets, `detection_margin` to zero error, `ulp_order` to a nonnegative
+first encoding, `accumulator_range` to squares and `score_bounds` to the unit
+argument (`Verification`). The extra-axiom
 control replaces the proof of the one-sample bound `pcm16MagnitudeBound` with an
 undeclared axiom. In the initial
 [boundary run](https://github.com/turian/verify2fmodel/actions/runs/49517757769/job/152448820660),
