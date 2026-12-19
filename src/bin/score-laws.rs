@@ -423,6 +423,10 @@ fn normalized(
 }
 
 #[cfg(test)]
+#[path = "../../verification/spectral_coverage.rs"]
+mod spectral_coverage;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

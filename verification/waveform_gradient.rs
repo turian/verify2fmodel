@@ -3796,6 +3796,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_nan_must_not_disappear_into_a_finite_gradient_peak() {
+        let good = [-1.0, 2.0, 0.0];
+        assert_eq!(conditioning(&good).unwrap().norms, Some((5.0_f64.sqrt(), 2.0)));
+        for i in 0..good.len() {
+            let mut g = good;
+            g[i] = f64::NAN;
+            // A bare f64::max fold would still return a plausible finite peak.
+            assert!(g.iter().map(|x| x.abs()).fold(0.0, f64::max).is_finite());
+            let report = conditioning(&g).unwrap();
+            assert_eq!(report.nonfinite, 1);
+            assert!(report.norms.is_none());
+            assert!(matches!(
+                descent(&[0.0; 3], &g, 0.1, |_| panic!("invalid gradient reached evaluator")),
+                Err(Error::NonfiniteGradient(j)) if j == i
+            ));
+        }
+    }
+
+    #[test]
     fn planted_controls_all_fail_verifier() {
         let count = run_planted_controls().expect("all planted controls should fail verifier");
         assert_eq!(count, 105, "expected 105 planted controls, got {count}");

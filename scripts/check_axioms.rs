@@ -224,6 +224,7 @@ const WEIGHTED_MEAN_PRIVATE: &[&str] = &[
     "opposing_jvp_num_zero",
 ];
 
+const POWER_PUBLIC: &[&str] = &["SpectralPower.polarity_invariant"];
 const METRIC_STATE_PUBLIC: &[&str] = &[
     "MetricState.checked_int64_add_precondition",
     "MetricState.metric_state_consistency_preserved",
@@ -346,6 +347,7 @@ const CHALLENGE_THEOREMS: &[&str] = &[
     "MetricState.checked_int64_add_precondition",
     "MetricState.metric_state_consistency_preserved",
     "MetricState.metric_state_checked_addition_contract",
+    "SpectralPower.polarity_invariant",
 ];
 
 const CHALLENGE_PRIVATE: &[&str] = &[
@@ -513,10 +515,10 @@ const FILE_SPECS: [FileSpec; 19] = [
     },
     FileSpec {
         path: MODEL,
-        public_theorems: &[],
+        public_theorems: POWER_PUBLIC,
         private_theorems: &[],
-        inline_prints: &[],
-        rename_probe: None,
+        inline_prints: POWER_PUBLIC,
+        rename_probe: Some("polarity_invariant"),
         allowed_challenge_sorries: 0,
     },
     STATEMENT_CHECKS_SPEC,
@@ -1383,6 +1385,7 @@ fn all_model_theorems() -> Vec<&'static str> {
         BOUNDS_SPEC_PUBLIC,
         WEIGHTED_MEAN_PUBLIC,
         METRIC_STATE_PUBLIC,
+        POWER_PUBLIC,
     ] {
         all.extend_from_slice(list);
     }

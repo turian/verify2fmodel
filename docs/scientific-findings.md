@@ -89,6 +89,90 @@ Evaluated at `48 kHz` on a `3.0 s` harmonic+chirp+transient probe at `-6 dBFS` o
 | Stereo spatial | `identity / swap (R,L) / pol (L,-R) / mono` | `100.0 / 2.94 / 100.0 / 13.02` | exact (`0`) | `100.0 / 2.94 / 100.0 / 13.02` | `≤ 3.0e-04` | `0 / 0.0782 / 0 / 0.0371` |
 | Asymmetry | `awgn20 (x,y)` vs `(y,x)`; `lpf4k`; `gain_-6dB` | `23.51` vs `24.50`; `42.55` vs `29.69`; `38.86` vs `36.97` | exact (`≤ 7.1e-15`) | `23.51` vs `24.50`; —; — | `≤ 3.1e-03` | symmetric on all three |
 
+### What can an active reference leave out?
+
+We measured [ten ordered comparisons](../verification/spectral_coverage.json)
+on deterministic 48 kHz PCM16. We give the reference interval as inclusive
+zero-based sample indices. The reference alone sets the frame schedule.
+
+| Reference → estimate | Bounds | Frames | McGill MATLAB v1r0 | McGill C AFsp-v9r0 | torch2fmodel |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Stereo → right inverted | 0–32767 | 32 | 100 | 100 | 100 |
+| Right inverted → stereo | 0–32767 | 32 | 100 | 100 | 100 |
+| Stereo → right inverted at ⅛ gain | 0–32767 | 32 | 24.453329342120185 | 24.453266368647704 | 24.453329342120192 |
+| Right inverted at ⅛ gain → stereo | 0–32767 | 32 | 21.161690462625273 | 21.16160104379479 | 21.161690462625273 |
+| Half active → noise from 33792 | 0–32771 | 32 | 100 | 100 | 100 |
+| Noise from 33792 → half active | 0–65535 | 64 | 0 | 0 | 0 |
+| Half active → noise from 32768 | 0–32771 | 32 | 9.039195661218457 | 9.039066178665536 | 9.039195661218457 |
+| Noise from 32768 → half active | 0–65535 | 64 | 0 | 0 | 0 |
+| Short → ⅛ gain | 0–25598 | 24 | 27.213541172089187 | 27.21348383284181 | 27.213541172089187 |
+| ⅛ gain → short | 0–25598 | 24 | 23.86594649149884 | 23.865860110353587 | 23.86594649149884 |
+
+We applied the April 2020 AudioLabs calibration in binary64 to both McGill
+implementations’ observed ADBB and AvgModDiff1B. The last column gives the
+observed clipped scores, identical across both torch2fmodel revisions on
+CPU and CUDA. We preserve the distinct AFsp values. Against v1r0, the largest
+absolute differences in the Torch features were 4.45 × 10⁻¹⁶ or less for
+ADBB and 2.85 × 10⁻¹⁴ or less for AvgModDiff1B.
+
+- **Stereo.** We generated equal left and right channels without reaching
+  saturation. Flipping only the right channel made every downmixed sample
+  zero. Both features were exactly zero in either order, giving a raw score of
+  118.53089282462454. Our [Lean identity](../formal/lean/Model.lean) covers the
+  squared magnitude when both bin components change sign, using the real
+  multiplication and double-negation laws. FFT execution and rounding remain
+  empirical. Attenuating that channel made the change detectable.
+- **Trailing noise.** We kept samples 0–32767 active, followed by silence.
+  The last qualifying five-sample window ends at 32771. With a hop of 1024,
+  the last of 32 frames spans 31744–33791. We replaced the remaining 31744
+  samples (48.4375% of the file) with ±32767 counts. Both features stayed zero.
+  Extending the same noise into the last 1024 samples of that frame lowered
+  the score. Reversing the pair brought the entire tail into the schedule.
+  We reconstructed the read extent from the frame count and window geometry.
+  We did not trace memory accesses.
+- **Short clips.** Even with full activity, 25599 samples yield just 24 frames.
+  The modulation reducer skips the first 24 frames from file origin, leaving
+  AvgModDiff1B zero. ADBB differed from zero in both orders.
+
+We saw `has_active_reference=True` throughout on the development revision.
+Eight frames were eligible for modulation on the half-active reference.
+Neither signal establishes that the scorer examines every prediction sample.
+Listener response is **UNMEASURED**.
+
+#### Reproducing the measurements
+
+In the [Modal run](https://modal.com/apps/turian/main/ap-GJ2yKMWPJXeZpyhCbm04xH)
+we wrote the [Rust inputs](../verification/spectral_coverage.rs) as WAVs.
+The input hashes cover little-endian interleaved PCM16 payloads. We used
+Ubuntu 24.04, one FFTW thread with the estimate planner, and one OpenMP,
+MKL and OpenBLAS thread. We checked the following SHA-256 digests before use.
+
+| Input | SHA-256 |
+| --- | --- |
+| McGill PQevalAudio-v1r0 archive | `3ea1d0d6edc72ca5a13566369e011c35a485c81d72b0d4812e6025252a175b7a` |
+| McGill AFsp-v9r0 archive | `5e9c257e301b34e1fef3130046dcf9df100ac2dcf42db138aba6d6dad619b36a` |
+| torch2fmodel 0.9.4 wheel | `f018d40a87f03df919d33bddb0cec54a3fdb2ea3399ac9ef06c9a7a0d6193d6c` |
+| [Development package](https://github.com/turian/torch2fmodel/tree/9858270789f7cff30d86d3b5c92ea7db92f8bb88/torch2fmodel) Git tar archive | `ad305234fdf320fff831fb49aac225b01c7af1f5d3c8905548161535994b561c` |
+
+We ran MATLAB source under GNU Octave 8.4.0 with the
+[compatibility shims](reference-bugs.md#mcgill-linux-and-octave-84-compatibility-quirks).
+We read the printed boundaries, counted columns of `MOVC.MDiff.Mt1B` and
+recomputed `PQavgMOVB(MOVC, Nchan, 0)` entries 5 and 7. We ran the stock
+AFsp executable, then repeated with two print changes, recording `Np`
+and printing MOVs with `%.17g`. The six significant digits of the stock
+output agree in every case.
+
+With PyTorch 2.16.0+cu132 on CPU and NVIDIA L4 we used the installed wheel’s
+`two_f_model` on normalized binary64 samples with `channel_dim=0` and
+`features_batch` and `score_batch` on PCM counts. We separately obtained
+`planned_bounds` from `mcgill_frames`. We loaded the development snapshot
+under a separate module name and observed `two_f_model_details` with the
+same normalized inputs. The temporary observer SHA-256 was
+`b89d96903ccd4f28dabb98e788f93d0081b24fa4a337b67e6f4daeceba85968c`.
+The [Rust replay](../verification/spectral_coverage.rs) runs in the existing
+`score-laws` tests. It checks the frozen evidence without rerunning external
+software or qualifying a future wheel.
+
 ---
 
 ## 3. Open cross-corpus human listening validation (`MEASURED` & `UNMEASURED`)
