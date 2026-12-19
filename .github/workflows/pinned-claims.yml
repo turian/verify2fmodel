@@ -96,6 +96,48 @@ jobs:
         env:
           UV_PROJECT_ENVIRONMENT: ${{ runner.temp }}/env
         run: uv sync --locked --extra metrics --no-default-groups --no-install-project --python 3.12.12
+      - name: Get the metric-state candidate source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: turian/torch2fmodel
+          ref: bbd627d1aac7403e22c138a9e9dd6f7eefbf3b90
+          path: metric-product
+          persist-credentials: false
+      - name: Get the separately pinned metric-state v2 observer
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: turian/torch2fmodel
+          ref: d44b8c686d53fb2654c2122bed6b43bf0580b41f
+          path: metric-observer
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /experiments/verification/metric_state_v2.py
+            /experiments/verification/installation.py
+          persist-credentials: false
+      - name: Check the v2 observer and build the development wheel
+        run: >-
+          printf '%s\n'
+          '94140023b8ce4adb265b550069f57cd836a1c2f12e51772b90cfbdd5cb50a1f0  metric-observer/experiments/verification/metric_state_v2.py'
+          'de559a0d4ebe18dd8a2679a06103b7219a89e2d330f520d08c79266810608b5b  metric-observer/experiments/verification/installation.py' |
+          sha256sum --strict --check &&
+          cd metric-product &&
+          uv build --no-sources --wheel --out-dir "$RUNNER_TEMP/env" &&
+          sha256sum "$RUNNER_TEMP/env/torch2fmodel-0.9.4-py3-none-any.whl"
+      - name: Replay metric-state v2 on the installed development wheel
+        working-directory: ${{ runner.temp }}
+        env:
+          TORCH2FMODEL_EXPECTED_VERSION: "0.9.4"
+        run: >-
+          set -o pipefail &&
+          wheel="$RUNNER_TEMP/env/torch2fmodel-0.9.4-py3-none-any.whl" &&
+          uv pip install --python env/bin/python --no-deps --no-index --reinstall "$wheel" &&
+          observer="$GITHUB_WORKSPACE/metric-observer/experiments/verification/metric_state_v2.py" &&
+          claims="$GITHUB_WORKSPACE/verifier/target/debug/metric-state-claims" &&
+          "$claims" inputs --contract v2 > metric-v2-recipe.json &&
+          sha256sum metric-v2-recipe.json &&
+          env/bin/python -IB "$observer" --wheel "$wheel" < metric-v2-recipe.json |
+          "$claims" check --allow-candidate-pins --wheel "$wheel" --observer "$observer" &&
+          rm "$wheel"
       - name: Fetch, verify and install the pinned torch2fmodel 0.9.4 wheel
         working-directory: ${{ runner.temp }}
         env:

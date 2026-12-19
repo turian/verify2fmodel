@@ -3,8 +3,8 @@ import Std
 /-!
 Formal checked `int64` count-addition precondition and zero-count state-consistency
 theorems for the `TwoFModel` stateful metric contract
-(`turian/verify2fmodel#353`, paired with `turian/torch2fmodel#478` and
-`turian/torch2fmodel#486`).
+(https://github.com/turian/verify2fmodel/issues/353, paired with https://github.com/turian/torch2fmodel/issues/478 and
+https://github.com/turian/torch2fmodel/pull/486).
 
 We formalize:
 - `int64Max = 2^63 - 1 = 9223372036854775807`, the signed 64-bit integer ceiling;
