@@ -19,6 +19,11 @@ const MODEL: &str = "formal/lean/Model.lean";
 const STATEMENT_CHECKS: &str = "formal/lean/StatementChecks.lean";
 const CHALLENGE: &str = "Challenge.lean";
 const REPLAY: &str = "formal/replay/Replay.lean";
+const GATE_REFINEMENT: &str = "formal/aeneas/GateRefinement.lean";
+const MAGNITUDE_REFINEMENT: &str = "formal/aeneas/MagnitudeRefinement.lean";
+const EQUALITY_MUTANT: &str = "formal/aeneas/EqualityMutant.lean";
+const GATE_CHALLENGE: &str = "formal/aeneas/GateChallenge.lean";
+const GATE_RULES: &str = "formal/aeneas/GateRules.lean";
 
 const ALLOWED: [&str; 3] = ["propext", "Classical.choice", "Quot.sound"];
 const CONFIGS: [&str; 1] = ["comparator.json"];
@@ -34,6 +39,14 @@ const FORMAL_LEAN_FILES: [&str; 10] = [
     "PcmSaturation.lean",
     "ReverseEndpoint.lean",
     "StatementChecks.lean",
+];
+
+const FORMAL_AENEAS_FILES: [&str; 5] = [
+    "EqualityMutant.lean",
+    "GateChallenge.lean",
+    "GateRefinement.lean",
+    "GateRules.lean",
+    "MagnitudeRefinement.lean",
 ];
 
 // Keep every theorem inventory independent of both source declarations and comparator.json.
@@ -307,6 +320,22 @@ const CHALLENGE_PRIVATE: &[&str] = &[
     "earliest_active",
 ];
 
+const GATE_REFINEMENT_PUBLIC: &[&str] = &["FirstSlice.Extracted.five_sample_hit_refines"];
+
+const GATE_REFINEMENT_PRINTS: &[&str] = &[
+    "FirstSlice.Extracted.pcm_magnitude_refines",
+    "FirstSlice.Extracted.five_sample_hit_refines",
+];
+
+const MAGNITUDE_REFINEMENT_PUBLIC: &[&str] = &["FirstSlice.Extracted.pcm_magnitude_refines"];
+
+const EQUALITY_MUTANT_PUBLIC: &[&str] = &["inclusive_equality_hit", "independent_equality_miss"];
+
+const GATE_CHALLENGE_PUBLIC: &[&str] = &[
+    "FirstSlice.Extracted.pcm_magnitude_refines",
+    "FirstSlice.Extracted.five_sample_hit_refines",
+];
+
 #[derive(Clone, Copy)]
 struct FileSpec {
     path: &'static str,
@@ -314,6 +343,7 @@ struct FileSpec {
     private_theorems: &'static [&'static str],
     inline_prints: &'static [&'static str],
     rename_probe: Option<&'static str>,
+    allowed_challenge_sorries: usize,
 }
 
 const STATEMENT_CHECKS_SPEC: FileSpec = FileSpec {
@@ -322,15 +352,17 @@ const STATEMENT_CHECKS_SPEC: FileSpec = FileSpec {
     private_theorems: STATEMENT_CHECKS_PRIVATE,
     inline_prints: STATEMENT_CHECKS_PUBLIC,
     rename_probe: Some("shortMcGillActive"),
+    allowed_challenge_sorries: 0,
 };
 
-const FILE_SPECS: [FileSpec; 12] = [
+const FILE_SPECS: [FileSpec; 17] = [
     FileSpec {
         path: PCM_BOUNDS,
         public_theorems: PCM_BOUNDS_PUBLIC,
         private_theorems: PCM_BOUNDS_PRIVATE,
         inline_prints: PCM_BOUNDS_PRINTS,
         rename_probe: Some("single201At1028"),
+        allowed_challenge_sorries: 0,
     },
     FileSpec {
         path: REVERSE_ENDPOINT,
@@ -338,6 +370,7 @@ const FILE_SPECS: [FileSpec; 12] = [
         private_theorems: REVERSE_ENDPOINT_PRIVATE,
         inline_prints: REVERSE_ENDPOINT_PUBLIC,
         rename_probe: Some("lastCursor"),
+        allowed_challenge_sorries: 0,
     },
     FileSpec {
         path: ENDPOINT_BRIDGE,
@@ -345,6 +378,7 @@ const FILE_SPECS: [FileSpec; 12] = [
         private_theorems: ENDPOINT_BRIDGE_PRIVATE,
         inline_prints: ENDPOINT_BRIDGE_PUBLIC,
         rename_probe: Some("bounds_snd_eq_upper_of_agree"),
+        allowed_challenge_sorries: 0,
     },
     FileSpec {
         path: PCM_SATURATION,
@@ -352,6 +386,7 @@ const FILE_SPECS: [FileSpec; 12] = [
         private_theorems: &[],
         inline_prints: PCM_SATURATION_PUBLIC,
         rename_probe: Some("wrapping_i16_abs_of_min_fails_activity"),
+        allowed_challenge_sorries: 0,
     },
     FileSpec {
         path: MCGILL_BLOCK,
@@ -359,6 +394,7 @@ const FILE_SPECS: [FileSpec; 12] = [
         private_theorems: MCGILL_BLOCK_PRIVATE,
         inline_prints: MCGILL_BLOCK_PUBLIC,
         rename_probe: Some("onset_delay_tight"),
+        allowed_challenge_sorries: 0,
     },
     FileSpec {
         path: MCGILL_WINNING,
@@ -366,6 +402,7 @@ const FILE_SPECS: [FileSpec; 12] = [
         private_theorems: MCGILL_WINNING_PRIVATE,
         inline_prints: MCGILL_WINNING_PUBLIC,
         rename_probe: Some("onset_of_winning"),
+        allowed_challenge_sorries: 0,
     },
     FileSpec {
         path: BAND_GEOMETRY,
@@ -373,6 +410,7 @@ const FILE_SPECS: [FileSpec; 12] = [
         private_theorems: &[],
         inline_prints: BAND_GEOMETRY_PUBLIC,
         rename_probe: Some("shared_edge"),
+        allowed_challenge_sorries: 0,
     },
     FileSpec {
         path: BOUNDS_SPEC,
@@ -380,6 +418,7 @@ const FILE_SPECS: [FileSpec; 12] = [
         private_theorems: &[],
         inline_prints: BOUNDS_SPEC_PUBLIC,
         rename_probe: Some("delayedRightChannel"),
+        allowed_challenge_sorries: 0,
     },
     FileSpec {
         path: MODEL,
@@ -387,6 +426,7 @@ const FILE_SPECS: [FileSpec; 12] = [
         private_theorems: &[],
         inline_prints: &[],
         rename_probe: None,
+        allowed_challenge_sorries: 0,
     },
     STATEMENT_CHECKS_SPEC,
     FileSpec {
@@ -395,6 +435,7 @@ const FILE_SPECS: [FileSpec; 12] = [
         private_theorems: CHALLENGE_PRIVATE,
         inline_prints: &[],
         rename_probe: Some("delayedRightChannel"),
+        allowed_challenge_sorries: 0,
     },
     FileSpec {
         path: REPLAY,
@@ -402,6 +443,48 @@ const FILE_SPECS: [FileSpec; 12] = [
         private_theorems: &[],
         inline_prints: &[],
         rename_probe: None,
+        allowed_challenge_sorries: 0,
+    },
+    FileSpec {
+        path: GATE_REFINEMENT,
+        public_theorems: GATE_REFINEMENT_PUBLIC,
+        private_theorems: &[],
+        inline_prints: GATE_REFINEMENT_PRINTS,
+        rename_probe: Some("five_sample_hit_refines"),
+        allowed_challenge_sorries: 0,
+    },
+    FileSpec {
+        path: MAGNITUDE_REFINEMENT,
+        public_theorems: MAGNITUDE_REFINEMENT_PUBLIC,
+        private_theorems: &[],
+        inline_prints: &[],
+        rename_probe: Some("pcm_magnitude_refines"),
+        allowed_challenge_sorries: 0,
+    },
+    FileSpec {
+        path: EQUALITY_MUTANT,
+        public_theorems: EQUALITY_MUTANT_PUBLIC,
+        private_theorems: &[],
+        inline_prints: EQUALITY_MUTANT_PUBLIC,
+        rename_probe: Some("independent_equality_miss"),
+        allowed_challenge_sorries: 0,
+    },
+    FileSpec {
+        path: GATE_CHALLENGE,
+        public_theorems: GATE_CHALLENGE_PUBLIC,
+        private_theorems: &[],
+        inline_prints: &[],
+        rename_probe: Some("five_sample_hit_refines"),
+        // Comparator checks only the frozen challenge types; the two theorem stubs use `:= by sorry`.
+        allowed_challenge_sorries: 2,
+    },
+    FileSpec {
+        path: GATE_RULES,
+        public_theorems: &[],
+        private_theorems: &[],
+        inline_prints: &[],
+        rename_probe: None,
+        allowed_challenge_sorries: 0,
     },
 ];
 
@@ -588,25 +671,49 @@ fn check_configs(staged: Option<&Path>) -> Audit<()> {
     Ok(())
 }
 
-fn check_formal_lean_files(root: &Path) -> Audit<()> {
-    let mut found = BTreeSet::new();
-    let dir = root.join("formal/lean");
-    for entry in fs::read_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))? {
+fn collect_lean_files(base: &Path, dir: &Path, found: &mut BTreeSet<String>) -> Audit<()> {
+    for entry in fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))? {
         let path = entry.map_err(|e| format!("{}: {e}", dir.display()))?.path();
-        if path.extension().and_then(|ext| ext.to_str()) == Some("lean") {
-            let name = path
-                .file_name()
-                .and_then(|s| s.to_str())
-                .ok_or_else(|| format!("invalid Lean file name {}", path.display()))?;
-            found.insert(name.to_owned());
+        let meta = fs::symlink_metadata(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        if meta.file_type().is_symlink() {
+            return Err(format!("unexpected symlink in Lean tree: {}", path.display()));
+        }
+        if meta.is_dir() {
+            collect_lean_files(base, &path, found)?;
+        } else if path.extension().and_then(|ext| ext.to_str()) == Some("lean") {
+            let rel = path
+                .strip_prefix(base)
+                .map_err(|e| format!("{}: {e}", path.display()))?;
+            let parts = rel
+                .components()
+                .map(|c| {
+                    c.as_os_str()
+                        .to_str()
+                        .ok_or_else(|| format!("invalid Lean file name {}", path.display()))
+                })
+                .collect::<Audit<Vec<_>>>()?;
+            found.insert(parts.join("/"));
         }
     }
-    let expected: BTreeSet<String> = FORMAL_LEAN_FILES.iter().map(|&s| s.to_owned()).collect();
+    Ok(())
+}
+
+fn check_lean_dir_inventory(root: &Path, rel_dir: &str, expected_files: &[&str]) -> Audit<()> {
+    let dir = root.join(rel_dir);
+    let mut found = BTreeSet::new();
+    collect_lean_files(&dir, &dir, &mut found)?;
+    let expected: BTreeSet<String> = expected_files.iter().map(|&s| s.to_owned()).collect();
     if found != expected {
         return Err(format!(
-            "review changed formal/lean file inventory: expected {expected:?}, found {found:?}"
+            "review changed {rel_dir} file inventory: expected {expected:?}, found {found:?}"
         ));
     }
+    Ok(())
+}
+
+fn check_formal_lean_files(root: &Path) -> Audit<()> {
+    check_lean_dir_inventory(root, "formal/lean", &FORMAL_LEAN_FILES)?;
+    check_lean_dir_inventory(root, "formal/aeneas", &FORMAL_AENEAS_FILES)?;
     Ok(())
 }
 
@@ -870,8 +977,38 @@ fn has_hash_eval(code: &str) -> bool {
     false
 }
 
-fn escape_free(name: &str, text: &str) -> Audit<()> {
-    let code = strip_noncode(text, false)?;
+fn mask_challenge_sorries(code: &str, max_stubs: usize) -> String {
+    if max_stubs == 0 {
+        return code.to_owned();
+    }
+    let stub = ":= by sorry";
+    let replacement = ":= by      ";
+    let mut out = String::with_capacity(code.len());
+    let mut rest = code;
+    let mut masked = 0;
+    while masked < max_stubs {
+        let Some(idx) = rest.find(stub) else {
+            break;
+        };
+        let end = idx + stub.len();
+        let after = &rest[end..];
+        if !after.starts_with(word) {
+            out.push_str(&rest[..idx]);
+            out.push_str(replacement);
+            rest = after;
+            masked += 1;
+        } else {
+            out.push_str(&rest[..end]);
+            rest = after;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+fn escape_free_with_policy(name: &str, text: &str, allowed_challenge_sorries: usize) -> Audit<()> {
+    let raw_code = strip_noncode(text, false)?;
+    let code = mask_challenge_sorries(&raw_code, allowed_challenge_sorries);
     for escape in ESCAPES {
         if code.match_indices(escape).any(|(i, _)| {
             !code[..i].ends_with(word) && !code[i + escape.len()..].starts_with(word)
@@ -885,31 +1022,56 @@ fn escape_free(name: &str, text: &str) -> Audit<()> {
     Ok(())
 }
 
+#[cfg(test)]
+fn escape_free(name: &str, text: &str) -> Audit<()> {
+    escape_free_with_policy(name, text, 0)
+}
+
 fn check_escapes(root: &Path) -> Audit<()> {
     for spec in FILE_SPECS {
         let name = spec.path;
+        let allowed_sorries = spec.allowed_challenge_sorries;
         let source = read(&root.join(name))?;
-        escape_free(name, &source)?;
+        escape_free_with_policy(name, &source, allowed_sorries)?;
         for escape in ESCAPES {
             let altered = format!("{source}\n{escape}\n");
             let reason = format!("{name}: uses {escape}");
-            require_rejection(escape_free(name, &altered), &reason)?;
+            require_rejection(
+                escape_free_with_policy(name, &altered, allowed_sorries),
+                &reason,
+            )?;
+        }
+        if allowed_sorries > 0 {
+            let extra_stub = format!("{source}\ntheorem extra_stub : True := by sorry\n");
+            require_rejection(
+                escape_free_with_policy(name, &extra_stub, allowed_sorries),
+                &format!("{name}: uses sorry"),
+            )?;
         }
         for altered in [
             format!("{source}\n#eval 0\n"),
             format!("{source}\n# eval 0\n"),
             format!("{source}\n#eval! 0\n"),
         ] {
-            require_rejection(escape_free(name, &altered), &format!("{name}: uses #eval"))?;
+            require_rejection(
+                escape_free_with_policy(name, &altered, allowed_sorries),
+                &format!("{name}: uses #eval"),
+            )?;
         }
         let attr = format!("{source}\n@[init] def _attr_control : IO Unit := pure ()\n");
-        require_rejection(escape_free(name, &attr), &format!("{name}: uses init"))?;
+        require_rejection(
+            escape_free_with_policy(name, &attr, allowed_sorries),
+            &format!("{name}: uses init"),
+        )?;
         let ambiguous = format!("{source}\ndef _open := \"{{\"\ndef _close := \"}}\"\n");
-        require_rejection(escape_free(name, &ambiguous), AMBIGUOUS_STRING)?;
+        require_rejection(
+            escape_free_with_policy(name, &ambiguous, allowed_sorries),
+            AMBIGUOUS_STRING,
+        )?;
         let masked = format!(
             "{source}\n-- partial\n/- opaque -/\ndef _masked := \"unsafe\"\n-- «autoImplicit»\n"
         );
-        escape_free(name, &masked)?;
+        escape_free_with_policy(name, &masked, allowed_sorries)?;
     }
     Ok(())
 }
@@ -1396,20 +1558,48 @@ mod tests {
     }
 
     #[test]
-    fn reject_unlisted_formal_lean_file() {
+    fn reject_unlisted_formal_lean_and_aeneas_files_recursively() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
         check_formal_lean_files(root).unwrap();
 
         let scratch = TempDir::new().unwrap();
         let lean_dir = scratch.0.join("formal/lean");
+        let aeneas_dir = scratch.0.join("formal/aeneas");
         fs::create_dir_all(&lean_dir).unwrap();
+        fs::create_dir_all(&aeneas_dir).unwrap();
         for file in FORMAL_LEAN_FILES {
             fs::write(lean_dir.join(file), "-- placeholder\n").unwrap();
         }
+        for file in FORMAL_AENEAS_FILES {
+            fs::write(aeneas_dir.join(file), "-- placeholder\n").unwrap();
+        }
         check_formal_lean_files(&scratch.0).unwrap();
 
-        fs::write(lean_dir.join("Sneaky.lean"), "theorem extra : True := trivial\n").unwrap();
+        let top_sneaky = lean_dir.join("Sneaky.lean");
+        fs::write(&top_sneaky, "theorem extra : True := trivial\n").unwrap();
         assert!(check_formal_lean_files(&scratch.0).is_err());
+        fs::remove_file(&top_sneaky).unwrap();
+        check_formal_lean_files(&scratch.0).unwrap();
+
+        let nested_dir = lean_dir.join("nested");
+        fs::create_dir_all(&nested_dir).unwrap();
+        fs::write(nested_dir.join("Sneaky.lean"), "theorem extra : True := trivial\n").unwrap();
+        assert!(check_formal_lean_files(&scratch.0).is_err());
+        fs::remove_dir_all(&nested_dir).unwrap();
+        check_formal_lean_files(&scratch.0).unwrap();
+
+        let aeneas_sneaky = aeneas_dir.join("Sneaky.lean");
+        fs::write(&aeneas_sneaky, "theorem extra : True := trivial\n").unwrap();
+        assert!(check_formal_lean_files(&scratch.0).is_err());
+        fs::remove_file(&aeneas_sneaky).unwrap();
+        check_formal_lean_files(&scratch.0).unwrap();
+
+        let aeneas_nested = aeneas_dir.join("nested");
+        fs::create_dir_all(&aeneas_nested).unwrap();
+        fs::write(aeneas_nested.join("Sneaky.lean"), "theorem extra : True := trivial\n").unwrap();
+        assert!(check_formal_lean_files(&scratch.0).is_err());
+        fs::remove_dir_all(&aeneas_nested).unwrap();
+        check_formal_lean_files(&scratch.0).unwrap();
     }
 
     #[test]
@@ -1647,6 +1837,7 @@ mod tests {
         );
         assert!(report("'A.x' depends on axioms: []").is_none());
         assert!(report("'A.x' depends on axioms: [propext,]").is_none());
+        assert!(report("'A.x' depends on axioms: [propext,\n").is_none());
         assert!(report("'A.x' depends on axioms: [propext,Quot.sound]").is_none());
         assert!(report("'A.x' depends on axioms: [propext] extra").is_none());
         assert!(report("'' does not depend on any axioms").is_none());
@@ -1686,6 +1877,14 @@ mod tests {
             (
                 "data",
                 json!("'TwoF.Bounds.firstActive_append' depends on axioms: [Audit.propext]"),
+            ),
+            (
+                "data",
+                json!("'TwoF.Bounds.firstActive_append' depends on axioms: [propext,\n Classical.choice,\n sorryAx]\n"),
+            ),
+            (
+                "data",
+                json!("'TwoF.Bounds.firstActive_append' depends on axioms: [Lean.ofReduceBool, Lean.trustCompiler]\n"),
             ),
             (
                 "data",

@@ -9,7 +9,9 @@ frozen statements independently of these probes.
   to false. Lean 4.36.0 defaults both to true. If any model or challenge statement
   had bound a name automatically, its build would now fail with an unknown
   identifier. We guard both single-letter and multi-letter misspelled names with
-  `#guard_msgs` so enabling either option fails elaboration.
+  `#guard_msgs` so re-enabling `autoImplicit` (or both options, as under Lean's
+  defaults) fails elaboration; setting `relaxedAutoImplicit = true` alone has no
+  effect when `autoImplicit = false`, while `check_lakefile_at` still rejects it.
 * Hypothesis satisfiability and necessity: an inhabitant of each hypothesis and
   a counterexample without it (bound definitionally to the model statement via
   `propOf ... := rfl`), or a proof that the hypothesis is redundant.
@@ -43,7 +45,7 @@ end FirstSlice
 
 namespace FirstSlice.Historical.Checks
 
-/-! ## L5 · Locality of the reverse scan -/
+/-! ## Locality of the reverse scan -/
 
 /-- A complete window starting at `i` reads only samples below `n`. -/
 theorem mass_local (x x' : Channel) (n i : Nat) (same : ∀ j, j < n → x j = x' j)
@@ -141,7 +143,7 @@ theorem scanWith_cursors (t t' : Nat → Bool) (n d k : Nat) (span : d + k + 4 �
   | zero => rfl
   | succ k ih => rw [scanWith, scanWith, agree d (by omega), ih (d + 1) (by omega)]
 
-/-- VF2. `upper` is unchanged when the window test is replaced arbitrarily at every
+/-- `upper` is unchanged when the window test is replaced arbitrarily at every
 cursor `c` with `c + 4 > n - 1`. The scan therefore evaluates only windows whose
 reversed indices `c, …, c + 4` lie in `[0, n - 1]`, so it never reads a reversed
 index `≥ n` and the reversed sample index `n - 1 - j` never relies on truncated
@@ -195,7 +197,7 @@ theorem extraCursorIncorrect :
   obtain ⟨⟨lo, _, _⟩, _⟩ := h
   omega
 
-/-! ## L6, L2, L3 · Short prefixes and the hypothesis `5 ≤ n` -/
+/-! ## Short prefixes and the hypothesis `5 ≤ n` -/
 
 /-- With four or fewer samples there is no complete window and no read. -/
 theorem upper_short (l r : Channel) (n : Nat) (short : n ≤ 4) : upper l r n = none := by
@@ -304,7 +306,7 @@ theorem needs_e : ¬ FiveMagnitudeSumProp true true true true true false := fun 
   absurd (h (-32768) (-32768) (-32768) (-32768) (-32769)
     (by decide) (by decide) (by decide) (by decide) trivial) (by decide)
 
-/-! ## L2 · Both sides of the `starts_head_*_iff` lemmas are satisfiable and refutable
+/-! ## Both sides of the `starts_head_*_iff` lemmas are satisfiable and refutable
 
 The lemmas have no hypotheses. We check each right-hand side directly. -/
 
@@ -337,7 +339,7 @@ theorem allMiss_holds :
 theorem allMiss_fails : ¬ ∀ i, qualifies (impulse.drop i) = false := fun h =>
   absurd (h 2) (by decide)
 
-/-- L6. The forward model reports nothing for any reference of four or fewer samples. -/
+/-- The forward model reports nothing for any reference of four or fewer samples. -/
 theorem bounds_short (r : Reference) (short : r.length ≤ 4) : bounds r = none := by
   have hnone : (starts r).head? = none := (starts_head_none_iff r).2 fun i =>
     qualifies_short _ (by rw [List.length_drop]; omega)
@@ -355,7 +357,7 @@ def sampleAt : Reference → Nat → Stereo
 def leftChannel (r : Reference) : Historical.Channel := fun i => (sampleAt r i).1
 def rightChannel (r : Reference) : Historical.Channel := fun i => (sampleAt r i).2
 
-/-! ## VF4 · Threshold table
+/-! ## Threshold table
 
 Each row checks the forward `bounds` and the reverse `upper`. The rows
 complement `thresholdEquality`, `rightChannelHit` and `impulseBounds`. -/
@@ -386,7 +388,7 @@ theorem thresholdTableHolds :
           expected.map Prod.snd)) = true := by
   decide +kernel
 
-/-! ## VF8 · Two-impulse onset grid
+/-! ## Two-impulse onset grid
 
 A left 201 at `i` and a right −201 at `j` in a reference of `len` samples.
 An impulse at `p` qualifies the complete windows that start at
@@ -447,7 +449,7 @@ theorem onsetGridRejectsEarlierUpper :
     gridColumnsAgree earliestStart (fun n i j => (earlierEnd n i j).map Prod.snd) 9 = false := by
   decide +kernel
 
-/-! ## L6 · Every short reference on a small alphabet
+/-! ## Every short reference on a small alphabet
 
 For lengths 0 through 4 we enumerate every reference over four stereo samples.
 Both publication models report no activity, as `upper_short` and `bounds_short`
