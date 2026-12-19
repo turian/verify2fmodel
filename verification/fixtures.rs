@@ -52,6 +52,9 @@ pub fn fixture_bytes(recipe: &Value) -> Result<Vec<u8>> {
         let mut bytes = Vec::new();
         for name in ["AvgModDiff1B", "ADBB"] {
             let x = recipe[name].as_f64().ok_or("invalid calibration input")?;
+            if name == "AvgModDiff1B" && x.is_sign_negative() {
+                return Err("negative AvgModDiff1B".into());
+            }
             bytes.extend_from_slice(&x.to_le_bytes());
         }
         return Ok(bytes);

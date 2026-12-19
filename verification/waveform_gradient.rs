@@ -859,6 +859,10 @@ impl WireObservation {
     }
 }
 
+fn valid_clipped_score(value: f64) -> bool {
+    !value.is_sign_negative() && (0.0..=100.0).contains(&value)
+}
+
 impl Observation {
     pub fn checked(self) -> Result<Self, Error> {
         self.validate()?;
@@ -866,9 +870,10 @@ impl Observation {
     }
 
     pub fn validate(&self) -> Result<(), Error> {
-        if !(0.0..=100.0).contains(&self.score)
+        if !valid_clipped_score(self.score)
             || !self.raw_score.is_finite()
             || !self.avg_mod_diff_1b.is_finite()
+            || self.avg_mod_diff_1b.is_sign_negative()
             || !self.adb_b.is_finite()
         {
             return Err(Error::InvalidScore);
@@ -1315,7 +1320,7 @@ fn exact_dot_diff(g: &[f64], right: &[f64], left: &[f64]) -> ExactSum {
 
 fn within_budget(projection_num: &ExactSum, span: f64, slope: f64, budget: f64) -> Option<bool> {
     let span_exp = power_of_two_exp(span)?;
-    if projection_num.overflow || !slope.is_finite() || !budget.is_finite() || budget < 0.0 {
+    if projection_num.overflow || !slope.is_finite() || !budget.is_finite() || budget.is_sign_negative() {
         return None;
     }
     let mut diff = *projection_num;
@@ -1793,6 +1798,9 @@ pub fn verify_feature_decomposition(
     if !(raw_obs.is_finite() && clipped_obs.is_finite() && mod_obs.is_finite() && adb_obs.is_finite())
     {
         return Err("nonfinite feature decomposition scalar".into());
+    }
+    if !valid_clipped_score(clipped_obs) || mod_obs.is_sign_negative() {
+        return Err("invalid clipped_score or avg_mod_diff_1b in feature decomposition".into());
     }
     let (expected_raw, expected_clipped, w_mod, w_adb) =
         score_from_features_and_partials(mod_obs, adb_obs);
@@ -2395,6 +2403,9 @@ fn check_isolation_case(
         .enumerate()
         .map(|(i, s)| s.decode(&format!("{}.scores[{i}]", obs.id)))
         .collect::<Result<Vec<_>, _>>()?;
+    if !scores.iter().copied().all(valid_clipped_score) {
+        return Err(format!("{}: invalid batch score", obs.id));
+    }
 
     for (vjp, (expected_idx, owned_range, flat_score_idx)) in
         obs.seeded_vjps.iter().zip(expected_seeds)
@@ -2435,7 +2446,9 @@ fn check_isolation_case(
             .get(flat_score_idx)
             .copied()
             .ok_or_else(|| format!("{}: missing score at flat index {flat_score_idx}", obs.id))?;
-        if (batch_score - standalone_score).abs() > 1e-12 * (1.0 + standalone_score.abs()) {
+        if !valid_clipped_score(standalone_score)
+            || (batch_score - standalone_score).abs() > 1e-12 * (1.0 + standalone_score.abs())
+        {
             return Err(format!(
                 "{}: seed {:?} batch score ({batch_score}) differs from standalone score ({standalone_score})",
                 obs.id, expected_idx
@@ -3802,6 +3815,70 @@ mod tests {
     }
 
     #[test]
+    fn positive_zero_is_required_before_score_tolerances() {
+        let negative_zero = f64::from_bits(1 << 63);
+        let mut obs = analytic_eval(&ANALYTIC_X).unwrap();
+        obs.raw_score = negative_zero;
+        obs.score = 0.0;
+        obs.avg_mod_diff_1b = 0.0;
+        obs.validate().unwrap();
+        obs.score = negative_zero;
+        assert_eq!(obs.validate(), Err(Error::InvalidScore));
+        obs.score = 0.0;
+        obs.avg_mod_diff_1b = negative_zero;
+        assert_eq!(obs.validate(), Err(Error::InvalidScore));
+
+        let zero = F64Obs::from_f64(0.0);
+        let bad = F64Obs::from_f64(negative_zero);
+        let (raw, _, _, _) = score_from_features_and_partials(0.0, 5.0);
+        let mut decomp = FeatureDecompositionObs {
+            raw_score: F64Obs::from_f64(raw),
+            clipped_score: zero.clone(),
+            avg_mod_diff_1b: zero.clone(),
+            adb_b: F64Obs::from_f64(5.0),
+            grad_avg_mod_diff_1b_sha256: sample_digest(&[0.0]),
+            grad_avg_mod_diff_1b_f64le_hex: encode_f64le_hex(&[0.0]),
+            grad_adb_b_sha256: sample_digest(&[0.0]),
+            grad_adb_b_f64le_hex: encode_f64le_hex(&[0.0]),
+        };
+        let verify = |d: &FeatureDecompositionObs| verify_feature_decomposition(d, &[0.0], &[1.0]);
+        verify(&decomp).unwrap();
+        decomp.clipped_score = bad.clone();
+        assert!(verify(&decomp).is_err());
+        decomp.clipped_score = zero;
+        decomp.avg_mod_diff_1b = bad;
+        assert!(verify(&decomp).is_err());
+    }
+
+    #[test]
+    fn isolation_requires_positive_zero_for_batch_and_standalone_scores() {
+        let g = [1.0];
+        let mut obs = IsolationVjpObs {
+            id: "test".into(),
+            output_shape: vec![1],
+            scores: vec![F64Obs::from_f64(0.0)],
+            active_frames: vec![1],
+            seeded_vjps: vec![SeededVjpObs {
+                output_index: vec![0],
+                batch_grad_sha256: sample_digest(&g),
+                batch_grad_f64le_hex: encode_f64le_hex(&g),
+                standalone_score: F64Obs::from_f64(0.0),
+                standalone_grad_sha256: sample_digest(&g),
+                standalone_grad_f64le_hex: encode_f64le_hex(&g),
+            }],
+        };
+        let verify = |o: &IsolationVjpObs| {
+            check_isolation_case(o, &[1], 1, 1, &[(&[0], 0..1, 0)], None)
+        };
+        verify(&obs).unwrap();
+        obs.scores[0] = F64Obs::from_f64(-0.0);
+        assert!(verify(&obs).is_err());
+        obs.scores[0] = F64Obs::from_f64(0.0);
+        obs.seeded_vjps[0].standalone_score = F64Obs::from_f64(-0.0);
+        assert!(verify(&obs).is_err());
+    }
+
+    #[test]
     fn exact_sum_handles_subnormals_extremes_and_ties_to_even() {
         let tiny = f64::from_bits(1);
         let mut sub = ExactSum::ZERO;
@@ -3901,6 +3978,7 @@ mod tests {
         assert_eq!(within_budget(&exact_edge, 3.0, slope, budget), None);
         assert_eq!(within_budget(&exact_edge, span, f64::NAN, budget), None);
         assert_eq!(within_budget(&exact_edge, span, slope, -1.0), None);
+        assert_eq!(within_budget(&exact_edge, span, slope, -0.0), None);
 
         let obs = analytic_eval(&ANALYTIC_X).unwrap();
         let empty_diff = || BranchDiff {

@@ -528,17 +528,17 @@ fn check_corpus_band_receipt(
         || corpus.mcgill_preroll_negative_count != 0
         || corpus.mcgill_preroll_nonfinite_count != 0
         || !corpus.max_abs_diff_all.is_finite()
-        || corpus.max_abs_diff_all < 0.0
+        || corpus.max_abs_diff_all.is_sign_negative()
         || corpus.max_abs_diff_all > 1.0e-11
         || !corpus.max_abs_diff_below_1e_6.is_finite()
-        || corpus.max_abs_diff_below_1e_6 < 0.0
+        || corpus.max_abs_diff_below_1e_6.is_sign_negative()
         || corpus.max_abs_diff_below_1e_6 > corpus.min_positive_p
         || corpus.max_abs_diff_below_1e_6 > corpus.max_abs_diff_all
         || !corpus.max_abs_log10_diff_below_1e_6.is_finite()
-        || corpus.max_abs_log10_diff_below_1e_6 < 0.0
+        || corpus.max_abs_log10_diff_below_1e_6.is_sign_negative()
         || corpus.max_abs_log10_diff_below_1e_6 > 1.0e-4
         || !corpus.max_rel_diff_below_1e_6.is_finite()
-        || corpus.max_rel_diff_below_1e_6 < 0.0
+        || corpus.max_rel_diff_below_1e_6.is_sign_negative()
         || corpus.max_rel_diff_below_1e_6 > 1.0e-4
         || corpus.one_zero_mismatch_count != 0
         || corpus.first_min_positive_trial != "redacted"
@@ -884,23 +884,26 @@ fn check_pin_summary(
             .expm1_cancellation_count
             .checked_add(qc.sassec.expm1_cancellation_count)
             != Some(qc.combined.expm1_cancellation_count)
-        || qc.combined.max_abs_diff_all
-            != qc.odaq.max_abs_diff_all.max(qc.sassec.max_abs_diff_all)
-        || qc.combined.max_abs_diff_below_1e_6
+        || qc.combined.max_abs_diff_all.to_bits()
+            != qc.odaq.max_abs_diff_all.max(qc.sassec.max_abs_diff_all).to_bits()
+        || qc.combined.max_abs_diff_below_1e_6.to_bits()
             != qc
                 .odaq
                 .max_abs_diff_below_1e_6
                 .max(qc.sassec.max_abs_diff_below_1e_6)
-        || qc.combined.max_abs_log10_diff_below_1e_6
+                .to_bits()
+        || qc.combined.max_abs_log10_diff_below_1e_6.to_bits()
             != qc
                 .odaq
                 .max_abs_log10_diff_below_1e_6
                 .max(qc.sassec.max_abs_log10_diff_below_1e_6)
-        || qc.combined.max_rel_diff_below_1e_6
+                .to_bits()
+        || qc.combined.max_rel_diff_below_1e_6.to_bits()
             != qc
                 .odaq
                 .max_rel_diff_below_1e_6
                 .max(qc.sassec.max_rel_diff_below_1e_6)
+                .to_bits()
         || qc.combined.one_zero_mismatch_count != 0
     {
         return Err("combined qualification band-probability summary disagrees with corpora");
@@ -1050,6 +1053,10 @@ fn sustained_historical_frame_rows() -> Vec<(usize, f64, f64)> {
     rows
 }
 
+fn valid_detection_frame(pc: f64, qc: f64) -> bool {
+    !pc.is_sign_negative() && pc <= 1.0 && qc.is_finite() && !qc.is_sign_negative()
+}
+
 /// Kabal / McGill `ADBB` reduction: count detected frames (`Pc > 0.5`) and sum
 /// `Qc` strictly over those detected frames.
 fn adb_b_detected_only(frames: &[(usize, f64, f64)]) -> Result<(usize, f64, f64), &'static str> {
@@ -1059,7 +1066,7 @@ fn adb_b_detected_only(frames: &[(usize, f64, f64)]) -> Result<(usize, f64, f64)
     let mut n_det = 0usize;
     let mut qc_sum = 0.0_f64;
     for &(_, pc, qc) in frames {
-        if !pc.is_finite() || !qc.is_finite() || pc < 0.0 || pc > 1.0 || qc < 0.0 {
+        if !valid_detection_frame(pc, qc) {
             return Err("invalid frame detection values");
         }
         if pc > 0.5 {
@@ -1088,7 +1095,7 @@ fn adb_b_all_retained_frames_bug(
     let mut n_det = 0usize;
     let mut qc_sum = 0.0_f64;
     for &(_, pc, qc) in frames {
-        if !pc.is_finite() || !qc.is_finite() || pc < 0.0 || pc > 1.0 || qc < 0.0 {
+        if !valid_detection_frame(pc, qc) {
             return Err("invalid frame detection values");
         }
         if pc > 0.5 {
@@ -1234,7 +1241,7 @@ fn verify_characterization_witnesses(w: &CharacterizationWitnesses) -> Result<()
     if w.plan.selected_ns != 8192 || w.plan.mismatch_samples != 4096 {
         return Err("unexpected legacy PQ_Bounds model plan");
     }
-    if w.clean_min_p != 0.0 {
+    if w.clean_min_p.to_bits() != 0 {
         return Err("clean zero band probabilities failed");
     }
     if !(w.amplified_pc < 0.0
@@ -1252,7 +1259,7 @@ fn verify_characterization_witnesses(w: &CharacterizationWitnesses) -> Result<()
     }
     // Total cancellation to 0.0 begins at x <= -ln(1 - 2^-54)/ln(2) ≈ 8.00857e-17;
     // witness at x = 8e-17 cancels completely to 0.0 while -expm1 stays positive.
-    if w.naive_p_8e_17 != 0.0 {
+    if w.naive_p_8e_17.to_bits() != 0 {
         return Err("expected complete binary64 cancellation of naive 1 - 0.5^(8e-17) to 0.0");
     }
     if !(w.stable_p_8e_17 > 5.54e-17 && w.stable_p_8e_17 < 5.55e-17) {
@@ -1972,9 +1979,14 @@ mod tests {
         bad.plan.mismatch_samples = 0;
         assert!(verify_characterization_witnesses(&bad).is_err());
 
-        let mut bad = witnesses;
-        bad.clean_min_p = 1.0e-16;
-        assert!(verify_characterization_witnesses(&bad).is_err());
+        for invalid_zero in [1.0e-16, -0.0] {
+            let mut bad = witnesses;
+            bad.clean_min_p = invalid_zero;
+            assert!(verify_characterization_witnesses(&bad).is_err());
+            let mut bad = witnesses;
+            bad.naive_p_8e_17 = invalid_zero;
+            assert!(verify_characterization_witnesses(&bad).is_err());
+        }
 
         for bad_amp in [
             0.0_f64,
@@ -2013,6 +2025,49 @@ mod tests {
                 verify_characterization_witnesses(&bad).is_err(),
                 "sensitivity_1e_6={bad_sens}"
             );
+        }
+    }
+
+    #[test]
+    fn corpus_maxima_and_detection_frames_require_positive_zero() {
+        let negative_zero = f64::from_bits(1 << 63);
+        for reduce in [adb_b_detected_only, adb_b_all_retained_frames_bug] {
+            reduce(&[(0, 0.0, 0.0)]).unwrap();
+            assert!(reduce(&[(0, negative_zero, 0.0)]).is_err());
+            assert!(reduce(&[(0, 0.0, negative_zero)]).is_err());
+        }
+
+        let mut summary: Value = serde_json::from_slice(SUMMARY_BYTES).unwrap();
+        let verify = |value: &Value| {
+            check_pin_summary(
+                PINS_BYTES,
+                &serde_json::to_vec(value).unwrap(),
+                ODAQ_RECEIPT_RS,
+                ODAQ_REPLAY_RS,
+                &default_results_dir(),
+            )
+        };
+        let maxima = [
+            "max_abs_diff_all",
+            "max_abs_diff_below_1e_6",
+            "max_abs_log10_diff_below_1e_6",
+            "max_rel_diff_below_1e_6",
+        ];
+        let corpora = ["odaq", "sassec", "combined"];
+        for corpus in corpora {
+            for key in maxima {
+                summary["lanes"]["probability_range_and_interval"]["qualification_corpora"]
+                    [corpus][key] = json!(0.0);
+            }
+        }
+        verify(&summary).unwrap();
+        for corpus in corpora {
+            for key in maxima {
+                let mut bad = summary.clone();
+                bad["lanes"]["probability_range_and_interval"]["qualification_corpora"]
+                    [corpus][key] = json!(negative_zero);
+                assert!(verify(&bad).is_err(), "{corpus}.{key}");
+            }
         }
     }
 

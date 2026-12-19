@@ -809,7 +809,7 @@ fn verify_arm_b(b: &ArmBReceipt) -> Result<(), String> {
                 c.name, c.canonical_zero_active_frames
             ));
         }
-        if c.max_parity_diff != 0.0 {
+        if c.max_parity_diff.to_bits() != 0 {
             return Err(format!(
                 "arm_b {}: precursor parity diff {} must be 0.0",
                 c.name, c.max_parity_diff
@@ -1215,6 +1215,14 @@ mod tests {
     fn causal_ablation_receipt_claims_and_controls_all_pass() {
         let count = run_controls().expect("causal ablation receipt claims and controls must pass");
         assert_eq!(count, 14);
+    }
+
+    #[test]
+    fn parity_diff_requires_positive_zero() {
+        let mut b = pinned_arm_b();
+        verify_arm_b(&b).unwrap();
+        b.primary_corpora[0].max_parity_diff = f64::from_bits(1 << 63);
+        assert!(verify_arm_b(&b).unwrap_err().contains("precursor parity diff"));
     }
 
     #[test]

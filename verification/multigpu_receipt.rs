@@ -301,11 +301,7 @@ fn verify_parity_group(
                 row.output, row.cuda0_sha256, row.cuda1_sha256
             ));
         }
-        if row.mismatches != 0
-            || row.max_ulp != 0
-            || row.max_abs_diff != 0.0
-            || !row.max_abs_diff.is_finite()
-        {
+        if row.mismatches != 0 || row.max_ulp != 0 || row.max_abs_diff.to_bits() != 0 {
             return Err(format!(
                 "{group_name}.{}: nonzero parity diff (mismatches={}, max_ulp={}, max_abs_diff={})",
                 row.output, row.mismatches, row.max_ulp, row.max_abs_diff
@@ -482,7 +478,7 @@ fn verify_receipt(r: &MultiGpuReceipt) -> Result<(), String> {
         }
     }
     // Silent lane 1: features (0, 0) calibrate to raw ~118.53089282462454 > 100 and clip to 100.0.
-    if w.avg_mod_diff_1b[1] != 0.0
+    if w.avg_mod_diff_1b[1].to_bits() != 0
         || w.adb_b[1] != 0.0
         || !(w.raw_scores[1] > 100.0)
         || w.clipped_scores[1] != 100.0
@@ -492,7 +488,7 @@ fn verify_receipt(r: &MultiGpuReceipt) -> Result<(), String> {
             w.avg_mod_diff_1b[1], w.adb_b[1], w.raw_scores[1], w.clipped_scores[1]
         ));
     }
-    if w.silent_lane_vjp_max_abs != 0.0 || w.silent_lane_hvp_max_abs != 0.0 {
+    if w.silent_lane_vjp_max_abs.to_bits() != 0 || w.silent_lane_hvp_max_abs.to_bits() != 0 {
         return Err(format!(
             "silent lane 1 must have zero VJP/HVP gradients (vjp={}, hvp={})",
             w.silent_lane_vjp_max_abs, w.silent_lane_hvp_max_abs
@@ -693,7 +689,7 @@ fn verify_receipt(r: &MultiGpuReceipt) -> Result<(), String> {
         if !is_lower_hex(&site.eager_sha256, 64)
             || site.eager_sha256 != site.replay_sha256
             || site.max_ulp != 0
-            || site.max_abs_diff != 0.0
+            || site.max_abs_diff.to_bits() != 0
         {
             return Err(format!(
                 "warm CUDA graph capture site {:?} replay diverged from eager (max_ulp={}, max_abs_diff={})",
@@ -1061,6 +1057,29 @@ mod tests {
             receipt.source_issues.upstream_pytorch_bug,
             UPSTREAM_PYTORCH_ISSUE
         );
+    }
+
+    #[test]
+    fn parity_and_gradient_maxima_require_positive_zero() {
+        let baseline = load_pinned_receipt().unwrap();
+        verify_receipt(&baseline).unwrap();
+        let negative_zero = f64::from_bits(1 << 63);
+        let mut bad = baseline.clone();
+        bad.parity_checks.features_batch[0].max_abs_diff = negative_zero;
+        assert!(verify_receipt(&bad).is_err());
+        let mut bad = baseline.clone();
+        bad.warm_cuda_graph_capture[0].max_abs_diff = negative_zero;
+        assert!(verify_receipt(&bad).is_err());
+        let mut bad = baseline.clone();
+        bad.fixture_witness.silent_lane_vjp_max_abs = negative_zero;
+        assert!(verify_receipt(&bad).is_err());
+        let mut bad = baseline.clone();
+        bad.fixture_witness.silent_lane_hvp_max_abs = negative_zero;
+        assert!(verify_receipt(&bad).is_err());
+        let mut bad = baseline;
+        bad.fixture_witness.avg_mod_diff_1b[1] = negative_zero;
+        bad.fixture_witness.avg_mod_diff_1b_bits[1] = "8000000000000000".into();
+        assert!(verify_receipt(&bad).unwrap_err().contains("silent lane 1"));
     }
 
     #[test]

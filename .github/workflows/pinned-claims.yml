@@ -9,6 +9,7 @@ on:
       - rust-toolchain.toml
       - verification/detection_and_autograd.rs
       - verification/metric_state.rs
+      - verification/observation_input.rs
       - verification/waveform_gradient.rs
       - src/bin/waveform-gradient-claims.rs
   push:

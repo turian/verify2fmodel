@@ -491,6 +491,8 @@ fn calibration_rejects_matching_inconsistent_scores_and_bounds_rounding() {
         "calibration"
     );
     check_score_calibration(&calibrated_scores(1.5, 2.5)).unwrap();
+    check_score_calibration(&calibrated_scores(0.0, 2.5)).unwrap();
+    assert!(check_score_calibration(&calibrated_scores(-0.0, 2.5)).is_err());
     let bogus_row = row(pair, &bogus);
     let err = compare(&bogus_row, &bogus_row).unwrap_err();
     assert_eq!(err.to_string(), "calibration");

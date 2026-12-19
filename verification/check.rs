@@ -236,6 +236,14 @@ mod tests {
     }
 
     #[test]
+    fn calibration_preserves_signed_adb_and_requires_nonnegative_modulation() {
+        let bytes = fixture_bytes(&parse(r#"{"AvgModDiff1B":0,"ADBB":-0}"#).unwrap()).unwrap();
+        assert_eq!(&bytes[..8], &0.0_f64.to_le_bytes());
+        assert_eq!(&bytes[8..], &(-0.0_f64).to_le_bytes());
+        assert!(fixture_bytes(&parse(r#"{"AvgModDiff1B":-0,"ADBB":0}"#).unwrap()).is_err());
+    }
+
+    #[test]
     fn integer_indices_keep_their_json_type_and_range() {
         let start = |n: &str| {
             let ok = Ok::<String, std::io::Error>(format!(r#"{{"start":{n}}}"#));

@@ -483,7 +483,7 @@ fn check_calibration(row: &Value) -> std::result::Result<(), Divergence> {
     let (Some(m), Some(a), Some(raw)) = (m_val.as_f64(), a_val.as_f64(), raw_val.as_f64()) else {
         return Err(Divergence::new("calibration", m_val, raw_val));
     };
-    if !raw.is_finite() {
+    if !raw.is_finite() || m.is_sign_negative() {
         return Err(Divergence::new("calibration", m_val, raw_val));
     }
     let Some(expected_raw) = april_2020_raw(m, a) else {

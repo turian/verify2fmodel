@@ -50,9 +50,12 @@ qualify on its own.
 
 We require unsigned JSON integer indices, including `0` for the first index.
 We reject `-0` even though its magnitude is zero. We require positive zero
-(`0x0000000000000000` in IEEE 754 binary64) for zero clipped scores, absolute
-and relative error maxima, ODAQ timings and retained probabilities. This
-rejects `-0.0` (`0x8000000000000000`) and negative values that round to it.
+(`0x0000000000000000` in IEEE 754 binary64) for nonnegative evidence.
+This includes clipped scores, modulation differences, weights, detection
+probabilities and steps, absolute and relative error maxima, tolerances
+and ODAQ timings. We check the sign before aggregating or comparing within
+a tolerance. We reject `-0.0` (`0x8000000000000000`) and negative values that
+round to it.
 Signed quantities, including raw scores, audio samples and derivatives,
 retain their own comparison rules. For example, we can observe a raw
 score of `-0.0` and require a clipped score of `+0.0`.
