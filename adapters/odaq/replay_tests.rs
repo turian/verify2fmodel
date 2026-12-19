@@ -2356,3 +2356,455 @@ fn pass_and_run_orchestrate_compare_reuse_save_answers_and_wheel_only_modes() {
 
     fs::remove_dir_all(&root).unwrap();
 }
+
+#[test]
+fn fma_contraction_canary_distinguishes_uncontracted_zero_from_fused_tail_and_rejects_non_fma() {
+    let (uncontracted, contracted) = guards::evaluate_fma_canary();
+    assert_eq!(
+        uncontracted.to_bits(),
+        guards::FMA_CANARY_UNCONTRACTED_BITS,
+        "uncontracted (1 + 2^-12)^2 - (1 + 2^-11) must round to exact +0.0_f32"
+    );
+    assert_eq!(
+        contracted.to_bits(),
+        guards::FMA_CANARY_CONTRACTED_BITS,
+        "fused multiply-add must retain exact 2^-24 (0x33800000)"
+    );
+    assert_ne!(uncontracted.to_bits(), contracted.to_bits());
+    guards::verify_fma_canary_values(uncontracted, contracted).unwrap();
+    guards::verify_fma_canary().unwrap();
+
+    // Planted-mistake negative controls: non-FMA contracted output (0.0), contracted
+    // uncontracted path (2^-24), and GLIBC_TUNABLES disabling hardware FMA in glibc libm.
+    assert_eq!(
+        guards::verify_fma_canary_values(0.0_f32, 0.0_f32).unwrap_err(),
+        "FMA canary failed: fused multiply-add did not retain exact 2^-24 tail"
+    );
+    assert_eq!(
+        guards::verify_fma_canary_values(
+            f32::from_bits(guards::FMA_CANARY_CONTRACTED_BITS),
+            f32::from_bits(guards::FMA_CANARY_CONTRACTED_BITS),
+        )
+        .unwrap_err(),
+        "FMA canary failed: uncontracted multiply-add did not round to +0.0"
+    );
+    assert_eq!(
+        guards::verify_fma_canary_values(-0.0_f32, contracted).unwrap_err(),
+        "FMA canary failed: uncontracted multiply-add did not round to +0.0"
+    );
+
+    guards::check_glibc_tunables_fma(None).unwrap();
+    guards::check_glibc_tunables_fma(Some("glibc.cpu.hwcaps=FMA,AVX2")).unwrap();
+    let fma_host = guards::FmaHostProbe {
+        is_x86_64: true,
+        has_fma: true,
+        has_avx2: true,
+    };
+    guards::verify_fma_runtime(uncontracted, contracted, fma_host, None).unwrap();
+
+    // Planted-mistake negative controls through the exact production check:
+    // x86_64 host lacking hardware FMA or lacking hardware AVX2.
+    assert_eq!(
+        guards::verify_fma_runtime(
+            uncontracted,
+            contracted,
+            guards::FmaHostProbe {
+                is_x86_64: true,
+                has_fma: false,
+                has_avx2: true,
+            },
+            None,
+        )
+        .unwrap_err(),
+        "FMA canary failed: x86_64 host lacks hardware FMA"
+    );
+    assert_eq!(
+        guards::verify_fma_runtime(
+            uncontracted,
+            contracted,
+            guards::FmaHostProbe {
+                is_x86_64: true,
+                has_fma: true,
+                has_avx2: false,
+            },
+            None,
+        )
+        .unwrap_err(),
+        "FMA canary failed: x86_64 host lacks hardware AVX2 required by glibc libm FMA paths"
+    );
+
+    // Planted-mistake negative controls: GLIBC_TUNABLES disabling -FMA, -AVX2, or -AVX2_Usable.
+    for bad in [
+        "glibc.cpu.hwcaps=-FMA",
+        "glibc.cpu.hwcaps=-AVX2",
+        "glibc.cpu.hwcaps=-AVX2_Usable",
+        "glibc.cpu.hwcaps=-AVX2,-FMA",
+        "glibc.cpu.hwcaps=-fma,-AVX512F",
+        "glibc.cpu.hwcaps=FMA,-avx2_usable",
+        "glibc.malloc.arena_max=2:glibc.cpu.hwcaps=-FMA",
+        "glibc.malloc.arena_max=2:glibc.cpu.hwcaps=-AVX2_Usable",
+    ] {
+        assert_eq!(
+            guards::verify_fma_runtime(uncontracted, contracted, fma_host, Some(bad)).unwrap_err(),
+            "GLIBC_TUNABLES disables FMA or AVX2 in glibc libm",
+            "expected rejection for GLIBC_TUNABLES={bad}"
+        );
+    }
+}
+
+#[test]
+fn pinned_fftw_and_openblas_env_rejects_wrong_values_and_rewrites_octave_args() {
+    guards::validate_pinned_runtime_env(
+        &guards::PINNED_RUNTIME_ENV,
+        guards::FFTW_THREADS,
+        guards::FFTW_PLANNER,
+    )
+    .unwrap();
+
+    // Planted-mistake negative controls: wrong OPENBLAS_CORETYPE, missing var,
+    // multi-thread OMP/OPENBLAS/MKL, wrong FFTW threads/planner, and -FMA tunable.
+    let bad_envs: [(&str, &[(&str, &str)], usize, &str, &str); 9] = [
+        (
+            "wrong OPENBLAS_CORETYPE",
+            &[
+                ("OMP_NUM_THREADS", "1"),
+                ("MKL_NUM_THREADS", "1"),
+                ("OPENBLAS_NUM_THREADS", "1"),
+                ("OPENBLAS_CORETYPE", "Zen"),
+            ],
+            1,
+            "estimate",
+            "pinned numeric runtime environment disagrees with McGill 0-ULP pin",
+        ),
+        (
+            "missing OPENBLAS_CORETYPE",
+            &[
+                ("OMP_NUM_THREADS", "1"),
+                ("MKL_NUM_THREADS", "1"),
+                ("OPENBLAS_NUM_THREADS", "1"),
+            ],
+            1,
+            "estimate",
+            "pinned numeric runtime environment disagrees with McGill 0-ULP pin",
+        ),
+        (
+            "OMP_NUM_THREADS=3",
+            &[
+                ("OMP_NUM_THREADS", "3"),
+                ("MKL_NUM_THREADS", "1"),
+                ("OPENBLAS_NUM_THREADS", "1"),
+                ("OPENBLAS_CORETYPE", "Haswell"),
+            ],
+            1,
+            "estimate",
+            "pinned numeric runtime environment disagrees with McGill 0-ULP pin",
+        ),
+        (
+            "OPENBLAS_NUM_THREADS=2",
+            &[
+                ("OMP_NUM_THREADS", "1"),
+                ("MKL_NUM_THREADS", "1"),
+                ("OPENBLAS_NUM_THREADS", "2"),
+                ("OPENBLAS_CORETYPE", "Haswell"),
+            ],
+            1,
+            "estimate",
+            "pinned numeric runtime environment disagrees with McGill 0-ULP pin",
+        ),
+        (
+            "MKL_NUM_THREADS=2",
+            &[
+                ("OMP_NUM_THREADS", "1"),
+                ("MKL_NUM_THREADS", "2"),
+                ("OPENBLAS_NUM_THREADS", "1"),
+                ("OPENBLAS_CORETYPE", "Haswell"),
+            ],
+            1,
+            "estimate",
+            "pinned numeric runtime environment disagrees with McGill 0-ULP pin",
+        ),
+        (
+            "fftw threads 3",
+            &guards::PINNED_RUNTIME_ENV,
+            3,
+            "estimate",
+            "FFTW threads pin must equal 1",
+        ),
+        (
+            "fftw planner measure",
+            &guards::PINNED_RUNTIME_ENV,
+            1,
+            "measure",
+            "FFTW planner pin must equal estimate",
+        ),
+        (
+            "GLIBC_TUNABLES=-FMA",
+            &[
+                ("OMP_NUM_THREADS", "1"),
+                ("MKL_NUM_THREADS", "1"),
+                ("OPENBLAS_NUM_THREADS", "1"),
+                ("OPENBLAS_CORETYPE", "Haswell"),
+                ("GLIBC_TUNABLES", "glibc.cpu.hwcaps=-FMA"),
+            ],
+            1,
+            "estimate",
+            "GLIBC_TUNABLES disables FMA or AVX2 in glibc libm",
+        ),
+        (
+            "GLIBC_TUNABLES=-AVX2_Usable",
+            &[
+                ("OMP_NUM_THREADS", "1"),
+                ("MKL_NUM_THREADS", "1"),
+                ("OPENBLAS_NUM_THREADS", "1"),
+                ("OPENBLAS_CORETYPE", "Haswell"),
+                ("GLIBC_TUNABLES", "glibc.cpu.hwcaps=-AVX2_Usable"),
+            ],
+            1,
+            "estimate",
+            "GLIBC_TUNABLES disables FMA or AVX2 in glibc libm",
+        ),
+    ];
+    for (label, envs, fftw_threads, fftw_planner, expected_err) in bad_envs {
+        assert_eq!(
+            guards::validate_pinned_runtime_env(envs, fftw_threads, fftw_planner).unwrap_err(),
+            expected_err,
+            "negative control failed for {label}"
+        );
+    }
+
+    // Octave argument rewriting injects fftw('threads', 1) and fftw('planner', 'estimate')
+    // before sourcing trace.m while passing --version through unchanged.
+    let trace_args: Vec<String> = [
+        "--quiet",
+        "--no-gui",
+        "--norc",
+        "--path",
+        "/tmp/shims",
+        "/tmp/o'brien/trace.m",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect();
+    let rewritten = guards::build_octave_pinned_args(&trace_args).unwrap();
+    assert_eq!(
+        rewritten,
+        vec![
+            "--quiet",
+            "--no-gui",
+            "--norc",
+            "--path",
+            "/tmp/shims",
+            "--eval",
+            "fftw('threads', 1); fftw('planner', 'estimate'); source('/tmp/o''brien/trace.m');",
+        ]
+    );
+
+    let eval_args = vec!["--quiet".to_owned(), "--eval".to_owned(), "disp(1);".to_owned()];
+    assert_eq!(
+        guards::build_octave_pinned_args(&eval_args).unwrap(),
+        vec![
+            "--quiet",
+            "--eval",
+            "fftw('threads', 1); fftw('planner', 'estimate'); disp(1);",
+        ]
+    );
+
+    let version_args = vec!["--version".to_owned()];
+    assert_eq!(
+        guards::build_octave_pinned_args(&version_args).unwrap(),
+        version_args
+    );
+
+    // Reject interactive invocation and control characters in script path.
+    assert!(guards::build_octave_pinned_args(&[]).is_err());
+    assert!(
+        guards::build_octave_pinned_args(&["--quiet".to_owned(), "/tmp/bad\npath.m".to_owned()])
+            .is_err()
+    );
+}
+
+#[test]
+#[ignore]
+fn planted_allocate_until_fail_child() {
+    if std::env::var_os("VERIFY2FMODEL_ALLOC_CANARY").is_none() {
+        return;
+    }
+    let count: usize = std::env::var("VERIFY2FMODEL_ALLOC_BLOCKS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(64);
+    let mut blocks: Vec<Vec<u8>> = Vec::new();
+    let chunk = 16 * 1024 * 1024;
+    for _ in 0..count {
+        let mut buf: Vec<u8> = Vec::new();
+        if buf.try_reserve_exact(chunk).is_err() {
+            eprintln!("ALLOC_CANARY_HIT_RLIMIT_AS");
+            std::process::exit(42);
+        }
+        buf.resize(chunk, 1);
+        blocks.push(buf);
+    }
+    eprintln!("ALLOC_CANARY_COMPLETED");
+    std::process::exit(0);
+}
+
+#[test]
+fn guarded_subprocess_enforces_timeout_and_rlimit_as_canary() {
+    // Reject invalid zero limits immediately.
+    let exe = std::env::current_exe().unwrap();
+    assert_eq!(
+        guards::run_guarded(&exe, &[], &[], 0, Duration::from_secs(1)).unwrap_err(),
+        "guard limits must be positive"
+    );
+    assert_eq!(
+        guards::run_guarded(&exe, &[], &[], 1024, Duration::ZERO).unwrap_err(),
+        "guard limits must be positive"
+    );
+
+    // Planted-mistake negative control 1: wall-clock timeout kills hung /bin/sleep subprocess.
+    let timeout_outcome = guards::run_guarded(
+        Path::new("/bin/sleep"),
+        &["5"],
+        &[],
+        512 * 1024 * 1024,
+        Duration::from_millis(120),
+    )
+    .unwrap();
+    assert!(
+        matches!(timeout_outcome, guards::GuardedOutcome::TimedOut),
+        "expected wall-clock timeout to kill sleeping child, got {timeout_outcome:?}"
+    );
+
+    // Planted-mistake negative & positive controls (Linux): RLIMIT_AS via prlimit terminates
+    // an allocate-until-fail child cleanly under a 256 MiB cap (exit 42 with marker or OOM/abort
+    // signal), while the exact same child completes with exit 0 under a 2 GiB cap for 4 blocks.
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::process::ExitStatusExt;
+
+        let neg_outcome = guards::run_guarded(
+            &exe,
+            &[
+                "--exact",
+                "replay_tests::planted_allocate_until_fail_child",
+                "--ignored",
+                "--nocapture",
+            ],
+            &[
+                ("VERIFY2FMODEL_ALLOC_CANARY", "1"),
+                ("VERIFY2FMODEL_ALLOC_BLOCKS", "64"),
+            ],
+            256 * 1024 * 1024,
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        match neg_outcome {
+            guards::GuardedOutcome::Exited(output) => {
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                let hit_try_reserve = output.status.code() == Some(42)
+                    && stderr.contains("ALLOC_CANARY_HIT_RLIMIT_AS");
+                let hit_oom_signal = matches!(output.status.signal(), Some(6 | 9 | 11));
+                assert!(
+                    hit_try_reserve || hit_oom_signal,
+                    "expected RLIMIT_AS failure (exit 42 + marker or SIGABRT/SIGKILL/SIGSEGV), got status={:?} stderr={stderr:?}",
+                    output.status
+                );
+            }
+            guards::GuardedOutcome::TimedOut => {
+                panic!("RLIMIT_AS allocate-until-fail canary timed out instead of failing fast");
+            }
+        }
+
+        let pos_outcome = guards::run_guarded(
+            &exe,
+            &[
+                "--exact",
+                "replay_tests::planted_allocate_until_fail_child",
+                "--ignored",
+                "--nocapture",
+            ],
+            &[
+                ("VERIFY2FMODEL_ALLOC_CANARY", "1"),
+                ("VERIFY2FMODEL_ALLOC_BLOCKS", "4"),
+            ],
+            2 * 1024 * 1024 * 1024,
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        match pos_outcome {
+            guards::GuardedOutcome::Exited(output) => {
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                assert!(
+                    output.status.success() && stderr.contains("ALLOC_CANARY_COMPLETED"),
+                    "RLIMIT_AS positive control failed under 2 GiB cap: status={:?} stderr={stderr:?}",
+                    output.status
+                );
+            }
+            guards::GuardedOutcome::TimedOut => {
+                panic!("RLIMIT_AS positive control timed out under 2 GiB cap");
+            }
+        }
+    }
+
+    // Positive control: execute_octave_guard injects FFTW pins and OPENBLAS_CORETYPE=Haswell
+    // when invoking a stub executable (/bin/echo and /usr/bin/env).
+    let echo_out = guards::execute_octave_guard(
+        Path::new("/bin/echo"),
+        &[
+            "--quiet".to_owned(),
+            "--norc".to_owned(),
+            "/tmp/trace.m".to_owned(),
+        ],
+        512 * 1024 * 1024,
+        Duration::from_secs(5),
+    )
+    .unwrap();
+    assert!(echo_out.status.success());
+    let echo_text = String::from_utf8(echo_out.stdout).unwrap();
+    assert!(
+        echo_text.contains("fftw('threads', 1); fftw('planner', 'estimate'); source('/tmp/trace.m');"),
+        "unexpected guarded Octave args: {echo_text}"
+    );
+
+    let env_outcome = guards::run_guarded(
+        Path::new("/usr/bin/env"),
+        &[],
+        &guards::PINNED_RUNTIME_ENV,
+        512 * 1024 * 1024,
+        Duration::from_secs(5),
+    )
+    .unwrap();
+    let guards::GuardedOutcome::Exited(env_out) = env_outcome else {
+        panic!("expected /usr/bin/env to exit cleanly");
+    };
+    assert!(env_out.status.success());
+    let env_text = String::from_utf8(env_out.stdout).unwrap();
+    for expected in [
+        "OMP_NUM_THREADS=1",
+        "MKL_NUM_THREADS=1",
+        "OPENBLAS_NUM_THREADS=1",
+        "OPENBLAS_CORETYPE=Haswell",
+    ] {
+        assert!(
+            env_text.lines().any(|line| line == expected),
+            "missing pinned env {expected} in guarded child"
+        );
+    }
+}
+
+#[test]
+fn observer_per_batch_timeout_kills_hung_child() {
+    let child = Command::new("/bin/sleep")
+        .arg("5")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut observer = Observer::from_child(child, None).unwrap();
+    let err = observer
+        .read_line_timeout(Duration::from_millis(120))
+        .unwrap_err()
+        .to_string();
+    assert_eq!(err, "observer batch timed out");
+}
