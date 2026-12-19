@@ -211,6 +211,23 @@ fn sha256_f64_le(values: &[f64]) -> String {
     format!("{:x}", hasher.finalize())
 }
 
+fn verify_lane_score(lane: usize, m: f64, a: f64, raw: f64, clipped: f64) -> Result<(), String> {
+    let expected_raw = april_2020_raw(m, a)
+        .ok_or_else(|| format!("lane {lane} calibration overflow"))?;
+    if !raw.is_finite() || (raw - expected_raw).abs() > 1e-12 {
+        return Err(format!(
+            "lane {lane} raw score {raw} disagrees with April 2020 calibration {expected_raw} from features ({m}, {a})"
+        ));
+    }
+    let expected_clip = if raw <= 0.0 { 0.0 } else { raw.min(100.0) };
+    if clipped.to_bits() != expected_clip.to_bits() {
+        return Err(format!(
+            "lane {lane} clipped score {clipped} differs from {expected_clip}"
+        ));
+    }
+    Ok(())
+}
+
 fn verify_f64_vec_bits(
     label: &str,
     expected_len: usize,
@@ -440,18 +457,7 @@ fn verify_receipt(r: &MultiGpuReceipt) -> Result<(), String> {
         let a = w.adb_b[lane];
         let raw = w.raw_scores[lane];
         let clipped = w.clipped_scores[lane];
-        let expected_raw = april_2020_raw(m, a)
-            .ok_or_else(|| format!("lane {lane} calibration overflow"))?;
-        if (raw - expected_raw).abs() > 1e-12 {
-            return Err(format!(
-                "lane {lane} raw score {raw} disagrees with April 2020 calibration {expected_raw} from features ({m}, {a})"
-            ));
-        }
-        if clipped.to_bits() != raw.clamp(0.0, 100.0).to_bits() {
-            return Err(format!(
-                "lane {lane} clipped score {clipped} != raw.clamp(0, 100)"
-            ));
-        }
+        verify_lane_score(lane, m, a, raw, clipped)?;
     }
 
     for active_lane in [0usize, 2usize] {
@@ -1054,6 +1060,18 @@ mod tests {
             receipt.source_issues.upstream_pytorch_bug,
             UPSTREAM_PYTORCH_ISSUE
         );
+    }
+
+    #[test]
+    fn clipped_zero_has_a_positive_sign_for_either_raw_zero() {
+        // This feature pair lands on the lower clipping boundary. The pinned
+        // active lanes are interior, so exercise the same per-lane check here.
+        let negative_zero = f64::from_bits(1 << 63);
+        for raw in [negative_zero, 0.0] {
+            verify_lane_score(0, 3.0, 4.270894504325119, raw, 0.0).unwrap();
+            let err = verify_lane_score(0, 3.0, 4.270894504325119, raw, negative_zero).unwrap_err();
+            assert!(err.contains("clipped score"));
+        }
     }
 
     #[test]

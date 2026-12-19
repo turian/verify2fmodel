@@ -15,7 +15,7 @@ mod waveform_gradient;
 #[path = "../../verification/numerical_claims.rs"]
 mod numerical_claims;
 
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
@@ -44,11 +44,13 @@ fn main() -> ExitCode {
                     return ExitCode::FAILURE;
                 }
             };
-            let mut buf = String::new();
-            if let Err(err) = io::stdin().read_to_string(&mut buf) {
-                eprintln!("FAIL read stdin: {err}");
-                return ExitCode::FAILURE;
-            }
+            let buf = match waveform_gradient::read_observation(io::stdin().lock()) {
+                Ok(buf) => buf,
+                Err(err) => {
+                    eprintln!("FAIL read stdin: {err}");
+                    return ExitCode::FAILURE;
+                }
+            };
             match waveform_gradient::run_check_with_options(&opts, &buf) {
                 Ok(msg) => {
                     println!("{msg}");

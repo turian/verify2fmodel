@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::cmp::Ordering;
 use std::f64::consts::TAU;
-use std::fs;
+use std::io;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
@@ -85,9 +85,13 @@ fn is_lower_hex_sha256(s: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-fn sha256_file(path: &Path) -> Result<String, String> {
-    let bytes = fs::read(path).map_err(|err| format!("read {}: {err}", path.display()))?;
-    Ok(format!("{:x}", Sha256::digest(&bytes)))
+#[path = "observation_input.rs"]
+mod observation_input;
+use observation_input::sha256_file;
+
+pub fn read_observation(input: impl io::Read) -> io::Result<String> {
+    // Each isolation seed carries both full-batch and standalone gradients in hex.
+    observation_input::observation::<64>(input)
 }
 
 fn check_digest_pair(
@@ -3853,6 +3857,17 @@ mod tests {
     fn planted_controls_all_fail_verifier() {
         let count = run_planted_controls().expect("all planted controls should fail verifier");
         assert_eq!(count, 106, "expected 106 planted controls, got {count}");
+    }
+
+    #[test]
+    fn waveform_observation_checks_the_limit_before_parsing_a_valid_prefix() {
+        use std::io::Read;
+
+        let limit = 64 * 1024 * 1024;
+        let input = || b"{}".as_slice().chain(io::repeat(b' '));
+        assert_eq!(read_observation(input().take(limit)).unwrap().len() as u64, limit);
+        let err = read_observation(input().take(limit + 1)).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
     }
 
     #[test]

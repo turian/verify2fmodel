@@ -184,6 +184,7 @@ fn verify(receipt: &Receipt) -> Result<(), String> {
             || obs.stock.bounds != limits
             || obs.planned_bounds != limits
             || obs.stock.adb != format!("{:.5e}", obs.afsp.adb).parse::<f64>().unwrap()
+            || obs.stock.modulation.is_sign_negative()
             || obs.stock.modulation
                 != format!("{:.5e}", obs.afsp.modulation)
                     .parse::<f64>()
@@ -226,7 +227,7 @@ fn verify(receipt: &Receipt) -> Result<(), String> {
             if !details.has_active_reference || details.active_frames != frames {
                 return Err(format!("{label} active frames"));
             }
-            if release.public != release.values.clipped {
+            if release.public.is_sign_negative() || release.public != release.values.clipped {
                 return Err(format!("{label} public score"));
             }
             for values in [&details.values, &release.values] {
@@ -285,6 +286,11 @@ fn replay_both_orders_and_reject_planted_mistakes() {
         (5, |o| o.cpu.active_frames = 32, "active frames"),
         (4, |o| o.wheel_cpu.public = 99.0, "public score"),
         (6, |o| o.afsp.adb = f64::NAN, "features"),
+        (8, |o| o.mcgill.modulation = -0.0, "McGill negative modulation"),
+        (8, |o| o.afsp.modulation = -0.0, "AFsp negative modulation"),
+        (8, |o| o.stock.modulation = -0.0, "stock AFsp features"),
+        (8, |o| o.cuda.values.avg_mod_diff_1b = -0.0, "CUDA features"),
+        (8, |o| o.wheel_cpu.values.avg_mod_diff_1b = -0.0, "CPU features"),
         (8, |o| o.cuda.values.avg_mod_diff_1b = 1e-14, "short clip"),
     ] {
         let mut planted = load();
