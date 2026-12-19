@@ -8,6 +8,18 @@ pub fn spawn(command: &mut Command) -> io::Result<Child> {
         use std::os::unix::process::CommandExt;
         command.process_group(0);
     }
+    // The CLI tests pass freshly written executables through the real
+    // --ffmpeg argument. A concurrent fork may briefly inherit the writable
+    // descriptor until exec. Only retry that Linux test-only failure.
+    #[cfg(all(test, target_os = "linux"))]
+    for _ in 0..10 {
+        match command.spawn() {
+            Err(e) if e.kind() == io::ErrorKind::ExecutableFileBusy => {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            result => return result,
+        }
+    }
     command.spawn()
 }
 
@@ -21,7 +33,8 @@ pub fn stop(child: &mut Child) -> io::Result<()> {
         use nix::unistd::Pid;
 
         match killpg(Pid::from_raw(child.id() as i32), Signal::SIGKILL) {
-            Ok(()) | Err(Errno::ESRCH) => Ok(()),
+            Ok(()) => Ok(()),
+            Err(Errno::ESRCH) => child.kill(),
             Err(err) => {
                 let _ = child.kill();
                 Err(io::Error::from(err))
