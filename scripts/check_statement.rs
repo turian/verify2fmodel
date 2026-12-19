@@ -233,12 +233,8 @@ fn weaker_bounds_spec(source: &str) -> Result<String> {
 }
 
 fn weaker_weighted_mean(source: &str) -> Result<String> {
-    let theorem = "\ntheorem constant_weightGrad_zero (obs : List (Frac × Frac)) (c x : Frac)";
-    replace_once(
-        source,
-        theorem,
-        "\ntheorem constant_weightGrad_zero (obs : List (Frac × Frac)) (c x : Frac) (_same : x = c)",
-    )
+    let theorem = "\ntheorem canceling_opposing_jvp_zero (c d w dw : Frac)";
+    replace_once(source, theorem, &format!("{theorem} (_same : d = c)"))
 }
 
 // Assume only the helper bound. Keep the target theorem and its proof intact.
@@ -430,7 +426,7 @@ fn check(work: &Path) -> Result {
     )?;
     fs::write(work.join(BOUNDS_SPEC), bounds_spec)?;
 
-    progress(11, "weaker weighted-mean zero derivative", &remaining(1));
+    progress(11, "weaker canceling opposing JVP", &remaining(1));
     fs::write(
         work.join(WEIGHTED_MEAN),
         weaker_weighted_mean(&weighted_mean)?,
@@ -440,7 +436,7 @@ fn check(work: &Path) -> Result {
         .args(["build", "Model"]))?;
     reject(
         work,
-        "Challenge and solution theorem statement do not match: 'WeightedMean.constant_weightGrad_zero'",
+        "Challenge and solution theorem statement do not match: 'WeightedMean.canceling_opposing_jvp_zero'",
     )?;
     fs::write(work.join(WEIGHTED_MEAN), weighted_mean)?;
 
@@ -517,7 +513,7 @@ fn independent_mutations() {
     assert_eq!(
         weaker_weighted_mean(weighted_mean)
             .unwrap()
-            .replace(" (_same : x = c)", ""),
+            .replace(" (_same : d = c)", ""),
         weighted_mean
     );
     let mutated = extra_axiom(pcm).unwrap();

@@ -146,8 +146,8 @@ to `bounds_exchange` (`PcmBounds`), `l = r` to `reverse_correct`
 replace `wrapping_i16_abs_of_min_fails_activity` with `True` (`PcmSaturation`),
 add `left = right` to `onset_delay` (`McGillBlock`), `L = R` to
 `onset_of_winning` (`McGillWinning`), `l ≤ r` to `shared_edge` (`BandGeometry`),
-`pre ≠ []` to `laterBlocksPreserveStart` (`BoundsSpec`), and `x = c` to
-`constant_weightGrad_zero` (`WeightedMean`); the extra-axiom
+`pre ≠ []` to `laterBlocksPreserveStart` (`BoundsSpec`), and `d = c` to
+`canceling_opposing_jvp_zero` (`WeightedMean`); the extra-axiom
 control replaces the proof of the one-sample bound `pcm16MagnitudeBound` with an
 undeclared axiom. In the initial
 [boundary run](https://github.com/turian/verify2fmodel/actions/runs/49517757769/job/152448820660),
