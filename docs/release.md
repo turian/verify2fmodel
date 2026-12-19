@@ -114,20 +114,19 @@ The [original 0.9.0 replay](https://github.com/turian/verify2fmodel/tree/ad8246a
 predates the release tag.
 
 Before running a new release qualification (for example `0.9.4`), we land the
-cross-repo prerequisites in three strict steps:
+cross-repo prerequisites in three steps, strictly in order.
 
 1. **Observer compatibility in torch2fmodel.** We confirm that the pinned
    `observers` checkout in [torch2fmodel](https://github.com/turian/torch2fmodel)
-   (`experiments/verification/installation.py`, updated at
-   [`9d1aa538`](https://github.com/turian/torch2fmodel/commit/9d1aa538863a90aaac8ad196da80fe7e1642a872)
-   to accept any strict `X.Y.Z` release pin from `TORCH2FMODEL_EXPECTED_VERSION`,
-   and `observe.py`, `observe_gate.py`, `odaq.py`, and `test_observation.py`,
-   updated at
-   [`1be924f9`](https://github.com/turian/torch2fmodel/commit/1be924f9123d69a8c0b8a310e7c750f53eb7ef38)
-   to import internal helpers from `torch2fmodel` submodules so the same
-   observers work across both `0.9.x` and `1.0` wheels)
-   works with the next candidate; if any observer change is required, we merge
-   that reviewed commit to torch2fmodel `main` first.
+   works with the next candidate. If any observer change is required, we merge
+   that reviewed commit to torch2fmodel `main` first. Two earlier updates matter here.
+   At [`9d1aa538`](https://github.com/turian/torch2fmodel/commit/9d1aa538863a90aaac8ad196da80fe7e1642a872),
+   `experiments/verification/installation.py` began accepting any strict
+   `X.Y.Z` release pin from `TORCH2FMODEL_EXPECTED_VERSION`. At
+   [`1be924f9`](https://github.com/turian/torch2fmodel/commit/1be924f9123d69a8c0b8a310e7c750f53eb7ef38),
+   `observe.py`, `observe_gate.py`, `odaq.py`, and `test_observation.py` began
+   importing internal helpers from `torch2fmodel` submodules, so the same
+   observers work across both `0.9.x` and `1.0` wheels.
    We also verify the separate `product` checkout. Its
    [ODAQ score adapter](https://github.com/turian/torch2fmodel/blob/f22e46423100923636dc121b35275674caaffcab/experiments/odaq/score_stage.py)
    must import the scorer from `torch2fmodel.score` for candidates that
@@ -136,45 +135,28 @@ cross-repo prerequisites in three strict steps:
    before staging a full study.
 2. **Candidate pin in verify2fmodel.** We update `CANDIDATE` in
    [bundle.rs](../adapters/release/bundle.rs) and `CANDIDATE_VERSION` in
-   [candidate.rs](../adapters/odaq/candidate.rs), bump
+   [candidate.rs](../adapters/odaq/candidate.rs). We bump
    `TORCH2FMODEL_EXPECTED_VERSION` for `turian/torch2fmodel` callers in both
    [verify-candidate.yml](../.github/workflows/verify-candidate.yml) and
-   [odaq.yml](../.github/workflows/odaq.yml) (keeping `0.9.0` for verify2fmodel’s
-   own CI controls), and pin the `observers` checkout in both workflows to the
-   reviewed torch2fmodel commit from step 1 when updated. We merge that reviewed
-   PR to verify2fmodel `main` before bumping `Cargo.toml`, `lakefile.toml`, or
-   `CITATION.cff`.
+   [odaq.yml](../.github/workflows/odaq.yml), keeping `0.9.0` for verify2fmodel’s
+   own CI controls. If step 1 updated the observers, we pin the `observers`
+   checkout in both workflows to that reviewed torch2fmodel commit. We merge that
+   reviewed PR to verify2fmodel `main` before bumping `Cargo.toml`,
+   `lakefile.toml`, or `CITATION.cff`.
 3. **Product pin and qualification in torch2fmodel.** We pin both reusable
    workflow references in
    `torch2fmodel/.github/workflows/release-qualification.yml` to the reviewed
-   verify2fmodel `main` SHA from step 2, rehearse without corpus data for a
-   [new archive handoff](https://github.com/turian/torch2fmodel/issues/276), and
+   verify2fmodel `main` SHA from step 2. We rehearse without corpus data for a
+   [new archive handoff](https://github.com/turian/torch2fmodel/issues/276) and
    then run qualification on the bumped product candidate.
 
 We take the Python observer revision from the `observers`
 checkout in the [synthetic](../.github/workflows/verify-candidate.yml) or
 [ODAQ](../.github/workflows/odaq.yml) workflow at the tested verifier commit.
-Save the producer run and attempt, source and verifier SHAs, artifact ID, expiry and
+We save the producer run and attempt, source and verifier SHAs, artifact ID, expiry and
 SHA-256 digests of the ZIP, wheel, sdist and receipts in the
 [product record](https://github.com/turian/torch2fmodel/issues/141).
-
-Before installing a wheel, verify2fmodel checks its raw ZIP headers alongside
-`zip` header-consistency validation in [bundle.rs](../adapters/release/bundle.rs).
-We reject wheels whose entries set the ZIP data-descriptor flag (`0x0008`),
-because current torch2fmodel wheel producers do not emit data descriptors and
-requiring populated local-header CRC and size fields keeps local and central
-headers directly comparable. If a future wheel build backend starts streaming
-entries with data descriptors, qualification fails closed with
-`artifact members: unsupported or mismatched ZIP flags`.
-
-We also validate distribution dependency metadata in [bundle.rs](../adapters/release/bundle.rs)
-for both wheel `METADATA` and sdist `PKG-INFO`, `pyproject.toml`, and `pyproject.toml.orig`.
-We accept the published Torch-only `0.9.x` shape (`Requires-Dist: torch...` with no
-`Provides-Extra`) as well as the optional `metrics` extra (`Provides-Extra: metrics` paired
-with `Requires-Dist: torchmetrics... ; extra == 'metrics'` or `"metrics"`), and require
-the wheel and sdist to agree. We fail closed on unconditional `torchmetrics` requirements,
-unknown extras, missing or orphan `Provides-Extra` declarations, unexpected dependencies,
-or mismatched environment markers.
+This command shows the producer run's head SHA, attempt, URL, conclusion and jobs.
 
 ```sh
 (
@@ -183,6 +165,25 @@ or mismatched environment markers.
     --json headSha,attempt,url,conclusion,jobs
 )
 ```
+
+Before installing a wheel, verify2fmodel checks its raw ZIP headers alongside
+`zip` header-consistency validation in [bundle.rs](../adapters/release/bundle.rs).
+We reject wheels whose entries set the ZIP data-descriptor flag (`0x0008`).
+Current torch2fmodel wheel producers do not emit data descriptors, and
+requiring populated local-header CRC and size fields keeps local and central
+headers directly comparable. If a future wheel build backend starts streaming
+entries with data descriptors, qualification fails closed with
+`artifact members: unsupported or mismatched ZIP flags`.
+
+We also validate distribution dependency metadata in [bundle.rs](../adapters/release/bundle.rs)
+for both wheel `METADATA` and sdist `PKG-INFO`, `pyproject.toml`, and `pyproject.toml.orig`.
+We accept two shapes and require the wheel and sdist to agree. The published
+`0.9.x` shape requires Torch only (`Requires-Dist: torch...` with no
+`Provides-Extra`). The optional `metrics` extra pairs `Provides-Extra: metrics`
+with `Requires-Dist: torchmetrics... ; extra == 'metrics'` or `"metrics"`.
+We fail closed on unconditional `torchmetrics` requirements,
+unknown extras, missing or orphan `Provides-Extra` declarations, unexpected dependencies,
+or mismatched environment markers.
 
 For [timing](https://github.com/turian/torch2fmodel/issues/244), reserve an approved dedicated
 worker, record the workload, wheel hash, hardware, software and batch/chunk sizes, then confirm teardown.
@@ -207,25 +208,28 @@ the McGill aggregates. Report installation, four-pair pilots and interrupted run
 For a new authorized noncommercial [ODAQ study](../adapters/odaq/README.md), dispatch
 once at the intended `study_ref`. By default, `odaq.yml` fetches the two 2024
 cohorts from the verified public Hugging Face mirror `turian/ODAQ-Collection` at
-commit `64f2f2e7f8bc43a788d534a6c95a1372eacccf3b` (tag `zenodo-23425817`), with
-direct Zenodo downloads disabled by default and available only via explicit
-opt-in (`odaq_source=zenodo`).
+commit `64f2f2e7f8bc43a788d534a6c95a1372eacccf3b` (tag `zenodo-23425817`).
+Direct Zenodo downloads are disabled by default and require the explicit
+opt-in `odaq_source=zenodo`.
 
-On an approved 32-vCPU Linux worker outside GitHub Actions, we provide
-`make odaq-release` (admitted on devbox via
-`devbox run -workload octave -size 8xlarge -data-in DIR -data-out NEW_DIR turian/verify2fmodel@<sha> -- make odaq-release`,
-part of [verify2fmodel#233](https://github.com/turian/verify2fmodel/issues/233)).
-`make odaq-release` refuses non-Linux hosts and missing `cargo` with `BLOCKED`
-(exit `2`), builds the pinned verifier binaries directly from the clean
-checkout, defaults to `WORKERS=32` and the pinned Hugging Face Hub commit
-`64f2f2e7f8bc43a788d534a6c95a1372eacccf3b` (`turian/ODAQ-Collection`), verifies
-the staged candidate directory (`CANDIDATE_DIR` or `DEVBOX_DATA_DIR`, accepting
-either an unpacked `qualified-dist` directory containing `qualification.json`,
-`checksums.sha256`, sdist and wheel, or a legacy `identity.json` directory)
-without requiring `GITHUB_*` variables or `gh api`, refuses to overwrite an
-existing receipt in `OUT_DIR` (or `DEVBOX_OUT_DIR`), and writes the cleared
-canonical `schema_version: 2` receipt (`odaq.json` and `odaq.sha256`) into
-`OUT_DIR`.
+On an approved 32-vCPU Linux worker outside GitHub Actions, we run
+`make odaq-release`. On devbox we admit it with
+`devbox run -workload octave -size 8xlarge -data-in DIR -data-out NEW_DIR turian/verify2fmodel@<sha> -- make odaq-release`
+([verify2fmodel#233](https://github.com/turian/verify2fmodel/issues/233)).
+The target does the following.
+
+- It refuses non-Linux hosts and missing `cargo` with `BLOCKED` (exit `2`).
+- It builds the pinned verifier binaries directly from the clean checkout.
+- It defaults to `WORKERS=32` and the pinned Hugging Face Hub commit
+  `64f2f2e7f8bc43a788d534a6c95a1372eacccf3b` (`turian/ODAQ-Collection`).
+- It verifies the staged candidate directory (`CANDIDATE_DIR` or
+  `DEVBOX_DATA_DIR`) without requiring `GITHUB_*` variables or `gh api`. It
+  accepts either an unpacked `qualified-dist` directory containing
+  `qualification.json`, `checksums.sha256`, sdist and wheel, or a legacy
+  `identity.json` directory.
+- It refuses to overwrite an existing receipt in `OUT_DIR` (or `DEVBOX_OUT_DIR`).
+- It writes the cleared canonical `schema_version: 2` receipt (`odaq.json` and
+  `odaq.sha256`) into `OUT_DIR`.
 
 We configure the standalone `odaq_release` binary through the environment.
 It accepts `-h` or `--help` for usage and rejects run arguments with exit 2.
@@ -249,17 +253,21 @@ On an approved research worker we keep saved answers in private storage
 and export only the cleared receipt and digest.
 
 Each standalone `odaq.json` receipt observes `verifier_sha`, `observer_sha`,
-and `historical_product_sha` strictly from clean git checkouts (never from
-caller-supplied overrides or `qualification.json` fallbacks) and binds the
-candidate source commit, both candidate archive filenames and SHA-256 digests,
-the staged manifest digest, the McGill archive
-digest and explicit provenance (`fresh` 194-pair vs `reused` 4-fresh +
-190-reused with `answers_sha256`), runtime versions (`python`, `torch`,
-`octave`, `ffmpeg`, `workers`, `cpu_cores`, `cpu_model`), full 210-trial /
-194-pair / 22-reference / 121,191-frame coverage, overall and per-condition
-error maxima, budget verdict (`PASS`), and separate wall-clock timings
-(`setup_s`, `acquire_s`, `replay_s`, `cpu_s`, `mcgill_s`, `total_s`), with no
-private audio, per-trial predictions, or host paths.
+and `historical_product_sha` strictly from clean git checkouts. Caller-supplied
+overrides and `qualification.json` fallbacks are never used. The receipt
+contains no private audio, per-trial predictions, or host paths. It binds the
+following values.
+
+- The candidate source commit and both candidate archive filenames and SHA-256 digests.
+- The staged manifest digest and the McGill archive digest.
+- Explicit provenance (`fresh` 194-pair vs `reused` 4-fresh + 190-reused with
+  `answers_sha256`).
+- Runtime versions (`python`, `torch`, `octave`, `ffmpeg`, `workers`,
+  `cpu_cores`, `cpu_model`).
+- Full 210-trial / 194-pair / 22-reference / 121,191-frame coverage.
+- Overall and per-condition error maxima and the budget verdict (`PASS`).
+- Separate wall-clock timings (`setup_s`, `acquire_s`, `replay_s`, `cpu_s`,
+  `mcgill_s`, `total_s`).
 
 When this run acquires the Hub data we record its dataset and revision in the
 published receipt. Otherwise both fields are `unknown`. The manifest identifies
@@ -286,25 +294,24 @@ during replay. A build workflow can reference a different verifier commit
 in `candidate.qualification_verifier_sha`. Neither outcome authorizes
 publication. The product checks its own release requirements separately.
 
-Relaxed saved-answers rule: `--save-answers` and `--reuse-answers <SHA256>`
-runs can now emit a standalone `schema_version: 2` release receipt when paired
-with `--receipt-out` (or through `make odaq-release` with
-`ODAQ_SAVE_ANSWERS=true` or `ODAQ_REUSE_ANSWERS=<SHA256>`). Without
-`--receipt-out`, those private noncommercial research modes continue to emit no
+With `--receipt-out`, `--save-answers` and `--reuse-answers <SHA256>` runs can
+emit a standalone `schema_version: 2` release receipt. `make odaq-release` does
+the same with `ODAQ_SAVE_ANSWERS=true` or `ODAQ_REUSE_ANSWERS=<SHA256>`. Without
+`--receipt-out`, those private noncommercial research modes emit no
 release receipt. Saved McGill answers remain reusable only while the runtime
 versions, `runtime.workers`, and pinned driver, checker, and observer digests
-stay byte-identical, and downstream release checks decide whether public
+stay byte-identical. Downstream release checks decide whether public
 qualification requires `mcgill.provenance == "fresh"` or accepts a traced
 `reused` receipt.
 
 Standalone `make odaq-release` has completed end to end on a 32-vCPU Ubuntu
-24.04 Modal worker for `torch2fmodel 0.9.4` (committed at
-[`results/torch2fmodel/0.9.4/odaq.json`](../results/torch2fmodel/0.9.4/odaq.json),
-`1,790.95 s`, `mcgill.provenance: "fresh"`, `verdict: "PASS"`), and
-[torch2fmodel#396](https://github.com/turian/torch2fmodel/pull/396) (merged;
+24.04 Modal worker for `torch2fmodel 0.9.4` in `1,790.95 s`, with
+`mcgill.provenance: "fresh"` and `verdict: "PASS"`. We committed the receipt at
+[`results/torch2fmodel/0.9.4/odaq.json`](../results/torch2fmodel/0.9.4/odaq.json).
+Release preflight verifies `odaq.json` directly since
+[torch2fmodel#396](https://github.com/turian/torch2fmodel/pull/396) (merged,
 tracked in [torch2fmodel#395](https://github.com/turian/torch2fmodel/issues/395)
-and [torch2fmodel#393](https://github.com/turian/torch2fmodel/issues/393))
-switched release preflight to verify `odaq.json` directly.
+and [torch2fmodel#393](https://github.com/turian/torch2fmodel/issues/393)).
 
 ### Stage the inputs for a devbox replay
 
@@ -345,9 +352,9 @@ separate from a successful staging check.
 
 ### Hosted workflow
 
-The hosted `odaq.yml` workflow remains intact for manual/research runs (with
-`CANDIDATE_VERSION` currently pinned to `0.9.4`). Save the run ID and attempt
-when using Actions. Export aggregates only.
+We keep the hosted `odaq.yml` workflow for manual and research runs. Its
+`CANDIDATE_VERSION` is pinned to `0.9.4`. On Actions we save the run ID and
+attempt and export aggregates only.
 
 ```sh
 (
@@ -365,11 +372,11 @@ replace the paired candidate receipt.
 
 We require separate approval of the exact source export, annotated tag message
 and GitHub Release notes. `docs/release-<version>.md` remains the in-repo
-consumer guide checked by `citation --check`, while `gh release create`
-publishes a separate thematic changelog file (`release_notes`) following
-`AGENTS.md` and `git tag -a` records notable release/verification speed
-highlights from `tag_message`. Confirm that the reviewed check still names this
-SHA, attempt and tag. We set `torch_ref` to the qualified product commit.
+consumer guide checked by `citation --check`. `gh release create` publishes a
+separate thematic changelog file (`release_notes`) that follows `AGENTS.md`.
+`git tag -a` records notable release/verification speed highlights from
+`tag_message`. We confirm that the reviewed check still names this SHA, attempt
+and tag. We set `torch_ref` to the qualified product commit.
 Immediately before tagging we recheck the UTC release date, both proof attempts
 and the paired tag.
 
@@ -418,7 +425,7 @@ We resume only the missing step and never replace an existing tag.
 
 We compare the rendered GitHub Release with the reviewed thematic release notes,
 including line breaks, paired release link, verification summary, qualified
-product hashes and changelog link, and verify that the in-repo consumer guide
+product hashes and changelog link. We verify that the in-repo consumer guide
 (`docs/release-<version>.md`) stays aligned with the tag. We dispatch
 `gh workflow run check-release.yml -R "$repo" --ref "$tag" -f tag="$tag" -f published_sha="$ref"`
 from the release tag so that the example text and toolchain pins match.

@@ -63,11 +63,10 @@ The 16 official ITU-R BS.1387 PEAQ conformance pairs (`32` stereo 48 kHz 16-bit
 PCM RIFF/WAVE files) and primary standard texts are publicly accessible from ITU
 without an access gate (`OBSERVED`,
 [verify2fmodel#294#issuecomment-7837554029](https://github.com/turian/verify2fmodel/issues/294#issuecomment-7837554029)).
-The BS.1387-1 component URL (`R-REC-BS.1387-1-200111-S!!ZIP-E.zip`) has a
-container quirk: despite its `.zip` extension, the file is a RAR archive
-(`Rar!`), whereas the BS.1387-2 component URL is a standard ZIP repackaging the
-exact same `32` WAV files (`32/32` `SHA-256` byte-identical via `bsdtar`, zero
-diffs).
+The BS.1387-1 component URL (`R-REC-BS.1387-1-200111-S!!ZIP-E.zip`) serves a
+RAR archive (`Rar!`) despite its `.zip` extension. The BS.1387-2 component URL
+is a standard ZIP that repackages the exact same `32` WAV files (`32/32`
+`SHA-256` byte-identical via `bsdtar`, zero diffs).
 
 | Artifact | Public URL (`HTTP 200 OK`) | Size (bytes) | `SHA-256` |
 | --- | --- | ---: | --- |
@@ -85,11 +84,11 @@ Dolby Laboratories (for the Pitch Pipe recording) and stating that the test
 items *"can only be used for the purposes of testing and evaluating of
 measurement systems according to the PEAQ standard as part of the Recommendation
 ITU-R BS.1387"* and that *"Any other use is not permitted and will be considered
-as copyright infringement."* **Disposition:** we **exclude** all 32 WAV files
-from Git repositories, releases, and public exports; we permit ephemeral
-download-and-verify conformance runs only, retaining only the archive/file
-digests and aggregate summaries (recorded in
-[docs/reference-bugs.md](reference-bugs.md#mcgill-pqevalaudio-v1r0-and-afsp-v9r0-pass-only-116-official-itu-r-bs1387-basic-conformance-items)).
+as copyright infringement."* **Disposition.** We **exclude** all 32 WAV files
+from Git repositories, releases, and public exports. We permit only ephemeral
+download-and-verify conformance runs and retain only the archive/file
+digests and aggregate summaries, recorded in
+[docs/reference-bugs.md](reference-bugs.md#mcgill-pqevalaudio-v1r0-and-afsp-v9r0-pass-only-116-official-itu-r-bs1387-basic-conformance-items).
 
 ## Before we publish
 

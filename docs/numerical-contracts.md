@@ -1,5 +1,7 @@
 # Which decisions survive an approximation?
 
+We ask when an approximation or a change of rule can alter which frames we
+retain, whether a detector crosses its threshold or how we round a score.
 We compare the contracts in [Challenge.lean](../Challenge.lean) with
 [Model.lean](../formal/lean/Model.lean). We use the
 [executable witnesses](../verification/numerical_claims.rs) to exercise

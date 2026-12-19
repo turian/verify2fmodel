@@ -1,5 +1,7 @@
 # Check the installed 2f scorer on real stereo audio
 
+We ask whether an installed torch2fmodel wheel reproduces McGill’s original
+program on real stereo recordings.
 We reproduce the [ODAQ v1 and BSU selection](https://github.com/turian/verifyzimtohrli/blob/917b503ec04293dfcba449989b3929c828a42d9c/docs/odaq.md)
 used in [the Zimtohrli study](https://github.com/turian/verifyzimtohrli/issues/6#issuecomment-7726921328).
 We thank Torcoli et al., Fraunhofer IIS and Netflix for [ODAQ](https://zenodo.org/records/10405774)
@@ -28,7 +30,7 @@ Hugging Face mirror `turian/ODAQ-Collection` at full 40-character commit
 `64f2f2e7f8bc43a788d534a6c95a1372eacccf3b` (tag `zenodo-23425817`, verified
 signed out in [the mirror publication](https://github.com/turian/ODAQ/issues/5)).
 Direct Zenodo downloads are disabled by default and never run automatically on
-failure: a failed Hub check stops the run. To opt in to downloading the
+failure. A failed Hub check stops the run. To opt in to downloading the
 original Zenodo archives instead, we pass `odaq_source=zenodo` explicitly (or
 run `replay_odaq --acquire-zenodo` on a prepared worker). We can also select
 another verified 40-character Hub commit through `odaq_source`.
@@ -46,12 +48,12 @@ with `ODAQ acquisition failed: bad_revision`. Both acquisition paths run
 through `replay_odaq` (`--acquire-hub` for Hub staging and `--acquire-zenodo`
 for the original Zenodo archives). We write all reader and decoder stderr,
 including FFmpeg diagnostics and Zenodo decoder output, to a fresh owner-only
-`stage.stderr` file (`0600`) on the ephemeral worker instead of printing it
-to the public job log, and we forward only fixed aggregate progress and
-SHA-256 lines on stdout. On failure we classify the private stderr in memory
+`stage.stderr` file (`0600`) on the ephemeral worker. None of it reaches the
+public job log. On stdout we forward only fixed aggregate progress and
+SHA-256 lines. On failure we classify the private stderr in memory
 and print only `ODAQ acquisition failed: <class>`, where `<class>` is
-`bad_revision`, `download`, `inventory`, `decode` or `unknown`, without
-printing member names or worker paths.
+`bad_revision`, `download`, `inventory`, `decode` or `unknown`. We never
+print member names or worker paths.
 
 We pin the manifest SHA-256 independently from [the previous rollup](https://github.com/turian/verifyzimtohrli/actions/runs/49482834679/job/152330316932).
 The pinned decoder performs the WAV to FLAC conversion and 48 kHz PCM16
@@ -122,9 +124,9 @@ prepared directory, skip decoding. Otherwise set `ZIM` to a verifyzimtohrli
 checkout containing the pinned commit, `READER` to the pinned shared reader
 above and `STAGE` to a new directory on the worker. By default we fetch the
 verified public Hub commit `64f2f2e7f8bc43a788d534a6c95a1372eacccf3b`
-(`turian/ODAQ-Collection`) through `replay_odaq --acquire-hub` (omitting
-`--revision` uses that pinned commit; pass `--revision "$REVISION"` to choose
-another verified 40-character commit):
+(`turian/ODAQ-Collection`) through `replay_odaq --acquire-hub`. Omitting
+`--revision` uses that pinned commit. To choose another verified 40-character
+commit, we pass `--revision "$REVISION"`.
 
 ```sh
 set -eu
@@ -179,7 +181,8 @@ archive hashes, source and verifier revisions, dataset and McGill hashes, runtim
 errors. The digest covers the serialized JSON line, including its trailing LF. Audio,
 individual scores and traces stay on the temporary worker. A standalone development run
 keeps its original wheel and its choice of pilot or extended replay.
-[Candidate acceptance criteria](https://github.com/turian/verify2fmodel/issues/54)
+The [candidate acceptance criteria](https://github.com/turian/verify2fmodel/issues/54)
+have their own issue.
 
 ## Timing the original driver
 
@@ -285,12 +288,12 @@ with permission for the inputs and the new study. Report
 integrity failures before restarting. Never repin a failed file.
 
 Without `--receipt-out`, these private noncommercial research modes emit no
-release receipt. Relaxing our earlier saved-answers restriction, passing
-`--receipt-out PATH` alongside `--candidate-dir DIR` and `EXTEND=true` (or
-running `make odaq-release` on an approved Linux worker, including with
-`--save-answers` or `--reuse-answers <SHA256>`) now emits a standalone verified
-`schema_version: 2` `odaq.json` receipt and `odaq.sha256` digest without
-requiring `GITHUB_STEP_SUMMARY` or `GITHUB_OUTPUT`. Both `replay_odaq
+release receipt. With `--receipt-out PATH` alongside `--candidate-dir DIR` and
+`EXTEND=true`, `replay_odaq` emits a standalone verified `schema_version: 2`
+`odaq.json` receipt and `odaq.sha256` digest without requiring
+`GITHUB_STEP_SUMMARY` or `GITHUB_OUTPUT`. The same holds with `--save-answers`
+or `--reuse-answers <SHA256>`, and for `make odaq-release` on an approved Linux
+worker. Both `replay_odaq
 --receipt-out` and `make odaq-release` observe `verifier_sha`, `observer_sha`,
 and `historical_product_sha` strictly from clean git checkouts and refuse
 asserted overrides. `--candidate-dir DIR` verifies either an unpacked

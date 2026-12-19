@@ -1,8 +1,18 @@
 # verify2fmodel
 
-**verify2fmodel uses Rust tests and Lean proofs to find bugs and discrepancies
-between the 2f-model specification, McGill’s reference code,
-[torch2fmodel](https://github.com/turian/torch2fmodel), and downstream engineering assumptions.**
+verify2fmodel checks McGill’s reference code and
+[torch2fmodel](https://github.com/turian/torch2fmodel) against the 2f-model
+specification. Rust tests compare implementations field by field, and Lean
+proofs check selected rules.
+
+Two recordings that differed by one PCM16 count at every sample scored 100
+against each other. As references, they [ranked the same two predictions in
+opposite orders](#perfect-scores-can-hide-differences). All four scores fell
+below 100, so clipping cannot explain the reversal.
+
+Any implementation can submit its observations as JSONL to `portable-check`.
+The checker names the first differing field in each failing case and exits 0
+only when every requested case passes.
 
 [Use the verifier with Rust or Lean](#use-the-verifier) · [1.0 Technical report (draft, unpublished)](docs/report/report.md) ([HTML](docs/report/index.html)) · [Scientific findings & benchmarks](docs/scientific-findings.md) · [Reference bugs](docs/reference-bugs.md)
 
@@ -10,30 +20,30 @@ between the 2f-model specification, McGill’s reference code,
 
 The [2f-model](https://www.audiolabs-erlangen.de/resources/2019-WASPAA-SEBASS)
 ([Kastner & Herre, 2019](https://doi.org/10.1109/WASPAA.2019.8937179))
-defines a directional 0–100 subjective perceptual quality estimator relative to
-an aligned reference recording, rather than a mathematical distance.
-Activity in the reference determines which frames count toward the 0–100 score.
+estimates subjective perceptual quality on a 0–100 scale. The estimate is
+directional. It rates a test recording against an aligned reference recording,
+and its authors do not claim it is a mathematical distance.
+Activity in the reference determines which frames count toward the score.
 
 ## Key Findings
 
-Two references can score 100 against each other yet [rank the same two
-predictions in opposite orders](#perfect-scores-can-hide-differences).
-A scorer can behave this way and still follow its specification. We examine
-the mathematical assumptions behind these rankings separately from the
-rules each implementation is meant to follow.
+A scorer can follow its specification and still reverse a ranking. We check
+the distance properties that users often assume separately from the rules
+each implementation is meant to follow.
 
 ### Mathematical expectations
 
-Kastner & Herre define a directional 0–100 perceptual quality estimator and do
-not claim to define a mathematical metric or distance; we check these
-properties as practitioner guardrails because machine-learning and audio
-engineers routinely plug perceptual scores (or `100 - score`) into
-training losses, nearest-neighbor retrieval, or symmetry-assuming benchmarks
-where non-symmetry, ranking cycles, or non-monotonic error scaling silently
-break downstream assumptions. Below we test our explicit inverted-score
-transform $d(x,y) = 100 - S(x,y)$—where $S$ is the clipped 0–100 quality score
-and $x$ is the reference—distinguishing normalized floating-point inputs from
-samples on the PCM16 grid.
+Kastner & Herre define a directional 0–100 perceptual quality estimator. They
+do not claim to define a mathematical metric or distance. We still check metric
+properties, as practitioner guardrails. Machine-learning and audio engineers
+routinely plug perceptual scores (or `100 - score`) into training losses,
+nearest-neighbor retrieval and benchmarks that assume symmetry. In those
+pipelines, non-symmetry, ranking cycles and non-monotonic error scaling
+silently break downstream assumptions.
+
+We test the explicit inverted-score transform $d(x,y) = 100 - S(x,y)$, where
+$S$ is the clipped 0–100 quality score and $x$ is the reference. We distinguish
+normalized floating-point inputs from samples on the PCM16 grid.
 
 #### Premetric and edge-case hazards
 
@@ -68,12 +78,12 @@ To explain differences in final scores, we trace which frames each
 implementation selects and how it processes them.
 
 - **Silent-reference boundary edge case.** [ITU-R BS.1387-1 §5.2.4.4](https://www.itu.int/dms_pubrec/itu-r/rec/bs/R-REC-BS.1387-1-200111-S%21%21PDF-E.pdf)
-  defines reference-activity boundary exclusion, McGill `PQevalAudio` Basic v1r0
-  implements it with a block-stride scanner (`PQdataBoundary.m`), and we found
+  defines reference-activity boundary exclusion. McGill `PQevalAudio` Basic v1r0
+  implements it with a block-stride scanner (`PQdataBoundary.m`). We found
   [no general rule](https://github.com/turian/torch2fmodel/blob/main/research/publications-only/spec.md#initialization-and-temporal-averaging)
-  for scoring a clip when zero frames qualify. Because the historical reducer
-  leaves both features at zero when zero frames are retained, with a silent
-  reference [a loud square wave scored 100](#silence-can-yield-a-perfect-score);
+  for scoring a clip when zero frames qualify. The historical reducer then
+  leaves both features at zero, so with a silent reference
+  [a loud square wave scored 100](#silence-can-yield-a-perfect-score).
   [Torcoli et al. (WASPAA 2021, §2.1)](https://arxiv.org/pdf/2107.10151#page=2)
   identified this silent-reference failure and proposed a boundary-disabled variant.
 - **Implementation differences.** McGill’s PQevalAudio and audioeval-rs matched
@@ -107,10 +117,11 @@ implementation selects and how it processes them.
   we scored eight 1.37-second stereo pairs. Throughput fell from 28.1 pairs
   per second with individual calls to 26.6 with one batch.
 
-**Open work.** We are tracing
+**Open work.** We are still tracing
 [CPU and GPU detector differences](#cpu-and-gpu-can-make-different-detector-decisions)
-and [sustained CUDA gradient differences](#individual-and-batched-gradients-can-disagree)
-(resolved on CPU since 0.9.3, verified in 0.9.4; still open on CUDA). An independent McGill replay of the
+and [sustained CUDA gradient differences](#individual-and-batched-gradients-can-disagree).
+The gradient differences have been resolved on CPU since 0.9.3 (verified in 0.9.4)
+and remain open on CUDA. An independent McGill replay of the
 [halved-error example](https://github.com/turian/verify2fmodel/issues/166) remains open.
 
 [Evidence](#evidence) · [Scientific findings & benchmarks](docs/scientific-findings.md) · [What we have tested](#what-we-have-tested) · [Use the verifier](#use-the-verifier)
@@ -203,8 +214,8 @@ We did not test listener preferences.
 With a silent reference, the
 [historical scorer](https://github.com/turian/verify2fmodel/issues/99#issuecomment-7743702110)
 gave both silence and a loud square wave 100. [ITU-R BS.1387-1 §5.2.4.4](https://www.itu.int/dms_pubrec/itu-r/rec/bs/R-REC-BS.1387-1-200111-S%21%21PDF-E.pdf)
-defines reference-activity boundary exclusion (which McGill implements via
-`PQdataBoundary.m`); when zero frames qualify, the historical reducer defaults
+defines reference-activity boundary exclusion, which McGill implements in
+`PQdataBoundary.m`. When zero frames qualify, the historical reducer defaults
 both features to zero and the raw score of 118.53 clips to 100.
 [Torcoli et al. (WASPAA 2021, §2.1)](https://arxiv.org/pdf/2107.10151#page=2)
 documented this failure mode and described a boundary-disabled variant. For
@@ -236,10 +247,10 @@ score difference on this signal.
 
 We [read the specification](https://github.com/turian/torch2fmodel/blob/main/research/publications-only/spec.md#reference-samples-and-frame-coordinates)
 (clause 3) as retaining every candidate frame on the chosen zero-origin grid
-that overlaps the active interval, while clause 4 leaves the finite-file
-end-padding policy underspecified (our verified Rust scanner in
+that overlaps the active interval. Clause 4 leaves the end-padding policy for
+finite files underspecified. Our verified Rust scanner in
 [`formal/rust/src/lib.rs`](formal/rust/src/lib.rs#L67-L70) allows right padding
-for all frame starts before EOF). For a signal with late activity, both the
+for all frame starts before EOF. For a signal with late activity, both the
 complete-frame and right-padded zero-origin grids selected frames 6–12.
 [McGill, audioeval-rs and PyEvalAudio retained 7–11, and Seabass retained 7–10](https://github.com/turian/torch2fmodel/tree/main/experiments/upstream-paper#results-on-four-pinned-implementations).
 All seven frames fit physically inside the recording, which rules out end
@@ -291,10 +302,10 @@ and [ITU-R BS.1387-2, Table 6](https://www.itu.int/dms_pubrec/itu-r/rec/bs/R-REC
 (zero differences between `-1` and `-2`): three band edges (`fu[28]`, `fl[66]`,
 `fu[70]`) and band 100’s center frequency (`fc[100]`: `13294.850` vs
 `13296.850 Hz`). Fixing the three band edges jointly shifts 168 of 182 SASSEC
-scores by up to 0.080375 points with zero within-reference (`0/1,092`) or global
-(`0/16,471`) rank flips, and shifts 2f scores on the 16 official ITU conformance
-pairs by up to 0.3327 clipped / 0.9016 raw points, while fixing `fc[100]` alone
-shifts 2f by at most `2.947 × 10⁻⁷`
+scores by up to 0.080375 points, with zero within-reference (`0/1,092`) or global
+(`0/16,471`) rank flips. On the 16 official ITU conformance pairs, the same fix
+shifts 2f scores by up to 0.3327 clipped / 0.9016 raw points. Fixing `fc[100]`
+alone shifts 2f by at most `2.947 × 10⁻⁷`
 ([details](docs/reference-bugs.md#four-mcgill-pqcbm-table-6-frequencies-differ-from-itu-r-bs1387-1-and-bs1387-2)).
 Pinned McGill `PQevalAudio-v1r0` itself passes only `1/16` official ITU-R BS.1387
 Basic conformance items (`0/16` after patching Table 6), corroborating AudioLabs’
@@ -305,8 +316,8 @@ April 2020 recalibration to McGill features
 
 **The [torch2fmodel 0.9.4 wheel](https://pypi.org/project/torch2fmodel/0.9.4/) passed the CPU score and CPU gradient comparisons**,
 including [the full standalone ODAQ comparison](results/torch2fmodel/0.9.4/odaq.json), and passed a two-GPU `L4:2` multi-GPU smoke check.
-Strict CUDA branch checks and sustained CUDA gradient checks failed across an eight-GPU Modal sweep. We distinguish this
-product evidence from qualification of the verifier source tag.
+Strict CUDA branch checks and sustained CUDA gradient checks failed across an eight-GPU Modal sweep. This
+product evidence is separate from qualification of the verifier source tag.
 
 The [torch2fmodel 0.9.4 qualification record](https://github.com/turian/verify2fmodel/tree/v0.9.4/results/torch2fmodel/0.9.4)
 links the source, both distribution hashes, test environments, numerical
@@ -372,21 +383,26 @@ For audio scoring, use [torch2fmodel](https://github.com/turian/torch2fmodel#sco
 
 ### Rust
 
-The commands below target v0.9.4. For earlier releases we
-use the [v0.9.0 instructions](https://github.com/turian/verify2fmodel/blob/v0.9.0/docs/release-0.9.0.md#use-the-verifier),
+The commands below target v0.9.4. Earlier releases have their own
+[v0.9.0 instructions](https://github.com/turian/verify2fmodel/blob/v0.9.0/docs/release-0.9.0.md#use-the-verifier),
 [v0.9.1 instructions](https://github.com/turian/verify2fmodel/blob/v0.9.1/docs/release-0.9.1.md#use-the-verifier),
 [v0.9.2 instructions](https://github.com/turian/verify2fmodel/blob/v0.9.2/docs/release-0.9.2.md#use-the-verifier)
-or [v0.9.3 instructions](https://github.com/turian/verify2fmodel/blob/v0.9.3/docs/release-0.9.3.md#use-the-verifier).
-With Rust 1.100.1 we save the [passing example](docs/omnibus.md#try-a-window-submission) as `results.jsonl`.
+and [v0.9.3 instructions](https://github.com/turian/verify2fmodel/blob/v0.9.3/docs/release-0.9.3.md#use-the-verifier).
+With Rust 1.100.1 we save the [passing example](docs/omnibus.md#try-a-window-submission)
+as `results.jsonl`, install the checker and run it.
 
 ```sh
 cargo install --git https://github.com/turian/verify2fmodel.git --tag v0.9.4 --locked --bin portable-check verify2fmodel
 portable-check --results results.jsonl
 ```
 
-The checker embeds expectations. For other implementations we use the matching
+The checker embeds its expectations, so a submission supplies observations only.
+It prints a PASS or FAIL line for each case and names the first differing field.
+It exits 0 when every requested case passes, 1 on a mismatch and 2 on an
+incomplete or invalid submission. Omitted stages are reported as `NOT MEASURED`.
+To check another implementation, we build its inputs from the matching
 [input recipes](https://github.com/turian/verify2fmodel/blob/v0.9.4/verification/fixtures.json)
-and [JSONL format](https://github.com/turian/verify2fmodel/blob/v0.9.4/verification/README.md#submit-observations).
+and write its observations in the [JSONL format](https://github.com/turian/verify2fmodel/blob/v0.9.4/verification/README.md#submit-observations).
 
 ### Lean
 
@@ -422,10 +438,10 @@ material first, then the verifier under review, with explicit boundaries, the
 Git revision and file names. We can pipe stdout to `pbcopy` on macOS. The
 character count goes to stderr.
 
-We include every regular text file in the local Git HEAD archive with
-`--repo`. New paths and extensions appear automatically. We list the path
-and byte count for files containing a NUL byte or invalid UTF-8. We omit
-symlinks, uncommitted edits and untracked files. We can add individual
+`--repo` adds every regular text file in the local Git HEAD archive, so new
+paths and extensions appear automatically. For a file containing a NUL byte or
+invalid UTF-8, it prints the path and byte count in place of the content. It
+omits symlinks, uncommitted edits and untracked files. We can add individual
 references or use `--sources` for all of them.
 
 ```sh
