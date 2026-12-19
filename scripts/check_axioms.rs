@@ -202,7 +202,6 @@ const WEIGHTED_MEAN_PUBLIC: &[&str] = &[
 ];
 
 const WEIGHTED_MEAN_PRIVATE: &[&str] = &[
-    "int_mul_pos",
     "int_mul_nonneg_of_pos",
     "int_mul_left_comm",
     "int_mul_right_cancel",
@@ -365,7 +364,6 @@ const CHALLENGE_PRIVATE: &[&str] = &[
     "both_delay",
     "first_unique",
     "earliest_active",
-    "int_mul_pos",
     "int_mul_nonneg_of_pos",
     "int_mul_left_comm",
     "int_mul_right_cancel",

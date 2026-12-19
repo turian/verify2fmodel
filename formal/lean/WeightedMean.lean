@@ -25,14 +25,11 @@ prove that:
 -/
 namespace WeightedMean
 
-private theorem int_mul_pos {a b : Int} (ha : 0 < a) (hb : 0 < b) : 0 < a * b :=
-  Int.mul_pos ha hb
-
 private theorem int_mul_nonneg_of_pos {a b : Int} (ha : 0 ≤ a) (hb : 0 < b) : 0 ≤ a * b := by
   by_cases hz : a = 0
   · rw [hz, Int.zero_mul]
     omega
-  · have hpos := int_mul_pos (by omega : 0 < a) hb
+  · have hpos := Int.mul_pos (by omega : 0 < a) hb
     omega
 
 private theorem int_mul_left_comm (a b c : Int) : a * (b * c) = b * (a * c) := by
@@ -42,11 +39,11 @@ private theorem int_mul_right_cancel {a b k : Int} (hk : 0 < k) (h : a * k = b *
   have hsub : (a - b) * k = 0 := by
     rw [Int.sub_mul, h, Int.sub_self]
   by_cases hgt : 0 < a - b
-  · have hpos := int_mul_pos hgt hk
+  · have hpos := Int.mul_pos hgt hk
     omega
   · by_cases hlt : a - b < 0
     · have hneg : 0 < -(a - b) := by omega
-      have hpos := int_mul_pos hneg hk
+      have hpos := Int.mul_pos hneg hk
       rw [Int.neg_mul, hsub] at hpos
       omega
     · omega
@@ -57,24 +54,24 @@ structure Frac where
   den : Int
   den_pos : 0 < den
 
-def Frac.zero : Frac := ⟨0, 1, by omega⟩
+def Frac.zero : Frac := ⟨0, 1, by decide⟩
 
 /-- Exact rational equivalence `a.num / a.den = b.num / b.den` by cross-multiplication. -/
 def Frac.eqv (a b : Frac) : Prop :=
   a.num * b.den = b.num * a.den
 
 def Frac.add (a b : Frac) : Frac :=
-  ⟨a.num * b.den + b.num * a.den, a.den * b.den, int_mul_pos a.den_pos b.den_pos⟩
+  ⟨a.num * b.den + b.num * a.den, a.den * b.den, Int.mul_pos a.den_pos b.den_pos⟩
 
 def Frac.sub (a b : Frac) : Frac :=
-  ⟨a.num * b.den - b.num * a.den, a.den * b.den, int_mul_pos a.den_pos b.den_pos⟩
+  ⟨a.num * b.den - b.num * a.den, a.den * b.den, Int.mul_pos a.den_pos b.den_pos⟩
 
 def Frac.mul (a b : Frac) : Frac :=
-  ⟨a.num * b.num, a.den * b.den, int_mul_pos a.den_pos b.den_pos⟩
+  ⟨a.num * b.num, a.den * b.den, Int.mul_pos a.den_pos b.den_pos⟩
 
 /-- Exact quotient `a / b` when `b` is strictly positive (`0 < b.num`). -/
 def Frac.divPos (a b : Frac) (hb : 0 < b.num) : Frac :=
-  ⟨a.num * b.den, a.den * b.num, int_mul_pos a.den_pos hb⟩
+  ⟨a.num * b.den, a.den * b.num, Int.mul_pos a.den_pos hb⟩
 
 def Frac.nonneg (a : Frac) : Prop := 0 ≤ a.num
 
@@ -239,12 +236,12 @@ theorem weightSum_pos (obs : List (Frac × Frac)) (hnn : ∀ p ∈ obs, Frac.non
     cases hq with
     | head =>
       dsimp only [Frac.pos] at hqpos
-      have h1 := int_mul_pos hqpos (weightSum rest).den_pos
+      have h1 := Int.mul_pos hqpos (weightSum rest).den_pos
       have h2 := int_mul_nonneg_of_pos hr w.den_pos
       omega
     | tail _ hqrest =>
       have h1 := int_mul_nonneg_of_pos hw (weightSum rest).den_pos
-      have h2 := int_mul_pos (ih hrest_nn ⟨q, hqrest, hqpos⟩) w.den_pos
+      have h2 := Int.mul_pos (ih hrest_nn ⟨q, hqrest, hqpos⟩) w.den_pos
       omega
 
 /-- For any constant slice `x_i = c`, the weighted numerator equals `(∑ w_i) * c`. -/
@@ -356,8 +353,8 @@ theorem single_observation_mean_and_zero_deriv (c w dw : Frac) (hw : Frac.pos w)
 theorem pairSameWeightPos (x1 x2 w : Frac) (hw : Frac.pos w) :
     Frac.pos (weightSum [(x1, w), (x2, w)]) := by
   dsimp only [weightSum, Frac.add, Frac.zero, Frac.pos] at hw ⊢
-  have h1 : 0 < w.num * (w.den * 1) := int_mul_pos hw (int_mul_pos w.den_pos (by omega))
-  have h2 : 0 < (w.num * 1 + 0 * w.den) * w.den := int_mul_pos (by omega) w.den_pos
+  have h1 : 0 < w.num * (w.den * 1) := Int.mul_pos hw (Int.mul_pos w.den_pos (by omega))
+  have h2 : 0 < (w.num * 1 + 0 * w.den) * w.den := Int.mul_pos (by omega) w.den_pos
   omega
 
 private theorem opposing_add_eqv_double (c d : Frac) :
