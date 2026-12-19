@@ -30,6 +30,7 @@ fn pairs() -> Vec<Value> {
             let pcm = n % 194;
             let label = if n < 168 { labels[n % 6] } else { "DE" };
             json!({"id": format!("{label}_private/{n}"),
+               "samples_per_channel": 2048,
                "reference_sha256": format!("ref-{}", pcm % 22),
                "estimate_sha256": format!("test-{pcm}")})
         })
@@ -96,24 +97,53 @@ fn row(pair: &Value, scores: &Value) -> Value {
     row
 }
 
-// Exact binary offsets make all maxima independent of decimal rounding.
+// Exact binary offsets make feature maxima independent of decimal rounding.
 const UNIT: f64 = 1.0 / (1u64 << 35) as f64;
+const EXACT_ZERO_MOD: f64 = 3.0;
+const EXACT_ZERO_ADB: f64 = 4.270894504325119;
+const EXACT_HUNDRED_MOD: f64 = 0.0;
+const EXACT_HUNDRED_ADB: f64 = 0.6826606947340236;
 
 fn offsets([modulation, adb, raw, clipped]: [i32; 4]) -> Value {
     json!({"avg_mod_diff_1b": modulation as f64 * UNIT, "adb_b": adb as f64 * UNIT,
            "raw": raw as f64 * UNIT, "clipped": clipped as f64 * UNIT})
 }
 
+pub(crate) fn calibrated_scores(avg_mod_diff_1b: f64, adb_b: f64) -> Value {
+    let raw = april_2020_raw(avg_mod_diff_1b, adb_b).unwrap();
+    let clipped = raw.clamp(0.0, 100.0);
+    let clipped = if clipped == 0.0 { 0.0 } else { clipped };
+    json!({
+        "avg_mod_diff_1b": avg_mod_diff_1b,
+        "adb_b": adb_b,
+        "raw": raw,
+        "clipped": clipped,
+    })
+}
+
+pub(crate) fn adb_for_raw(avg_mod_diff_1b: f64, target_raw: f64) -> f64 {
+    let offset = 0.0282_f64 * avg_mod_diff_1b + 0.8628_f64;
+    let base = 56.1345_f64 / (1.0_f64 + offset * offset) + 86.3515_f64;
+    (base - target_raw) / 27.1451_f64
+}
+
+fn score_deltas(left: &Value, right: &Value) -> Errors {
+    LIMITS.map(|(field, _)| (left[field].as_f64().unwrap() - right[field].as_f64().unwrap()).abs())
+}
+
 #[test]
 fn comparison_and_negative_controls() {
     let pairs = pairs();
     let zero = offsets([0; 4]);
-    let first = row(&pairs[0], &zero);
-    let second = row(&pairs[1], &zero);
+    let base = calibrated_scores(EXACT_ZERO_MOD, EXACT_ZERO_ADB);
+    assert_eq!(base["raw"], 0.0);
+    assert_eq!(base["clipped"], 0.0);
+    let first = row(&pairs[0], &base);
+    let second = row(&pairs[1], &base);
     assert_eq!(compare(&first, &first).unwrap(), zero);
     controls(&first, &second).unwrap();
     // The Python control changed only the estimate, keeping the reference fixed.
-    let same_reference = row(&pairs[22], &zero);
+    let same_reference = row(&pairs[22], &base);
     assert_eq!(first["pair"][0], same_reference["pair"][0]);
     controls(&first, &same_reference).unwrap();
     assert!(controls(&first, &first).is_err());
@@ -125,8 +155,8 @@ fn comparison_and_negative_controls() {
         ("detected", json!([false, true])),
         ("raw", json!(1e-12)),
         ("clipped", Value::from(f64::NAN)),
-        ("avg_mod_diff_1b", json!(2e-8)),
-        ("adb_b", json!(2e-9)),
+        ("avg_mod_diff_1b", json!(EXACT_ZERO_MOD + 2e-8)),
+        ("adb_b", json!(EXACT_ZERO_ADB + 2e-9)),
     ] {
         let mut changed = first.clone();
         changed[field] = change;
@@ -147,55 +177,76 @@ fn comparison_and_negative_controls() {
 
 #[test]
 fn inclusive_limits_and_clip_endpoints() {
-    let mut first = row(&pairs()[0], &offsets([0; 4]));
-    let mut changed = first.clone();
-    for (field, limit) in [
-        ("avg_mod_diff_1b", 1e-8_f64),
-        ("adb_b", 1e-9),
-        ("raw", 4e-8),
-    ] {
-        assert_eq!(limits()[field], limit);
-        changed[field] = json!(-limit);
-        assert_eq!(compare(&first, &changed).unwrap()[field], limit);
-        changed[field] = json!(-limit.next_up());
-        assert_eq!(compare(&first, &changed).unwrap_err().to_string(), field);
-        changed[field] = json!(0.0);
-    }
-    let clip_limit = 4e-8_f64;
-    assert_eq!(limits()["clipped"], clip_limit);
-    let mut interior = first.clone();
-    interior["raw"] = json!(2.0 * clip_limit);
-    interior["clipped"] = json!(2.0 * clip_limit);
-    let mut shifted = interior.clone();
-    shifted["raw"] = json!(clip_limit);
-    shifted["clipped"] = json!(clip_limit);
-    assert_eq!(compare(&interior, &shifted).unwrap()["clipped"], clip_limit);
-    shifted["raw"] = json!(clip_limit.next_down());
-    shifted["clipped"] = json!(clip_limit.next_down());
-    assert_eq!(compare(&interior, &shifted).unwrap_err().to_string(), "raw");
+    let pair = &pairs()[0];
+    let first = row(pair, &calibrated_scores(0.0, 0.0));
+    assert_eq!(limits()["avg_mod_diff_1b"], 1e-8);
+    assert_eq!(limits()["adb_b"], 1e-9);
+    assert_eq!(limits()["raw"], 4e-8);
+    assert_eq!(limits()["clipped"], 4e-8);
 
-    first["raw"] = json!(100.0);
-    first["clipped"] = json!(100.0);
-    changed["raw"] = json!(100.0 - UNIT);
-    changed["clipped"] = json!(100.0 - UNIT);
+    // Inclusive feature tolerances with calibrated raw/clipped scores.
+    let mod_at = row(pair, &calibrated_scores(1e-8, 0.0));
+    assert_eq!(compare(&first, &mod_at).unwrap()["avg_mod_diff_1b"], 1e-8);
+    let mod_over = row(pair, &calibrated_scores(1e-8_f64.next_up(), 0.0));
     assert_eq!(
-        compare(&first, &changed).unwrap_err().to_string(),
+        compare(&first, &mod_over).unwrap_err().to_string(),
+        "avg_mod_diff_1b"
+    );
+
+    let adb_at = row(pair, &calibrated_scores(0.0, 1e-9));
+    assert_eq!(compare(&first, &adb_at).unwrap()["adb_b"], 1e-9);
+    let adb_over = row(pair, &calibrated_scores(0.0, 1e-9_f64.next_up()));
+    assert_eq!(compare(&first, &adb_over).unwrap_err().to_string(), "adb_b");
+
+    // Raw shift beyond 4e-8 fails at the raw limit; an uncalibrated shift within 4e-8 fails calibration.
+    let first_raw = first["raw"].as_f64().unwrap();
+    let mut raw_over = first.clone();
+    raw_over["raw"] = json!(first_raw - 4e-8_f64.next_up());
+    assert_eq!(compare(&first, &raw_over).unwrap_err().to_string(), "raw");
+    let mut raw_uncalibrated = first.clone();
+    raw_uncalibrated["raw"] = json!(first_raw - 4e-8);
+    assert_eq!(
+        compare(&first, &raw_uncalibrated).unwrap_err().to_string(),
+        "calibration"
+    );
+
+    // Upper clip endpoint (raw == 100.0 exact): calibrated shifts across vs above 100.0.
+    let exact_100 = row(pair, &calibrated_scores(EXACT_HUNDRED_MOD, EXACT_HUNDRED_ADB));
+    assert_eq!(exact_100["raw"], 100.0);
+    assert_eq!(exact_100["clipped"], 100.0);
+    let below_100 = row(
+        pair,
+        &calibrated_scores(EXACT_HUNDRED_MOD, EXACT_HUNDRED_ADB + 1e-12),
+    );
+    assert!(below_100["raw"].as_f64().unwrap() < 100.0);
+    assert_eq!(
+        compare(&exact_100, &below_100).unwrap_err().to_string(),
         "clip branch"
     );
-    changed["raw"] = json!(100.0 + UNIT);
-    changed["clipped"] = json!(100.0);
-    compare(&first, &changed).unwrap();
-    changed.as_object_mut().unwrap().remove("reads");
-    assert_eq!(compare(&first, &changed).unwrap_err().to_string(), "reads");
+    let above_100 = row(
+        pair,
+        &calibrated_scores(EXACT_HUNDRED_MOD, EXACT_HUNDRED_ADB - 1e-12),
+    );
+    assert!(above_100["raw"].as_f64().unwrap() > 100.0);
+    assert_eq!(above_100["clipped"], 100.0);
+    compare(&exact_100, &above_100).unwrap();
+
+    let mut missing_reads = above_100;
+    missing_reads.as_object_mut().unwrap().remove("reads");
+    assert_eq!(
+        compare(&exact_100, &missing_reads).unwrap_err().to_string(),
+        "reads"
+    );
 }
 
 #[test]
 fn rejects_out_of_bounds_and_inconsistent_clipped_scores() {
     let pair = &pairs()[0];
     let make = |raw: f64, clipped: f64| {
+        let adb = adb_for_raw(1.5, raw);
         row(
             pair,
-            &json!({"avg_mod_diff_1b": 0.0, "adb_b": 0.0, "raw": raw, "clipped": clipped}),
+            &json!({"avg_mod_diff_1b": 1.5, "adb_b": adb, "raw": raw, "clipped": clipped}),
         )
     };
     // High-clipped trial: out-of-bounds or diverging clipped within 4e-8 budget must fail.
@@ -217,9 +268,9 @@ fn rejects_out_of_bounds_and_inconsistent_clipped_scores() {
             "bad_clipped={bad_clipped:?}"
         );
     }
-    // Interior trial: raw and clipped diverging within 4e-8 of reference must fail.
+    // Interior trial: calibrated raw within feature limits paired with diverging clipped must fail.
     let interior = make(50.0, 50.0);
-    let diverging = make(50.0 + 3e-8, 50.0 - 3e-8);
+    let diverging = make(50.0 + 2e-8, 50.0 - 2e-8);
     assert_eq!(
         compare(&interior, &diverging).unwrap_err().to_string(),
         "clipped"
@@ -248,13 +299,14 @@ pub(crate) fn fixture() -> (Vec<Value>, Expected, Actual) {
     let rows = pairs();
     let mut expected = Expected::new();
     let mut actual = Actual::new();
+    let high_scores = calibrated_scores(1.5, adb_for_raw(1.5, 102.0));
+    let interior_scores = calibrated_scores(1.5, 2.5);
     for (n, pair) in rows.iter().enumerate() {
-        let (raw, clipped) = if n % 194 == 0 {
-            (102.0, 100.0)
+        let scores = if n % 194 == 0 {
+            high_scores.clone()
         } else {
-            (50.0, 50.0)
+            interior_scores.clone()
         };
-        let scores = json!({"avg_mod_diff_1b": 1.5, "adb_b": 2.5, "raw": raw, "clipped": clipped});
         expected.insert(identity(pair), row(pair, &scores));
         actual.insert(
             pair["id"].as_str().unwrap().to_owned(),
@@ -266,13 +318,12 @@ pub(crate) fn fixture() -> (Vec<Value>, Expected, Actual) {
     (rows, expected, actual)
 }
 
-fn shift(actual: &mut Actual, pair: &Value, scalar: [i32; 4], batch: [i32; 4]) {
+fn shift(actual: &mut Actual, pair: &Value, scalar: [i32; 2], batch: [i32; 2]) {
     let row = actual.get_mut(pair["id"].as_str().unwrap()).unwrap();
-    for (mode, changes) in [("scalar", scalar), ("batch", batch)] {
-        for (field, difference) in offsets(changes).as_object().unwrap() {
-            row[mode][field] =
-                json!(row[mode][field].as_f64().unwrap() + difference.as_f64().unwrap());
-        }
+    for (mode, [dm, da]) in [("scalar", scalar), ("batch", batch)] {
+        let m = row[mode]["avg_mod_diff_1b"].as_f64().unwrap() + dm as f64 * UNIT;
+        let a = row[mode]["adb_b"].as_f64().unwrap() + da as f64 * UNIT;
+        row[mode] = calibrated_scores(m, a);
     }
 }
 
@@ -280,26 +331,48 @@ fn shift(actual: &mut Actual, pair: &Value, scalar: [i32; 4], batch: [i32; 4]) {
 fn mixed_conditions_and_repeated_pcm() {
     let (rows, expected, mut actual) = fixture();
     assert_eq!(identity(&rows[1]), identity(&rows[195]));
-    shift(&mut actual, &rows[0], [2, 4, -9, 0], [1, 7, 1, 0]);
-    shift(&mut actual, &rows[1], [-5, 0, 6, 6], [-4, -3, 2, 2]);
-    shift(&mut actual, &rows[195], [-1, -4, 3, 3], [-8, 1, 1, 1]);
+    shift(&mut actual, &rows[0], [2, 4], [1, 7]);
+    shift(&mut actual, &rows[1], [-5, 0], [-4, -3]);
+    shift(&mut actual, &rows[195], [-1, -4], [-8, 1]);
     let cpu = cpu_summary(&rows, &actual, true).unwrap();
     let result = original_summary(&rows, &expected, &actual, "full", Some(&cpu)).unwrap();
     let counts = json!({"DE": 70, "LP": 28, "PE": 28, "SH": 28, "TM": 28, "UN": 28});
     let zero = offsets([0; 4]);
-    let between = json!({"DE": offsets([7, 5, 10, 2]), "LP": offsets([1, 3, 4, 4]),
+
+    let mut cpu_de = [0.0; LIMITS.len()];
+    let mut orig_de = [0.0; LIMITS.len()];
+    for idx in [0usize, 195] {
+        let id = rows[idx]["id"].as_str().unwrap();
+        let base = &expected[&identity(&rows[idx])];
+        let obs = &actual[id];
+        update(&mut cpu_de, score_deltas(&obs["scalar"], &obs["batch"]));
+        update(&mut orig_de, score_deltas(base, &obs["scalar"]));
+        update(&mut orig_de, score_deltas(base, &obs["batch"]));
+    }
+    let lp_obs = &actual[rows[1]["id"].as_str().unwrap()];
+    let lp_base = &expected[&identity(&rows[1])];
+    let cpu_lp = score_deltas(&lp_obs["scalar"], &lp_obs["batch"]);
+    let mut orig_lp = [0.0; LIMITS.len()];
+    update(&mut orig_lp, score_deltas(lp_base, &lp_obs["scalar"]));
+    update(&mut orig_lp, score_deltas(lp_base, &lp_obs["batch"]));
+    let mut cpu_all = cpu_de;
+    update(&mut cpu_all, cpu_lp);
+    let mut orig_all = orig_de;
+    update(&mut orig_all, orig_lp);
+
+    let between = json!({"DE": fields(cpu_de), "LP": fields(cpu_lp),
                          "PE": zero, "SH": zero, "TM": zero, "UN": zero});
-    let original = json!({"DE": offsets([8, 7, 9, 3]), "LP": offsets([5, 3, 6, 6]),
+    let original = json!({"DE": fields(orig_de), "LP": fields(orig_lp),
                           "PE": zero, "SH": zero, "TM": zero, "UN": zero});
     assert_eq!(
         cpu,
-        json!({"by_condition": counts, "max_abs": offsets([7, 5, 10, 4]),
+        json!({"by_condition": counts, "max_abs": fields(cpu_all),
                            "max_abs_by_condition": between})
     );
     assert_eq!(
         result,
         json!({"trials": 210, "unique": 194, "references": 22, "frames": 420,
-                            "by_condition": counts, "max_abs": offsets([8, 7, 9, 6]),
+                            "by_condition": counts, "max_abs": fields(orig_all),
                             "max_abs_by_condition": original, "cpu_max_abs_by_condition": between})
     );
 }
@@ -307,7 +380,7 @@ fn mixed_conditions_and_repeated_pcm() {
 #[test]
 fn partial_reports_keep_only_counts_and_overall_errors() {
     let (rows, expected, mut actual) = fixture();
-    shift(&mut actual, &rows[1], [3, 0, 0, 0], [-2, 0, 0, 0]);
+    shift(&mut actual, &rows[1], [3, 0], [-2, 0]);
     let rows = &rows[..4];
     let pilot = rows
         .iter()
@@ -315,14 +388,22 @@ fn partial_reports_keep_only_counts_and_overall_errors() {
         .map(|key| (key.clone(), expected[&key].clone()))
         .collect();
     let counts = json!({"DE": 1, "LP": 1, "PE": 1, "SH": 1});
+    let lp_obs = &actual[rows[1]["id"].as_str().unwrap()];
+    let lp_base = &expected[&identity(&rows[1])];
+    let cpu_err = score_deltas(&lp_obs["scalar"], &lp_obs["batch"]);
+    let mut orig_err = [0.0; LIMITS.len()];
+    update(&mut orig_err, score_deltas(lp_base, &lp_obs["scalar"]));
+    update(&mut orig_err, score_deltas(lp_base, &lp_obs["batch"]));
+    assert_eq!(cpu_err[0], 5.0 * UNIT);
+    assert_eq!(orig_err[0], 3.0 * UNIT);
     assert_eq!(
         cpu_summary(rows, &actual, false).unwrap(),
-        json!({"by_condition": counts, "max_abs": offsets([5, 0, 0, 0])})
+        json!({"by_condition": counts, "max_abs": fields(cpu_err)})
     );
     assert_eq!(
         original_summary(rows, &pilot, &actual, "pilot", None).unwrap(),
         json!({"trials": 4, "unique": 4, "references": 4, "frames": 8,
-                      "by_condition": counts, "max_abs": offsets([3, 0, 0, 0])})
+                      "by_condition": counts, "max_abs": fields(orig_err)})
     );
 }
 
@@ -367,19 +448,20 @@ fn regrouped_raw_failure_keeps_both_private_operands() {
         json!({"DE": 2, "LP": 1})
     );
     let row = actual.get_mut(group[1]["id"].as_str().unwrap()).unwrap();
+    let expected_raw = row["scalar"]["raw"].clone();
     row["batch"]["raw"] = json!(51.0);
     let error = cpu_summary(&group, &actual, false).unwrap_err();
     assert_eq!(error.to_string(), "raw");
     assert_eq!(format!("{error:?}"), "raw");
     let witness = error.downcast_ref::<Divergence>().unwrap();
     assert_eq!(witness._context, Some(("CPU".into(), 2, "scalar/batch")));
-    assert_eq!(witness._operands, (json!(50.0), json!(51.0)));
+    assert_eq!(witness._operands, (expected_raw, json!(51.0)));
 }
 
 #[test]
 fn first_divergence_stays_anonymous() {
     let (rows, expected, mut actual) = fixture();
-    shift(&mut actual, &rows[1], [0; 4], [0, 100, 0, 0]);
+    shift(&mut actual, &rows[1], [0; 2], [0, 100]);
     let error = original_summary(&rows, &expected, &actual, "private pilot", None).unwrap_err();
     assert_eq!(error.to_string(), "adb_b");
     assert_eq!(format!("{error:?}"), "adb_b");
@@ -393,4 +475,372 @@ fn first_divergence_stays_anonymous() {
     let witness = error.downcast_ref::<Divergence>().unwrap();
     assert_eq!(witness._context, Some(("CPU".into(), 2, "scalar/batch")));
     assert_eq!(witness._operands, (json!(2.5), Value::Null));
+}
+
+#[test]
+fn calibration_rejects_matching_inconsistent_scores_and_bounds_rounding() {
+    let pair = &pairs()[0];
+    let exact_raw = april_2020_raw(1.5, 2.5).unwrap();
+    assert!((exact_raw - 49.345343311276494).abs() < 1e-13);
+
+    // Planted negative control: matching reference and candidate reporting (1.5, 2.5) -> 50.0
+    // agree with each other yet violate the April 2020 formula R(1.5, 2.5) = 49.345343311276494.
+    let bogus = json!({"avg_mod_diff_1b": 1.5, "adb_b": 2.5, "raw": 50.0, "clipped": 50.0});
+    let bogus_row = row(pair, &bogus);
+    let err = compare(&bogus_row, &bogus_row).unwrap_err();
+    assert_eq!(err.to_string(), "calibration");
+    assert_eq!(format!("{err:?}"), "calibration");
+    assert!(!format!("{err:?}").contains("private"));
+
+    // Matching uncalibrated scores in cpu_summary and original_summary must also fail.
+    let (rows, mut expected, mut actual) = fixture();
+    let id = rows[1]["id"].as_str().unwrap().to_owned();
+    actual.get_mut(&id).unwrap()["scalar"] = bogus.clone();
+    actual.get_mut(&id).unwrap()["batch"] = bogus.clone();
+    assert_eq!(
+        cpu_summary(&rows[..2], &actual, false)
+            .unwrap_err()
+            .to_string(),
+        "calibration"
+    );
+    expected.insert(identity(&rows[1]), row(&rows[1], &bogus));
+    assert_eq!(
+        original_summary(&rows[..2], &expected, &actual, "calibration-control", None)
+            .unwrap_err()
+            .to_string(),
+        "calibration"
+    );
+
+    // Binary64 rounding allowance: 5e-13 <= CALIBRATION_TOLERANCE passes; 2e-12 > 1e-12 fails.
+    let within_rounding = row(
+        pair,
+        &json!({
+            "avg_mod_diff_1b": 1.5,
+            "adb_b": 2.5,
+            "raw": exact_raw + 5e-13,
+            "clipped": exact_raw + 5e-13,
+        }),
+    );
+    let exact_row = row(pair, &calibrated_scores(1.5, 2.5));
+    compare(&exact_row, &within_rounding).unwrap();
+    compare(&within_rounding, &exact_row).unwrap();
+
+    let outside_rounding = row(
+        pair,
+        &json!({
+            "avg_mod_diff_1b": 1.5,
+            "adb_b": 2.5,
+            "raw": exact_raw + 2e-12,
+            "clipped": exact_raw + 2e-12,
+        }),
+    );
+    assert_eq!(
+        compare(&exact_row, &outside_rounding)
+            .unwrap_err()
+            .to_string(),
+        "calibration"
+    );
+    assert_eq!(
+        compare(&outside_rounding, &exact_row)
+            .unwrap_err()
+            .to_string(),
+        "calibration"
+    );
+    assert_eq!(
+        compare(&outside_rounding, &outside_rounding)
+            .unwrap_err()
+            .to_string(),
+        "calibration"
+    );
+
+    // High-clipped pair where both report clipped=100.0 but raw violates R(M, A) must fail.
+    let bad_high = row(
+        pair,
+        &json!({
+            "avg_mod_diff_1b": 1.5,
+            "adb_b": adb_for_raw(1.5, 102.0),
+            "raw": 101.5,
+            "clipped": 100.0,
+        }),
+    );
+    assert_eq!(
+        compare(&bad_high, &bad_high).unwrap_err().to_string(),
+        "calibration"
+    );
+}
+
+#[test]
+fn reconcile_inventory_enforces_exact_order_ids_hashes_and_sample_counts() {
+    let manifest = pairs();
+    reconcile_inventory(&manifest, &manifest).unwrap();
+
+    // Planted negative control 1: reordered trials with identical aggregate counts (210/194/22/DE:70).
+    let mut reordered = manifest.clone();
+    assert!(reordered[0]["id"].as_str().unwrap().starts_with("DE_"));
+    assert!(reordered[6]["id"].as_str().unwrap().starts_with("DE_"));
+    reordered.swap(0, 6);
+    let err = reconcile_inventory(&manifest, &reordered).unwrap_err();
+    assert_eq!(err.to_string(), "manifest trial id");
+    assert_eq!(format!("{err:?}"), "manifest trial id");
+    assert!(!format!("{err:?}").contains("private"));
+
+    // Planted negative control 2: relabeled trial preserving aggregate counts & condition distribution.
+    let mut relabeled = manifest.clone();
+    relabeled[0]["id"] = json!("DE_private/substituted");
+    let err = reconcile_inventory(&manifest, &relabeled).unwrap_err();
+    assert_eq!(err.to_string(), "manifest trial id");
+    assert!(!format!("{err:?}").contains("private"));
+
+    // Planted negative control 3: substituted reference hash under unchanged trial ID.
+    let mut bad_ref = manifest.clone();
+    bad_ref[0]["reference_sha256"] = manifest[1]["reference_sha256"].clone();
+    let err = reconcile_inventory(&manifest, &bad_ref).unwrap_err();
+    assert_eq!(err.to_string(), "manifest reference hash");
+    assert!(!format!("{err:?}").contains("ref-"));
+
+    // Planted negative control 4: substituted estimate hash under unchanged trial ID.
+    let mut bad_est = manifest.clone();
+    bad_est[0]["estimate_sha256"] = manifest[1]["estimate_sha256"].clone();
+    let err = reconcile_inventory(&manifest, &bad_est).unwrap_err();
+    assert_eq!(err.to_string(), "manifest estimate hash");
+    assert!(!format!("{err:?}").contains("test-"));
+
+    // Planted negative control 5: mismatched sample count (integer or float).
+    for bad_samples in [json!(4096), json!(2048.0), Value::Null] {
+        let mut changed = manifest.clone();
+        changed[0]["samples_per_channel"] = bad_samples;
+        assert_eq!(
+            reconcile_inventory(&manifest, &changed)
+                .unwrap_err()
+                .to_string(),
+            "manifest sample count"
+        );
+    }
+
+    // Planted negative control 6: length mismatch.
+    assert_eq!(
+        reconcile_inventory(&manifest, &manifest[..209])
+            .unwrap_err()
+            .to_string(),
+        "manifest inventory length"
+    );
+
+    // Planted negative control 7: duplicate trial IDs rejected by replay_plan as well.
+    let mut dup_id = manifest.clone();
+    let pilot = [0, 5, 90, 193].map(|i| dup_id[i].clone());
+    dup_id[195]["id"] = dup_id[1]["id"].clone();
+    assert_eq!(
+        replay_plan(&dup_id, &pilot, false).unwrap_err().to_string(),
+        "unexpected PCM inventory"
+    );
+}
+
+#[test]
+fn physical_schedule_validation_rejects_impossible_schedules() {
+    // Positive controls: 2048 samples (2 frames), 26112 samples with warmup=23, and 591872 samples.
+    let reads_2 = json!([[0, 0, 0], [1024, 1024, 1]]);
+    validate_physical_schedule(
+        2048,
+        Some(&json!([2, 2048])),
+        &json!([0, 2047]),
+        &json!(0),
+        &json!([0, 1]),
+        Some(&json!(2)),
+        &reads_2,
+        1024,
+        &json!([true, false]),
+    )
+    .unwrap();
+
+    let reads_25: Value = (0..25_i64)
+        .map(|i| json!([1024 * i, 1024 * i, i - 23]))
+        .collect();
+    validate_physical_schedule(
+        26112,
+        Some(&json!([2, 26112])),
+        &json!([23552, 26111]),
+        &json!(23),
+        &json!([23, 24]),
+        Some(&json!(25)),
+        &reads_25,
+        512,
+        &json!([false, true]),
+    )
+    .unwrap();
+
+    // Planted negative control: 2048-sample waveform claiming 578 retained frames and bounds=[0, 591871].
+    let stored_578: Vec<usize> = (0..578).collect();
+    let detected_578: Vec<bool> = (0..578).map(|i| i % 2 == 0).collect();
+    assert_eq!(
+        validate_physical_schedule(
+            2048,
+            Some(&json!([2, 2048])),
+            &json!([0, 591_871]),
+            &json!(0),
+            &json!(stored_578),
+            Some(&json!(578)),
+            &reads_2,
+            1024,
+            &json!(detected_578),
+        )
+        .unwrap_err()
+        .to_string(),
+        "physical bounds"
+    );
+
+    // Every individual physical schedule invariant rejects planted contradictions.
+    assert_eq!(
+        validate_physical_schedule(
+            2048,
+            Some(&json!([2, 4096])),
+            &json!([0, 2047]),
+            &json!(0),
+            &json!([0, 1]),
+            Some(&json!(2)),
+            &reads_2,
+            1024,
+            &json!([true, false]),
+        )
+        .unwrap_err()
+        .to_string(),
+        "physical shape"
+    );
+    assert_eq!(
+        validate_physical_schedule(
+            2048,
+            Some(&json!([1, 2048])),
+            &json!([0, 2047]),
+            &json!(0),
+            &json!([0, 1]),
+            Some(&json!(2)),
+            &reads_2,
+            1024,
+            &json!([true, false]),
+        )
+        .unwrap_err()
+        .to_string(),
+        "physical shape"
+    );
+    for bad_bounds in [json!([0, 2048]), json!([2047, 0]), json!([0, 1022])] {
+        assert_eq!(
+            validate_physical_schedule(
+                2048,
+                Some(&json!([2, 2048])),
+                &bad_bounds,
+                &json!(0),
+                &json!([0, 1]),
+                Some(&json!(2)),
+                &reads_2,
+                1024,
+                &json!([true, false]),
+            )
+            .unwrap_err()
+            .to_string(),
+            "physical bounds"
+        );
+    }
+    assert_eq!(
+        validate_physical_schedule(
+            2048,
+            Some(&json!([2, 2048])),
+            &json!([0, 2047]),
+            &json!(1),
+            &json!([0, 1]),
+            Some(&json!(2)),
+            &reads_2,
+            1024,
+            &json!([true, false]),
+        )
+        .unwrap_err()
+        .to_string(),
+        "physical warmup"
+    );
+    assert_eq!(
+        validate_physical_schedule(
+            2048,
+            Some(&json!([2, 2048])),
+            &json!([0, 2047]),
+            &json!(0),
+            &json!([0, 1]),
+            Some(&json!(3)),
+            &reads_2,
+            1024,
+            &json!([true, false]),
+        )
+        .unwrap_err()
+        .to_string(),
+        "physical stop"
+    );
+    for bad_stored in [json!([0]), json!([0, 2]), json!([1, 2])] {
+        assert_eq!(
+            validate_physical_schedule(
+                2048,
+                Some(&json!([2, 2048])),
+                &json!([0, 2047]),
+                &json!(0),
+                &bad_stored,
+                Some(&json!(2)),
+                &reads_2,
+                1024,
+                &json!([true, false]),
+            )
+            .unwrap_err()
+            .to_string(),
+            "physical stored"
+        );
+    }
+    for bad_reads in [
+        json!([[0, 0, 0]]),
+        json!([[0, 0, 0], [1024, 512, 1]]),
+        json!([[0, 0, 0], [1024, 1024, 0]]),
+    ] {
+        assert_eq!(
+            validate_physical_schedule(
+                2048,
+                Some(&json!([2, 2048])),
+                &json!([0, 2047]),
+                &json!(0),
+                &json!([0, 1]),
+                Some(&json!(2)),
+                &bad_reads,
+                1024,
+                &json!([true, false]),
+            )
+            .unwrap_err()
+            .to_string(),
+            "physical reads"
+        );
+    }
+    assert_eq!(
+        validate_physical_schedule(
+            2048,
+            Some(&json!([2, 2048])),
+            &json!([0, 2047]),
+            &json!(0),
+            &json!([0, 1]),
+            Some(&json!(2)),
+            &reads_2,
+            0,
+            &json!([true, false]),
+        )
+        .unwrap_err()
+        .to_string(),
+        "physical padding"
+    );
+    assert_eq!(
+        validate_physical_schedule(
+            2048,
+            Some(&json!([2, 2048])),
+            &json!([0, 2047]),
+            &json!(0),
+            &json!([0, 1]),
+            Some(&json!(2)),
+            &reads_2,
+            1024,
+            &json!([true]),
+        )
+        .unwrap_err()
+        .to_string(),
+        "physical detected"
+    );
 }

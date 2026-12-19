@@ -8,6 +8,14 @@ type Actual = HashMap<String, Value>;
 type Expected = HashMap<(String, String), Value>;
 
 pub const TIMED_PAIRS: usize = 48;
+pub const FRAME_SAMPLES: u64 = 2048;
+pub const HOP_SAMPLES: u64 = 1024;
+pub const STEREO_CHANNELS: u64 = 2;
+/// Binary64 evaluation rounding allowance for the AudioLabs April 2020 calibration
+/// `R(M, A) = 56.1345 / (1 + (0.0282 * M + 0.8628)^2) - 27.1451 * A + 86.3515`.
+/// Matches `src/bin/score-laws.rs` (~70 ULPs at raw = 120, >4x above worst-case
+/// evaluation reassociation error, and 40,000x tighter than `LIMITS["raw"]`).
+pub const CALIBRATION_TOLERANCE: f64 = 1e-12;
 const LIMITS: [(&str, f64); 4] = [
     ("avg_mod_diff_1b", 1e-8),
     ("adb_b", 1e-9),
@@ -75,8 +83,15 @@ pub fn replay_plan(
 ) -> Result<(Vec<Value>, Vec<Value>)> {
     // A repeated PCM pair keeps its first position but uses its last trial.
     let mut unique = HashMap::new();
+    let mut seen_ids = HashSet::with_capacity(pairs.len());
     let mut order = Vec::new();
     for pair in pairs {
+        let Some(id) = pair["id"].as_str().filter(|s| !s.is_empty()) else {
+            return Err("unexpected PCM inventory".into());
+        };
+        if !seen_ids.insert(id) {
+            return Err("unexpected PCM inventory".into());
+        }
         let key = identity(pair);
         if key.0.is_empty() || key.1.is_empty() {
             return Err("unexpected PCM inventory".into());
@@ -157,6 +172,292 @@ fn decisions(expected: &Value, actual: &Value) -> std::result::Result<(), Diverg
     Ok(())
 }
 
+pub fn april_2020_raw(avg_mod_diff_1b: f64, adb_b: f64) -> Option<f64> {
+    if !avg_mod_diff_1b.is_finite() || !adb_b.is_finite() {
+        return None;
+    }
+    let offset = 0.0282_f64 * avg_mod_diff_1b + 0.8628_f64;
+    let denom = 1.0_f64 + offset * offset;
+    let raw = 56.1345_f64 / denom - 27.1451_f64 * adb_b + 86.3515_f64;
+    (offset.is_finite() && denom.is_finite() && raw.is_finite()).then_some(raw)
+}
+
+pub fn reconcile_inventory(manifest: &[Value], observed: &[Value]) -> Result<()> {
+    let mut seen_ids = HashSet::with_capacity(manifest.len());
+    for (index, expected) in manifest.iter().enumerate() {
+        let id = expected["id"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                Divergence::new("manifest trial id", &expected["id"], &Value::Null)
+                    .at("manifest", index + 1, "inventory")
+            })?;
+        if !seen_ids.insert(id) {
+            return Err(
+                Divergence::new("manifest trial id", &expected["id"], &expected["id"])
+                    .at("manifest", index + 1, "inventory")
+                    .into(),
+            );
+        }
+        let (ref_sha, est_sha) = identity(expected);
+        if ref_sha.is_empty() {
+            return Err(Divergence::new(
+                "manifest reference hash",
+                &expected["reference_sha256"],
+                &Value::Null,
+            )
+            .at("manifest", index + 1, "inventory")
+            .into());
+        }
+        if est_sha.is_empty() {
+            return Err(Divergence::new(
+                "manifest estimate hash",
+                &expected["estimate_sha256"],
+                &Value::Null,
+            )
+            .at("manifest", index + 1, "inventory")
+            .into());
+        }
+        if !expected["samples_per_channel"]
+            .as_u64()
+            .is_some_and(|n| n > 0)
+        {
+            return Err(Divergence::new(
+                "manifest sample count",
+                &expected["samples_per_channel"],
+                &Value::Null,
+            )
+            .at("manifest", index + 1, "inventory")
+            .into());
+        }
+    }
+    if observed.len() != manifest.len() {
+        return Err(Divergence::new(
+            "manifest inventory length",
+            &Value::from(manifest.len()),
+            &Value::from(observed.len()),
+        )
+        .into());
+    }
+    for (index, (expected, actual)) in manifest.iter().zip(observed.iter()).enumerate() {
+        if actual["id"] != expected["id"] {
+            return Err(
+                Divergence::new("manifest trial id", &expected["id"], &actual["id"])
+                    .at("manifest", index + 1, "inventory")
+                    .into(),
+            );
+        }
+        if actual["reference_sha256"] != expected["reference_sha256"] {
+            return Err(Divergence::new(
+                "manifest reference hash",
+                &expected["reference_sha256"],
+                &actual["reference_sha256"],
+            )
+            .at("manifest", index + 1, "inventory")
+            .into());
+        }
+        if actual["estimate_sha256"] != expected["estimate_sha256"] {
+            return Err(Divergence::new(
+                "manifest estimate hash",
+                &expected["estimate_sha256"],
+                &actual["estimate_sha256"],
+            )
+            .at("manifest", index + 1, "inventory")
+            .into());
+        }
+        if actual["samples_per_channel"].as_u64() != expected["samples_per_channel"].as_u64() {
+            return Err(Divergence::new(
+                "manifest sample count",
+                &expected["samples_per_channel"],
+                &actual["samples_per_channel"],
+            )
+            .at("manifest", index + 1, "inventory")
+            .into());
+        }
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn check_physical_schedule(
+    samples_per_channel: u64,
+    shape: Option<&Value>,
+    bounds: &Value,
+    warmup: &Value,
+    stored: &Value,
+    stop: Option<&Value>,
+    reads: &Value,
+    padding: u64,
+    detected: &Value,
+) -> std::result::Result<(), Divergence> {
+    if samples_per_channel == 0 {
+        return Err(Divergence::new(
+            "physical schedule",
+            &Value::from(1u64),
+            &Value::from(samples_per_channel),
+        ));
+    }
+    if let Some(shape) = shape {
+        let expected_shape = json!([STEREO_CHANNELS, samples_per_channel]);
+        let ok = shape.as_array().is_some_and(|arr| {
+            arr.len() == 2
+                && arr[0].as_u64() == Some(STEREO_CHANNELS)
+                && arr[1].as_u64() == Some(samples_per_channel)
+        });
+        if !ok {
+            return Err(Divergence::new("physical shape", &expected_shape, shape));
+        }
+    }
+    let bounds_arr = bounds
+        .as_array()
+        .filter(|arr| arr.len() == 2)
+        .ok_or_else(|| Divergence::new("physical bounds", &Value::Null, bounds))?;
+    let (Some(low), Some(high)) = (bounds_arr[0].as_u64(), bounds_arr[1].as_u64()) else {
+        return Err(Divergence::new("physical bounds", &Value::Null, bounds));
+    };
+    if low > high || high >= samples_per_channel {
+        return Err(Divergence::new(
+            "physical bounds",
+            &Value::from(samples_per_channel - 1),
+            bounds,
+        ));
+    }
+    let expected_warmup = low / HOP_SAMPLES;
+    let expected_stop = high
+        .checked_add(1)
+        .ok_or_else(|| Divergence::new("physical bounds", &Value::Null, bounds))?
+        / HOP_SAMPLES;
+    if expected_stop == 0 || expected_stop < expected_warmup {
+        return Err(Divergence::new(
+            "physical bounds",
+            &Value::from(HOP_SAMPLES - 1),
+            bounds,
+        ));
+    }
+    if warmup.as_u64() != Some(expected_warmup) {
+        return Err(Divergence::new(
+            "physical warmup",
+            &Value::from(expected_warmup),
+            warmup,
+        ));
+    }
+    if let Some(stop) = stop {
+        if stop.as_u64() != Some(expected_stop) {
+            return Err(Divergence::new(
+                "physical stop",
+                &Value::from(expected_stop),
+                stop,
+            ));
+        }
+    }
+    let expected_stored_len = usize::try_from(expected_stop - expected_warmup)
+        .map_err(|_| Divergence::new("physical stored", &Value::Null, stored))?;
+    let stored_arr = stored
+        .as_array()
+        .ok_or_else(|| Divergence::new("physical stored", &Value::Null, stored))?;
+    if stored_arr.len() != expected_stored_len {
+        return Err(Divergence::new(
+            "physical stored",
+            &Value::from(expected_stored_len),
+            &Value::from(stored_arr.len()),
+        ));
+    }
+    for (offset, frame_val) in stored_arr.iter().enumerate() {
+        let expected_frame = expected_warmup + offset as u64;
+        if frame_val.as_u64() != Some(expected_frame) {
+            return Err(Divergence::new(
+                "physical stored",
+                &Value::from(expected_frame),
+                frame_val,
+            ));
+        }
+    }
+    let expected_reads_len = usize::try_from(expected_stop)
+        .map_err(|_| Divergence::new("physical reads", &Value::Null, reads))?;
+    let reads_arr = reads
+        .as_array()
+        .ok_or_else(|| Divergence::new("physical reads", &Value::Null, reads))?;
+    if reads_arr.len() != expected_reads_len {
+        return Err(Divergence::new(
+            "physical reads",
+            &Value::from(expected_reads_len),
+            &Value::from(reads_arr.len()),
+        ));
+    }
+    let expected_warmup_i64 = i64::try_from(expected_warmup)
+        .map_err(|_| Divergence::new("physical warmup", &Value::Null, warmup))?;
+    for (frame, entry) in reads_arr.iter().enumerate() {
+        let frame_u64 = frame as u64;
+        let expected_start = frame_u64
+            .checked_mul(HOP_SAMPLES)
+            .ok_or_else(|| Divergence::new("physical reads", &Value::Null, entry))?;
+        let expected_rel = i64::try_from(frame_u64)
+            .ok()
+            .and_then(|f| f.checked_sub(expected_warmup_i64))
+            .ok_or_else(|| Divergence::new("physical reads", &Value::Null, entry))?;
+        let ok = entry.as_array().is_some_and(|triple| {
+            triple.len() == 3
+                && triple[0].as_u64() == Some(expected_start)
+                && triple[1].as_u64() == Some(expected_start)
+                && triple[2].as_i64() == Some(expected_rel)
+        });
+        if !ok {
+            return Err(Divergence::new(
+                "physical reads",
+                &json!([expected_start, expected_start, expected_rel]),
+                entry,
+            ));
+        }
+    }
+    let last_start = (expected_stop - 1) * HOP_SAMPLES;
+    let expected_physical = (samples_per_channel - last_start).min(FRAME_SAMPLES);
+    let expected_padding = FRAME_SAMPLES - expected_physical;
+    if padding != expected_padding {
+        return Err(Divergence::new(
+            "physical padding",
+            &Value::from(expected_padding),
+            &Value::from(padding),
+        ));
+    }
+    let detected_arr = detected
+        .as_array()
+        .ok_or_else(|| Divergence::new("physical detected", &Value::Null, detected))?;
+    if detected_arr.len() != expected_stored_len || !detected_arr.iter().all(Value::is_boolean) {
+        return Err(Divergence::new(
+            "physical detected",
+            &Value::from(expected_stored_len),
+            &Value::from(detected_arr.len()),
+        ));
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn validate_physical_schedule(
+    samples_per_channel: u64,
+    shape: Option<&Value>,
+    bounds: &Value,
+    warmup: &Value,
+    stored: &Value,
+    stop: Option<&Value>,
+    reads: &Value,
+    padding: u64,
+    detected: &Value,
+) -> Result<()> {
+    check_physical_schedule(
+        samples_per_channel,
+        shape,
+        bounds,
+        warmup,
+        stored,
+        stop,
+        reads,
+        padding,
+        detected,
+    )
+    .map_err(Into::into)
+}
+
 fn check_clipped(row: &Value) -> std::result::Result<(), Divergence> {
     let (raw_value, clipped_value) = (&row["raw"], &row["clipped"]);
     let (Some(raw), Some(clipped)) = (raw_value.as_f64(), clipped_value.as_f64()) else {
@@ -177,6 +478,49 @@ fn check_clipped(row: &Value) -> std::result::Result<(), Divergence> {
     Ok(())
 }
 
+fn check_calibration(row: &Value) -> std::result::Result<(), Divergence> {
+    let (m_val, a_val, raw_val) = (&row["avg_mod_diff_1b"], &row["adb_b"], &row["raw"]);
+    let (Some(m), Some(a), Some(raw)) = (m_val.as_f64(), a_val.as_f64(), raw_val.as_f64()) else {
+        return Err(Divergence::new("calibration", m_val, raw_val));
+    };
+    if !raw.is_finite() {
+        return Err(Divergence::new("calibration", m_val, raw_val));
+    }
+    let Some(expected_raw) = april_2020_raw(m, a) else {
+        return Err(Divergence::new("calibration", m_val, raw_val));
+    };
+    let delta = (raw - expected_raw).abs();
+    if !delta.is_finite() || delta > CALIBRATION_TOLERANCE {
+        return Err(Divergence::new(
+            "calibration",
+            &Value::from(expected_raw),
+            raw_val,
+        ));
+    }
+    check_clipped(row)?;
+    let expected_clipped = expected_raw.clamp(0.0, 100.0);
+    let expected_clipped = if expected_clipped == 0.0 {
+        0.0
+    } else {
+        expected_clipped
+    };
+    let clipped = row["clipped"].as_f64().ok_or_else(|| {
+        Divergence::new("clipped", &Value::from(expected_clipped), &row["clipped"])
+    })?;
+    if (clipped - expected_clipped).abs() > CALIBRATION_TOLERANCE {
+        return Err(Divergence::new(
+            "clipped",
+            &Value::from(expected_clipped),
+            &row["clipped"],
+        ));
+    }
+    Ok(())
+}
+
+pub fn check_score_calibration(row: &Value) -> Result<()> {
+    check_calibration(row).map_err(Into::into)
+}
+
 fn value_errors(expected: &Value, actual: &Value) -> std::result::Result<Errors, Divergence> {
     let mut errors = [0.0; LIMITS.len()];
     for (i, (field, tolerance)) in LIMITS.into_iter().enumerate() {
@@ -193,7 +537,8 @@ fn value_errors(expected: &Value, actual: &Value) -> std::result::Result<Errors,
         }
         errors[i] = delta;
     }
-    check_clipped(actual)?;
+    check_calibration(expected)?;
+    check_calibration(actual)?;
     Ok(errors)
 }
 
@@ -282,10 +627,6 @@ pub fn cpu_summary(rows: &[Value], actual: &Actual, full: bool) -> Result<Value>
     for (i, pair) in rows.iter().enumerate() {
         let (key, row) = observation(pair, actual)?;
         let errors = value_errors(&row["scalar"], &row["batch"])
-            .and_then(|errors| {
-                check_clipped(&row["scalar"])?;
-                Ok(errors)
-            })
             .map_err(|e| e.at("CPU", i + 1, "scalar/batch"))?;
         totals.add(key, &[errors])?;
     }
@@ -306,6 +647,22 @@ pub fn original_summary(
         let baseline = expected
             .get(&identity(pair))
             .ok_or("missing original observation")?;
+        let samples = pair["samples_per_channel"]
+            .as_u64()
+            .ok_or("sample count")?;
+        let padding = baseline["padding"].as_u64().ok_or("padding")?;
+        check_physical_schedule(
+            samples,
+            None,
+            &baseline["bounds"],
+            &baseline["warmup"],
+            &baseline["stored"],
+            None,
+            &baseline["reads"],
+            padding,
+            &baseline["detected"],
+        )
+        .map_err(|e| e.at(name, i + 1, "schedule"))?;
         // Both calls share one observed schedule. Keep it separate from the scores.
         decisions(baseline, &row["decisions"]).map_err(|e| e.at(name, i + 1, "scalar"))?;
         let errors = |mode: &'static str| {

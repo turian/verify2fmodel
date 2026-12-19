@@ -19,7 +19,8 @@ fn delayed_lane() -> ([Value; 1], Value) {
     let mut probability = [0.0; 25];
     probability[23] = 0.5;
     probability[24] = 0.5_f64.next_up();
-    let scores = json!({"avg_mod_diff_1b":1.5, "adb_b":2.5, "raw":50.0, "clipped":50.0});
+    let raw = checks::april_2020_raw(1.5, 2.5).unwrap();
+    let scores = json!({"avg_mod_diff_1b":1.5, "adb_b":2.5, "raw":raw, "clipped":raw});
     let mut row = group[0].clone();
     row["scalar"] = scores.clone();
     row["batch"] = scores;
@@ -203,13 +204,13 @@ fn private_answers_reuse_only_mcgill_and_keep_every_trial() {
         ))
         .is_err()
     );
-    // Matching errors in both CPU paths would escape a scalar-vs-batch check.
+    // Matching calibrated errors in both CPU paths would escape a scalar-vs-batch check.
+    let shifted_scores = checks::tests::calibrated_scores(1.5, checks::tests::adb_for_raw(1.5, 51.0));
     for i in [100, 195] {
         let id = rows[i]["id"].as_str().unwrap();
         let original = actual[id].clone();
         for mode in ["scalar", "batch"] {
-            actual.get_mut(id).unwrap()[mode]["raw"] = json!(51.0);
-            actual.get_mut(id).unwrap()[mode]["clipped"] = json!(51.0);
+            actual.get_mut(id).unwrap()[mode] = shifted_scores.clone();
         }
         let cpu = cpu_summary(&rows, &actual, true).unwrap();
         for refs in [&cold, &warm] {
@@ -323,7 +324,7 @@ fn observer_responses_reject_duplicate_keys_and_unknown_fields() {
     let valid_original = concat!(
         r#"[{"pair":["ref","test"],"bounds":[0,2047],"warmup":0,"stored":[0,1],"#,
         r#""reads":[[0,0,0],[1024,1024,1]],"detected":[true,false],"#,
-        r#""avg_mod_diff_1b":1.5,"adb_b":2.5,"raw":50.0,"clipped":50.0}]"#
+        r#""avg_mod_diff_1b":1.5,"adb_b":2.4758830621834695,"raw":50.0,"clipped":50.0}]"#
     );
     let parsed_originals = parse_originals(valid_original).unwrap();
     let expected = originals(&[pair.clone()], parsed_originals).unwrap();
@@ -1556,8 +1557,10 @@ fn synthetic_group_trace(pairs: &[Value], indices: &[usize], raw_offset: f64) ->
         retained_rows.push(json!(retained));
         eligible_rows.push(json!(eligible));
         prob_rows.push(json!(probability));
-        let raw = 50.0 + idx as f64 + raw_offset;
-        let scores = json!({"avg_mod_diff_1b": 1.5, "adb_b": 2.5, "raw": raw, "clipped": raw});
+        let adb_b = 2.5 - (idx as f64 + raw_offset) / 27.1451;
+        let raw = checks::april_2020_raw(1.5, adb_b).unwrap();
+        let clipped = raw.clamp(0.0, 100.0);
+        let scores = json!({"avg_mod_diff_1b": 1.5, "adb_b": adb_b, "raw": raw, "clipped": clipped});
         let p = &pairs[idx];
         rows.push(json!({
             "id": p["id"],
@@ -1738,28 +1741,61 @@ fn measure_rejected_report_faults_and_synthetic_harness_enforce_controls() {
         "observer failed"
     );
 
-    // Synthetic coverage guard rejects zero padding, zero warmup, and stored.last() < 24.
+    // Synthetic coverage guard rejects physically valid zero padding, zero warmup, and stored.last() < 24.
     for (label, mutate) in [
         (
             "zero padding",
-            Box::new(|obs: &mut Value| obs["singles"][0]["physical"] = json!(2048))
-                as Box<dyn Fn(&mut Value)>,
+            Box::new(|obs: &mut Value| {
+                let reads_24: Vec<[i32; 3]> = delayed_reads().into_iter().take(24).collect();
+                let mut plan = obs["plans"][0].clone();
+                plan["bounds"] = json!([23552, 24575]);
+                plan["stored"] = json!([23]);
+                plan["stop"] = json!(24);
+                obs["plans"][0] = plan.clone();
+                obs["singles"][0]["plan"] = plan;
+                obs["singles"][0]["reads"] = json!(reads_24);
+                obs["singles"][0]["physical"] = json!(2048);
+                obs["singles"][0]["probability"] = json!([0.5]);
+                obs["retained"][0][24] = json!(false);
+                obs["eligible"][0][24] = json!(false);
+            }) as Box<dyn Fn(&mut Value)>,
         ),
         (
             "zero warmup",
             Box::new(|obs: &mut Value| {
-                obs["plans"][2]["warmup"] = json!(0);
-                obs["singles"][2]["plan"]["warmup"] = json!(0);
+                let stored_25: Vec<usize> = (0..25).collect();
+                let reads_25: Vec<[i32; 3]> = (0..25).map(|i| [1024 * i, 1024 * i, i]).collect();
+                let mut eligible = [false; 25];
+                eligible[24] = true;
+                let mut plan = obs["plans"][2].clone();
+                plan["bounds"] = json!([0, 26109]);
+                plan["warmup"] = json!(0);
+                plan["stored"] = json!(stored_25);
+                plan["stop"] = json!(25);
+                obs["plans"][2] = plan.clone();
+                obs["singles"][2]["plan"] = plan;
+                obs["singles"][2]["reads"] = json!(reads_25);
+                obs["singles"][2]["probability"] = json!([0.5; 25]);
+                obs["retained"][2] = json!([true; 25]);
+                obs["eligible"][2] = json!(eligible);
+                obs["probability"][2] = json!([0.5; 25]);
             }),
         ),
         (
             "stored < 24",
             Box::new(|obs: &mut Value| {
-                obs["plans"][2]["stored"] = json!([23]);
-                obs["singles"][2]["plan"]["stored"] = json!([23]);
+                let reads_24: Vec<[i32; 3]> = delayed_reads().into_iter().take(24).collect();
+                let mut plan = obs["plans"][2].clone();
+                plan["bounds"] = json!([23552, 24575]);
+                plan["stored"] = json!([23]);
+                plan["stop"] = json!(24);
+                obs["plans"][2] = plan.clone();
+                obs["singles"][2]["plan"] = plan;
+                obs["singles"][2]["reads"] = json!(reads_24);
+                obs["singles"][2]["physical"] = json!(2048);
+                obs["singles"][2]["probability"] = json!([0.5]);
                 obs["retained"][2][24] = json!(false);
                 obs["eligible"][2][24] = json!(false);
-                obs["singles"][2]["probability"] = json!([0.5]);
             }),
         ),
     ] {
@@ -1789,9 +1825,10 @@ fn measure_rejected_report_faults_and_synthetic_harness_enforce_controls() {
 
 fn build_study_fixture(full_frames: bool) -> (Vec<Value>, HashMap<(String, String), Value>) {
     let (mut rows, mut expected, _) = checks::tests::fixture();
+    let samples_per_channel: u64 = if full_frames { 578 * 1024 } else { 2048 };
     let mut renamed = [0usize; 4];
     for row in &mut rows {
-        row["samples_per_channel"] = json!(2048);
+        row["samples_per_channel"] = json!(samples_per_channel);
         let id = row["id"].as_str().unwrap().to_owned();
         for (slot, (cond, prefix)) in [
             ("DE_", "DE_ElephantsDream_LD0/"),
@@ -1810,19 +1847,59 @@ fn build_study_fixture(full_frames: bool) -> (Vec<Value>, HashMap<(String, Strin
         }
     }
     if full_frames {
-        // 189 trials * 577 frames + 21 unique non-repeated trials * 578 frames = 121,191 frames.
+        // Physically valid 591,872-sample (578 * 1024) schedule across all shared references:
+        // 189 trials * 577 frames (1,024 trailing silent samples -> padding 0) +
+        // 21 unique non-repeated trials * 578 frames (active through EOF -> padding 1,024) = 121,191 frames.
         let bonus_keys: HashSet<_> = rows[16..37].iter().map(identity).collect();
+        let reads_578: Vec<[i64; 3]> = (0..578_i64).map(|f| [f * 1024, f * 1024, f]).collect();
+        let reads_577: Vec<[i64; 3]> = reads_578[..577].to_vec();
+        let stored_578: Vec<usize> = (0..578).collect();
+        let stored_577: Vec<usize> = (0..577).collect();
+        let detected_578: Vec<bool> = (0..578).map(|i| i % 2 == 0).collect();
+        let detected_577: Vec<bool> = detected_578[..577].to_vec();
         for (k, exp) in &mut expected {
-            let count: usize = if bonus_keys.contains(k) { 578 } else { 577 };
-            let stored: Vec<usize> = (0..count).collect();
-            let detected: Vec<bool> = (0..count).map(|i| i % 2 == 0).collect();
-            exp["stored"] = json!(stored);
-            exp["detected"] = json!(detected);
-            exp["bounds"] = json!([0, count * 1024 - 1]);
-            exp["reads"] = json!([[0, 0, 0], [1024, 1024, 1]]);
+            if bonus_keys.contains(k) {
+                exp["stored"] = json!(stored_578);
+                exp["detected"] = json!(detected_578);
+                exp["bounds"] = json!([0, 578 * 1024 - 1]);
+                exp["reads"] = json!(reads_578);
+                exp["padding"] = json!(1024);
+            } else {
+                exp["stored"] = json!(stored_577);
+                exp["detected"] = json!(detected_577);
+                exp["bounds"] = json!([0, 577 * 1024 - 1]);
+                exp["reads"] = json!(reads_577);
+                exp["padding"] = json!(0);
+            }
         }
     }
     (rows, expected)
+}
+
+fn write_stage_manifest(stage: &Path, pairs: &[Value]) -> String {
+    let manifest_pairs: Vec<Value> = pairs
+        .iter()
+        .map(|p| {
+            json!({
+                "id": p["id"],
+                "channels": 2,
+                "samples_per_channel": p["samples_per_channel"],
+                "reference_sha256": p["reference_sha256"],
+                "estimate_sha256": p["estimate_sha256"],
+                "ratings": 42,
+                "mos": 75.0,
+            })
+        })
+        .collect();
+    let bytes = serde_json::to_vec(&json!({
+        "version": "odaq-v1-bsu",
+        "sample_rate": 48000,
+        "ffmpeg": "ffmpeg version 7.1.1",
+        "pairs": manifest_pairs,
+    }))
+    .unwrap();
+    fs::write(stage.join("manifest.json"), &bytes).unwrap();
+    format!("{:x}", Sha256::digest(&bytes))
 }
 
 fn make_study_group_trace(group: &[Value], expected: &Expected) -> Value {
@@ -1833,7 +1910,8 @@ fn make_study_group_trace(group: &[Value], expected: &Expected) -> Value {
             expected[&identity(p)]["stored"]
                 .as_array()
                 .unwrap()
-                .len()
+                .last()
+                .map_or(0, |v| v.as_u64().unwrap() as usize + 1)
         })
         .max()
         .unwrap();
@@ -1847,6 +1925,9 @@ fn make_study_group_trace(group: &[Value], expected: &Expected) -> Value {
     let mut rows = Vec::new();
     for pair in group {
         let exp = &expected[&identity(pair)];
+        let samples = pair["samples_per_channel"].as_u64().unwrap();
+        let padding = exp["padding"].as_u64().unwrap();
+        let physical = checks::FRAME_SAMPLES - padding;
         let stored: Vec<usize> = exp["stored"]
             .as_array()
             .unwrap()
@@ -1859,9 +1940,9 @@ fn make_study_group_trace(group: &[Value], expected: &Expected) -> Value {
             .iter()
             .map(|v| v.as_bool().unwrap())
             .collect();
-        let stop = stored.len();
+        let stop = stored.last().map_or(0, |&f| f + 1);
         let plan = json!({
-            "bounds": exp["bounds"], "shape": [2, 2048], "warmup": exp["warmup"],
+            "bounds": exp["bounds"], "shape": [2, samples], "warmup": exp["warmup"],
             "stored": stored, "stop": stop,
         });
         let mut ret = vec![false; max_stop];
@@ -1881,7 +1962,7 @@ fn make_study_group_trace(group: &[Value], expected: &Expected) -> Value {
         plans.push(plan.clone());
         singles.push(json!({
             "plan": plan, "reference": signal, "estimate": signal,
-            "reads": exp["reads"], "physical": 1024, "tail_nonzero": 0,
+            "reads": exp["reads"], "physical": physical, "tail_nonzero": 0,
             "probability": s_prob,
         }));
         retained_rows.push(json!(ret));
@@ -2021,6 +2102,7 @@ fn study_enforces_toctou_checkout_stability_and_writes_verified_release_receipt(
 
     // 1. TOCTOU negative control: mutating the verifier checkout mid-replay MUST fail.
     let (rows_small, expected_small) = build_study_fixture(false);
+    let small_pin = write_stage_manifest(&stage, &rows_small);
     let verifier_for_mut = verifier.clone();
     let mut committed_once = false;
     let toctou_obs = fake_study_observer(
@@ -2084,7 +2166,7 @@ fn study_enforces_toctou_checkout_stability_and_writes_verified_release_receipt(
     env.observers_root = observers.clone();
     env.expected_observer_sha = obs_head.clone();
     env.expected_product_sha = prod_head.clone();
-    env.stage_pin = Some(receipt::PINNED_MANIFEST_SHA256.to_owned());
+    env.stage_pin = Some(small_pin);
 
     let err = study(&args, None, toctou_obs, &wheel_sha, Some(&cand), &env)
         .err()
@@ -2097,7 +2179,7 @@ fn study_enforces_toctou_checkout_stability_and_writes_verified_release_receipt(
     let (rows_full, expected_full) = build_study_fixture(true);
     let full_obs = fake_study_observer(
         None,
-        rows_full,
+        rows_full.clone(),
         expected_full,
         candidate::PINNED_HISTORICAL_PRODUCT_SHA.to_owned(),
         PINNED_MCGILL.to_owned(),
@@ -2105,6 +2187,7 @@ fn study_enforces_toctou_checkout_stability_and_writes_verified_release_receipt(
     );
     let mut pinned_env = ReplayEnv::live();
     pinned_env.stage_pin = Some(receipt::PINNED_MANIFEST_SHA256.to_owned());
+    pinned_env.stage_manifest_override = Some(rows_full);
     pinned_env.provenance_hook = Some(Box::new(|| {
         Ok(("3".repeat(40), candidate::PINNED_OBSERVER_SHA.to_owned()))
     }));
@@ -2278,12 +2361,13 @@ fn pass_and_run_orchestrate_compare_reuse_save_answers_and_wheel_only_modes() {
 
     // Full compare-reuse (cold + warm pass) and save/reuse-answers through run().
     let (rows_small, expected_small) = build_study_fixture(false);
+    let small_pin = write_stage_manifest(&stage, &rows_small);
     let mut compare_opts = wheel_only_opts();
     compare_opts.wheel_only = false;
     compare_opts.extend = true;
     compare_opts.compare = true;
     env.observers_root = observers;
-    env.stage_pin = Some(format!("{:x}", Sha256::digest(b"manifest")));
+    env.stage_pin = Some(small_pin);
     env.answers_source_override = Some(json!({"schema": 1, "test": "compare"}));
     let pass_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     env.start_observer = Some(Box::new({
@@ -2807,4 +2891,375 @@ fn observer_per_batch_timeout_kills_hung_child() {
         .unwrap_err()
         .to_string();
     assert_eq!(err, "observer batch timed out");
+}
+
+#[test]
+fn study_reconciles_observer_inventory_against_authenticated_manifest() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+
+    let root = std::env::temp_dir().join(format!(
+        "odaq-manifest-reconcile-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    fs::create_dir(&root).unwrap();
+    let stage = root.join("stage");
+    fs::create_dir(&stage).unwrap();
+
+    let (rows, expected) = build_study_fixture(false);
+    let pin = write_stage_manifest(&stage, &rows);
+
+    // Positive control: load_stage_manifest reads and authenticates stage/manifest.json on disk.
+    assert_eq!(load_stage_manifest(&stage, &pin).unwrap(), rows);
+
+    // Negative controls on load_stage_manifest: wrong pin, duplicate JSON keys, symlinked manifest/stage.
+    assert_eq!(
+        load_stage_manifest(&stage, &"0".repeat(64))
+            .unwrap_err()
+            .to_string(),
+        "unexpected ODAQ manifest"
+    );
+    let orig_bytes = fs::read(stage.join("manifest.json")).unwrap();
+    let dup_stage = root.join("dup-stage");
+    fs::create_dir(&dup_stage).unwrap();
+    let dup_bytes = br#"{"pairs":[{"id":"DE_0","id":"DE_0","samples_per_channel":2048,"reference_sha256":"a","estimate_sha256":"b"}]}"#;
+    fs::write(dup_stage.join("manifest.json"), dup_bytes).unwrap();
+    let dup_pin = format!("{:x}", Sha256::digest(dup_bytes));
+    assert_eq!(
+        load_stage_manifest(&dup_stage, &dup_pin)
+            .unwrap_err()
+            .to_string(),
+        "unexpected ODAQ manifest"
+    );
+
+    #[cfg(unix)]
+    {
+        let link_stage = root.join("stage-link");
+        std::os::unix::fs::symlink(&stage, &link_stage).unwrap();
+        assert_eq!(
+            load_stage_manifest(&link_stage, &pin)
+                .unwrap_err()
+                .to_string(),
+            "missing or linked ODAQ stage or manifest"
+        );
+        let moved = root.join("moved-manifest.json");
+        fs::rename(stage.join("manifest.json"), &moved).unwrap();
+        std::os::unix::fs::symlink(&moved, stage.join("manifest.json")).unwrap();
+        assert_eq!(
+            load_stage_manifest(&stage, &pin).unwrap_err().to_string(),
+            "missing or linked ODAQ stage or manifest"
+        );
+        fs::remove_file(stage.join("manifest.json")).unwrap();
+        fs::write(stage.join("manifest.json"), &orig_bytes).unwrap();
+    }
+
+    // End-to-end study() checks against planted observer inventory mutations.
+    let args = Options {
+        product: root.clone(),
+        candidate: None,
+        stage: stage.clone(),
+        workers: 4,
+        wheel_only: false,
+        timing: false,
+        extend: false,
+        compare: false,
+        answers: None,
+        receipt_out: None,
+        receipt_sha256_out: None,
+        odaq_source: None,
+        setup_seconds: 0.0,
+        acquire_seconds: 0.0,
+    };
+    let mut env = ReplayEnv::live();
+    env.stage_pin = Some(pin);
+    let wheel_sha = "a".repeat(64);
+
+    // Happy path with exact manifest-matching observer inventory passes.
+    let ok_obs = fake_study_observer(
+        None,
+        rows.clone(),
+        expected.clone(),
+        candidate::PINNED_HISTORICAL_PRODUCT_SHA.to_owned(),
+        PINNED_MCGILL.to_owned(),
+        || {},
+    );
+    study(&args, None, ok_obs, &wheel_sha, None, &env).unwrap();
+
+    // Planted negative control 1: reordered trials preserving aggregate counts (210/194/22/DE:70).
+    let mut reordered = rows.clone();
+    assert!(reordered[168]["id"].as_str().unwrap().starts_with("DE_"));
+    assert!(reordered[169]["id"].as_str().unwrap().starts_with("DE_"));
+    reordered.swap(168, 169);
+    let obs = fake_study_observer(
+        None,
+        reordered,
+        expected.clone(),
+        candidate::PINNED_HISTORICAL_PRODUCT_SHA.to_owned(),
+        PINNED_MCGILL.to_owned(),
+        || {},
+    );
+    let err = study(&args, None, obs, &wheel_sha, None, &env).err().unwrap();
+    assert_eq!(err.to_string(), "manifest trial id");
+    assert!(!format!("{err:?}").contains("DE_"));
+
+    // Planted negative control 2: relabeled trial preserving aggregate counts & condition distribution.
+    let mut relabeled = rows.clone();
+    relabeled[168]["id"] = json!("DE_private/relabeled");
+    let obs = fake_study_observer(
+        None,
+        relabeled,
+        expected.clone(),
+        candidate::PINNED_HISTORICAL_PRODUCT_SHA.to_owned(),
+        PINNED_MCGILL.to_owned(),
+        || {},
+    );
+    let err = study(&args, None, obs, &wheel_sha, None, &env).err().unwrap();
+    assert_eq!(err.to_string(), "manifest trial id");
+    assert!(!format!("{err:?}").contains("private"));
+
+    // Planted negative control 3: substituted reference hash under unchanged trial ID.
+    let mut bad_ref = rows.clone();
+    bad_ref[168]["reference_sha256"] = rows[169]["reference_sha256"].clone();
+    let obs = fake_study_observer(
+        None,
+        bad_ref,
+        expected.clone(),
+        candidate::PINNED_HISTORICAL_PRODUCT_SHA.to_owned(),
+        PINNED_MCGILL.to_owned(),
+        || {},
+    );
+    let err = study(&args, None, obs, &wheel_sha, None, &env).err().unwrap();
+    assert_eq!(err.to_string(), "manifest reference hash");
+    assert!(!format!("{err:?}").contains("ref-"));
+
+    // Planted negative control 4: substituted estimate hash under unchanged trial ID.
+    let mut bad_est = rows.clone();
+    bad_est[168]["estimate_sha256"] = rows[169]["estimate_sha256"].clone();
+    let obs = fake_study_observer(
+        None,
+        bad_est,
+        expected.clone(),
+        candidate::PINNED_HISTORICAL_PRODUCT_SHA.to_owned(),
+        PINNED_MCGILL.to_owned(),
+        || {},
+    );
+    let err = study(&args, None, obs, &wheel_sha, None, &env).err().unwrap();
+    assert_eq!(err.to_string(), "manifest estimate hash");
+    assert!(!format!("{err:?}").contains("test-"));
+
+    // Planted negative control 5: mismatched sample count.
+    let mut bad_samples = rows;
+    bad_samples[168]["samples_per_channel"] = json!(4096);
+    let obs = fake_study_observer(
+        None,
+        bad_samples,
+        expected,
+        candidate::PINNED_HISTORICAL_PRODUCT_SHA.to_owned(),
+        PINNED_MCGILL.to_owned(),
+        || {},
+    );
+    let err = study(&args, None, obs, &wheel_sha, None, &env).err().unwrap();
+    assert_eq!(err.to_string(), "manifest sample count");
+
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn study_and_decisions_reject_physically_impossible_past_eof_schedule() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+
+    // Construct the old physically impossible schedule explicitly as a planted negative control:
+    // 2,048-sample waveforms claiming 577/578 retained frames, bounds=[0, 591871] past EOF, and 2 reads.
+    let (rows_impossible, mut expected_impossible) = build_study_fixture(false);
+    let bonus_keys: HashSet<_> = rows_impossible[16..37].iter().map(identity).collect();
+    for (k, exp) in &mut expected_impossible {
+        let count: usize = if bonus_keys.contains(k) { 578 } else { 577 };
+        let stored: Vec<usize> = (0..count).collect();
+        let detected: Vec<bool> = (0..count).map(|i| i % 2 == 0).collect();
+        exp["stored"] = json!(stored);
+        exp["detected"] = json!(detected);
+        exp["bounds"] = json!([0, count * 1024 - 1]);
+        exp["reads"] = json!([[0, 0, 0], [1024, 1024, 1]]);
+        exp["padding"] = json!(1024);
+    }
+
+    // 1. Direct decisions() call rejects the past-EOF 2,048-sample / 578-frame schedule.
+    let trace = make_study_group_trace(&rows_impossible[16..17], &expected_impossible);
+    assert_eq!(
+        decisions(&rows_impossible[16..17], &trace)
+            .unwrap_err()
+            .to_string(),
+        "physical bounds"
+    );
+
+    // 2. End-to-end study() rejects the same impossible fixture and never emits a passing verdict.
+    let root = std::env::temp_dir().join(format!(
+        "odaq-impossible-schedule-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    fs::create_dir(&root).unwrap();
+    let stage = root.join("stage");
+    fs::create_dir(&stage).unwrap();
+    let pin = write_stage_manifest(&stage, &rows_impossible);
+
+    let args = Options {
+        product: root.clone(),
+        candidate: None,
+        stage: stage.clone(),
+        workers: 4,
+        wheel_only: false,
+        timing: false,
+        extend: false,
+        compare: false,
+        answers: None,
+        receipt_out: None,
+        receipt_sha256_out: None,
+        odaq_source: None,
+        setup_seconds: 0.0,
+        acquire_seconds: 0.0,
+    };
+    let mut env = ReplayEnv::live();
+    env.stage_pin = Some(pin);
+    let obs = fake_study_observer(
+        None,
+        rows_impossible.clone(),
+        expected_impossible.clone(),
+        candidate::PINNED_HISTORICAL_PRODUCT_SHA.to_owned(),
+        PINNED_MCGILL.to_owned(),
+        || {},
+    );
+    assert_eq!(
+        study(&args, None, obs, &"a".repeat(64), None, &env)
+            .err()
+            .unwrap()
+            .to_string(),
+        "physical bounds"
+    );
+
+    // 3. Direct decisions() rejects single-field physical contradictions on delayed_lane().
+    let (group, valid_trace) = delayed_lane();
+    let mut bad_shape = valid_trace.clone();
+    bad_shape["plans"][0]["shape"] = json!([2, 26113]);
+    bad_shape["singles"][0]["plan"]["shape"] = json!([2, 26113]);
+    assert_eq!(
+        decisions(&group, &bad_shape).unwrap_err().to_string(),
+        "physical shape"
+    );
+
+    let mut past_eof = valid_trace.clone();
+    past_eof["plans"][0]["bounds"] = json!([23552, 26112]);
+    past_eof["singles"][0]["plan"]["bounds"] = json!([23552, 26112]);
+    assert_eq!(
+        decisions(&group, &past_eof).unwrap_err().to_string(),
+        "physical bounds"
+    );
+
+    let mut bad_reads = valid_trace.clone();
+    bad_reads["singles"][0]["reads"] = json!([[0, 0, -23], [1024, 1024, -22]]);
+    assert_eq!(
+        decisions(&group, &bad_reads).unwrap_err().to_string(),
+        "physical reads"
+    );
+
+    let mut bad_padding = valid_trace;
+    bad_padding["singles"][0]["physical"] = json!(2048);
+    assert_eq!(
+        decisions(&group, &bad_padding).unwrap_err().to_string(),
+        "physical padding"
+    );
+
+    // 4. originals() rejects a physically impossible McGill schedule as well.
+    let bad_orig = make_original_row(&expected_impossible[&identity(&rows_impossible[16])]);
+    assert_eq!(
+        originals(&rows_impossible[16..17], json!([bad_orig]))
+            .unwrap_err()
+            .to_string(),
+        "physical bounds"
+    );
+
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn record_and_study_reject_matching_uncalibrated_april_2020_scores() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+
+    // Planted negative control 1: (1.5, 2.5) -> raw=50.0, clipped=50.0 matching on both
+    // scalar and batch (true April 2020 R(1.5, 2.5) = 49.345343311276494) MUST FAIL in record().
+    let (group, mut trace) = delayed_lane();
+    let bogus = json!({"avg_mod_diff_1b": 1.5, "adb_b": 2.5, "raw": 50.0, "clipped": 50.0});
+    trace["rows"][0]["scalar"] = bogus.clone();
+    trace["rows"][0]["batch"] = bogus;
+    assert_eq!(
+        record(&group, &trace, &mut Actual::new())
+            .unwrap_err()
+            .to_string(),
+        "calibration"
+    );
+
+    // Planted negative control 2: matching (1.5, 2.5) -> 50.0 on reference AND scalar AND batch
+    // MUST FAIL end-to-end in study() and in originals().
+    let (rows, mut expected) = build_study_fixture(false);
+    for exp in expected.values_mut() {
+        exp["avg_mod_diff_1b"] = json!(1.5);
+        exp["adb_b"] = json!(2.5);
+        exp["raw"] = json!(50.0);
+        exp["clipped"] = json!(50.0);
+    }
+    let bad_orig = make_original_row(&expected[&identity(&rows[0])]);
+    assert_eq!(
+        originals(&rows[..1], json!([bad_orig]))
+            .unwrap_err()
+            .to_string(),
+        "calibration"
+    );
+
+    let root = std::env::temp_dir().join(format!(
+        "odaq-uncalibrated-study-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    fs::create_dir(&root).unwrap();
+    let stage = root.join("stage");
+    fs::create_dir(&stage).unwrap();
+    let pin = write_stage_manifest(&stage, &rows);
+    let args = Options {
+        product: root.clone(),
+        candidate: None,
+        stage,
+        workers: 4,
+        wheel_only: false,
+        timing: false,
+        extend: false,
+        compare: false,
+        answers: None,
+        receipt_out: None,
+        receipt_sha256_out: None,
+        odaq_source: None,
+        setup_seconds: 0.0,
+        acquire_seconds: 0.0,
+    };
+    let mut env = ReplayEnv::live();
+    env.stage_pin = Some(pin);
+    let obs = fake_study_observer(
+        None,
+        rows,
+        expected,
+        candidate::PINNED_HISTORICAL_PRODUCT_SHA.to_owned(),
+        PINNED_MCGILL.to_owned(),
+        || {},
+    );
+    assert_eq!(
+        study(&args, None, obs, &"a".repeat(64), None, &env)
+            .err()
+            .unwrap()
+            .to_string(),
+        "calibration"
+    );
+
+    fs::remove_dir_all(&root).unwrap();
 }
