@@ -815,6 +815,8 @@ fn verify_arm_b(b: &ArmBReceipt) -> Result<(), String> {
                 c.name, c.max_parity_diff
             ));
         }
+        // Tight regression pin on the measured receipt (max primary |delta rho| is 1.002e-4
+        // on SEBASS_SAOC; ODAQ_150_no_anchors is 1.138e-4), not an independent physical bound.
         let scan_delta = (c.contiguous_scan_rho - c.canonical_rho).abs();
         if scan_delta > 0.00012 {
             return Err(format!(
@@ -822,6 +824,9 @@ fn verify_arm_b(b: &ArmBReceipt) -> Result<(), String> {
                 c.name
             ));
         }
+        // Small regression-pin CI slack (+1e-6 on Spearman rho, +1e-4 on bootstrap OOF r)
+        // accommodates finite-resample percentile jitter on the measured receipt rather than
+        // acting as an independent physical tolerance.
         let bd_delta = c.boundary_disabled_rho - c.canonical_rho;
         if !(c.boundary_disabled_delta_rho_ci95_lo <= bd_delta + 1e-6
             && bd_delta <= c.boundary_disabled_delta_rho_ci95_hi + 1e-6)
@@ -869,7 +874,10 @@ fn verify_arm_b(b: &ArmBReceipt) -> Result<(), String> {
         return Err("arm_b: SEBASS 4-held-out pooled boundary_disabled positive CI violated".into());
     }
 
-    // ODAQ no-anchors is rank-neutral under contiguous_boundary_scan (<= 0.00012) and boundary_disabled.
+    // ODAQ no-anchors is rank-neutral under contiguous_boundary_scan (measured |delta rho| =
+    // 1.138e-4; 0.00012 is a tight regression pin on the measured receipt rather than an
+    // independent physical bound) and boundary_disabled (with +1e-6 rho / +1e-4 OOF r CI-slack
+    // regression pins matching the primary-corpora check above).
     let odaq_no = &b.odaq_150_no_anchors;
     let odaq_no_scan_delta = (odaq_no.contiguous_scan_rho - odaq_no.canonical_rho).abs();
     let odaq_no_bd_delta = odaq_no.boundary_disabled_rho - odaq_no.canonical_rho;
@@ -1114,6 +1122,61 @@ fn run_controls() -> Result<usize, String> {
     }
     caught += 1;
 
+    // Planted control 10 (Arm A): min_lag_rho falls below raw baseline.
+    let mut bad_min_lag_below = arm_a.clone();
+    bad_min_lag_below.test_for.min_lag_rho = bad_min_lag_below.test_for.raw_min_trunc_rho - 0.01;
+    let err = verify_arm_a(&bad_min_lag_below)
+        .expect_err("min_lag_rho below baseline must fail");
+    if !err.contains("6-estimator lag range") {
+        return Err(format!("unexpected control 10 error: {err}"));
+    }
+    caught += 1;
+
+    // Planted control 11 (Arm A): min_lag_rho exceeds best_lag_rho.
+    let mut bad_min_lag_above = arm_a.clone();
+    bad_min_lag_above.test_p501.min_lag_rho = bad_min_lag_above.test_p501.best_lag_rho + 0.01;
+    let err = verify_arm_a(&bad_min_lag_above)
+        .expect_err("min_lag_rho above best_lag_rho must fail");
+    if !err.contains("6-estimator lag range") {
+        return Err(format!("unexpected control 11 error: {err}"));
+    }
+    caught += 1;
+
+    // Planted control 12 (Arm B): ODAQ_150_no_anchors contiguous_scan |delta rho| = 0.00013.
+    let mut bad_odaq_scan = arm_b.clone();
+    bad_odaq_scan.odaq_150_no_anchors.contiguous_scan_rho =
+        bad_odaq_scan.odaq_150_no_anchors.canonical_rho + 0.00013;
+    let err = verify_arm_b(&bad_odaq_scan)
+        .expect_err("ODAQ_150_no_anchors contiguous_scan |delta rho| = 0.00013 must fail");
+    if !err.contains("ODAQ 150 no-anchors neutrality/CI invariant violated") {
+        return Err(format!("unexpected control 12 error: {err}"));
+    }
+    caught += 1;
+
+    // Planted control 13 (Arm B): ODAQ_150_no_anchors boundary_disabled delta rho outside CI.
+    let mut bad_odaq_rho_ci = arm_b.clone();
+    bad_odaq_rho_ci
+        .odaq_150_no_anchors
+        .boundary_disabled_delta_rho_ci95_lo = 0.0002;
+    let err = verify_arm_b(&bad_odaq_rho_ci)
+        .expect_err("ODAQ_150_no_anchors delta rho outside CI must fail");
+    if !err.contains("ODAQ 150 no-anchors neutrality/CI invariant violated") {
+        return Err(format!("unexpected control 13 error: {err}"));
+    }
+    caught += 1;
+
+    // Planted control 14 (Arm B): ODAQ_150_no_anchors boundary_disabled delta OOF r outside CI.
+    let mut bad_odaq_oof_ci = arm_b.clone();
+    bad_odaq_oof_ci
+        .odaq_150_no_anchors
+        .boundary_disabled_delta_oof_r_ci95_hi = 0.0001;
+    let err = verify_arm_b(&bad_odaq_oof_ci)
+        .expect_err("ODAQ_150_no_anchors delta OOF r outside CI must fail");
+    if !err.contains("ODAQ 150 no-anchors neutrality/CI invariant violated") {
+        return Err(format!("unexpected control 14 error: {err}"));
+    }
+    caught += 1;
+
     // Re-verify clean baseline after all negative controls.
     verify_provenance(&prov)?;
     verify_arm_a(&arm_a)?;
@@ -1151,7 +1214,7 @@ mod tests {
     #[test]
     fn causal_ablation_receipt_claims_and_controls_all_pass() {
         let count = run_controls().expect("causal ablation receipt claims and controls must pass");
-        assert_eq!(count, 9);
+        assert_eq!(count, 14);
     }
 
     #[test]

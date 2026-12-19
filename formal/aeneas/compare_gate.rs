@@ -22,12 +22,13 @@ const RULES: &str = "GateRules.lean";
 const MAGNITUDE: &str = "MagnitudeRefinement.lean";
 const SOLUTION: &str = "GateRefinement.lean";
 
-const MODULES: [&str; 7] = [
+const MODULES: [&str; 8] = [
     "PcmBounds",
     "PcmStart",
     "GateRules",
     "GateChallenge",
     "GateWeaker",
+    "GateMagWeaker",
     "MagnitudeRefinement",
     "GateRefinement",
 ];
@@ -178,6 +179,7 @@ pub fn compare() -> Result {
     // Establish that the weakened gate theorem is provable against a matching challenge.
     let solution = fs::read_to_string(here.join(SOLUTION))?;
     let challenge = fs::read_to_string(here.join(CHALLENGE))?;
+    let rules = fs::read_to_string(here.join(RULES))?;
     let magnitude = fs::read_to_string(here.join(MAGNITUDE))?;
     fs::write(SOLUTION, controls::weaker_gate(&solution)?)?;
     fs::write("GateWeaker.lean", controls::weaker_gate(&challenge)?)?;
@@ -206,6 +208,62 @@ pub fn compare() -> Result {
     if !controls::only_error(&weaker_reject, expected_mismatch) {
         return Err(format!("expected only {expected_mismatch:?} for weakened gate").into());
     }
+    fs::write(SOLUTION, &solution)?;
+
+    // Establish that weakening pcm_magnitude_refines (dropping ∧ r.val ≤ 32768) is provable
+    // against a matching challenge and rejected against the frozen GateChallenge.
+    fs::write(MAGNITUDE, controls::weaker_magnitude_solution(&magnitude)?)?;
+    fs::write(
+        "GateMagWeaker.lean",
+        controls::weaker_magnitude_challenge(&challenge)?,
+    )?;
+    let mut weaker_mag_cfg: Value = serde_json::from_slice(&fs::read(CONFIG)?)?;
+    weaker_mag_cfg["challenge_module"] = Value::from("GateMagWeaker");
+    let weaker_mag_cfg_text = serde_json::to_string_pretty(&weaker_mag_cfg)?;
+    fs::write("weaker-mag.json", &weaker_mag_cfg_text)?;
+    controls::check_comparator_config("weaker-mag.json", &weaker_mag_cfg_text)?;
+
+    let mag_self_check = comparator(
+        &work.join("weaker-mag-self.log"),
+        &["--config=weaker-mag.json"],
+        0,
+    )?;
+    for receipt in [
+        "Lean default kernel accepts the solution",
+        "Your solution is okay!",
+    ] {
+        if !mag_self_check.split('\n').any(|line| line == receipt) {
+            return Err(format!("magnitude weakening self-check missing {receipt:?}").into());
+        }
+    }
+    if fs::read(CONFIG)? != fs::read(here.join(CONFIG))? {
+        return Err("original Comparator configuration changed".into());
+    }
+
+    let weaker_mag_reject = comparator(&work.join("weaker-mag-reject.log"), &[], 1)?;
+    let expected_mag_mismatch =
+        "Challenge and solution theorem statement do not match: 'FirstSlice.Extracted.pcm_magnitude_refines'";
+    if !controls::only_error(&weaker_mag_reject, expected_mag_mismatch) {
+        return Err(
+            format!("expected only {expected_mag_mismatch:?} for weakened magnitude").into(),
+        );
+    }
+    fs::write(MAGNITUDE, &magnitude)?;
+
+    // Mutate GateRules.lean (200 < -> 199 <) to confirm Comparator rejects transitive definition drift.
+    fs::write(RULES, controls::mutated_gate_rules(&rules)?)?;
+    let rules_reject = comparator(&work.join("rules-reject.log"), &[], 1)?;
+    let expected_rules_mismatch =
+        "Const does not match between challenge and target 'FirstSlice.PcmBounds.fiveSampleHit'";
+    if !controls::only_error(&rules_reject, expected_rules_mismatch) {
+        return Err(
+            format!("expected only {expected_rules_mismatch:?} for mutated GateRules.lean").into(),
+        );
+    }
+    fs::write(RULES, &rules)?;
+    if fs::read(RULES)? != fs::read(here.join(RULES))? {
+        return Err("restored GateRules.lean differs from the committed source".into());
+    }
 
     // Inject an unapproved fourth axiom in the imported magnitude proof and strip #print axioms.
     fs::write(MAGNITUDE, controls::fourth_axiom_magnitude(&magnitude)?)?;
@@ -216,12 +274,17 @@ pub fn compare() -> Result {
         return Err(format!("expected only {expected_axiom:?} for injected fourth axiom").into());
     }
 
+    for name in [RULES, CHALLENGE, CONFIG] {
+        if fs::read(name)? != fs::read(here.join(name))? {
+            return Err(format!("restored {name} differs from the committed source").into());
+        }
+    }
     replay(&here, &work.join("restored.log"), "restored")?;
     run(Command::new("sha256sum")
         .arg("--check")
         .arg(temp.join("backend.sha256")))?;
     println!(
-        "Six-kernel Comparator replay, weakening control, fourth-axiom control, and restored replay passed."
+        "Six-kernel Comparator replay, two weakening controls, GateRules definition-mismatch control, fourth-axiom control, and restored replay passed."
     );
     Ok(())
 }
