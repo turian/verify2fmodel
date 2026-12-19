@@ -23,7 +23,13 @@ and the [original 0.9.0 qualification](release-0.9.0.md).
    coverage. A changed wheel needs fresh qualification. We check both the
    new and historical manifests from their respective directories with
    `sha256sum --strict --check record.sha256`.
-3. We review the [export inventory](provenance.md) and merge the reviewed PR.
+3. We compare the new CPU batch order, chunk sizes and frozen frame schedule
+   with the [reviewed inputs](../adapters/release/cpu_evidence.rs). We update
+   `LAYOUT_REVIEWED_FOR` with the candidate version even when we keep the same
+   inputs. If the layout changes, we freeze the new expectations independently
+   before qualification and test a matching record and a stale layout.
+   We keep the [historical observations](../results/torch2fmodel) unchanged.
+4. We review the [export inventory](provenance.md) and merge the reviewed PR.
    We assess historical extraction logs separately and omit logs and generated
    modules from the release.
    We check both proof runs at the merged SHA. The approved Torch tag must
@@ -215,6 +221,27 @@ existing receipt in `OUT_DIR` (or `DEVBOX_OUT_DIR`), and writes the cleared
 canonical `schema_version: 2` receipt (`odaq.json` and `odaq.sha256`) into
 `OUT_DIR`.
 
+We configure the standalone `odaq_release` binary through the environment.
+It accepts `-h` or `--help` for usage and rejects run arguments with exit 2.
+We use an existing output directory on a filesystem that supports hard links.
+Each file is linked into place without overwriting an existing name. If a later
+file fails, we remove the files we just published. We keep other writers out
+of this directory until the run finishes.
+
+When we set a nonblank `STAGE_DIR`, we require a readable, nonempty directory
+with a readable, nonempty regular `manifest.json`. We reject symlinks at
+either location. A missing or invalid stage stops the run without a Hub
+download. Without this override we check a staged manifest under
+`DEVBOX_DATA_DIR/stage` when available, or acquire the pinned Hub inputs.
+We resolve relative paths at the caller's working directory, following
+directory symlinks before interpreting a subsequent `..`.
+
+We never save or reuse private McGill answers on GitHub Actions. When
+`GITHUB_ACTIONS` is present the runner blocks both modes, including the
+environment options `ODAQ_SAVE_ANSWERS=true` and `ODAQ_REUSE_ANSWERS`.
+On an approved research worker we keep saved answers in private storage
+and export only the cleared receipt and digest.
+
 Each standalone `odaq.json` receipt observes `verifier_sha`, `observer_sha`,
 and `historical_product_sha` strictly from clean git checkouts (never from
 caller-supplied overrides or `qualification.json` fallbacks) and binds the
@@ -273,20 +300,12 @@ tracked in [torch2fmodel#395](https://github.com/turian/torch2fmodel/issues/395)
 and [torch2fmodel#393](https://github.com/turian/torch2fmodel/issues/393))
 switched release preflight to verify `odaq.json` directly.
 
-No end-to-end Hetzner `devbox` run has completed yet. A live Hetzner
-`devbox -workload octave` probe confirmed that devbox admits `make odaq-release`
-and passes the Linux guard, then stopped before candidate checking or replay
-because the current `octave` devbox profile still needs:
-
-1. a pinned Rust toolchain (`rustc`/`cargo`) on the box (or hash-verified CI
-   binaries bound to `verifier_sha` in a follow-up);
-2. `ffmpeg` (`libavcodec`) for Hub staging and decoding;
-3. egress to `huggingface.co` and `cdn-lfs-us-1.hf.co` (and
-   `download.pytorch.org` or a Torch environment, noting devbox `-data-in`'s
-   128 MiB per-file limit), plus `zenodo.org` only if using the explicit opt-in
-   fallback;
-4. `uv pip` `--require-hashes` compatibility when installing the verified
-   candidate wheel.
+We still need a [clean end-to-end devbox run](https://github.com/turian/verify2fmodel/issues/362).
+The earlier live Hetzner probe passed the Linux guard and stopped before
+candidate checking. The `octave` provider plan now lists Rust, Cargo and
+FFmpeg. We still need to check the pinned toolchain, Hub and Torch access
+or staged inputs within the 128 MiB per-file transfer limit, and installation
+of the verified wheel with the worker's hash requirements.
 
 The hosted `odaq.yml` workflow remains intact for manual/research runs (with
 `CANDIDATE_VERSION` currently pinned to `0.9.4`). Save the run ID and attempt

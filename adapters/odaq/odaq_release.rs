@@ -15,7 +15,7 @@ mod source;
 use std::env;
 use std::ffi::OsString;
 use std::fs;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::Instant;
 
@@ -166,32 +166,8 @@ fn parse_cli_args(args: &[OsString], hosted: bool) -> StepResult<bool> {
     Ok(false)
 }
 
-fn normalize_lexical(path: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    for component in path.components() {
-        match component {
-            Component::CurDir => {}
-            Component::ParentDir => match out.components().next_back() {
-                Some(Component::Normal(_)) => {
-                    out.pop();
-                }
-                Some(Component::RootDir | Component::Prefix(_)) => {}
-                _ => out.push(component.as_os_str()),
-            },
-            other => out.push(other.as_os_str()),
-        }
-    }
-    out
-}
-
 fn resolve_path(raw: impl AsRef<Path>, cwd: &Path) -> PathBuf {
-    let path = raw.as_ref();
-    let abs = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        cwd.join(path)
-    };
-    normalize_lexical(&abs)
+    receipt::resolve_existing_prefix(&cwd.join(raw))
 }
 
 fn nonempty(get: &impl Fn(&str) -> Option<String>, key: &str) -> Option<String> {
@@ -239,7 +215,7 @@ fn resolve_candidate_dir(
 }
 
 fn resolve_config(get: impl Fn(&str) -> Option<String>, cwd: &Path) -> StepResult<Config> {
-    let cwd = normalize_lexical(cwd);
+    let cwd = receipt::resolve_existing_prefix(cwd);
     let hosted = get("GITHUB_ACTIONS").is_some();
 
     if nonempty(&get, "VERIFIER_SHA").is_some() || nonempty(&get, "OBSERVER_SHA").is_some() {
@@ -525,19 +501,6 @@ fn load_verified_saved_answers(stage: &Path, expected_sha256: &str) -> StepResul
     Ok(bytes)
 }
 
-#[cfg(test)]
-fn persist_saved_answers(stage: &Path, out_dir: &Path, expected_sha256: &str) -> StepResult<()> {
-    let bytes = load_verified_saved_answers(stage, expected_sha256)?;
-    let dst = out_dir.join("mcgill-answers.json");
-    receipt::publish_file_atomic_no_overwrite(
-        &dst,
-        &bytes,
-        Some(0o600),
-        "cannot persist mcgill-answers.json",
-    )
-    .map_err(|e| (FAIL, e.to_string()))
-}
-
 fn validate_explicit_stage_dir(path: &Path) -> StepResult<()> {
     if !is_dir_no_symlink(path) {
         return Err((
@@ -597,6 +560,11 @@ fn build_replay_command(
         .envs(THREADS.map(|k| (k, "1")))
         .stdin(Stdio::null());
     Ok(replay)
+}
+
+#[cfg(test)]
+thread_local! {
+    static BEFORE_SIDECAR: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
 }
 
 fn verify_and_publish_outputs(
@@ -676,6 +644,10 @@ fn verify_and_publish_outputs(
         "cannot publish odaq.json into output directory",
         &mut published,
     )?;
+    #[cfg(test)]
+    if let Some(competing_writer) = BEFORE_SIDECAR.take() {
+        competing_writer(&config.out_dir);
+    }
     publish_one(
         "odaq.sha256",
         &sha256_bytes,
@@ -929,7 +901,7 @@ fn run_release_with(
     runner: &impl Runner,
 ) -> StepResult<String> {
     check_os(os)?;
-    let cwd = normalize_lexical(cwd);
+    let cwd = receipt::resolve_existing_prefix(cwd);
     let config = config.resolved_against(&cwd);
     check_hosted_private_answers(
         config.hosted,
@@ -1738,27 +1710,6 @@ mod tests {
         );
         assert!(!out.join("odaq.json").exists());
         assert!(!out.join("odaq.sha256").exists());
-
-        // 9. Persisting saved answers from a Hub-acquired temporary stage copies
-        // mcgill-answers.json into OUT_DIR with 0600 permissions and rejects digest mismatch.
-        let tmp_stage = TempDir::new("saved-answers-stage");
-        let answer_bytes = br#"{"rows":[]}"#;
-        let answer_sha = candidate::sha256_hex(answer_bytes);
-        fs::write(tmp_stage.0.join("mcgill-answers.json"), answer_bytes).unwrap();
-        assert_eq!(
-            persist_saved_answers(&tmp_stage.0, &out, &"0".repeat(64))
-                .unwrap_err()
-                .0,
-            FAIL
-        );
-        persist_saved_answers(&tmp_stage.0, &out, &answer_sha).unwrap();
-        let saved_out = out.join("mcgill-answers.json");
-        assert_eq!(fs::read(&saved_out).unwrap(), answer_bytes);
-        #[cfg(unix)]
-        assert_eq!(
-            saved_out.metadata().unwrap().permissions().mode() & 0o777,
-            0o600
-        );
     }
 
     #[test]
@@ -2037,13 +1988,30 @@ mod tests {
         assert!(msg.contains("GITHUB_ACTIONS"), "{msg}");
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn parent_after_symlink_uses_target_directory_and_preserves_final_links() {
+        let root = TempDir::new("symlink-parent");
+        let target = root.0.join("real/child");
+        fs::create_dir_all(&target).unwrap();
+        let parent = fs::canonicalize(root.0.join("real")).unwrap();
+        std::os::unix::fs::symlink(&target, root.0.join("link")).unwrap();
+        let output = parent.join("output");
+        assert_eq!(resolve_path("link/../output", &root.0), output);
+        fs::create_dir(&output).unwrap();
+        assert_eq!(resolve_path("link/..", &root.0), parent);
+        assert_eq!(resolve_path("link/../output", &root.0), output);
+        std::os::unix::fs::symlink(&output, parent.join("stage")).unwrap();
+        assert!(!is_dir_no_symlink(&resolve_path("link/../stage", &root.0)));
+        assert_eq!(
+            resolve_path("/../etc/passwd", &root.0),
+            fs::canonicalize("/etc").unwrap().join("passwd")
+        );
+        assert!(!resolve_path("missing/../real", &root.0).exists());
+    }
+
     #[test]
     fn relative_paths_resolve_against_caller_cwd_before_running_in_private_workdir() {
-        // Check lexical normalization edge cases directly.
-        assert_eq!(normalize_lexical(Path::new("/a/b/../c/./d")), PathBuf::from("/a/c/d"));
-        assert_eq!(normalize_lexical(Path::new("/../etc/passwd")), PathBuf::from("/etc/passwd"));
-        assert_eq!(normalize_lexical(Path::new("../../rel/path")), PathBuf::from("../../rel/path"));
-
         let root = TempDir::new("rel-paths");
         let caller = root.0.join("caller/sub");
         fs::create_dir_all(&caller).unwrap();
@@ -2392,6 +2360,30 @@ mod tests {
         assert!(!out.join("odaq.json").exists());
         assert!(!out.join("mcgill-answers.json").exists());
         fs::remove_file(&pre_sha).unwrap();
+
+        // A competing writer wins only after the saved answers and receipt
+        // have appeared. Roll back exactly our files, preserving its sidecar.
+        BEFORE_SIDECAR.set(Some(|dir| {
+            assert!(dir.join("mcgill-answers.json").is_file());
+            assert!(dir.join("odaq.json").is_file());
+            fs::write(dir.join("odaq.sha256"), b"competitor").unwrap();
+        }));
+        let (code, msg) = verify_and_publish_outputs(
+            &staged_json,
+            &staged_sha,
+            &stage,
+            Some(source::DEFAULT_HUB_REVISION),
+            &cfg,
+            &verifier_sha,
+            observer_sha,
+            &verified,
+        )
+        .unwrap_err();
+        assert_eq!(code, FAIL);
+        assert_eq!(msg, "cannot publish odaq.sha256 into output directory");
+        assert_eq!(fs::read(&pre_sha).unwrap(), b"competitor");
+        fs::remove_file(&pre_sha).unwrap();
+        assert_eq!(fs::read_dir(&out).unwrap().count(), 0);
 
         // 5. Happy path publishes mcgill-answers.json (0600), odaq.json, and odaq.sha256
         // atomically with zero leftover temporary files.

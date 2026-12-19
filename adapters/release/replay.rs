@@ -217,24 +217,52 @@ fn main() -> Result<()> {
         .ok_or("A modified wheel passed the approved digest")?;
     fs::write("difference", format!("{difference}\n"))?;
     println!("{difference}");
-    let restored = with_restoration(
-        || {
-            install(&python, &wrong, &sha256(&mutated))?;
-            observe(&python, &pcm, "wrong.tsv")?;
-            reject(Command::new("./check").arg("wrong.tsv"), "raw: expected")
-        },
-        || {
-            replay.verify_wheel(Path::new(&wheel))?;
-            install(&python, &wheel, &replay.approved)?;
-            observe(&python, &pcm, "restored.tsv")?;
-            run(Command::new("./check").arg("restored.tsv"))?;
-            let restored = fs::read_to_string("restored.tsv")?;
-            if original != restored {
-                return Err("restored.tsv differs from original.tsv".into());
-            }
-            Ok(restored)
-        },
-    )?;
+    let mutate = || -> Result<()> {
+        install(&python, &wrong, &sha256(&mutated))?;
+        observe(&python, &pcm, "wrong.tsv")?;
+        reject(Command::new("./check").arg("wrong.tsv"), "raw: expected")
+    };
+    let restore = || -> Result<String> {
+        replay.verify_wheel(Path::new(&wheel))?;
+        install(&python, &wheel, &replay.approved)?;
+        observe(&python, &pcm, "restored.tsv")?;
+        run(Command::new("./check").arg("restored.tsv"))?;
+        let restored = fs::read_to_string("restored.tsv")?;
+        if original != restored {
+            return Err("restored.tsv differs from original.tsv".into());
+        }
+        Ok(restored)
+    };
+    if replay.identity["mode"] == "development-control" {
+        // After observing the actual wrong score, try to write an observation
+        // to a directory. Only this planted error may survive restoration.
+        let mut verified = false;
+        let error = with_restoration(
+            || {
+                mutate()?;
+                observe(&python, &pcm, ".")
+            },
+            || {
+                restore()?;
+                verified = true;
+                Ok(())
+            },
+        )
+        .err()
+        .ok_or("writing observations to a directory unexpectedly succeeded")?;
+        if !verified
+            || error
+                .downcast_ref::<std::io::Error>()
+                .map(std::io::Error::kind)
+                != Some(std::io::ErrorKind::IsADirectory)
+        {
+            return Err(format!("installed-wheel restoration control failed: {error}").into());
+        }
+        println!(
+            "Reinstalled approved wheel after observation write failure and verified identical output."
+        );
+    }
+    let restored = with_restoration(mutate, restore)?;
     receipt(&suite, &restored, &replay.identity)
 }
 

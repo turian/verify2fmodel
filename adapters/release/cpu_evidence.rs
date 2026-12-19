@@ -2,6 +2,11 @@
 //! We can check recorded extrema and slopes, not unreported gradient coordinates.
 use serde_json::{Value, json};
 
+// A candidate version bump requires explicit review even when the expected
+// schedule is unchanged. Only verifier-owned inputs may set these expectations.
+const LAYOUT_REVIEWED_FOR: &str = "0.9.4";
+const FROZEN_RECORD: &str = include_str!("../../results/torch2fmodel/0.9.4/evidence.json");
+
 fn number(x: &Value) -> Result<f64, String> {
     x.as_f64()
         .filter(|v| v.is_finite())
@@ -96,12 +101,14 @@ fn vector(row: &Value, fixture: &str, active: u64) -> Result<(), String> {
 }
 
 pub(super) fn validate(cpu: &Value) -> Result<(), String> {
-    // The released matrix and frame schedule are fixed inputs to this replay.
-    let frozen: Value = serde_json::from_str(include_str!(
-        "../../results/torch2fmodel/0.9.4/evidence.json"
-    ))
-    .map_err(|e| e.to_string())?;
-    let expected = &frozen["reference_cpu"];
+    if super::CANDIDATE.0 != LAYOUT_REVIEWED_FOR {
+        return Err("review the CPU layout for the new paired release".into());
+    }
+    let frozen: Value = serde_json::from_str(FROZEN_RECORD).map_err(|e| e.to_string())?;
+    validate_with_layout(cpu, &frozen["reference_cpu"])
+}
+
+fn validate_with_layout(cpu: &Value, expected: &Value) -> Result<(), String> {
     if cpu["status"] != "passed"
         || cpu["batch"]["order_chunk_matrix"] != expected["batch"]["order_chunk_matrix"]
         || cpu["frozen_challenge"] != expected["frozen_challenge"]
@@ -129,6 +136,7 @@ pub(super) fn validate(cpu: &Value) -> Result<(), String> {
                 .is_some_and(|s| s.starts_with("Exceeded sustained raw ceiling: "))
     });
     if faults["fixture"] != "sustained"
+        || faults.get("device").is_some_and(|device| device != "cpu")
         || prefix["fixture"] != "sustained"
         || prefix["device"] != "cpu"
         || !(legacy || *rejected == json!(["nan", "infinity", "over_budget"]))
@@ -180,6 +188,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_revised_layout_accepts_the_matching_record_and_rejects_stale_evidence() {
+        let record: Value = serde_json::from_str(FROZEN_RECORD).unwrap();
+        let previous = &record["reference_cpu"];
+        let mut expected = previous.clone();
+        expected["batch"]["order_chunk_matrix"][10]["chunk"] = json!(6);
+        let mut new_record = previous.clone();
+        new_record["batch"]["order_chunk_matrix"][10] = json!({
+            "device":"cpu", "order":["silent-reference","late-identity","sustained"],
+            "samples":65536, "chunk":6, "strided":false, "processed":[0,54,64]
+        });
+        validate_with_layout(&new_record, &expected).unwrap();
+        assert!(validate_with_layout(previous, &expected).is_err());
+        assert!(validate(&new_record).is_err());
+    }
+
+    #[test]
     fn archived_cpu_observations_and_planted_false_passes() {
         for patch in 0..=4 {
             let path = format!("results/torch2fmodel/0.9.{patch}/evidence.json");
@@ -210,6 +234,26 @@ mod tests {
             upgraded["gradient_diagnostics"][1]["rejected_gradient_faults"] =
                 json!(["nan", "infinity", "over_budget"]);
             validate(&upgraded).unwrap();
+            upgraded["gradient_diagnostics"][1]["device"] = json!("cpu");
+            validate(&upgraded).unwrap();
+            for device in [json!("cuda"), Value::Null, json!(0)] {
+                upgraded["gradient_diagnostics"][1]["device"] = device;
+                assert_eq!(
+                    validate(&upgraded).unwrap_err(),
+                    "CPU gradient fault controls"
+                );
+            }
+            let mut mislabeled = cpu.clone();
+            let row = &mut mislabeled["gradient_diagnostics"][0];
+            row["full_gradient_trial"] = if patch < 2 {
+                json!("PASS")
+            } else {
+                json!("FAIL")
+            };
+            assert_eq!(
+                validate(&mislabeled).unwrap_err(),
+                "inconsistent CPU vector verdict"
+            );
         }
     }
 }
