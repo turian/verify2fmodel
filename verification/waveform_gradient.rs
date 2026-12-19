@@ -10,6 +10,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use std::cmp::Ordering;
 use std::f64::consts::TAU;
 use std::fs;
 use std::ops::Range;
@@ -885,7 +886,11 @@ impl Observation {
     }
 
     pub fn stable_with(&self, other: &Self) -> bool {
-        self.margin > 0.0 && other.margin > 0.0 && self.branch == other.branch
+        self.margin.is_finite()
+            && other.margin.is_finite()
+            && self.margin > 0.0
+            && other.margin > 0.0
+            && self.branch == other.branch
     }
 }
 
@@ -992,6 +997,365 @@ pub struct Probe {
     pub verdict: Verdict,
 }
 
+// ---------------------------------------------------------------------------
+// Exact binary64 dyadic fixed-point accumulation for directional projection
+// ---------------------------------------------------------------------------
+
+/// Exponent of the least-significant bit of `ExactSum` (`f64::from_bits(1)^2 = 2^-2148`).
+const ACC_MIN_EXP: i32 = -2148;
+/// Number of 64-bit two's-complement limbs (`68 * 64 = 4352` bits, covering
+/// `[-2^2203, 2^2203 - 2^-2148]`: exact for every finite `f64 * f64` product
+/// from `2^-2148` to `f64::MAX^2 < 2^2048` with 155 bits of carry headroom).
+const ACC_LIMBS: usize = 68;
+const ACC_BITS: usize = ACC_LIMBS * 64;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ExactSum {
+    /// Little-endian two's-complement integer representing `exact_value * 2^(-ACC_MIN_EXP)`.
+    limbs: [u64; ACC_LIMBS],
+    overflow: bool,
+}
+
+fn decode_f64(v: f64) -> (bool, u64, i32) {
+    let bits = v.to_bits();
+    let neg = (bits >> 63) != 0;
+    let raw_exp = ((bits >> 52) & 0x7ff) as i32;
+    let frac = bits & ((1u64 << 52) - 1);
+    if raw_exp == 0 {
+        (neg, frac, -1074)
+    } else {
+        (neg, (1u64 << 52) | frac, raw_exp - 1075)
+    }
+}
+
+fn get_bit(limbs: &[u64; ACC_LIMBS], bit: usize) -> bool {
+    if bit >= ACC_BITS {
+        return false;
+    }
+    (limbs[bit / 64] >> (bit % 64)) & 1 != 0
+}
+
+fn any_bit_below(limbs: &[u64; ACC_LIMBS], count: usize) -> bool {
+    if count >= ACC_BITS {
+        return limbs.iter().any(|&w| w != 0);
+    }
+    let full_words = count / 64;
+    let rem_bits = count % 64;
+    if limbs[..full_words].iter().any(|&w| w != 0) {
+        return true;
+    }
+    rem_bits > 0 && (limbs[full_words] & ((1u64 << rem_bits) - 1)) != 0
+}
+
+fn extract_53_bits(limbs: &[u64; ACC_LIMBS], start: usize) -> u64 {
+    if start >= ACC_BITS {
+        return 0;
+    }
+    let word = start / 64;
+    let shift = start % 64;
+    let mut val = limbs[word] >> shift;
+    if shift > 11 && word + 1 < ACC_LIMBS {
+        val |= limbs[word + 1] << (64 - shift);
+    }
+    val & ((1u64 << 53) - 1)
+}
+
+fn cmp_unsigned(a: &[u64; ACC_LIMBS], b: &[u64; ACC_LIMBS]) -> Ordering {
+    for i in (0..ACC_LIMBS).rev() {
+        match a[i].cmp(&b[i]) {
+            Ordering::Equal => continue,
+            ord => return ord,
+        }
+    }
+    Ordering::Equal
+}
+
+fn power_of_two_exp(v: f64) -> Option<i32> {
+    if !v.is_finite() || v <= 0.0 {
+        return None;
+    }
+    let bits = v.to_bits();
+    let frac = bits & ((1u64 << 52) - 1);
+    let raw_exp = ((bits >> 52) & 0x7ff) as i32;
+    if frac != 0 || raw_exp == 0 {
+        return None;
+    }
+    Some(raw_exp - 1023)
+}
+
+impl ExactSum {
+    const ZERO: Self = Self {
+        limbs: [0; ACC_LIMBS],
+        overflow: false,
+    };
+
+    fn add_shifted_u128(&mut self, mag: u128, bit_offset: usize, negative: bool) {
+        if mag == 0 || self.overflow {
+            return;
+        }
+        let mag_bits = 128 - mag.leading_zeros() as usize;
+        if bit_offset.saturating_add(mag_bits) >= ACC_BITS {
+            self.overflow = true;
+            return;
+        }
+        let word = bit_offset / 64;
+        let shift = bit_offset % 64;
+        let m_lo = mag as u64;
+        let m_hi = (mag >> 64) as u64;
+        let (w0, w1, w2) = if shift == 0 {
+            (m_lo, m_hi, 0)
+        } else {
+            (
+                m_lo << shift,
+                (m_lo >> (64 - shift)) | (m_hi << shift),
+                m_hi >> (64 - shift),
+            )
+        };
+        let parts = [w0, w1, w2];
+        let before_neg = (self.limbs[ACC_LIMBS - 1] >> 63) != 0;
+        if !negative {
+            let mut carry = false;
+            let mut i = word;
+            for &p in &parts {
+                if p == 0 && !carry {
+                    i += 1;
+                    continue;
+                }
+                if i >= ACC_LIMBS {
+                    break;
+                }
+                let (s1, c1) = self.limbs[i].overflowing_add(p);
+                let (s2, c2) = s1.overflowing_add(u64::from(carry));
+                self.limbs[i] = s2;
+                carry = c1 || c2;
+                i += 1;
+            }
+            while carry && i < ACC_LIMBS {
+                let (s, c) = self.limbs[i].overflowing_add(1);
+                self.limbs[i] = s;
+                carry = c;
+                i += 1;
+            }
+        } else {
+            let mut borrow = false;
+            let mut i = word;
+            for &p in &parts {
+                if p == 0 && !borrow {
+                    i += 1;
+                    continue;
+                }
+                if i >= ACC_LIMBS {
+                    break;
+                }
+                let (d1, b1) = self.limbs[i].overflowing_sub(p);
+                let (d2, b2) = d1.overflowing_sub(u64::from(borrow));
+                self.limbs[i] = d2;
+                borrow = b1 || b2;
+                i += 1;
+            }
+            while borrow && i < ACC_LIMBS {
+                let (d, b) = self.limbs[i].overflowing_sub(1);
+                self.limbs[i] = d;
+                borrow = b;
+                i += 1;
+            }
+        }
+        let after_neg = (self.limbs[ACC_LIMBS - 1] >> 63) != 0;
+        if before_neg == negative && after_neg != before_neg {
+            self.overflow = true;
+        }
+    }
+
+    fn add_f64_product(&mut self, a: f64, b: f64, negate: bool) {
+        if self.overflow || !a.is_finite() || !b.is_finite() {
+            self.overflow = true;
+            return;
+        }
+        if a == 0.0 || b == 0.0 {
+            return;
+        }
+        let (neg_a, sig_a, exp_a) = decode_f64(a);
+        let (neg_b, sig_b, exp_b) = decode_f64(b);
+        let prod = u128::from(sig_a) * u128::from(sig_b);
+        let prod_exp = exp_a + exp_b;
+        if prod_exp < ACC_MIN_EXP {
+            self.overflow = true;
+            return;
+        }
+        let bit_offset = (prod_exp - ACC_MIN_EXP) as usize;
+        self.add_shifted_u128(prod, bit_offset, neg_a ^ neg_b ^ negate);
+    }
+
+    fn add_f64_scaled(&mut self, v: f64, exp_shift: i32) -> bool {
+        if self.overflow || !v.is_finite() {
+            self.overflow = true;
+            return false;
+        }
+        if v == 0.0 {
+            return true;
+        }
+        let (neg, mut sig, exp) = decode_f64(v);
+        let tz = sig.trailing_zeros();
+        sig >>= tz;
+        let Some(shifted_exp) = exp
+            .checked_add(tz as i32)
+            .and_then(|e| e.checked_add(exp_shift))
+        else {
+            self.overflow = true;
+            return false;
+        };
+        if shifted_exp < ACC_MIN_EXP {
+            self.overflow = true;
+            return false;
+        }
+        let bit_offset = (shifted_exp - ACC_MIN_EXP) as usize;
+        self.add_shifted_u128(u128::from(sig), bit_offset, neg);
+        !self.overflow
+    }
+
+    fn magnitude(&self) -> (bool, [u64; ACC_LIMBS]) {
+        let neg = (self.limbs[ACC_LIMBS - 1] >> 63) != 0;
+        if !neg {
+            return (false, self.limbs);
+        }
+        let mut out = [0u64; ACC_LIMBS];
+        let mut carry = true;
+        for i in 0..ACC_LIMBS {
+            let (v, c) = (!self.limbs[i]).overflowing_add(u64::from(carry));
+            out[i] = v;
+            carry = c;
+        }
+        (true, out)
+    }
+
+    /// Round `exact_value * 2^exp_shift` once to IEEE-754 binary64
+    /// (round-to-nearest, ties-to-even). Returns `None` on accumulator
+    /// overflow or if the rounded result overflows binary64.
+    fn to_f64_scaled(&self, exp_shift: i32) -> Option<f64> {
+        if self.overflow {
+            return None;
+        }
+        let (neg, mag) = self.magnitude();
+        let Some(top_word) = (0..ACC_LIMBS).rev().find(|&i| mag[i] != 0) else {
+            return Some(0.0);
+        };
+        let top_bit = top_word * 64 + (63 - mag[top_word].leading_zeros() as usize);
+        let lsb_exp = ACC_MIN_EXP.checked_add(exp_shift)?;
+        let mut ms_exp = (top_bit as i32).checked_add(lsb_exp)?;
+        if ms_exp > 1023 {
+            return None;
+        }
+        let sign = if neg { 1u64 << 63 } else { 0 };
+        if ms_exp >= -1022 {
+            let sig = if top_bit <= 52 {
+                mag[0] << (52 - top_bit)
+            } else {
+                let drop = top_bit - 52;
+                let mut s = extract_53_bits(&mag, drop);
+                let round_bit = get_bit(&mag, drop - 1);
+                let sticky = any_bit_below(&mag, drop - 1);
+                if round_bit && (sticky || (s & 1) == 1) {
+                    s += 1;
+                    if s == (1u64 << 53) {
+                        s >>= 1;
+                        ms_exp = ms_exp.checked_add(1)?;
+                    }
+                }
+                s
+            };
+            if ms_exp > 1023 {
+                return None;
+            }
+            let biased_exp = (ms_exp + 1023) as u64;
+            let frac = sig & ((1u64 << 52) - 1);
+            return Some(f64::from_bits(sign | (biased_exp << 52) | frac));
+        }
+
+        // Subnormal or underflow-to-zero range (`ms_exp <= -1023`).
+        let drop_i32 = (-1074_i32).checked_sub(lsb_exp)?;
+        let frac = if drop_i32 <= 0 {
+            let shift = (-drop_i32) as usize;
+            mag[0] << shift
+        } else {
+            let drop = drop_i32 as usize;
+            let mut s = extract_53_bits(&mag, drop);
+            let round_bit = get_bit(&mag, drop - 1);
+            let sticky = any_bit_below(&mag, drop - 1);
+            if round_bit && (sticky || (s & 1) == 1) {
+                s += 1;
+            }
+            s
+        };
+        if frac == (1u64 << 52) {
+            return Some(f64::from_bits(sign | (1u64 << 52)));
+        }
+        Some(f64::from_bits(sign | frac))
+    }
+}
+
+fn exact_dot_diff(g: &[f64], right: &[f64], left: &[f64]) -> ExactSum {
+    let mut acc = ExactSum::ZERO;
+    if g.len() != right.len() || g.len() != left.len() {
+        acc.overflow = true;
+        return acc;
+    }
+    for (&v, (&r, &l)) in g.iter().zip(right.iter().zip(left)) {
+        if !v.is_finite() || !r.is_finite() || !l.is_finite() {
+            acc.overflow = true;
+            return acc;
+        }
+        if v == 0.0 || r == l {
+            continue;
+        }
+        acc.add_f64_product(v, r, false);
+        acc.add_f64_product(v, l, true);
+    }
+    acc
+}
+
+fn within_budget(projection_num: &ExactSum, span: f64, slope: f64, budget: f64) -> Option<bool> {
+    let span_exp = power_of_two_exp(span)?;
+    if projection_num.overflow || !slope.is_finite() || !budget.is_finite() || budget < 0.0 {
+        return None;
+    }
+    let mut diff = *projection_num;
+    if !diff.add_f64_scaled(-slope, span_exp) {
+        return None;
+    }
+    let mut limit = ExactSum::ZERO;
+    if !limit.add_f64_scaled(budget, span_exp) {
+        return None;
+    }
+    Some(cmp_unsigned(&diff.magnitude().1, &limit.magnitude().1) != Ordering::Greater)
+}
+
+fn classify_verdict(
+    original: &Observation,
+    differences: &[Difference],
+    fine: &[Difference],
+    fine_agreements: &[Option<bool>],
+    richardson_gap: f64,
+    richardson_budget: f64,
+    require_signal: bool,
+) -> Verdict {
+    if differences
+        .iter()
+        .any(|d| !original.stable_with(&d.minus) || !original.stable_with(&d.plus))
+    {
+        Verdict::BranchUnstable
+    } else if !((fine[0].slope - fine[1].slope).abs() <= fine[0].budget + fine[1].budget)
+        || !(richardson_gap.abs() <= richardson_budget)
+        || (require_signal && fine.iter().any(|d| !(d.slope.abs() > 4.0 * d.budget)))
+        || fine_agreements.iter().any(Option::is_none)
+    {
+        Verdict::Unresolved
+    } else if fine_agreements.iter().any(|&ok| ok == Some(false)) {
+        Verdict::Mismatch
+    } else {
+        Verdict::Agreement
+    }
+}
+
 fn valid_input(x: &[f64]) -> Result<(), Error> {
     if let Some(i) = x.iter().position(|v| !(-1.0..=1.0).contains(v)) {
         return Err(Error::InvalidInput(i));
@@ -1019,6 +1383,7 @@ pub fn probe(
     }
     let original = evaluate(x)?.checked()?;
     let mut differences = Vec::with_capacity(STEPS.len());
+    let mut step_agreements = Vec::with_capacity(STEPS.len());
     for h in STEPS {
         let offset = |step: f64| -> Vec<f64> {
             x.iter()
@@ -1041,19 +1406,21 @@ pub fn probe(
         let slope = (plus.score - minus.score) / span;
         let center = original.score;
         let one_sided_gap = ((plus.score - center) - (center - minus.score)) / h;
-        let projection = g
-            .iter()
-            .zip(a.iter().zip(&b))
-            .map(|(&v, (&l, &r))| v * (r - l))
-            .sum::<f64>()
-            / span;
-        let projected_changes = [&a, &b].map(|shifted| {
-            g.iter()
-                .zip(x)
-                .zip(shifted)
-                .map(|((&v, &base), &y)| v * (y - base))
-                .sum()
-        });
+        let budget = 64.0 * SCORE_EPS / h + 1e-4 * slope.abs();
+        // Project onto the actual rounded binary64 chord using exact dyadic
+        // fixed-point accumulation over the split products g_i * r_i - g_i * l_i.
+        let projection_num = exact_dot_diff(g, &b, &a);
+        let projection_opt =
+            power_of_two_exp(span).and_then(|span_exp| projection_num.to_f64_scaled(-span_exp));
+        let projected_change_opts =
+            [&a, &b].map(|shifted| exact_dot_diff(g, shifted, x).to_f64_scaled(0));
+        let certified_agreement = match (projection_opt, projected_change_opts) {
+            (Some(_), [Some(_), Some(_)]) => within_budget(&projection_num, span, slope, budget),
+            _ => None,
+        };
+        let projection = projection_opt.unwrap_or(f64::NAN);
+        let projected_changes = projected_change_opts.map(|v| v.unwrap_or(f64::NAN));
+        step_agreements.push(certified_agreement);
         differences.push(Difference {
             h,
             minus,
@@ -1064,30 +1431,22 @@ pub fn probe(
             one_sided_gap,
             projection,
             projected_changes,
-            budget: 64.0 * SCORE_EPS / h + 1e-4 * slope.abs(),
+            budget,
         });
     }
     let fine = &differences[STEPS.len() - 2..];
+    let fine_agreements = &step_agreements[STEPS.len() - 2..];
     let richardson_gap = 2.0 * fine[1].one_sided_gap - fine[0].one_sided_gap;
     let richardson_budget = 2.0 * (2.0 * fine[1].budget + fine[0].budget);
-    let verdict = if differences
-        .iter()
-        .any(|d| !original.stable_with(&d.minus) || !original.stable_with(&d.plus))
-    {
-        Verdict::BranchUnstable
-    } else if !((fine[0].slope - fine[1].slope).abs() <= fine[0].budget + fine[1].budget)
-        || !(richardson_gap.abs() <= richardson_budget)
-        || (require_signal && fine.iter().any(|d| !(d.slope.abs() > 4.0 * d.budget)))
-    {
-        Verdict::Unresolved
-    } else if fine
-        .iter()
-        .any(|d| !((d.projection - d.slope).abs() <= d.budget))
-    {
-        Verdict::Mismatch
-    } else {
-        Verdict::Agreement
-    };
+    let verdict = classify_verdict(
+        &original,
+        &differences,
+        fine,
+        fine_agreements,
+        richardson_gap,
+        richardson_budget,
+        require_signal,
+    );
     Ok(Probe {
         protocol: PROTOCOL_ID,
         original,
@@ -1181,7 +1540,22 @@ pub struct Update {
 impl Update {
     pub fn decreased(&self) -> bool {
         self.protocol == PROTOCOL_ID
+            && self.peak_step.is_finite()
             && self.peak_step > 0.0
+            && self.peak_step <= 2.0
+            && (0.0..=1.0).contains(&self.start_peak)
+            && !self.start_peak.is_sign_negative()
+            && (0.0..=1.0).contains(&self.end_peak)
+            && !self.end_peak.is_sign_negative()
+            && !self.estimate.is_empty()
+            && valid_input(&self.estimate).is_ok()
+            && self.end_peak.to_bits() == peak_amplitude(&self.estimate).to_bits()
+            && is_lower_hex_sha256(&self.start_sha256)
+            && self.updated_sha256 == sample_digest(&self.estimate)
+            && self.start_sha256 != self.updated_sha256
+            && self.original.validate().is_ok()
+            && self.control.validate().is_ok()
+            && self.updated.validate().is_ok()
             && self.original.stable_with(&self.control)
             && self.original.stable_with(&self.updated)
             && self.original.score.to_bits() == self.control.score.to_bits()
@@ -3107,6 +3481,313 @@ pub fn run_planted_controls() -> Result<usize, String> {
     }
     caught += 1;
 
+    // 13. Certified exact projection summation and displacement-split controls.
+    let linear_obs = |score: f64| -> Result<Observation, Error> {
+        Observation {
+            score,
+            raw_score: score,
+            avg_mod_diff_1b: 15.0,
+            adb_b: 1.25,
+            margin: 0.25,
+            surface_margins_min: 0.25,
+            branch: analytic_branch(1, [0, 1], 16),
+        }
+        .checked()
+    };
+
+    // Binary64 cancellation witness: exact g . d = 0 while true slope = 1.0.
+    let x_cancel = [0.25_f64; 4];
+    let d_cancel = [1.0_f64; 4];
+    let g_cancel = [2.0_f64.powi(60), -1.0, -2.0_f64.powi(60), 1.0];
+    let eval_cancel = |v: &[f64]| linear_obs(25.0 + v[3]);
+
+    // Planted-mistake meta-control: naive left-to-right binary64 summation absorbs
+    // -1 into 2^60 and yields projection = 1.0 (false Agreement) and [-h, +h].
+    for h in STEPS {
+        let a = x_cancel.map(|v| v - h);
+        let b = x_cancel.map(|v| v + h);
+        let span = 2.0 * h;
+        let naive_proj = g_cancel
+            .iter()
+            .zip(a.iter().zip(&b))
+            .map(|(&v, (&l, &r))| v * (r - l))
+            .sum::<f64>()
+            / span;
+        let naive_changes = [&a, &b].map(|shifted| {
+            g_cancel
+                .iter()
+                .zip(x_cancel.iter().zip(shifted))
+                .map(|(&v, (&base, &y))| v * (y - base))
+                .sum::<f64>()
+        });
+        if naive_proj != 1.0 || naive_changes != [-h, h] {
+            return Err(format!(
+                "cancellation meta-control failed at h={h}: naive_proj={naive_proj}, naive_changes={naive_changes:?}"
+            ));
+        }
+    }
+
+    let cancel_probe = probe(&x_cancel, &d_cancel, &g_cancel, true, eval_cancel)
+        .map_err(|e| format!("cancellation_witness: {e:?}"))?;
+    if cancel_probe.verdict != Verdict::Mismatch
+        || cancel_probe
+            .differences
+            .iter()
+            .any(|d| d.projection != 0.0 || d.projected_changes != [0.0, 0.0])
+    {
+        return Err(format!(
+            "cancellation_witness expected Mismatch with zero projection/changes, got {:?}",
+            cancel_probe.verdict
+        ));
+    }
+    caught += 1;
+
+    // Positive control on the same linear function with the true gradient.
+    let cancel_ok = probe(&x_cancel, &d_cancel, &[0.0, 0.0, 0.0, 1.0], true, eval_cancel)
+        .map_err(|e| format!("cancellation_positive: {e:?}"))?;
+    if cancel_ok.verdict != Verdict::Agreement
+        || cancel_ok
+            .differences
+            .iter()
+            .any(|d| d.projection != 1.0 || d.projected_changes != [-d.h, d.h])
+    {
+        return Err(format!(
+            "cancellation positive control failed: {:?}",
+            cancel_ok.verdict
+        ));
+    }
+
+    // Extreme binary64 cancellation witness: [f64::MAX, -1, -f64::MAX, 1].
+    let g_extreme = [f64::MAX, -1.0, -f64::MAX, 1.0];
+    let extreme_probe = probe(&x_cancel, &d_cancel, &g_extreme, true, eval_cancel)
+        .map_err(|e| format!("extreme_cancellation_witness: {e:?}"))?;
+    if extreme_probe.verdict != Verdict::Mismatch
+        || extreme_probe
+            .differences
+            .iter()
+            .any(|d| d.projection != 0.0 || d.projected_changes != [0.0, 0.0])
+    {
+        return Err(format!(
+            "extreme_cancellation_witness expected Mismatch with zero projection/changes, got {:?}",
+            extreme_probe.verdict
+        ));
+    }
+    caught += 1;
+
+    // Exponent-separated r - l witness: at h = 2^-22, b[0] = 2^-21 and a[0] = -2^-75,
+    // so unsplit b[0] - a[0] rounds away +2^-75 and yields projection = 1.0 (false Agreement),
+    // while exact split g[0]*b[0] - g[0]*a[0] yields projection = 2.0 (Mismatch).
+    let x_split_chord = [2.0_f64.powi(-22) - 2.0_f64.powi(-75), 0.0, 0.25];
+    let d_3 = [1.0_f64; 3];
+    let g_split_chord = [2.0_f64.powi(54), -2.0_f64.powi(54), 1.0];
+    let eval_linear3 = |v: &[f64]| linear_obs(25.0 + v[2]);
+    {
+        let h = STEPS[3];
+        let span = 2.0 * h;
+        let a = x_split_chord.map(|v| v - h);
+        let b = x_split_chord.map(|v| v + h);
+        let unsplit_proj = g_split_chord
+            .iter()
+            .zip(a.iter().zip(&b))
+            .map(|(&v, (&l, &r))| v * (r - l))
+            .sum::<f64>()
+            / span;
+        if a[0] != -2.0_f64.powi(-75) || b[0] != span || b[0] - a[0] != span || unsplit_proj != 1.0
+        {
+            return Err(format!(
+                "exponent-separated r - l meta-control failed: a0={}, b0={}, unsplit_proj={unsplit_proj}",
+                a[0], b[0]
+            ));
+        }
+    }
+    let split_chord_probe = probe(&x_split_chord, &d_3, &g_split_chord, true, eval_linear3)
+        .map_err(|e| format!("exponent_separated_chord: {e:?}"))?;
+    if split_chord_probe.verdict != Verdict::Mismatch
+        || split_chord_probe.differences[3].projection != 2.0
+    {
+        return Err(format!(
+            "exponent_separated_chord expected Mismatch with finest projection=2.0, got {:?} (proj={})",
+            split_chord_probe.verdict, split_chord_probe.differences[3].projection
+        ));
+    }
+    caught += 1;
+
+    // Exponent-separated y - base witness for projected_changes:
+    // subtracting y - base in binary64 drops 2^-100 and misses the exact -1.0 offset.
+    let x_sep = [2.0_f64.powi(-100), 0.0, 0.25];
+    let g_sep_agree = [2.0_f64.powi(100), -2.0_f64.powi(100), 1.0];
+    let g_sep_wrong = [2.0_f64.powi(100), -2.0_f64.powi(100), 0.0];
+    for h in STEPS {
+        let a = x_sep.map(|v| v - h);
+        let b = x_sep.map(|v| v + h);
+        let unsplit_changes = [&a, &b].map(|shifted| {
+            g_sep_agree
+                .iter()
+                .zip(x_sep.iter().zip(shifted))
+                .map(|(&v, (&base, &y))| v * (y - base))
+                .sum::<f64>()
+        });
+        if a[0] - x_sep[0] != -h || b[0] - x_sep[0] != h || unsplit_changes != [-h, h] {
+            return Err(format!(
+                "exponent-separated y - base meta-control failed at h={h}: unsplit_changes={unsplit_changes:?}"
+            ));
+        }
+    }
+    let sep_agree = probe(&x_sep, &d_3, &g_sep_agree, true, eval_linear3)
+        .map_err(|e| format!("exponent_separated_agree: {e:?}"))?;
+    if sep_agree.verdict != Verdict::Agreement
+        || sep_agree
+            .differences
+            .iter()
+            .any(|d| d.projection != 1.0 || d.projected_changes != [-1.0 - d.h, -1.0 + d.h])
+    {
+        return Err(format!(
+            "exponent_separated_agree failed: {:?}",
+            sep_agree.verdict
+        ));
+    }
+    let sep_wrong = probe(&x_sep, &d_3, &g_sep_wrong, true, eval_linear3)
+        .map_err(|e| format!("exponent_separated_wrong: {e:?}"))?;
+    if sep_wrong.verdict != Verdict::Mismatch
+        || sep_wrong
+            .differences
+            .iter()
+            .any(|d| d.projection != 0.0 || d.projected_changes != [-1.0, -1.0])
+    {
+        return Err(format!(
+            "exponent_separated_wrong expected Mismatch with projected_changes=[-1,-1], got {:?}",
+            sep_wrong.verdict
+        ));
+    }
+    caught += 1;
+
+    // Uncertified binary64 overflow in projection maps to Verdict::Unresolved (never Agreement).
+    let g_overflow = [f64::MAX, f64::MAX, 0.0, 0.0];
+    let overflow_probe = probe(&x_cancel, &d_cancel, &g_overflow, true, eval_cancel)
+        .map_err(|e| format!("projection_overflow_unresolved: {e:?}"))?;
+    if overflow_probe.verdict != Verdict::Unresolved
+        || !overflow_probe.differences[3].projection.is_nan()
+    {
+        return Err(format!(
+            "projection_overflow_unresolved expected Unresolved with NaN projection, got {:?}",
+            overflow_probe.verdict
+        ));
+    }
+    caught += 1;
+
+    // 14. Post-construction Update::decreased() mutation revalidation controls.
+    let make_update = || -> Result<Update, String> {
+        replay_descent(PROTOCOL_ID, &ANALYTIC_X, &ANALYTIC_G, DESCENT_STEP, &d_obs)
+            .map_err(|e| format!("make_update: {e:?}"))
+    };
+    if !make_update()?.decreased() {
+        return Err("fresh Update baseline failed decreased()".into());
+    }
+    let update_mutations: &[(&str, fn(&mut Update))] = &[
+        ("stale_protocol", |u| u.protocol = "directional-f64-v0"),
+        ("updated_score_neg_inf", |u| {
+            u.updated.score = f64::NEG_INFINITY;
+        }),
+        ("updated_score_nan", |u| u.updated.score = f64::NAN),
+        ("updated_score_negative", |u| u.updated.score = -1.0),
+        ("updated_score_above_100", |u| u.updated.score = 100.5),
+        ("original_and_control_score_pos_inf", |u| {
+            u.original.score = f64::INFINITY;
+            u.control.score = f64::INFINITY;
+        }),
+        ("original_and_control_score_above_100", |u| {
+            u.original.score = 105.0;
+            u.control.score = 105.0;
+        }),
+        ("original_and_control_score_nan", |u| {
+            u.original.score = f64::NAN;
+            u.control.score = f64::NAN;
+        }),
+        ("updated_raw_score_nan", |u| u.updated.raw_score = f64::NAN),
+        ("updated_avg_mod_diff_inf", |u| {
+            u.updated.avg_mod_diff_1b = f64::INFINITY;
+        }),
+        ("updated_adb_b_neg_inf", |u| {
+            u.updated.adb_b = f64::NEG_INFINITY;
+        }),
+        ("peak_step_pos_inf", |u| u.peak_step = f64::INFINITY),
+        ("peak_step_nan", |u| u.peak_step = f64::NAN),
+        ("peak_step_zero", |u| u.peak_step = 0.0),
+        ("peak_step_negative", |u| u.peak_step = -DESCENT_STEP),
+        ("peak_step_above_bound", |u| u.peak_step = 2.5),
+        ("original_margin_pos_inf", |u| {
+            u.original.margin = f64::INFINITY;
+            u.original.surface_margins_min = f64::INFINITY;
+        }),
+        ("control_margin_pos_inf", |u| {
+            u.control.margin = f64::INFINITY;
+            u.control.surface_margins_min = f64::INFINITY;
+        }),
+        ("updated_margin_pos_inf", |u| {
+            u.updated.margin = f64::INFINITY;
+            u.updated.surface_margins_min = f64::INFINITY;
+        }),
+        ("original_margin_nan", |u| {
+            u.original.margin = f64::NAN;
+            u.original.surface_margins_min = f64::NAN;
+        }),
+        ("updated_margin_zero", |u| {
+            u.updated.margin = 0.0;
+            u.updated.surface_margins_min = 0.0;
+        }),
+        ("updated_margin_negative", |u| {
+            u.updated.margin = -0.1;
+            u.updated.surface_margins_min = -0.1;
+        }),
+        ("updated_margin_mismatch_surface_min", |u| {
+            u.updated.surface_margins_min = u.updated.margin * 0.5;
+        }),
+        ("consistently_malformed_branch_trunc_db", |u| {
+            u.original.branch.trunc_db.pop();
+            u.control.branch.trunc_db.pop();
+            u.updated.branch.trunc_db.pop();
+        }),
+        ("consistently_invalid_ternary_branch", |u| {
+            u.original.branch.temporal_max.replace_range(0..1, "9");
+            u.control.branch.temporal_max.replace_range(0..1, "9");
+            u.updated.branch.temporal_max.replace_range(0..1, "9");
+        }),
+        ("consistently_unsorted_ste_indices", |u| {
+            u.original.branch.ste_clamped_indices = vec![3, 3];
+            u.control.branch.ste_clamped_indices = vec![3, 3];
+            u.updated.branch.ste_clamped_indices = vec![3, 3];
+        }),
+        ("start_peak_nan", |u| u.start_peak = f64::NAN),
+        ("start_peak_above_1", |u| u.start_peak = 1.5),
+        ("start_peak_neg_zero", |u| {
+            u.start_peak = f64::from_bits(0x8000_0000_0000_0000);
+        }),
+        ("end_peak_mismatch", |u| u.end_peak = 0.0),
+        ("end_peak_nan", |u| u.end_peak = f64::NAN),
+        ("estimate_sample_out_of_range", |u| {
+            u.estimate[0] = 2.0;
+            u.updated_sha256 = sample_digest(&u.estimate);
+        }),
+        ("estimate_empty", |u| u.estimate.clear()),
+        ("start_sha256_equals_updated_sha256", |u| {
+            u.start_sha256 = u.updated_sha256.clone();
+        }),
+        ("start_sha256_invalid_hex", |u| {
+            u.start_sha256 = "Z".repeat(64);
+        }),
+        ("updated_sha256_cleared", |u| u.updated_sha256.clear()),
+    ];
+    for &(label, mutate) in update_mutations {
+        let mut mutated = make_update()?;
+        mutate(&mut mutated);
+        if mutated.decreased() {
+            return Err(format!(
+                "Update::decreased() unexpectedly returned true after mutation {label:?}"
+            ));
+        }
+        caught += 1;
+    }
+
     Ok(caught)
 }
 
@@ -3117,7 +3798,169 @@ mod tests {
     #[test]
     fn planted_controls_all_fail_verifier() {
         let count = run_planted_controls().expect("all planted controls should fail verifier");
-        assert_eq!(count, 64, "expected 64 planted controls, got {count}");
+        assert_eq!(count, 105, "expected 105 planted controls, got {count}");
+    }
+
+    #[test]
+    fn exact_sum_handles_subnormals_extremes_and_ties_to_even() {
+        let tiny = f64::from_bits(1);
+        let mut sub = ExactSum::ZERO;
+        sub.add_f64_product(tiny, tiny, false);
+        assert_eq!(sub.to_f64_scaled(1074), Some(tiny));
+        assert_eq!(sub.to_f64_scaled(0), Some(0.0));
+        sub.add_f64_product(tiny, tiny, true);
+        assert_eq!(sub.to_f64_scaled(1074), Some(0.0));
+
+        // Largest subnormal plus half-ULP rounds up to smallest normal (2^-1022).
+        let mut sub_to_norm = ExactSum::ZERO;
+        assert!(sub_to_norm.add_f64_scaled(f64::from_bits((1u64 << 52) - 1), 0));
+        assert!(sub_to_norm.add_f64_scaled(tiny, -1));
+        assert_eq!(sub_to_norm.to_f64_scaled(0), Some(f64::MIN_POSITIVE));
+
+        // Halfway to smallest subnormal ties to even (0.0); sticky bit breaks tie to 2^-1074.
+        let mut half_sub = ExactSum::ZERO;
+        assert!(half_sub.add_f64_scaled(tiny, -1));
+        assert_eq!(half_sub.to_f64_scaled(0), Some(0.0));
+        half_sub.add_f64_product(tiny, tiny, false);
+        assert_eq!(half_sub.to_f64_scaled(0), Some(tiny));
+
+        // Normal ties-to-even and exponent carry.
+        let mut even_tie = ExactSum::ZERO;
+        assert!(even_tie.add_f64_scaled(2.0_f64.powi(53), 0));
+        assert!(even_tie.add_f64_scaled(1.0, 0));
+        assert_eq!(even_tie.to_f64_scaled(0), Some(2.0_f64.powi(53)));
+
+        let mut odd_tie = ExactSum::ZERO;
+        assert!(odd_tie.add_f64_scaled(2.0_f64.powi(53) + 2.0, 0));
+        assert!(odd_tie.add_f64_scaled(1.0, 0));
+        assert_eq!(odd_tie.to_f64_scaled(0), Some(2.0_f64.powi(53) + 4.0));
+
+        let mut carry = ExactSum::ZERO;
+        assert!(carry.add_f64_scaled(2.0_f64.powi(54), 0));
+        assert!(carry.add_f64_scaled(-1.0, 0));
+        assert_eq!(carry.to_f64_scaled(0), Some(2.0_f64.powi(54)));
+
+        let mut neg_odd_tie = ExactSum::ZERO;
+        assert!(neg_odd_tie.add_f64_scaled(-(2.0_f64.powi(53) + 2.0), 0));
+        assert!(neg_odd_tie.add_f64_scaled(-1.0, 0));
+        assert_eq!(
+            neg_odd_tie.to_f64_scaled(0),
+            Some(-(2.0_f64.powi(53) + 4.0))
+        );
+
+        // Rounding overflow at f64::MAX + half-ULP (2^970) returns None; quarter-ULP stays f64::MAX.
+        let mut max_overflow = ExactSum::ZERO;
+        assert!(max_overflow.add_f64_scaled(f64::MAX, 0));
+        assert!(max_overflow.add_f64_scaled(2.0_f64.powi(970), 0));
+        assert_eq!(max_overflow.to_f64_scaled(0), None);
+
+        let mut max_keep = ExactSum::ZERO;
+        assert!(max_keep.add_f64_scaled(f64::MAX, 0));
+        assert!(max_keep.add_f64_scaled(2.0_f64.powi(969), 0));
+        assert_eq!(max_keep.to_f64_scaled(0), Some(f64::MAX));
+
+        // Full binary64 dynamic range: f64::MAX^2 + 2^-2148 - f64::MAX^2 == 2^-2148.
+        let mut full_range = ExactSum::ZERO;
+        full_range.add_f64_product(f64::MAX, f64::MAX, false);
+        full_range.add_f64_product(tiny, tiny, false);
+        full_range.add_f64_product(f64::MAX, f64::MAX, true);
+        assert_eq!(full_range.to_f64_scaled(1074), Some(tiny));
+    }
+
+    #[test]
+    fn exact_budget_check_rejects_sub_ulp_excess_and_uncertified_returns_unresolved() {
+        let span = 2.0 * STEPS[3];
+        let span_exp = power_of_two_exp(span).unwrap();
+        let slope = 1.0_f64;
+        let budget = 2.0_f64.powi(-14);
+
+        // Exact projection = 1 + 2^-14 + 2^-100 exceeds slope + budget by 2^-100,
+        // even though binary64 rounds projection down to 1 + 2^-14.
+        let mut over = ExactSum::ZERO;
+        assert!(over.add_f64_scaled(slope + budget, span_exp));
+        assert!(over.add_f64_scaled(2.0_f64.powi(-100), span_exp));
+        let rounded = over.to_f64_scaled(-span_exp).unwrap();
+        assert_eq!(rounded, slope + budget);
+        assert!((rounded - slope).abs() <= budget);
+        assert_eq!(within_budget(&over, span, slope, budget), Some(false));
+
+        let mut exact_edge = ExactSum::ZERO;
+        assert!(exact_edge.add_f64_scaled(slope + budget, span_exp));
+        assert_eq!(within_budget(&exact_edge, span, slope, budget), Some(true));
+
+        // Overflow, sub-grid, non-finite, negative budget, and non-dyadic span cannot certify.
+        let mut overflowed = ExactSum::ZERO;
+        assert!(!overflowed.add_f64_scaled(f64::MAX, 2000));
+        assert_eq!(overflowed.to_f64_scaled(0), None);
+        assert_eq!(within_budget(&overflowed, span, slope, budget), None);
+
+        let mut sub_grid = ExactSum::ZERO;
+        assert!(!sub_grid.add_f64_scaled(f64::from_bits(1), -1075));
+        assert_eq!(within_budget(&sub_grid, span, slope, budget), None);
+
+        assert_eq!(within_budget(&exact_edge, 3.0, slope, budget), None);
+        assert_eq!(within_budget(&exact_edge, span, f64::NAN, budget), None);
+        assert_eq!(within_budget(&exact_edge, span, slope, -1.0), None);
+
+        let obs = analytic_eval(&ANALYTIC_X).unwrap();
+        let empty_diff = || BranchDiff {
+            changed_entries: 0,
+            first_change: None,
+        };
+        let fine = [
+            Difference {
+                h: STEPS[2],
+                minus: obs.clone(),
+                plus: obs.clone(),
+                minus_diff: empty_diff(),
+                plus_diff: empty_diff(),
+                slope,
+                one_sided_gap: 0.0,
+                projection: slope,
+                projected_changes: [-STEPS[2], STEPS[2]],
+                budget,
+            },
+            Difference {
+                h: STEPS[3],
+                minus: obs.clone(),
+                plus: obs.clone(),
+                minus_diff: empty_diff(),
+                plus_diff: empty_diff(),
+                slope,
+                one_sided_gap: 0.0,
+                projection: f64::NAN,
+                projected_changes: [0.0, 0.0],
+                budget,
+            },
+        ];
+        assert_eq!(
+            classify_verdict(&obs, &fine, &fine, &[Some(true), None], 0.0, budget, true),
+            Verdict::Unresolved
+        );
+        assert_eq!(
+            classify_verdict(
+                &obs,
+                &fine,
+                &fine,
+                &[Some(true), Some(false)],
+                0.0,
+                budget,
+                true
+            ),
+            Verdict::Mismatch
+        );
+        assert_eq!(
+            classify_verdict(
+                &obs,
+                &fine,
+                &fine,
+                &[Some(true), Some(true)],
+                0.0,
+                budget,
+                true
+            ),
+            Verdict::Agreement
+        );
     }
 
     #[test]
