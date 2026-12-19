@@ -11,6 +11,10 @@
 #[path = "../../verification/waveform_gradient.rs"]
 mod waveform_gradient;
 
+#[cfg(test)]
+#[path = "../../verification/numerical_claims.rs"]
+mod numerical_claims;
+
 use std::io::{self, Write};
 use std::process::ExitCode;
 

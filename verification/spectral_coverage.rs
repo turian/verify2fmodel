@@ -12,7 +12,7 @@ const PAIRS: [(&str, &str); 5] = [
     ("short", "quiet"),
 ];
 
-fn samples(name: &str) -> Vec<i16> {
+pub(super) fn samples(name: &str) -> Vec<i16> {
     let length = match name {
         "short" | "quiet" => 25_599,
         "stereo" | "stereo-invert" | "stereo-attenuate" => 32_768,
@@ -155,12 +155,6 @@ struct Receipt {
     rows: [Observation; 10],
 }
 
-// AudioLabs April 2020. McGill's executables report the two MOVs, not a 2f score.
-fn calibrated(adb: f64, modulation: f64) -> f64 {
-    let x = 0.0282 * modulation + 0.8628;
-    56.1345 / (1.0 + x * x) - 27.1451 * adb + 86.3515
-}
-
 fn verify(receipt: &Receipt) -> Result<(), String> {
     if receipt.inputs.len() != 8 {
         return Err("wrong input count".into());
@@ -186,10 +180,10 @@ fn verify(receipt: &Receipt) -> Result<(), String> {
         );
         // AFsp's original %g print has six significant digits. The additional
         // trace reports the frame count and 17 digits of the same C variables.
-        if obs.stock.bounds != limits
+        if obs.stock.modulation.is_sign_negative()
+            || obs.stock.bounds != limits
             || obs.planned_bounds != limits
             || obs.stock.adb != format!("{:.5e}", obs.afsp.adb).parse::<f64>().unwrap()
-            || obs.stock.modulation.is_sign_negative()
             || obs.stock.modulation
                 != format!("{:.5e}", obs.afsp.modulation)
                     .parse::<f64>()
@@ -197,26 +191,33 @@ fn verify(receipt: &Receipt) -> Result<(), String> {
         {
             return Err(format!("{from} -> {to}: stock AFsp features or bounds"));
         }
+        let reversed_tail = matches!(from, "late" | "early");
         for (name, reference) in [("McGill", &obs.mcgill), ("AFsp", &obs.afsp)] {
             let label = format!("{from} -> {to}: {name}");
             if reference.bounds != limits || reference.frames != frames {
                 return Err(format!("{label} bounds or frames"));
             }
-            let raw = calibrated(reference.adb, reference.modulation);
-            if !raw.is_finite()
-                || !reference.modulation.is_finite()
-                || reference.modulation.is_sign_negative()
-                || (blind && (reference.adb != 0.0 || reference.modulation != 0.0 || raw <= 100.0))
-                || (frames <= 24 && (reference.modulation != 0.0 || reference.adb == 0.0))
-                || (matches!(from, "late" | "early") && raw >= 0.0)
-                || (!blind && from != "late" && from != "early" && !(0.0 < raw && raw < 100.0))
-            {
-                return Err(format!("{label} features or calibration branch"));
+            let raw = verify2fmodel::april_2020_raw(reference.modulation, reference.adb)
+                .ok_or_else(|| format!("{label} non-finite calibration"))?;
+            if reference.modulation.is_sign_negative() {
+                return Err(format!("{label} negative modulation"));
+            }
+            if blind && (raw <= 100.0 || reference.adb != 0.0 || reference.modulation != 0.0) {
+                return Err(format!("{label} blind-region calibration"));
+            }
+            if reversed_tail && raw >= 0.0 {
+                return Err(format!("{label} reversed tail calibration"));
+            }
+            if frames <= 24 && (reference.modulation != 0.0 || reference.adb == 0.0) {
+                return Err(format!("{label} short clip"));
+            }
+            if !blind && !reversed_tail && !(0.0 < raw && raw < 100.0) {
+                return Err(format!("{label} interior calibration"));
             }
         }
         // The target for Torch parity is v1r0. AFsp has different MOVs on
         // the detectable controls, and we check its outputs separately above.
-        let target = calibrated(obs.mcgill.adb, obs.mcgill.modulation);
+        let target = verify2fmodel::april_2020_raw(obs.mcgill.modulation, obs.mcgill.adb).unwrap();
         for (device, details, release) in [
             ("CPU", &obs.cpu, &obs.wheel_cpu),
             ("CUDA", &obs.cuda, &obs.wheel_cuda),
@@ -240,6 +241,12 @@ fn verify(receipt: &Receipt) -> Result<(), String> {
                 }
                 if frames <= 24 && values.avg_mod_diff_1b != 0.0 {
                     return Err(format!("{label} short clip"));
+                }
+                if blind && values.raw <= 100.0 {
+                    return Err(format!("{label} blind-region score"));
+                }
+                if reversed_tail && values.raw >= 0.0 {
+                    return Err(format!("{label} reversed tail score"));
                 }
                 if !values.raw.is_finite()
                     || (target - values.raw).abs() > 1e-12
@@ -278,8 +285,8 @@ fn replay_both_orders_and_reject_planted_mistakes() {
         (5, |o| o.cpu.active_frames = 32, "active frames"),
         (4, |o| o.wheel_cpu.public = 99.0, "public score"),
         (6, |o| o.afsp.adb = f64::NAN, "features"),
-        (8, |o| o.mcgill.modulation = -0.0, "McGill features"),
-        (8, |o| o.afsp.modulation = -0.0, "AFsp features"),
+        (8, |o| o.mcgill.modulation = -0.0, "McGill negative modulation"),
+        (8, |o| o.afsp.modulation = -0.0, "AFsp negative modulation"),
         (8, |o| o.stock.modulation = -0.0, "stock AFsp features"),
         (8, |o| o.cuda.values.avg_mod_diff_1b = -0.0, "CUDA features"),
         (8, |o| o.wheel_cpu.values.avg_mod_diff_1b = -0.0, "CPU features"),
@@ -289,5 +296,68 @@ fn replay_both_orders_and_reject_planted_mistakes() {
         mutate(&mut planted.rows[row]);
         let err = verify(&planted).unwrap_err();
         assert!(err.contains(reason), "{err}");
+    }
+    // Require the exact branch, even if another consistency check would
+    // reject the same mutation later.
+    for (row, mutate, reason) in [
+        (
+            4,
+            (|o: &mut Observation| o.mcgill.adb = f64::NAN) as fn(&mut Observation),
+            "half -> late: McGill non-finite calibration",
+        ),
+        (
+            4,
+            |o| o.mcgill.adb = 1.0,
+            "half -> late: McGill blind-region calibration",
+        ),
+        (
+            5,
+            |o| o.mcgill.adb = 0.0,
+            "late -> half: McGill reversed tail calibration",
+        ),
+        (
+            4,
+            |o| o.cpu.values.raw = 99.0,
+            "half -> late: CPU blind-region score",
+        ),
+        (
+            5,
+            |o| o.wheel_cuda.values.raw = 0.0,
+            "late -> half: CUDA reversed tail score",
+        ),
+        (
+            7,
+            |o| o.cuda.values.raw = 1.0,
+            "early -> half: CUDA reversed tail score",
+        ),
+        (
+            4,
+            |o| o.stock.modulation = -0.0,
+            "half -> late: stock AFsp features or bounds",
+        ),
+        (
+            4,
+            |o| o.afsp.modulation = -0.0,
+            "half -> late: AFsp negative modulation",
+        ),
+        (
+            4,
+            |o| o.mcgill.modulation = -0.0,
+            "half -> late: McGill negative modulation",
+        ),
+        (
+            4,
+            |o| o.wheel_cpu.values.avg_mod_diff_1b = -0.0,
+            "half -> late: CPU features",
+        ),
+        (
+            8,
+            |o| o.cuda.values.avg_mod_diff_1b = -0.0,
+            "short -> quiet: CUDA features",
+        ),
+    ] {
+        let mut planted = load();
+        mutate(&mut planted.rows[row]);
+        assert_eq!(verify(&planted).unwrap_err(), reason);
     }
 }

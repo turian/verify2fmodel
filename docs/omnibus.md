@@ -122,10 +122,12 @@ opposing-terms JVP stability for
 [`MetricState.lean`](../formal/lean/MetricState.lean) (checked `int64`
 count-addition preconditions and zero-count state-consistency invariants for
 [torch2fmodel#478](https://github.com/turian/torch2fmodel/issues/478) /
-[verify2fmodel#353](https://github.com/turian/verify2fmodel/issues/353)), and
-[the spectral power identity](../formal/lean/Model.lean) (sign reversal of both
-components leaves squared magnitude unchanged under the real sign laws) against
-separately written statements in [`Challenge.lean`](../Challenge.lean). The two private-helper examples
+[verify2fmodel#353](https://github.com/turian/verify2fmodel/issues/353)),
+[numerical contracts](numerical-contracts.md) and
+[two algebraic identities](../formal/lean/Model.lean) against
+separately written statements in [`Challenge.lean`](../Challenge.lean). Under the real sign laws, reversing the signs of both spectral components preserves squared magnitude. For symmetric zero-diagonal distances in common integer units, the quadratic form at (1, −2, 1) equals 2D₀₂ − 4D₀₁ − 4D₁₂. We use this expansion to check the six directed distances in [the triangle witness](https://github.com/turian/verify2fmodel/issues/162) separately from binary64 rounding.
+
+The two private-helper examples
 (`five201At1024` and `single201At1028`) remain outside Comparator because their
 statements name module-private definitions; we still verify their `#print axioms`
 reports in [`scripts/check_axioms.rs`](../scripts/check_axioms.rs) (`PCM_BOUNDS_PUBLIC`
@@ -143,9 +145,9 @@ We run `lake check` and `lake comparator --paranoid`. The [configuration](../com
 permits only `propext`, `Quot.sound` and `Classical.choice`.
 
 On every run, [`check_statement.rs`](../scripts/check_statement.rs) replays the
-original proofs across all six kernels, injects twelve provable weakenings and one
+original proofs across all six kernels, injects eighteen provable weakenings and one
 undeclared axiom, requires Comparator to reject each with the exact expected
-error, and then replays the restored proofs across all six kernels. The twelve
+error, and then replays the restored proofs across all six kernels. The eighteen
 weakening controls add `a = b` to `fiveMagnitudeSum_le` (`PcmBounds`), `r ≠ []`
 to `bounds_exchange` (`PcmBounds`), `l = r` to `reverse_correct`
 (`ReverseEndpoint`), `r ≠ []` to `bounds_snd_eq_upper` (`EndpointBridge`),
@@ -155,7 +157,11 @@ add `left = right` to `onset_delay` (`McGillBlock`), `L = R` to
 `pre ≠ []` to `laterBlocksPreserveStart` (`BoundsSpec`), `d = c` to
 `canceling_opposing_jvp_zero` (`WeightedMean`), `cur = inc` to
 `metric_state_checked_addition_contract` (`MetricState`), and `re = im` to
-`polarity_invariant` (`SpectralPower`). The extra-axiom
+`polarity_invariant` (`SpectralPower`). We also restrict `frame_displacement`
+to equal onsets, `detection_margin` to zero error, `ulp_order` to a nonnegative
+first encoding, `accumulator_range` to squares and `score_bounds` to the unit
+argument (`Verification`). For `ScoreDistance.symmetric_quadratic_form`
+we add `d01 = d12`. The extra-axiom
 control replaces the proof of the one-sample bound `pcm16MagnitudeBound` with an
 undeclared axiom. In the initial
 [boundary run](https://github.com/turian/verify2fmodel/actions/runs/49517757769/job/152448820660),
@@ -166,8 +172,8 @@ required all six outcomes twice and rejected the undeclared axiom. Alongside
 Comparator, [`scripts/check_axioms.rs`](../scripts/check_axioms.rs)
 ([verify2fmodel#331](https://github.com/turian/verify2fmodel/pull/331),
 [verify2fmodel#338](https://github.com/turian/verify2fmodel/pull/338)) runs a
-full-name JSON axiom audit (`-Dpp.fullNames=true`, `187` reports covering `76`
-`Model`, `71` `Challenge`, and `40` `StatementChecks` declarations), scans all
+full-name JSON axiom audit (`-Dpp.fullNames=true`, `223` reports covering `94`
+`Model`, `89` `Challenge`, and `40` `StatementChecks` declarations), scans all
 `19` Lean files (recursively covering `formal/lean/` and `formal/aeneas/`, plus
 `Challenge.lean` and `formal/replay/Replay.lean`) with a comment-, string-, and
 guillemet-aware `41`-form escape scanner, rejects duplicate keys in

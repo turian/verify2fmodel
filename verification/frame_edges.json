@@ -1,0 +1,66 @@
+{
+  "meta": {
+    "torch": "2.16.0+cu132",
+    "gpu": "NVIDIA L4",
+    "package": "0.9.4",
+    "octave": "GNU Octave, version 8.4.0",
+    "main": "9858270789f7cff30d86d3b5c92ea7db92f8bb88",
+    "l4_observer": "dfa0c489ebc3211d8656fd7e99b7fc3a786f5609c7a4500bbd5ca655ebb4c7b7",
+    "driver_observer": "b627f0dd55a0b2ff308d81812db98c2c23c2cf94b59a9cbf9a687c09f39fc6d4"
+  },
+  "pcm": {
+    "ref": "ff3e314fd44b50e9d13021a3b32f16a619403b8c3a41d4b9b56c876e7cf3a7db",
+    "deg": "2c287effdcfcecf551de2c3d2a7ab81ecdc4aa0079d2bb03035d7e98a2827f69",
+    "half": "d5f09577621009c90a470b98e48cf2b60843e09e56b1573b7517a4bd197e3b17",
+    "penultimate": "ca900dff87d8ad21e4d91f5df0fc5219fad2d65f9228969a68f2bb7a53f7009d",
+    "last": "4ad93b31e88d90e28ad95cade9136b8c17dda4076b20fa26f1dbdabab6327b7d",
+    "past": "644067cbf266259b30b4a61f95cace95497df09b5be0552b7aceb38f2beeb795"
+  },
+  "wav": {
+    "ref": "cf1df2c384e47ebb64096b5d11a3950128d8216250fd9a25fe2bca950ed7fbbd",
+    "deg": "4afc4431a6e9e147df43bdf97250ba7f6feca0422b909176fbc1c08f9c807de3",
+    "half": "b1716be4ba9391ad705bb354399a6570ef19bb8cd78b22d0a2b3bea41683f0e9",
+    "penultimate": "cbe996a42fc0786f34bf47b0d84852299eef4ee1a5fe95bbe0d1d0bc3224204e",
+    "last": "4ef8327eba0854ac8823d5d7534cf4490d51d98bbc08efca17147af3d3db5433",
+    "past": "1312932737d6efa89d9d15b67cb976520fc97f7c82c2e0e46985b2ca908a8e97"
+  },
+  "half": {
+    "mcgill": {"adb":0,"mod":0,"frames":32,"samples":[0,0,0,0]},
+    "afsp": {"adb":0,"mod":0,"frames":32,"samples":[0,0,0,0]},
+    "wheel_cpu": {"adb":0,"mod":0,"raw":118.53089282462454,"clipped":100,"public":100,"frames":32,"samples":[0,0,0,0]},
+    "development_cpu": {"adb":0,"mod":0,"raw":118.53089282462454,"clipped":100,"public":100,"frames":32,"samples":[0,0,0,0]},
+    "wheel_cuda": {"adb":0,"mod":0,"raw":118.53089282462454,"clipped":100,"public":100,"frames":32,"samples":[0,0,0,0]},
+    "development_cuda": {"adb":0,"mod":0,"raw":118.53089282462454,"clipped":100,"public":100,"frames":32,"samples":[0,0,0,0]}
+  },
+  "penultimate": {
+    "mcgill": {"adb":0,"mod":2.597918443127434e-7,"frames":32,"samples":[32767,0,0.00021563437116510904,0]},
+    "afsp": {"adb":0,"mod":2.5979145852202595e-7,"frames":32,"samples":[32767,0,0.00021564095200470883,0]},
+    "wheel_cpu": {"adb":0,"mod":2.5979184548659877e-7,"raw":118.53089259141808,"clipped":100,"public":100,"frames":32,"samples":[32767,0,0.00021563437116510904,0]},
+    "development_cpu": {"adb":0,"mod":2.5979184548659877e-7,"raw":118.53089259141808,"clipped":100,"public":100,"frames":32,"samples":[32767,0,0.00021563437116510904,0]},
+    "wheel_cuda": {"adb":0,"mod":2.597918460233377e-7,"raw":118.53089259141808,"clipped":100,"public":100,"frames":32,"samples":[32767,0,0.00021563437116510904,0]},
+    "development_cuda": {"adb":0,"mod":2.597918460233377e-7,"raw":118.53089259141808,"clipped":100,"public":100,"frames":32,"samples":[32767,0,0.00021563437116510904,0]}
+  },
+  "last": {
+    "mcgill": {"adb":0,"mod":0,"frames":32,"samples":[0,32767,0,0]},
+    "afsp": {"adb":0,"mod":0,"frames":32,"samples":[0,32767,0,0]},
+    "wheel_cpu": {"adb":0,"mod":0,"raw":118.53089282462454,"clipped":100,"public":100,"frames":32,"samples":[0,32767,0,0]},
+    "development_cpu": {"adb":0,"mod":0,"raw":118.53089282462454,"clipped":100,"public":100,"frames":32,"samples":[0,32767,0,0]},
+    "wheel_cuda": {"adb":0,"mod":0,"raw":118.53089282462454,"clipped":100,"public":100,"frames":32,"samples":[0,32767,0,0]},
+    "development_cuda": {"adb":0,"mod":0,"raw":118.53089282462454,"clipped":100,"public":100,"frames":32,"samples":[0,32767,0,0]}
+  },
+  "past": {
+    "mcgill": {"adb":0,"mod":0,"frames":32,"samples":[0,0,0,0]},
+    "afsp": {"adb":0,"mod":0,"frames":32,"samples":[0,0,0,0]},
+    "wheel_cpu": {"adb":0,"mod":0,"raw":118.53089282462454,"clipped":100,"public":100,"frames":32,"samples":[0,0,0,0]},
+    "development_cpu": {"adb":0,"mod":0,"raw":118.53089282462454,"clipped":100,"public":100,"frames":32,"samples":[0,0,0,0]},
+    "wheel_cuda": {"adb":0,"mod":0,"raw":118.53089282462454,"clipped":100,"public":100,"frames":32,"samples":[0,0,0,0]},
+    "development_cuda": {"adb":0,"mod":0,"raw":118.53089282462454,"clipped":100,"public":100,"frames":32,"samples":[0,0,0,0]}
+  },
+  "deg": {
+    "mcgill": {"adb":2.258164647488983,"mod":0.00003714800321449606,"pc":0.03509891994944303,"qc":0.4211878796183985,"warmup":1},
+    "wheel_cpu": {"adb":2.2581646474889836,"mod":0.000037148003214490344,"raw":57.23275430556345,"clipped":57.23275430556345,"public":57.23275430556345,"pc":0.03509891994944303,"qc":0.4211878796183985},
+    "development_cpu": {"adb":2.2581646474889836,"mod":0.000037148003214490344,"raw":57.23275430556345,"clipped":57.23275430556345,"public":57.23275430556345,"pc":0.03509891994944303,"qc":0.4211878796183985},
+    "wheel_cuda": {"adb":2.2581646474889836,"mod":0.00003714800321448752,"raw":57.23275430556345,"clipped":57.23275430556345,"public":57.23275430556345,"pc":0.03509891994944181,"qc":0.42118787961839815},
+    "development_cuda": {"adb":2.2581646474889836,"mod":0.00003714800321448752,"raw":57.23275430556345,"clipped":57.23275430556345,"public":57.23275430556345,"pc":0.03509891994944181,"qc":0.42118787961839815}
+  }
+}

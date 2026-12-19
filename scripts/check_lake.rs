@@ -49,7 +49,25 @@ import Model
 #check @TwoF.Bounds.laterBlocksPreserveStart
 #check @WeightedMean.constant_weightGrad_zero
 #check @WeightedMean.canceling_opposing_jvp_zero
+#check @Verification.retained_frames
+#check @Verification.frame_displacement
+#check @Verification.detection_margin
+#check @Verification.ulp_order
+#check @Verification.int64_span
+#check @Verification.accumulator_range
+#check @Verification.quotient_order
+#check @Verification.series_step
+#check @Verification.series_bounds
+#check @Verification.variable_range
+#check @Verification.log_refines
+#check @Verification.score_order
+#check @Verification.score_refines
+#check @Verification.closed_limit
+#check @Verification.score_bounds
+#check @Verification.rounding_bin
+#check @Verification.window_endpoints
 #check @SpectralPower.polarity_invariant
+#check @ScoreDistance.symmetric_quadratic_form
 #check @MetricState.checked_int64_add_precondition
 #check @MetricState.metric_state_checked_addition_contract
 

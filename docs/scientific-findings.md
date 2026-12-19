@@ -128,8 +128,12 @@ ADBB and 2.85 × 10⁻¹⁴ or less for AvgModDiff1B.
   samples (48.4375% of the file) with ±32767 counts. Both features stayed zero.
   Extending the same noise into the last 1024 samples of that frame lowered
   the score. Reversing the pair brought the entire tail into the schedule.
-  We reconstructed the read extent from the frame count and window geometry.
-  We did not trace memory accesses.
+  We then changed a single sample from zero to +32767. At 33791 the last
+  frame contained that value, but the Hann window multiplied it by zero.
+  At 33792 the change never entered that frame. At 33790 the windowed value
+  was about 0.000216 and AvgModDiff1B rose to about 2.60 × 10⁻⁷. All three
+  clipped scores stayed at 100. These [measurements](../verification/frame_edges.json)
+  concern transform inputs. They do not establish which file bytes the OS read.
 - **Short clips.** Even with full activity, 25599 samples yield just 24 frames.
   The modulation reducer skips the first 24 frames from file origin, leaving
   AvgModDiff1B zero. ADBB differed from zero in both orders.
@@ -172,6 +176,21 @@ same normalized inputs. The temporary observer SHA-256 was
 The [Rust replay](../verification/spectral_coverage.rs) runs in the existing
 `score-laws` tests. It checks the frozen evidence without rerunning external
 software or qualifying a future wheel.
+
+In a [second L4 run](https://modal.com/apps/turian/main/ap-FXhzzLKofIXpoFKy5Pqoum)
+with the same pins we recorded the last two samples entering and leaving
+the window multiplication in `PQDFTFrame.m`, AFsp’s `PQ_DFTFrame` and the
+Torch `batch._frame_power` and `torch.fft.rfft` calls. We counted 32 test
+frames in each mono case. We also replayed the
+[stereo frame-6 witness](../adapters/mcgill/README.md) and recorded the
+pooled detection values on CPU and CUDA. We read the stereo McGill MOVs
+[directly at the driver](https://modal.com/apps/turian/main/ap-dB4pxeImxr5tnRYmTh4his)
+to preserve its one-frame warm-up. Recomputing with zero warm-up gives
+AvgModDiff1B 0.0000253043 instead of 0.0000371480.
+The [receipt](../verification/frame_edges.json) pins both observer hashes
+and gives PCM and WAV digests. [Rust](../verification/frame_edges.rs)
+reconstructs the payloads, checks the frame samples and compares features
+and raw scores to 10⁻¹² absolute error against McGill v1r0.
 
 ---
 

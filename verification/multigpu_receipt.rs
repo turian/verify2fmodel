@@ -20,6 +20,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 use std::process::ExitCode;
+use verify2fmodel::april_2020_raw;
 
 const RECEIPT_SCHEMA: &str = "multigpu-cuda-receipt-v1";
 const PINNED_WHEEL_SHA256: &str =
@@ -210,13 +211,9 @@ fn sha256_f64_le(values: &[f64]) -> String {
     format!("{:x}", hasher.finalize())
 }
 
-fn april_2020_raw_score(avg_mod_diff_1b: f64, adb_b: f64) -> f64 {
-    let mod_term = -0.0282_f64 * avg_mod_diff_1b - 0.8628_f64;
-    56.1345_f64 / (1.0_f64 + mod_term * mod_term) - 27.1451_f64 * adb_b + 86.3515_f64
-}
-
 fn verify_lane_score(lane: usize, m: f64, a: f64, raw: f64, clipped: f64) -> Result<(), String> {
-    let expected_raw = april_2020_raw_score(m, a);
+    let expected_raw = april_2020_raw(m, a)
+        .ok_or_else(|| format!("lane {lane} calibration overflow"))?;
     if !raw.is_finite() || (raw - expected_raw).abs() > 1e-12 {
         return Err(format!(
             "lane {lane} raw score {raw} disagrees with April 2020 calibration {expected_raw} from features ({m}, {a})"
@@ -752,7 +749,7 @@ fn run_planted_controls() -> Result<usize, String> {
             Box::new(|r| {
                 r.fixture_witness.avg_mod_diff_1b[0] = 0.0;
                 r.fixture_witness.avg_mod_diff_1b_bits[0] = "0000000000000000".into();
-                let new_raw = april_2020_raw_score(0.0, r.fixture_witness.adb_b[0]);
+                let new_raw = april_2020_raw(0.0, r.fixture_witness.adb_b[0]).unwrap();
                 r.fixture_witness.raw_scores[0] = new_raw;
                 r.fixture_witness.raw_bits[0] = format!("{:016x}", new_raw.to_bits());
                 r.fixture_witness.clipped_scores[0] = new_raw.clamp(0.0, 100.0);
@@ -785,7 +782,7 @@ fn run_planted_controls() -> Result<usize, String> {
                 // and recompute EVERY bit string and SHA-256 digest consistently!
                 let fake_m = 20.0_f64;
                 let fake_a = 1.5_f64;
-                let fake_raw = april_2020_raw_score(fake_m, fake_a);
+                let fake_raw = april_2020_raw(fake_m, fake_a).unwrap();
                 let fake_clipped = fake_raw.clamp(0.0, 100.0);
                 r.fixture_witness.avg_mod_diff_1b[0] = fake_m;
                 r.fixture_witness.avg_mod_diff_1b_bits[0] = format!("{:016x}", fake_m.to_bits());
@@ -935,7 +932,7 @@ fn run_planted_controls() -> Result<usize, String> {
                     format!("{:016x}", 0.01_f64.to_bits());
                 r.fixture_witness.adb_b[0] = 0.01;
                 r.fixture_witness.adb_b_bits[0] = format!("{:016x}", 0.01_f64.to_bits());
-                let raw = april_2020_raw_score(0.01, 0.01);
+                let raw = april_2020_raw(0.01, 0.01).unwrap();
                 r.fixture_witness.raw_scores[0] = raw;
                 r.fixture_witness.raw_bits[0] = format!("{:016x}", raw.to_bits());
                 r.fixture_witness.clipped_scores[0] = raw.clamp(0.0, 100.0);

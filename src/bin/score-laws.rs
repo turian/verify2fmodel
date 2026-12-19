@@ -211,13 +211,9 @@ fn check_row(
         return Err(format!("{label} non-finite score"));
     }
     // AudioLabs April 2020 calibration. Allow binary64 rounding only.
-    let offset = 0.0282 * row.avg_mod_diff_1b + 0.8628;
-    let denom = 1.0 + offset * offset;
-    if !offset.is_finite() || !denom.is_finite() {
-        return Err(format!("{label} calibration overflow"));
-    }
-    let raw = 56.1345 / denom - 27.1451 * row.adb_b + 86.3515;
-    if !raw.is_finite() || (raw - row.raw).abs() >= 1e-12 {
+    let raw = verify2fmodel::april_2020_raw(row.avg_mod_diff_1b, row.adb_b)
+        .ok_or_else(|| format!("{label} calibration overflow"))?;
+    if (raw - row.raw).abs() >= 1e-12 {
         return Err(format!("{label} expected raw {raw}, observed {}", row.raw));
     }
     let clamped = row.raw.clamp(0.0, 100.0);
@@ -421,6 +417,10 @@ fn normalized(
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "../../verification/frame_edges.rs"]
+mod frame_edges;
 
 #[cfg(test)]
 #[path = "../../verification/spectral_coverage.rs"]
@@ -929,16 +929,26 @@ mod tests {
                 .collect()
         };
 
-        // Pinned 6-distance table from verify2fmodel#162 (square waves, amplitudes 8, 12, 16;
+        // Six distances from https://github.com/turian/verify2fmodel/issues/162
+        // (square waves, amplitudes 8, 12, 16,
         // 65,536 samples, 64 retained frames): v^T D v = +0.41723 for v = (1, -2, 1).
         let measured = make_tri_matrix([
             [0.0, 4.951_138_31, 16.725_526_47],
             [3.287_043_20, 0.0, 4.072_627_16],
             [14.542_698_40, 3.114_689_30, 0.0],
         ]);
+        // The exact integer expansion in ScoreDistance.symmetric_quadratic_form
+        // uses half-units, summing each pair of directed distances in 10⁻⁸ points.
+        let [d01, d02, d12]: [i64; 3] = [
+            495_113_831 + 328_704_320,
+            1_672_552_647 + 1_454_269_840,
+            407_262_716 + 311_468_930,
+        ];
+        let exact = 2 * d02 - 4 * d01 - 4 * d12;
+        assert_eq!(exact, 83_445_786);
         let quad = mean_quadratic_form(&measured);
         assert!(
-            (quad - 0.417_228_93).abs() < 1e-8,
+            (quad - exact as f64 / 200_000_000.0).abs() < 1e-8,
             "unexpected v^T D v: {quad}"
         );
         assert_eq!(format!("{quad:+.5}"), "+0.41723");
@@ -975,7 +985,7 @@ mod tests {
         assert!(!triangle(&zero_quad_only));
 
         // Negative control 5: permuting points 0 and 1 flips the sign of v^T D v
-        // on the measured #162 table and must be rejected.
+        // on the measured table above and must be rejected.
         let permuted = make_tri_matrix([
             [0.0, 3.287_043_20, 4.072_627_16],
             [4.951_138_31, 0.0, 16.725_526_47],

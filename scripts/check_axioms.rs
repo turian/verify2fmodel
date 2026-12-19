@@ -224,7 +224,27 @@ const WEIGHTED_MEAN_PRIVATE: &[&str] = &[
     "opposing_jvp_num_zero",
 ];
 
-const POWER_PUBLIC: &[&str] = &["SpectralPower.polarity_invariant"];
+const MODEL_PUBLIC: &[&str] = &[
+    "Verification.retained_frames",
+    "Verification.frame_displacement",
+    "Verification.detection_margin",
+    "Verification.ulp_order",
+    "Verification.int64_span",
+    "Verification.accumulator_range",
+    "Verification.quotient_order",
+    "Verification.series_step",
+    "Verification.series_bounds",
+    "Verification.variable_range",
+    "Verification.log_refines",
+    "Verification.score_order",
+    "Verification.score_refines",
+    "Verification.closed_limit",
+    "Verification.score_bounds",
+    "Verification.rounding_bin",
+    "Verification.window_endpoints",
+    "SpectralPower.polarity_invariant",
+    "ScoreDistance.symmetric_quadratic_form",
+];
 const METRIC_STATE_PUBLIC: &[&str] = &[
     "MetricState.checked_int64_add_precondition",
     "MetricState.metric_state_consistency_preserved",
@@ -347,7 +367,25 @@ const CHALLENGE_THEOREMS: &[&str] = &[
     "MetricState.checked_int64_add_precondition",
     "MetricState.metric_state_consistency_preserved",
     "MetricState.metric_state_checked_addition_contract",
+    "Verification.retained_frames",
+    "Verification.frame_displacement",
+    "Verification.detection_margin",
+    "Verification.ulp_order",
+    "Verification.int64_span",
+    "Verification.accumulator_range",
+    "Verification.quotient_order",
+    "Verification.series_step",
+    "Verification.series_bounds",
+    "Verification.variable_range",
+    "Verification.log_refines",
+    "Verification.score_order",
+    "Verification.score_refines",
+    "Verification.closed_limit",
+    "Verification.score_bounds",
+    "Verification.rounding_bin",
+    "Verification.window_endpoints",
     "SpectralPower.polarity_invariant",
+    "ScoreDistance.symmetric_quadratic_form",
 ];
 
 const CHALLENGE_PRIVATE: &[&str] = &[
@@ -515,9 +553,9 @@ const FILE_SPECS: [FileSpec; 19] = [
     },
     FileSpec {
         path: MODEL,
-        public_theorems: POWER_PUBLIC,
+        public_theorems: MODEL_PUBLIC,
         private_theorems: &[],
-        inline_prints: POWER_PUBLIC,
+        inline_prints: MODEL_PUBLIC,
         rename_probe: Some("polarity_invariant"),
         allowed_challenge_sorries: 0,
     },
@@ -1385,7 +1423,7 @@ fn all_model_theorems() -> Vec<&'static str> {
         BOUNDS_SPEC_PUBLIC,
         WEIGHTED_MEAN_PUBLIC,
         METRIC_STATE_PUBLIC,
-        POWER_PUBLIC,
+        MODEL_PUBLIC,
     ] {
         all.extend_from_slice(list);
     }

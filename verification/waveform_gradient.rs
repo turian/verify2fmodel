@@ -981,6 +981,8 @@ pub struct Difference {
     pub slope: f64,
     /// Forward minus backward slope, both anchored at the original score.
     pub one_sided_gap: f64,
+    /// Rounded centered projection. NaN when unrepresentable, even if the
+    /// exact numerator already certifies disagreement with the slope.
     pub projection: f64,
     /// Predicted score changes on the two rounded displacements, minus then plus.
     pub projected_changes: [f64; 2],
@@ -1423,8 +1425,15 @@ pub fn probe(
             power_of_two_exp(span).and_then(|span_exp| projection_num.to_f64_scaled(-span_exp));
         let projected_change_opts =
             [&a, &b].map(|shifted| exact_dot_diff(g, shifted, x).to_f64_scaled(0));
-        let certified_agreement = match (projection_opt, projected_change_opts) {
-            (Some(_), [Some(_), Some(_)]) => within_budget(&projection_num, span, slope, budget),
+        // A missing binary64 diagnostic must never certify agreement. An
+        // exact excess over the scaled budget can still disprove it.
+        let certified_agreement = match within_budget(&projection_num, span, slope, budget) {
+            Some(false) => Some(false),
+            Some(true)
+                if projection_opt.is_some() && projected_change_opts.iter().all(Option::is_some) =>
+            {
+                Some(true)
+            }
             _ => None,
         };
         let projection = projection_opt.unwrap_or(f64::NAN);
@@ -1534,16 +1543,16 @@ pub fn replay_probe(
 
 #[derive(Debug)]
 pub struct Update {
-    pub protocol: &'static str,
-    pub original: Observation,
-    pub control: Observation,
-    pub updated: Observation,
-    pub estimate: Vec<f64>,
-    pub start_sha256: String,
-    pub updated_sha256: String,
-    pub start_peak: f64,
-    pub end_peak: f64,
-    pub peak_step: f64,
+    protocol: &'static str,
+    original: Observation,
+    control: Observation,
+    updated: Observation,
+    estimate: Vec<f64>,
+    start_sha256: String,
+    updated_sha256: String,
+    start_peak: f64,
+    end_peak: f64,
+    peak_step: f64,
 }
 
 impl Update {
@@ -3650,6 +3659,8 @@ pub fn run_planted_controls() -> Result<usize, String> {
             ));
         }
     }
+    // A centered check cannot detect the shared -1 offset of both
+    // one-sided predictions. Keep these diagnostics visible independently.
     let sep_agree = probe(&x_sep, &d_3, &g_sep_agree, true, eval_linear3)
         .map_err(|e| format!("exponent_separated_agree: {e:?}"))?;
     if sep_agree.verdict != Verdict::Agreement
@@ -3678,15 +3689,16 @@ pub fn run_planted_controls() -> Result<usize, String> {
     }
     caught += 1;
 
-    // Uncertified binary64 overflow in projection maps to Verdict::Unresolved (never Agreement).
+    // The two MAX terms cannot round to a finite projection. Their exact
+    // sum still disproves agreement with the finite slope 1.
     let g_overflow = [f64::MAX, f64::MAX, 0.0, 0.0];
     let overflow_probe = probe(&x_cancel, &d_cancel, &g_overflow, true, eval_cancel)
-        .map_err(|e| format!("projection_overflow_unresolved: {e:?}"))?;
-    if overflow_probe.verdict != Verdict::Unresolved
+        .map_err(|e| format!("projection_overflow_mismatch: {e:?}"))?;
+    if overflow_probe.verdict != Verdict::Mismatch
         || !overflow_probe.differences[3].projection.is_nan()
     {
         return Err(format!(
-            "projection_overflow_unresolved expected Unresolved with NaN projection, got {:?}",
+            "projection_overflow_mismatch expected Mismatch with NaN projection, got {:?}",
             overflow_probe.verdict
         ));
     }
@@ -3785,7 +3797,17 @@ pub fn run_planted_controls() -> Result<usize, String> {
             u.estimate[0] = 2.0;
             u.updated_sha256 = sample_digest(&u.estimate);
         }),
-        ("estimate_empty", |u| u.estimate.clear()),
+        ("nonpeak_nan", |u| {
+            u.estimate[1] = f64::NAN;
+            // f64::max silently ignores the NaN. Make every other field valid.
+            assert_eq!(peak_amplitude(&u.estimate).to_bits(), u.end_peak.to_bits());
+            u.updated_sha256 = sample_digest(&u.estimate);
+        }),
+        ("estimate_empty", |u| {
+            u.estimate.clear();
+            u.end_peak = peak_amplitude(&u.estimate);
+            u.updated_sha256 = sample_digest(&u.estimate);
+        }),
         ("start_sha256_equals_updated_sha256", |u| {
             u.start_sha256 = u.updated_sha256.clone();
         }),
@@ -3834,7 +3856,7 @@ mod tests {
     #[test]
     fn planted_controls_all_fail_verifier() {
         let count = run_planted_controls().expect("all planted controls should fail verifier");
-        assert_eq!(count, 105, "expected 105 planted controls, got {count}");
+        assert_eq!(count, 106, "expected 106 planted controls, got {count}");
     }
 
     #[test]
