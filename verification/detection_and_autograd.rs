@@ -2,6 +2,8 @@
 //! - Detection probability +/-1-ULP `pow` roundoff guard (`torch2fmodel#401`),
 //! - `_SafePow03` and `mcgill_modulation` small-excitation second derivatives (`torch2fmodel#406`),
 //! - `_WeightedChannelMean` / `avg_mod_diff_1b` tiny and subnormal weight HVP (`torch2fmodel#407`),
+//! - `_WeightedChannelMean` subnormal-weight zero derivative, canceling JVP stability,
+//!   and bitwise Hessian Schwarz symmetry (`torch2fmodel#479`, `torch2fmodel#485`, `verify2fmodel#354`),
 //! - `adb_b` / `_adb_b_batch` small-normal, subnormal, and large-total derivatives (`torch2fmodel#415`).
 //!
 //! Tracked in <https://github.com/turian/verify2fmodel/issues/264>.
@@ -788,8 +790,230 @@ fn log10_d2_oracle(grad_out: f64, dt: f64, total: f64) -> f64 {
     if out == 0.0 { 0.0 } else { out }
 }
 
-/// Independent exponent-normalized HVP oracle for `avg_mod_diff_1b(m, w, warmup_frames=24)`
-/// without intermediate overflow/underflow even at `w ~ 1e-315`.
+fn max_row_exp(row: &[f64]) -> i32 {
+    let mut best: Option<i32> = None;
+    for &v in row {
+        if v != 0.0 {
+            let (_, e) = frexp_f64(v);
+            best = Some(best.map_or(e, |b| b.max(e)));
+        }
+    }
+    best.unwrap_or(0)
+}
+
+/// Anchored exponent-normalized row reduction matching the active-endpoint anchor
+/// invariant (`torch2fmodel#485`): returns `(em, ew, w_u, w_tot_u, mu_u, delta_u)`.
+/// On any constant active slice `m_i = c` with positive total weight, every active
+/// residual `delta_u[i]` is identically `+0.0`, eliminating subnormal `-inf` overflow
+/// on non-dyadic values such as `m = [[25.6]]`, `w = [[3 * ulp(0.0)]]`.
+fn anchored_weighted_row(
+    m_row: &[f64],
+    w_row: &[f64],
+) -> (i32, i32, Vec<f64>, f64, f64, Vec<f64>) {
+    let em = max_row_exp(m_row);
+    let ew = max_row_exp(w_row);
+    let m_u: Vec<f64> = m_row.iter().map(|&v| ldexp_f64(v, -em)).collect();
+    let w_u: Vec<f64> = w_row.iter().map(|&v| ldexp_f64(v, -ew)).collect();
+    let w_tot_u: f64 = w_u.iter().sum();
+
+    let mut min_active = f64::INFINITY;
+    let mut max_active = f64::NEG_INFINITY;
+    for (&x, &wt) in m_u.iter().zip(&w_u) {
+        if wt > 0.0 {
+            if x < min_active {
+                min_active = x;
+            }
+            if x > max_active {
+                max_active = x;
+            }
+        }
+    }
+    let anchor_u = if !min_active.is_finite() || (min_active <= 0.0 && max_active >= 0.0) {
+        0.0
+    } else if min_active.abs() <= max_active.abs() {
+        min_active
+    } else {
+        max_active
+    };
+
+    let shifted_u: Vec<f64> = m_u.iter().map(|&x| x - anchor_u).collect();
+    let mu_shift_u: f64 = shifted_u
+        .iter()
+        .zip(&w_u)
+        .map(|(s, wt)| s * wt)
+        .sum::<f64>()
+        / w_tot_u;
+    let mu_u = anchor_u + mu_shift_u;
+    let delta_u: Vec<f64> = shifted_u
+        .iter()
+        .map(|&s| {
+            let d = s - mu_shift_u;
+            if d == 0.0 { 0.0 } else { d }
+        })
+        .collect();
+    (em, ew, w_u, w_tot_u, mu_u, delta_u)
+}
+
+/// Independent anchored exponent-normalized first-order VJP oracle for
+/// `_WeightedChannelMean` (`avg_mod_diff_1b`), returning `(fwd, grad_m, grad_w)`.
+fn weighted_mean_vjp_oracle(
+    m: &[Vec<f64>],
+    w: &[Vec<f64>],
+) -> (f64, Vec<Vec<f64>>, Vec<Vec<f64>>) {
+    let channels = m.len();
+    let inv_c = 1.0 / (channels as f64);
+    let mut fwd_sum = 0.0;
+    let mut grad_m = Vec::with_capacity(channels);
+    let mut grad_w = Vec::with_capacity(channels);
+
+    for c in 0..channels {
+        let (em, ew, w_u, w_tot_u, mu_u, delta_u) = anchored_weighted_row(&m[c], &w[c]);
+        fwd_sum += ldexp_f64(mu_u, em);
+        let gm_row: Vec<f64> = w_u
+            .iter()
+            .map(|&wt| {
+                let g = inv_c * wt / w_tot_u;
+                if g == 0.0 { 0.0 } else { g }
+            })
+            .collect();
+        let gw_row: Vec<f64> = delta_u
+            .iter()
+            .map(|&du| {
+                let g = ldexp_f64(inv_c * du / w_tot_u, em - ew);
+                if g == 0.0 { 0.0 } else { g }
+            })
+            .collect();
+        grad_m.push(gm_row);
+        grad_w.push(gw_row);
+    }
+    (fwd_sum * inv_c, grad_m, grad_w)
+}
+
+/// Planted-mistake historical model of pre-`#485` unanchored VJP residual
+/// `delta_u = m_u - (sum(m_u * w_u) / w_tot_u)`, which rounds `+1 ULP` above `25.6`
+/// on `m = [[25.6]]`, `w = [[3 * ulp(0.0)]]` and overflows `grad_w` to `-inf`.
+fn weighted_mean_vjp_unanchored_buggy(
+    m: &[Vec<f64>],
+    w: &[Vec<f64>],
+) -> (f64, Vec<Vec<f64>>) {
+    let channels = m.len();
+    let inv_c = 1.0 / (channels as f64);
+    let mut fwd_sum = 0.0;
+    let mut grad_w = Vec::with_capacity(channels);
+
+    for c in 0..channels {
+        let em = max_row_exp(&m[c]);
+        let ew = max_row_exp(&w[c]);
+        let m_u: Vec<f64> = m[c].iter().map(|&v| ldexp_f64(v, -em)).collect();
+        let w_u: Vec<f64> = w[c].iter().map(|&v| ldexp_f64(v, -ew)).collect();
+        let w_tot_u: f64 = w_u.iter().sum();
+        let mu_u: f64 = m_u.iter().zip(&w_u).map(|(a, b)| a * b).sum::<f64>() / w_tot_u;
+        fwd_sum += ldexp_f64(mu_u, em);
+        let gw_row: Vec<f64> = m_u
+            .iter()
+            .map(|&x| ldexp_f64(inv_c * (x - mu_u) / w_tot_u, em - ew))
+            .collect();
+        grad_w.push(gw_row);
+    }
+    (fwd_sum * inv_c, grad_w)
+}
+
+/// Independent projected, post-sum rescaled JVP oracle for `_WeightedChannelMean`,
+/// returning `(fwd, jvp_total, jvp_dm, jvp_dw)`.
+fn weighted_mean_jvp_oracle(
+    m: &[Vec<f64>],
+    w: &[Vec<f64>],
+    dm: &[Vec<f64>],
+    dw: &[Vec<f64>],
+) -> (f64, f64, f64, f64) {
+    let channels = m.len();
+    let inv_c = 1.0 / (channels as f64);
+    let mut fwd_sum = 0.0;
+    let mut jvp_dm_sum = 0.0;
+    let mut jvp_dw_sum = 0.0;
+
+    for c in 0..channels {
+        let (em, ew, w_u, w_tot_u, mu_u, delta_u) = anchored_weighted_row(&m[c], &w[c]);
+        fwd_sum += ldexp_f64(mu_u, em);
+
+        let edm = max_row_exp(&dm[c]);
+        let dm_u: Vec<f64> = dm[c].iter().map(|&v| ldexp_f64(v, -edm)).collect();
+        let dm_dot_u: f64 = dm_u.iter().zip(&w_u).map(|(a, b)| a * b).sum::<f64>() / w_tot_u;
+        let dm_c = ldexp_f64(inv_c * dm_dot_u, edm);
+        jvp_dm_sum += if dm_c == 0.0 { 0.0 } else { dm_c };
+
+        let edw = max_row_exp(&dw[c]);
+        let dw_u: Vec<f64> = dw[c].iter().map(|&v| ldexp_f64(v, -edw)).collect();
+        let dw_sum_u: f64 = dw_u.iter().sum();
+        let num_u: f64 = delta_u
+            .iter()
+            .zip(dw_u.iter().zip(&w_u))
+            .map(|(&du, (&d, &wt))| du * (w_tot_u * d - wt * dw_sum_u))
+            .sum();
+        let dw_c = ldexp_f64(inv_c * num_u / (w_tot_u * w_tot_u), em + edw - ew);
+        jvp_dw_sum += if dw_c == 0.0 { 0.0 } else { dw_c };
+    }
+
+    let jvp_dm = if jvp_dm_sum == 0.0 { 0.0 } else { jvp_dm_sum };
+    let jvp_dw = if jvp_dw_sum == 0.0 { 0.0 } else { jvp_dw_sum };
+    let total = jvp_dm + jvp_dw;
+    let total = if total == 0.0 { 0.0 } else { total };
+    (fwd_sum * inv_c, total, jvp_dm, jvp_dw)
+}
+
+/// Planted-mistake historical model of pre-`#485` pre-sum rescaled JVP weight term,
+/// which scales each summand before summing and produces `(-inf) + (+inf) = NaN`
+/// on canceling opposing subnormals (`m = [[0.0, 2.0]]`, `w = [[1e-320, 1e-320]]`,
+/// `dw = [[1.0, 1.0]]`).
+fn weighted_mean_jvp_presum_rescaled_buggy(
+    m: &[Vec<f64>],
+    w: &[Vec<f64>],
+    dw: &[Vec<f64>],
+) -> f64 {
+    let channels = m.len();
+    let inv_c = 1.0 / (channels as f64);
+    let mut total = 0.0;
+    for c in 0..channels {
+        let (em, ew, _w_u, w_tot_u, _mu_u, delta_u) = anchored_weighted_row(&m[c], &w[c]);
+        let edw = max_row_exp(&dw[c]);
+        let dw_u: Vec<f64> = dw[c].iter().map(|&v| ldexp_f64(v, -edw)).collect();
+        for (&du, &d) in delta_u.iter().zip(&dw_u) {
+            total += ldexp_f64(inv_c * du * d / w_tot_u, em + edw - ew);
+        }
+    }
+    total
+}
+
+/// Enforce finite, bitwise Schwarz symmetry (`H[i][j].to_bits() == H[j][i].to_bits()`)
+/// across a full Hessian matrix.
+fn verify_bitwise_hessian_symmetry(label: &str, hess: &[Vec<f64>]) -> Result<(), String> {
+    let n = hess.len();
+    if hess.iter().any(|row| row.len() != n) {
+        return Err(format!("{label}: expected square {n}x{n} Hessian"));
+    }
+    for i in 0..n {
+        for j in 0..n {
+            let hij = hess[i][j];
+            let hji = hess[j][i];
+            if !hij.is_finite() || !hji.is_finite() {
+                return Err(format!(
+                    "{label}[{i}][{j}]: expected finite entry, observed {hij:e} / {hji:e}"
+                ));
+            }
+            if hij.to_bits() != hji.to_bits() {
+                return Err(format!(
+                    "{label}[{i}][{j}]: bitwise Schwarz symmetry violated ({:016x} vs {:016x})",
+                    hij.to_bits(),
+                    hji.to_bits()
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Independent anchored exponent-normalized HVP oracle for `avg_mod_diff_1b(m, w, warmup_frames=24)`
+/// without intermediate overflow/underflow even at `w ~ 1e-315` or `3 * ulp(0.0)`.
 fn weighted_mean_hvp_oracle(
     m: &[Vec<f64>],
     w: &[Vec<f64>],
@@ -799,38 +1023,21 @@ fn weighted_mean_hvp_oracle(
     let channels = m.len();
     let inv_c = 1.0 / (channels as f64);
 
-    let max_exp = |row: &[f64]| -> i32 {
-        let mut best: Option<i32> = None;
-        for &v in row {
-            if v != 0.0 {
-                let (_, e) = frexp_f64(v);
-                best = Some(best.map_or(e, |b| b.max(e)));
-            }
-        }
-        best.unwrap_or(0)
-    };
-
     let mut fwd_sum = 0.0;
     let mut out_m = Vec::with_capacity(channels);
     let mut out_w = Vec::with_capacity(channels);
 
     for c in 0..channels {
         let frames = m[c].len();
-        let ew = max_exp(&w[c]);
-        let em = max_exp(&m[c]);
-        let evm = max_exp(&vm[c]);
-        let evw = max_exp(&vw[c]);
+        let (em, ew, w_u, w_tot_u, mu_u, delta_u) = anchored_weighted_row(&m[c], &w[c]);
+        let evm = max_row_exp(&vm[c]);
+        let evw = max_row_exp(&vw[c]);
 
-        let w_u: Vec<f64> = w[c].iter().map(|&v| ldexp_f64(v, -ew)).collect();
-        let m_u: Vec<f64> = m[c].iter().map(|&v| ldexp_f64(v, -em)).collect();
         let vm_u: Vec<f64> = vm[c].iter().map(|&v| ldexp_f64(v, -evm)).collect();
         let vw_u: Vec<f64> = vw[c].iter().map(|&v| ldexp_f64(v, -evw)).collect();
 
-        let w_tot_u: f64 = w_u.iter().sum();
-        let mu_u: f64 = m_u.iter().zip(&w_u).map(|(a, b)| a * b).sum::<f64>() / w_tot_u;
         fwd_sum += ldexp_f64(mu_u, em);
 
-        let delta_u: Vec<f64> = m_u.iter().map(|&x| x - mu_u).collect();
         let s_vm_u: f64 = vm_u.iter().zip(&w_u).map(|(a, b)| a * b).sum::<f64>() / w_tot_u;
         let s_vw_u: f64 = vw_u.iter().sum();
         let d_vw_u: f64 = delta_u.iter().zip(&vw_u).map(|(a, b)| a * b).sum();
@@ -859,9 +1066,9 @@ fn weighted_mean_hvp_oracle(
     (fwd_sum * inv_c, out_m, out_w)
 }
 
-/// Independent exponent-normalized full analytic Hessian oracle for
+/// Independent anchored exponent-normalized full analytic Hessian oracle for
 /// `avg_mod_diff_1b(m, w, warmup_frames=24)` flattened as `[m_flat, w_flat]`,
-/// avoiding intermediate overflow/underflow even at `w ~ 1e-308`.
+/// avoiding intermediate overflow/underflow even at `w ~ 1e-308` or `3 * ulp(0.0)`.
 fn weighted_mean_hessian_oracle(m: &[Vec<f64>], w: &[Vec<f64>]) -> Vec<Vec<f64>> {
     let channels = m.len();
     let inv_c = 1.0 / (channels as f64);
@@ -869,28 +1076,10 @@ fn weighted_mean_hessian_oracle(m: &[Vec<f64>], w: &[Vec<f64>]) -> Vec<Vec<f64>>
     let total_n = 2 * block_n;
     let mut hess = vec![vec![0.0_f64; total_n]; total_n];
 
-    let max_exp = |row: &[f64]| -> i32 {
-        let mut best: Option<i32> = None;
-        for &v in row {
-            if v != 0.0 {
-                let (_, e) = frexp_f64(v);
-                best = Some(best.map_or(e, |b| b.max(e)));
-            }
-        }
-        best.unwrap_or(0)
-    };
-
     let mut offset = 0usize;
     for c in 0..channels {
         let frames = m[c].len();
-        let ew = max_exp(&w[c]);
-        let em = max_exp(&m[c]);
-
-        let w_u: Vec<f64> = w[c].iter().map(|&v| ldexp_f64(v, -ew)).collect();
-        let m_u: Vec<f64> = m[c].iter().map(|&v| ldexp_f64(v, -em)).collect();
-        let w_tot_u: f64 = w_u.iter().sum();
-        let mu_u: f64 = m_u.iter().zip(&w_u).map(|(a, b)| a * b).sum::<f64>() / w_tot_u;
-        let delta_u: Vec<f64> = m_u.iter().map(|&x| x - mu_u).collect();
+        let (em, ew, w_u, w_tot_u, _mu_u, delta_u) = anchored_weighted_row(&m[c], &w[c]);
 
         for a in 0..frames {
             let p_a = w_u[a] / w_tot_u;
@@ -3674,6 +3863,268 @@ fn run_planted_controls() -> Result<usize, String> {
         ));
     }
 
+    caught += run_weighted_mean_subnormal_controls()?;
+
+    Ok(caught)
+}
+
+/// Deterministic Rust claims and planted-mistake negative controls for
+/// `torch2fmodel#479` / `torch2fmodel#485` (`verify2fmodel#354`):
+/// - Witness A: single-observation and multi-frame non-dyadic constant modulation
+///   with subnormal weights (`m = [[25.6]]`, `w = [[3 * ulp(0.0)]]`), verifying
+///   exact `fwd == c` and `grad_w == +0.0` while the unanchored formula overflows
+///   to `-inf`.
+/// - Witness B: canceling opposing subnormal JVP (`m = [[0.0, 2.0]]`,
+///   `w = [[1e-320, 1e-320]]`, `dw = [[1.0, 1.0]]` and scaled / 3-frame variants),
+///   verifying exact `+0.0` projected post-sum JVP while pre-sum rescaling produces
+///   `(-inf) + (+inf) = NaN`.
+/// - Witness C: ordinary unequal-weight Hessian bitwise Schwarz symmetry
+///   (`m = w = [[1.0, 2.0]]` and `m = [[1.2, 3.4, 2.1]], w = [[0.8, 1.5, 2.3]]`)
+///   against closed-form analytical entries with 1-ULP asymmetry rejection.
+fn run_weighted_mean_subnormal_controls() -> Result<usize, String> {
+    let mut caught = 0usize;
+    let ulp = f64::from_bits(1);
+
+    // Witness A (single-observation subnormal VJP zero derivative):
+    // m = [[25.6]], w = [[3 * ulp(0.0)]].
+    let m_a = vec![vec![25.6]];
+    let w_a = vec![vec![3.0 * ulp]];
+    let (fwd_a, gm_a, gw_a) = weighted_mean_vjp_oracle(&m_a, &w_a);
+    check_oracle_f64("witness-a-479.forward", &F64Obs::from_f64(fwd_a), 25.6, 0.0)?;
+    check_oracle_f64("witness-a-479.grad_m[0][0]", &F64Obs::from_f64(gm_a[0][0]), 1.0, 0.0)?;
+    check_exact_pos_zero("witness-a-479.grad_w[0][0]", &F64Obs::from_f64(gw_a[0][0]))?;
+
+    let (hvp_fwd_a, hvp_m_a, hvp_w_a) =
+        weighted_mean_hvp_oracle(&m_a, &w_a, &[vec![1.0]], &[vec![1.0]]);
+    check_oracle_f64(
+        "witness-a-479.hvp_forward",
+        &F64Obs::from_f64(hvp_fwd_a),
+        25.6,
+        0.0,
+    )?;
+    check_exact_pos_zero("witness-a-479.hvp_m[0][0]", &F64Obs::from_f64(hvp_m_a[0][0]))?;
+    check_exact_pos_zero("witness-a-479.hvp_w[0][0]", &F64Obs::from_f64(hvp_w_a[0][0]))?;
+
+    let hess_a = weighted_mean_hessian_oracle(&m_a, &w_a);
+    verify_bitwise_hessian_symmetry("witness-a-479.hessian", &hess_a)?;
+    for (r, row) in hess_a.iter().enumerate() {
+        for (c, &cell) in row.iter().enumerate() {
+            check_exact_pos_zero(
+                &format!("witness-a-479.hessian[{r}][{c}]"),
+                &F64Obs::from_f64(cell),
+            )?;
+        }
+    }
+
+    // Multi-frame non-dyadic constant slices with unequal subnormal weights.
+    let constant_subnormal_cases: [(&str, Vec<f64>, Vec<f64>); 5] = [
+        ("const-25.6-pair", vec![25.6, 25.6], vec![3.0 * ulp, 5.0 * ulp]),
+        (
+            "const-0.3-triple",
+            vec![0.3, 0.3, 0.3],
+            vec![3.0 * ulp, 7.0 * ulp, 11.0 * ulp],
+        ),
+        (
+            "const-third-pair",
+            vec![1.0 / 3.0, 1.0 / 3.0],
+            vec![3.0 * ulp, 9.0 * ulp],
+        ),
+        ("const-0.1-pair", vec![0.1, 0.1], vec![3.0 * ulp, 5.0 * ulp]),
+        (
+            "const-1e100-pair",
+            vec![1e100, 1e100],
+            vec![3.0 * ulp, 5.0 * ulp],
+        ),
+    ];
+    for (label, m_row, w_row) in &constant_subnormal_cases {
+        let m_mat = vec![m_row.clone()];
+        let w_mat = vec![w_row.clone()];
+        let n = m_row.len();
+        let (fwd, _gm, gw) = weighted_mean_vjp_oracle(&m_mat, &w_mat);
+        check_oracle_f64(&format!("{label}.forward"), &F64Obs::from_f64(fwd), m_row[0], 0.0)?;
+        for (j, &g) in gw[0].iter().enumerate() {
+            check_exact_pos_zero(&format!("{label}.grad_w[0][{j}]"), &F64Obs::from_f64(g))?;
+        }
+        let (_jfwd, _jtot, _jdm, jdw) =
+            weighted_mean_jvp_oracle(&m_mat, &w_mat, &[vec![0.0; n]], &[vec![1.0; n]]);
+        check_exact_pos_zero(&format!("{label}.jvp_dw"), &F64Obs::from_f64(jdw))?;
+    }
+
+    // Planted-mistake negative control A1: historical unanchored VJP formula overflows to -inf.
+    let (_bug_fwd_a, bug_gw_a) = weighted_mean_vjp_unanchored_buggy(&m_a, &w_a);
+    let bug_gw_val = bug_gw_a[0][0];
+    if !(bug_gw_val.is_infinite() && bug_gw_val.is_sign_negative()) {
+        return Err(format!(
+            "planted unanchored VJP control did not reproduce -inf overflow: observed {bug_gw_val:e}"
+        ));
+    }
+    match check_exact_pos_zero(
+        "planted-unanchored-vjp.grad_w[0][0]",
+        &F64Obs::from_f64(bug_gw_val),
+    ) {
+        Ok(()) => return Err("planted unanchored VJP -inf control unexpectedly passed".into()),
+        Err(reason) if reason.contains("expected exact +0.0") => caught += 1,
+        Err(reason) => {
+            return Err(format!(
+                "planted unanchored VJP control failed with unexpected reason: {reason}"
+            ));
+        }
+    }
+
+    // Planted-mistake negative control A2: -0.0 or nonzero residual on grad_w is rejected.
+    for (tag, bad) in [("neg-zero-grad-w", -0.0_f64), ("tiny-nonzero-grad-w", 1e-300_f64)] {
+        match check_exact_pos_zero(tag, &F64Obs::from_f64(bad)) {
+            Ok(()) => return Err(format!("planted control {tag} unexpectedly passed")),
+            Err(reason) if reason.contains("expected exact +0.0") => caught += 1,
+            Err(reason) => {
+                return Err(format!(
+                    "planted control {tag} failed with unexpected reason: {reason}"
+                ));
+            }
+        }
+    }
+
+    // Witness B (canceling opposing subnormal JVP):
+    // m = [[0.0, 2.0]], w = [[1e-320, 1e-320]], dw = [[1.0, 1.0]] plus scaled,
+    // common-mode, and 3-frame non-proportional variants.
+    let jvp_cases: [(&str, Vec<f64>, Vec<f64>, Vec<f64>, bool); 4] = [
+        (
+            "witness-b-479-core",
+            vec![0.0, 2.0],
+            vec![1e-320, 1e-320],
+            vec![1.0, 1.0],
+            true,
+        ),
+        (
+            "witness-b-479-scaled-1e5",
+            vec![0.0, 2.0],
+            vec![1e-320, 1e-320],
+            vec![1e5, 1e5],
+            true,
+        ),
+        (
+            "witness-b-479-common-mode",
+            vec![0.0, 2.0],
+            vec![1e-320, 1e-320],
+            vec![2e-320, 2e-320],
+            false,
+        ),
+        (
+            "witness-b-479-three-frame",
+            vec![0.0, 1.0, 2.0],
+            vec![1e-320, 2e-320, 1e-320],
+            vec![1.0, 0.0, 1.0],
+            true,
+        ),
+    ];
+    for (label, m_row, w_row, dw_row, expect_presum_nan) in &jvp_cases {
+        let m_mat = vec![m_row.clone()];
+        let w_mat = vec![w_row.clone()];
+        let dm_mat = vec![vec![0.0; m_row.len()]];
+        let dw_mat = vec![dw_row.clone()];
+        let (fwd, total, jvp_dm, jvp_dw) =
+            weighted_mean_jvp_oracle(&m_mat, &w_mat, &dm_mat, &dw_mat);
+        check_oracle_f64(&format!("{label}.forward"), &F64Obs::from_f64(fwd), 1.0, 0.0)?;
+        check_exact_pos_zero(&format!("{label}.jvp_dm"), &F64Obs::from_f64(jvp_dm))?;
+        check_exact_pos_zero(&format!("{label}.jvp_dw"), &F64Obs::from_f64(jvp_dw))?;
+        check_exact_pos_zero(&format!("{label}.jvp_total"), &F64Obs::from_f64(total))?;
+
+        if *expect_presum_nan {
+            // Planted-mistake negative control B: pre-sum rescaled JVP yields (+inf)+(-inf)=NaN.
+            let buggy_jvp = weighted_mean_jvp_presum_rescaled_buggy(&m_mat, &w_mat, &dw_mat);
+            if !buggy_jvp.is_nan() {
+                return Err(format!(
+                    "planted pre-sum JVP control {label} did not reproduce NaN: observed {buggy_jvp:e}"
+                ));
+            }
+            match check_exact_pos_zero(
+                &format!("planted-presum-jvp.{label}"),
+                &F64Obs::from_f64(buggy_jvp),
+            ) {
+                Ok(()) => {
+                    return Err(format!(
+                        "planted pre-sum JVP NaN control {label} unexpectedly passed"
+                    ));
+                }
+                Err(reason) if reason.contains("expected exact +0.0") => caught += 1,
+                Err(reason) => {
+                    return Err(format!(
+                        "planted pre-sum JVP control {label} failed with unexpected reason: {reason}"
+                    ));
+                }
+            }
+        }
+    }
+
+    // Witness C (bitwise Schwarz symmetry on ordinary unequal weights, #485 Round 2):
+    // C1: m = w = [[1.0, 2.0]] -> exact H_mw = [[2/9, -1/9], [-2/9, 1/9]],
+    //                             exact H_ww = [[4/27, 1/27], [1/27, -2/27]].
+    let m_c1 = vec![vec![1.0, 2.0]];
+    let w_c1 = vec![vec![1.0, 2.0]];
+    let hess_c1 = weighted_mean_hessian_oracle(&m_c1, &w_c1);
+    verify_bitwise_hessian_symmetry("witness-c1-485.hessian", &hess_c1)?;
+    let expected_c1 = [
+        [0.0, 0.0, 2.0 / 9.0, -1.0 / 9.0],
+        [0.0, 0.0, -2.0 / 9.0, 1.0 / 9.0],
+        [2.0 / 9.0, -2.0 / 9.0, 4.0 / 27.0, 1.0 / 27.0],
+        [-1.0 / 9.0, 1.0 / 9.0, 1.0 / 27.0, -2.0 / 27.0],
+    ];
+    for i in 0..4 {
+        for j in 0..4 {
+            check_oracle_f64(
+                &format!("witness-c1-485.hessian[{i}][{j}]"),
+                &F64Obs::from_f64(hess_c1[i][j]),
+                expected_c1[i][j],
+                1e-14,
+            )?;
+        }
+    }
+
+    // C2: m = [[1.2, 3.4, 2.1]], w = [[0.8, 1.5, 2.3]].
+    let m_c2 = vec![vec![1.2, 3.4, 2.1]];
+    let w_c2 = vec![vec![0.8, 1.5, 2.3]];
+    let vm_c2 = vec![vec![0.3, -0.7, 0.5]];
+    let vw_c2 = vec![vec![-0.4, 0.9, -0.2]];
+    let hess_c2 = weighted_mean_hessian_oracle(&m_c2, &w_c2);
+    verify_bitwise_hessian_symmetry("witness-c2-485.hessian", &hess_c2)?;
+    let (_, hm_c2, hw_c2) = weighted_mean_hvp_oracle(&m_c2, &w_c2, &vm_c2, &vw_c2);
+    let v_c2 = [0.3, -0.7, 0.5, -0.4, 0.9, -0.2];
+    for i in 0..6 {
+        let hv_i: f64 = (0..6).map(|j| hess_c2[i][j] * v_c2[j]).sum();
+        let expected_i = if i < 3 { hm_c2[0][i] } else { hw_c2[0][i - 3] };
+        check_oracle_f64(
+            &format!("witness-c2-485.hess_vs_hvp[{i}]"),
+            &F64Obs::from_f64(hv_i),
+            expected_i,
+            1e-14,
+        )?;
+    }
+
+    // Planted-mistake negative controls C1/C2: 1-ULP asymmetry breaks bitwise Schwarz symmetry.
+    let mut broken_c1 = hess_c1.clone();
+    broken_c1[0][2] = f64::from_bits(broken_c1[0][2].to_bits() + 1);
+    match verify_bitwise_hessian_symmetry("planted-1ulp-c1", &broken_c1) {
+        Ok(()) => return Err("planted 1-ULP Schwarz asymmetry on C1 unexpectedly passed".into()),
+        Err(reason) if reason.contains("bitwise Schwarz symmetry violated") => caught += 1,
+        Err(reason) => {
+            return Err(format!(
+                "planted 1-ULP Schwarz asymmetry on C1 failed with unexpected reason: {reason}"
+            ));
+        }
+    }
+
+    let mut broken_c2 = hess_c2.clone();
+    broken_c2[3][4] = f64::from_bits(broken_c2[3][4].to_bits() + 1);
+    match verify_bitwise_hessian_symmetry("planted-1ulp-c2", &broken_c2) {
+        Ok(()) => return Err("planted 1-ULP Schwarz asymmetry on C2 unexpectedly passed".into()),
+        Err(reason) if reason.contains("bitwise Schwarz symmetry violated") => caught += 1,
+        Err(reason) => {
+            return Err(format!(
+                "planted 1-ULP Schwarz asymmetry on C2 failed with unexpected reason: {reason}"
+            ));
+        }
+    }
+
     Ok(caught)
 }
 
@@ -3844,6 +4295,13 @@ mod tests {
     #[test]
     fn planted_controls_all_fail_verifier() {
         let count = run_planted_controls().expect("all planted controls should fail verifier");
-        assert!(count >= 64);
+        assert!(count >= 72);
+    }
+
+    #[test]
+    fn weighted_mean_subnormal_zero_deriv_jvp_and_schwarz_controls() {
+        let count = run_weighted_mean_subnormal_controls()
+            .expect("weighted-mean subnormal VJP, canceling JVP, and Schwarz controls should pass");
+        assert_eq!(count, 8);
     }
 }
