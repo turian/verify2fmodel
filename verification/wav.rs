@@ -1,6 +1,9 @@
 //! Fail-closed pure-Rust RIFF/WAVE ingestion guard, immutable digest receipts,
 //! and strict FFmpeg fallback enforcement.
 
+#[path = "guarded_child.rs"]
+mod guarded_child;
+
 use serde::Serialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -10,7 +13,7 @@ use std::fmt;
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitStatus, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -1720,6 +1723,34 @@ pub fn strict_ffmpeg_decode_with_limits(
     max_stdout_bytes: usize,
     max_stderr_bytes: usize,
 ) -> Result<StrictFfmpegReceipt, StrictFfmpegError> {
+    strict_ffmpeg_decode_command(
+        Command::new(ffmpeg_bin),
+        input,
+        output,
+        policy,
+        sample_rate,
+        channels,
+        codec,
+        verify_rust_equivalence,
+        timeout,
+        max_stdout_bytes,
+        max_stderr_bytes,
+    )
+}
+
+fn strict_ffmpeg_decode_command(
+    mut command: Command,
+    input: &Path,
+    output: &Path,
+    policy: &WavPolicy,
+    sample_rate: u32,
+    channels: Option<u16>,
+    codec: FfmpegOutputCodec,
+    verify_rust_equivalence: bool,
+    timeout: Duration,
+    max_stdout_bytes: usize,
+    max_stderr_bytes: usize,
+) -> Result<StrictFfmpegReceipt, StrictFfmpegError> {
     if timeout.is_zero() {
         return Err(StrictFfmpegError::Spawn(
             "strict ffmpeg timeout must be positive".to_owned(),
@@ -1735,12 +1766,12 @@ pub fn strict_ffmpeg_decode_with_limits(
         codec,
         verify_rust_equivalence,
         |args, stdin_bytes, _staged_out| {
-            let mut child = Command::new(ffmpeg_bin)
+            command
                 .args(args)
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .spawn()
+                .stderr(Stdio::piped());
+            let mut child = guarded_child::spawn(&mut command)
                 .map_err(|e| StrictFfmpegError::Spawn(e.to_string()))?;
 
             let mut child_stdin = child
@@ -1789,61 +1820,56 @@ pub fn strict_ffmpeg_decode_with_limits(
             });
 
             let deadline = Instant::now() + timeout;
-            let mut exit_status: Option<ExitStatus> = None;
-
             loop {
+                // Acquire completion before checking the cap flags. Never reap a
+                // leader whose descendants may still be holding our pipes open.
+                let done = stdin_done.load(Ordering::Acquire)
+                    && stdout_done.load(Ordering::Acquire)
+                    && stderr_done.load(Ordering::Acquire);
                 let out_over = stdout_exceeded.load(Ordering::Acquire);
                 let err_over = stderr_exceeded.load(Ordering::Acquire);
-                if out_over || err_over {
+                let now = Instant::now();
+                if out_over || err_over || now >= deadline {
                     stop.store(true, Ordering::Release);
-                    if exit_status.is_none() {
-                        let _ = child.kill();
-                        let _ = child.wait();
-                    }
+                    guarded_child::stop(&mut child)
+                        .map_err(|e| StrictFfmpegError::Spawn(format!("stop ffmpeg: {e}")))?;
                     wait_for_io_threads_briefly(
                         &stdin_done,
                         &stdout_done,
                         &stderr_done,
-                        Duration::from_millis(100),
+                        Duration::from_secs(1),
                     );
-                    if stdin_done.load(Ordering::Acquire) {
-                        let _ = writer_handle.join();
+                    if !(stdin_done.load(Ordering::Acquire)
+                        && stdout_done.load(Ordering::Acquire)
+                        && stderr_done.load(Ordering::Acquire))
+                    {
+                        return Err(StrictFfmpegError::Spawn(
+                            "ffmpeg pipes remained open after cleanup".into(),
+                        ));
                     }
-                    if stdout_done.load(Ordering::Acquire) {
-                        let _ = stdout_handle.join();
+                    let _ = writer_handle.join();
+                    let _ = stdout_handle.join();
+                    let _ = stderr_handle.join();
+                    if out_over || err_over {
+                        let (stream, limit_bytes) = if out_over {
+                            ("stdout", max_stdout_bytes)
+                        } else {
+                            ("stderr", max_stderr_bytes)
+                        };
+                        return Err(StrictFfmpegError::OutputLimitExceeded {
+                            stream,
+                            limit_bytes,
+                        });
                     }
-                    if stderr_done.load(Ordering::Acquire) {
-                        let _ = stderr_handle.join();
-                    }
-                    let (stream, limit_bytes) = if out_over {
-                        ("stdout", max_stdout_bytes)
-                    } else {
-                        ("stderr", max_stderr_bytes)
-                    };
-                    return Err(StrictFfmpegError::OutputLimitExceeded {
-                        stream,
-                        limit_bytes,
+                    return Err(StrictFfmpegError::TimedOut {
+                        timeout_ms: u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX),
                     });
                 }
 
-                if exit_status.is_none() {
-                    match child.try_wait() {
-                        Ok(Some(status)) => exit_status = Some(status),
-                        Ok(None) => {}
-                        Err(e) => {
-                            stop.store(true, Ordering::Release);
-                            let _ = child.kill();
-                            let _ = child.wait();
-                            return Err(StrictFfmpegError::Spawn(e.to_string()));
-                        }
-                    }
-                }
-
-                if let Some(status) = exit_status
-                    && stdin_done.load(Ordering::Acquire)
-                    && stdout_done.load(Ordering::Acquire)
-                    && stderr_done.load(Ordering::Acquire)
-                {
+                if done && let Some(status) = child.try_wait().map_err(|e| {
+                    let _ = guarded_child::stop(&mut child);
+                    StrictFfmpegError::Spawn(e.to_string())
+                })? {
                     let write_res = writer_handle.join().map_err(|_| {
                         StrictFfmpegError::Spawn("ffmpeg stdin writer thread panicked".to_owned())
                     })?;
@@ -1885,33 +1911,6 @@ pub fn strict_ffmpeg_decode_with_limits(
                         success: status.success(),
                         stdout,
                         stderr: String::from_utf8_lossy(&stderr).into_owned(),
-                    });
-                }
-
-                let now = Instant::now();
-                if now >= deadline {
-                    stop.store(true, Ordering::Release);
-                    if exit_status.is_none() {
-                        let _ = child.kill();
-                        let _ = child.wait();
-                    }
-                    wait_for_io_threads_briefly(
-                        &stdin_done,
-                        &stdout_done,
-                        &stderr_done,
-                        Duration::from_millis(50),
-                    );
-                    if stdin_done.load(Ordering::Acquire) {
-                        let _ = writer_handle.join();
-                    }
-                    if stdout_done.load(Ordering::Acquire) {
-                        let _ = stdout_handle.join();
-                    }
-                    if stderr_done.load(Ordering::Acquire) {
-                        let _ = stderr_handle.join();
-                    }
-                    return Err(StrictFfmpegError::TimedOut {
-                        timeout_ms: u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX),
                     });
                 }
 
@@ -2643,8 +2642,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn strict_ffmpeg_enforces_timeout_and_bounded_stdout_stderr_capture() {
-        use std::os::unix::fs::PermissionsExt;
-
         let tmp = ModTempDir::new("ffmpeg_limits");
         let flac = tmp.0.join("input.flac");
         let output = tmp.0.join("output.wav");
@@ -2653,11 +2650,16 @@ mod tests {
         fs::write(&output, &prior).unwrap();
         let policy = WavPolicy::odaq_stereo_48k();
 
-        let write_script = |name: &str, body: &str| -> PathBuf {
-            let path = tmp.0.join(name);
-            fs::write(&path, body).unwrap();
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
-            path
+        // Invoke the already installed shell directly. Executing a newly
+        // written script can race a parallel fork on Linux (ETXTBSY).
+        let run = |body: &str, timeout: Duration| {
+            let mut command = Command::new("/bin/sh");
+            command.arg("-c").arg(body).arg(tmp.0.join("descendant"));
+            strict_ffmpeg_decode_command(
+                command, &flac, &output, &policy, 48_000, None,
+                FfmpegOutputCodec::PcmS16Le, false, timeout, 64, 64,
+            )
+            .unwrap_err()
         };
 
         // 1. Zero timeout is rejected immediately.
@@ -2678,21 +2680,7 @@ mod tests {
         assert!(matches!(zero_err, StrictFfmpegError::Spawn(_)));
 
         // 2. Hanging child is killed on timeout and preserves prior output.
-        let sleeper = write_script("fake_ffmpeg_hang.sh", "#!/bin/sh\nexec /bin/sleep 5\n");
-        let timeout_err = strict_ffmpeg_decode_with_limits(
-            &sleeper,
-            &flac,
-            &output,
-            &policy,
-            48_000,
-            None,
-            FfmpegOutputCodec::PcmS16Le,
-            false,
-            Duration::from_millis(120),
-            64,
-            64,
-        )
-        .unwrap_err();
+        let timeout_err = run("exec /bin/sleep 5", Duration::from_millis(120));
         assert!(
             matches!(timeout_err, StrictFfmpegError::TimedOut { timeout_ms: 120 }),
             "expected TimedOut, got {timeout_err:?}"
@@ -2700,24 +2688,7 @@ mod tests {
         assert_eq!(fs::read(&output).unwrap(), prior);
 
         // 3. Noisy stdout exceeding cap is killed fail-closed without deadlock or unbounded memory.
-        let flood_stdout = write_script(
-            "fake_ffmpeg_stdout_flood.sh",
-            "#!/bin/sh\nexec head -c 131072 /dev/zero\n",
-        );
-        let out_cap_err = strict_ffmpeg_decode_with_limits(
-            &flood_stdout,
-            &flac,
-            &output,
-            &policy,
-            48_000,
-            None,
-            FfmpegOutputCodec::PcmS16Le,
-            false,
-            Duration::from_secs(5),
-            64,
-            64,
-        )
-        .unwrap_err();
+        let out_cap_err = run("exec head -c 131072 /dev/zero", Duration::from_secs(5));
         assert_eq!(
             out_cap_err,
             StrictFfmpegError::OutputLimitExceeded {
@@ -2728,24 +2699,7 @@ mod tests {
         assert_eq!(fs::read(&output).unwrap(), prior);
 
         // 4. Noisy stderr exceeding cap is killed fail-closed without deadlock or unbounded memory.
-        let flood_stderr = write_script(
-            "fake_ffmpeg_stderr_flood.sh",
-            "#!/bin/sh\nexec head -c 131072 /dev/zero >&2\n",
-        );
-        let err_cap_err = strict_ffmpeg_decode_with_limits(
-            &flood_stderr,
-            &flac,
-            &output,
-            &policy,
-            48_000,
-            None,
-            FfmpegOutputCodec::PcmS16Le,
-            false,
-            Duration::from_secs(5),
-            64,
-            64,
-        )
-        .unwrap_err();
+        let err_cap_err = run("exec head -c 131072 /dev/zero >&2", Duration::from_secs(5));
         assert_eq!(
             err_cap_err,
             StrictFfmpegError::OutputLimitExceeded {
@@ -2754,5 +2708,28 @@ mod tests {
             }
         );
         assert_eq!(fs::read(&output).unwrap(), prior);
+
+        // The shell exits immediately, leaving sleep holding both pipes.
+        // Timeout and cap errors require all three I/O threads to have joined.
+        for (action, expected) in [
+            ("exit 0", StrictFfmpegError::TimedOut { timeout_ms: 500 }),
+            (
+                "exec head -c 131072 /dev/zero",
+                StrictFfmpegError::OutputLimitExceeded {
+                    stream: "stdout",
+                    limit_bytes: 64,
+                },
+            ),
+        ] {
+            let marker = tmp.0.join("descendant");
+            let script = format!(r#"/bin/sleep 8 & echo $! > "$0"; {action}"#);
+            let started = Instant::now();
+            let error = run(&script, Duration::from_millis(500));
+            assert_eq!(error, expected);
+            assert!(started.elapsed() < Duration::from_secs(4));
+            assert!(fs::read_to_string(&marker).unwrap().trim().parse::<u32>().is_ok());
+            fs::remove_file(marker).unwrap();
+            assert_eq!(fs::read(&output).unwrap(), prior);
+        }
     }
 }

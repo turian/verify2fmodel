@@ -11,6 +11,9 @@ rust-version = "1.93"
 license = "Apache-2.0"
 publish = false
 
+[target.'cfg(unix)'.dependencies]
+nix = { version = "=0.32.0", features = ["signal"] }
+
 [dependencies]
 serde = { version = "=1.0.228", features = ["derive"] }
 serde_json = { version = "=1.0.157", features = ["float_roundtrip"] }
