@@ -205,6 +205,18 @@ pub fn observe_pinned_checkout(dir: &Path, expected_sha: &str, label: &str) -> R
     Ok(observed)
 }
 
+fn check_archive_names(dir: &Path, wheel: &str, sdist: &str) -> Result<()> {
+    for entry in fs::read_dir(dir).map_err(|_| "candidate directory")? {
+        let name = entry.map_err(|_| "candidate entry")?.file_name();
+        let name = name.to_string_lossy();
+        if (name.ends_with(".whl") && name != wheel) || (name.ends_with(".tar.gz") && name != sdist)
+        {
+            return Err("unexpected candidate archive".into());
+        }
+    }
+    Ok(())
+}
+
 fn load_legacy_identity(dir: &Path, expected_version: &str) -> Result<VerifiedCandidate> {
     if !is_release_version(expected_version) {
         return Err("candidate version mismatch".into());
@@ -225,12 +237,13 @@ fn load_legacy_identity(dir: &Path, expected_version: &str) -> Result<VerifiedCa
         return Err("candidate version mismatch".into());
     }
     let wheel_name = wheel_filename(expected_version);
+    let expected_sdist = sdist_filename(expected_version);
+    check_archive_names(dir, &wheel_name, &expected_sdist)?;
     let wheel_path = dir.join(&wheel_name);
     let wheel_bytes = read_regular_file(&wheel_path, "missing candidate wheel")?;
     if sha256_hex(&wheel_bytes) != wheel_sha256 {
         return Err("candidate wheel digest mismatch".into());
     }
-    let expected_sdist = sdist_filename(expected_version);
     let sdist_path = dir.join(&expected_sdist);
     let sdist_bytes = match fs::symlink_metadata(&sdist_path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound && mode == "private" => None,
@@ -357,6 +370,7 @@ fn load_qualified_dist(dir: &Path, expected_version: &str) -> Result<VerifiedCan
     let (wheel_sha256, wheel_size) = parse_artifact(&expected_wheel)?;
     let (sdist_sha256, sdist_size) = parse_artifact(&expected_sdist)?;
 
+    check_archive_names(dir, &expected_wheel, &expected_sdist)?;
     let checksums_bytes = read_regular_file(
         &dir.join("checksums.sha256"),
         "missing candidate checksums.sha256",
@@ -449,17 +463,6 @@ pub fn load_candidate_dir(dir: &Path, expected_version: &str) -> Result<Verified
     let clean: PathBuf = dir.components().collect();
     if !fs::symlink_metadata(&clean).is_ok_and(|m| m.is_dir()) {
         return Err("missing candidate directory".into());
-    }
-    let wheel = wheel_filename(expected_version);
-    let sdist = sdist_filename(expected_version);
-    for entry in fs::read_dir(&clean).map_err(|_| "candidate directory")? {
-        let name = entry.map_err(|_| "candidate entry")?.file_name();
-        let name = name.to_string_lossy();
-        if (name.ends_with(".whl") && name != wheel)
-            || (name.ends_with(".tar.gz") && name != sdist)
-        {
-            return Err("unexpected candidate archive".into());
-        }
     }
     let has_identity = fs::symlink_metadata(clean.join("identity.json")).is_ok();
     let has_qualification = fs::symlink_metadata(clean.join("qualification.json")).is_ok();

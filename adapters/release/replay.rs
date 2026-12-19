@@ -157,9 +157,9 @@ fn with_restoration<T>(
         (Ok(()), Ok(value)) => Ok(value),
         (Err(error), Ok(_)) => Err(error),
         (Ok(()), Err(error)) => Err(format!("approved wheel restoration failed: {error}").into()),
-        (Err(error), Err(restore_error)) => Err(format!(
-            "{error}\napproved wheel restoration also failed: {restore_error}"
-        ).into()),
+        (Err(error), Err(restore_error)) => {
+            Err(format!("{error}\napproved wheel restoration also failed: {restore_error}").into())
+        }
     }
 }
 
@@ -250,12 +250,16 @@ mod tests {
                 let result = with_restoration(
                     || {
                         installed.set("changed");
-                        if mutation_fails { return Err("observer failed".into()); }
+                        if mutation_fails {
+                            return Err("observer failed".into());
+                        }
                         Ok(())
                     },
                     || {
                         assert_eq!(installed.replace("approved"), "changed");
-                        if restore_fails { return Err("verification failed".into()); }
+                        if restore_fails {
+                            return Err("verification failed".into());
+                        }
                         Ok("replayed")
                     },
                 );
