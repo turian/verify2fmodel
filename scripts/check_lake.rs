@@ -49,6 +49,7 @@ import Model
 #check @TwoF.Bounds.laterBlocksPreserveStart
 #check @WeightedMean.constant_weightGrad_zero
 #check @WeightedMean.canceling_opposing_jvp_zero
+#check @SpectralPower.polarity_invariant
 #check @MetricState.checked_int64_add_precondition
 #check @MetricState.metric_state_checked_addition_contract
 

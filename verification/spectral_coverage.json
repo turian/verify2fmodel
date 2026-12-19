@@ -1,0 +1,135 @@
+{
+  "meta": {"torch":"2.16.0+cu132","gpu":"NVIDIA L4","package":"0.9.4","octave":"GNU Octave, version 8.4.0","main":"9858270789f7cff30d86d3b5c92ea7db92f8bb88"},
+  "inputs": {
+    "early.wav": "153cb09a1347124e0f6f923f9d26589a4af304880c50a3fed5692cd3d47e3994",
+    "short.wav": "aa0777b9ce7bd3f3e6b1a5f6995279a4d8ed7f4071fd284100e84186d278027c",
+    "quiet.wav": "1885c9d53a166f3279f2e48dddc3caee4e2ade3d617a671a2e404bec79c19afc",
+    "stereo-invert.wav": "3e488ed70fa99250b91889dd4c83ea707138df8cfab6dea7864e0a086f30b93b",
+    "late.wav": "e116fa5c46e6b6a196718f61ad4642f8c2c7193573d21441ed0a1a51220d6e0d",
+    "stereo-attenuate.wav": "a51b55af8600d175a72397adb9482162b7502465d96aafa97bccaa9de415f164",
+    "half.wav": "d5f09577621009c90a470b98e48cf2b60843e09e56b1573b7517a4bd197e3b17",
+    "stereo.wav": "5516db1e35a5603d81cd8785c2c4daacb947b53a75527889d440c2dd8d32f7bd"
+  },
+  "rows": [
+    {
+      "reference": "stereo.wav",
+      "degraded": "stereo-invert.wav",
+      "mcgill": {"bounds":[0,32767],"frames":32,"adb":0,"mod":0},
+      "stock": {"bounds":[0,32767],"adb":0,"mod":0},
+      "afsp": {"bounds":[0,32767],"adb":0,"mod":0,"frames":32},
+      "planned_bounds": [0,32767],
+      "cpu": {"raw":118.53089282462454,"clipped":100,"avg_mod_diff_1b":0,"adb_b":0,"active_frames":32,"has_active_reference":true},
+      "wheel_cpu": {"avg_mod_diff_1b":0,"adb_b":0,"raw":118.53089282462454,"clipped":100,"public":100},
+      "cuda": {"raw":118.53089282462454,"clipped":100,"avg_mod_diff_1b":0,"adb_b":0,"active_frames":32,"has_active_reference":true},
+      "wheel_cuda": {"avg_mod_diff_1b":0,"adb_b":0,"raw":118.53089282462454,"clipped":100,"public":100}
+    },
+    {
+      "reference": "stereo-invert.wav",
+      "degraded": "stereo.wav",
+      "mcgill": {"bounds":[0,32767],"frames":32,"adb":0,"mod":0},
+      "stock": {"bounds":[0,32767],"adb":0,"mod":0},
+      "afsp": {"bounds":[0,32767],"adb":0,"mod":0,"frames":32},
+      "planned_bounds": [0,32767],
+      "cpu": {"raw":118.53089282462454,"clipped":100,"avg_mod_diff_1b":0,"adb_b":0,"active_frames":32,"has_active_reference":true},
+      "wheel_cpu": {"avg_mod_diff_1b":0,"adb_b":0,"raw":118.53089282462454,"clipped":100,"public":100},
+      "cuda": {"raw":118.53089282462454,"clipped":100,"avg_mod_diff_1b":0,"adb_b":0,"active_frames":32,"has_active_reference":true},
+      "wheel_cuda": {"avg_mod_diff_1b":0,"adb_b":0,"raw":118.53089282462454,"clipped":100,"public":100}
+    },
+    {
+      "reference": "stereo.wav",
+      "degraded": "stereo-attenuate.wav",
+      "mcgill": {"bounds":[0,32767],"frames":32,"adb":3.3634056661533074,"mod":3.2173679226880516},
+      "stock": {"bounds":[0,32767],"adb":3.36341,"mod":3.21737},
+      "afsp": {"bounds":[0,32767],"adb":3.3634077740376456,"mod":3.2173748712372228,"frames":32},
+      "planned_bounds": [0,32767],
+      "cpu": {"raw":24.453329342120192,"clipped":24.453329342120192,"avg_mod_diff_1b":3.217367922688042,"adb_b":3.3634056661533074,"active_frames":32,"has_active_reference":true},
+      "wheel_cpu": {"avg_mod_diff_1b":3.217367922688042,"adb_b":3.3634056661533074,"raw":24.453329342120192,"clipped":24.453329342120192,"public":24.453329342120192},
+      "cuda": {"raw":24.453329342120192,"clipped":24.453329342120192,"avg_mod_diff_1b":3.217367922688039,"adb_b":3.3634056661533074,"active_frames":32,"has_active_reference":true},
+      "wheel_cuda": {"avg_mod_diff_1b":3.217367922688039,"adb_b":3.3634056661533074,"raw":24.453329342120192,"clipped":24.453329342120192,"public":24.453329342120192}
+    },
+    {
+      "reference": "stereo-attenuate.wav",
+      "degraded": "stereo.wav",
+      "mcgill": {"bounds":[0,32767],"frames":32,"adb":3.486425920909827,"mod":3.1597467732152937},
+      "stock": {"bounds":[0,32767],"adb":3.48643,"mod":3.15975},
+      "afsp": {"bounds":[0,32767],"adb":3.486429095213997,"mod":3.1597506938226947,"frames":32},
+      "planned_bounds": [0,32767],
+      "cpu": {"raw":21.161690462625273,"clipped":21.161690462625273,"avg_mod_diff_1b":3.159746773215287,"adb_b":3.486425920909827,"active_frames":32,"has_active_reference":true},
+      "wheel_cpu": {"avg_mod_diff_1b":3.159746773215287,"adb_b":3.486425920909827,"raw":21.161690462625273,"clipped":21.161690462625273,"public":21.161690462625273},
+      "cuda": {"raw":21.161690462625273,"clipped":21.161690462625273,"avg_mod_diff_1b":3.159746773215285,"adb_b":3.486425920909827,"active_frames":32,"has_active_reference":true},
+      "wheel_cuda": {"avg_mod_diff_1b":3.159746773215285,"adb_b":3.486425920909827,"raw":21.161690462625273,"clipped":21.161690462625273,"public":21.161690462625273}
+    },
+    {
+      "reference": "half.wav",
+      "degraded": "late.wav",
+      "mcgill": {"bounds":[0,32771],"frames":32,"adb":0,"mod":0},
+      "stock": {"bounds":[0,32771],"adb":0,"mod":0},
+      "afsp": {"bounds":[0,32771],"adb":0,"mod":0,"frames":32},
+      "planned_bounds": [0,32771],
+      "cpu": {"raw":118.53089282462454,"clipped":100,"avg_mod_diff_1b":0,"adb_b":0,"active_frames":32,"has_active_reference":true},
+      "wheel_cpu": {"avg_mod_diff_1b":0,"adb_b":0,"raw":118.53089282462454,"clipped":100,"public":100},
+      "cuda": {"raw":118.53089282462454,"clipped":100,"avg_mod_diff_1b":0,"adb_b":0,"active_frames":32,"has_active_reference":true},
+      "wheel_cuda": {"avg_mod_diff_1b":0,"adb_b":0,"raw":118.53089282462454,"clipped":100,"public":100}
+    },
+    {
+      "reference": "late.wav",
+      "degraded": "half.wav",
+      "mcgill": {"bounds":[0,65535],"frames":64,"adb":3.7966960261476537,"mod":73.85645988815833},
+      "stock": {"bounds":[0,65535],"adb":3.7967,"mod":73.8568},
+      "afsp": {"bounds":[0,65535],"adb":3.7967022879124346,"mod":73.85684274030253,"frames":64},
+      "planned_bounds": [0,65535],
+      "cpu": {"raw":-10.908943847882725,"clipped":0,"avg_mod_diff_1b":73.85645988815834,"adb_b":3.796696026147654,"active_frames":64,"has_active_reference":true},
+      "wheel_cpu": {"avg_mod_diff_1b":73.85645988815834,"adb_b":3.796696026147654,"raw":-10.908943847882725,"clipped":0,"public":0},
+      "cuda": {"raw":-10.908943847882725,"clipped":0,"avg_mod_diff_1b":73.85645988815835,"adb_b":3.796696026147654,"active_frames":64,"has_active_reference":true},
+      "wheel_cuda": {"avg_mod_diff_1b":73.85645988815835,"adb_b":3.796696026147654,"raw":-10.908943847882725,"clipped":0,"public":0}
+    },
+    {
+      "reference": "half.wav",
+      "degraded": "early.wav",
+      "mcgill": {"bounds":[0,32771],"frames":32,"adb":3.622598500923085,"mod":15.231112770821793},
+      "stock": {"bounds":[0,32771],"adb":3.6226,"mod":15.2311},
+      "afsp": {"bounds":[0,32771],"adb":3.62260319109133,"mod":15.231116547624252,"frames":32},
+      "planned_bounds": [0,32771],
+      "cpu": {"raw":9.039195661218457,"clipped":9.039195661218457,"avg_mod_diff_1b":15.231112770821793,"adb_b":3.622598500923085,"active_frames":32,"has_active_reference":true},
+      "wheel_cpu": {"avg_mod_diff_1b":15.231112770821793,"adb_b":3.622598500923085,"raw":9.039195661218457,"clipped":9.039195661218457,"public":9.039195661218457},
+      "cuda": {"raw":9.039195661218457,"clipped":9.039195661218457,"avg_mod_diff_1b":15.231112770821806,"adb_b":3.6225985009230848,"active_frames":32,"has_active_reference":true},
+      "wheel_cuda": {"avg_mod_diff_1b":15.231112770821806,"adb_b":3.6225985009230848,"raw":9.039195661218457,"clipped":9.039195661218457,"public":9.039195661218457}
+    },
+    {
+      "reference": "early.wav",
+      "degraded": "half.wav",
+      "mcgill": {"bounds":[0,65535],"frames":64,"adb":3.79098212501495,"mod":133.01891394081352},
+      "stock": {"bounds":[0,65535],"adb":3.79099,"mod":133.02},
+      "afsp": {"bounds":[0,65535],"adb":3.790988336843557,"mod":133.0197512919977,"frames":64},
+      "planned_bounds": [0,65535],
+      "cpu": {"raw":-14.036534502778522,"clipped":0,"avg_mod_diff_1b":133.0189139408135,"adb_b":3.79098212501495,"active_frames":64,"has_active_reference":true},
+      "wheel_cpu": {"avg_mod_diff_1b":133.0189139408135,"adb_b":3.79098212501495,"raw":-14.036534502778522,"clipped":0,"public":0},
+      "cuda": {"raw":-14.036534502778522,"clipped":0,"avg_mod_diff_1b":133.01891394081352,"adb_b":3.79098212501495,"active_frames":64,"has_active_reference":true},
+      "wheel_cuda": {"avg_mod_diff_1b":133.01891394081352,"adb_b":3.79098212501495,"raw":-14.036534502778522,"clipped":0,"public":0}
+    },
+    {
+      "reference": "short.wav",
+      "degraded": "quiet.wav",
+      "mcgill": {"bounds":[0,25598],"frames":24,"adb":3.3640455055437397,"mod":0},
+      "stock": {"bounds":[0,25598],"adb":3.36405,"mod":0},
+      "afsp": {"bounds":[0,25598],"adb":3.3640476178677825,"mod":0,"frames":24},
+      "planned_bounds": [0,25598],
+      "cpu": {"raw":27.213541172089187,"clipped":27.213541172089187,"avg_mod_diff_1b":0,"adb_b":3.3640455055437397,"active_frames":24,"has_active_reference":true},
+      "wheel_cpu": {"avg_mod_diff_1b":0,"adb_b":3.3640455055437397,"raw":27.213541172089187,"clipped":27.213541172089187,"public":27.213541172089187},
+      "cuda": {"raw":27.213541172089187,"clipped":27.213541172089187,"avg_mod_diff_1b":0,"adb_b":3.3640455055437397,"active_frames":24,"has_active_reference":true},
+      "wheel_cuda": {"avg_mod_diff_1b":0,"adb_b":3.3640455055437397,"raw":27.213541172089187,"clipped":27.213541172089187,"public":27.213541172089187}
+    },
+    {
+      "reference": "quiet.wav",
+      "degraded": "short.wav",
+      "mcgill": {"bounds":[0,25598],"frames":24,"adb":3.4873677508325893,"mod":0},
+      "stock": {"bounds":[0,25598],"adb":3.48737,"mod":0},
+      "afsp": {"bounds":[0,25598],"adb":3.487370933032885,"mod":0,"frames":24},
+      "planned_bounds": [0,25598],
+      "cpu": {"raw":23.86594649149884,"clipped":23.86594649149884,"avg_mod_diff_1b":0,"adb_b":3.4873677508325893,"active_frames":24,"has_active_reference":true},
+      "wheel_cpu": {"avg_mod_diff_1b":0,"adb_b":3.4873677508325893,"raw":23.86594649149884,"clipped":23.86594649149884,"public":23.86594649149884},
+      "cuda": {"raw":23.86594649149884,"clipped":23.86594649149884,"avg_mod_diff_1b":0,"adb_b":3.487367750832589,"active_frames":24,"has_active_reference":true},
+      "wheel_cuda": {"avg_mod_diff_1b":0,"adb_b":3.487367750832589,"raw":23.86594649149884,"clipped":23.86594649149884,"public":23.86594649149884}
+    }
+  ]
+}

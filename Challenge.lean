@@ -1621,3 +1621,16 @@ theorem metric_state_checked_addition_contract (cur inc s1 t1 s2 t2 : Nat)
    metric_state_consistency_preserved s1 t1 s2 t2 h1 h2⟩
 
 end MetricState
+
+namespace SpectralPower
+
+theorem polarity_invariant {R : Type} [Neg R] [Mul R] [Add R]
+    (left : ∀ x y : R, (-x) * y = -(x * y))
+    (right : ∀ x y : R, x * (-y) = -(x * y))
+    (cancel : ∀ x : R, -(-x) = x) (re im : R) :
+    (-re) * (-re) + (-im) * (-im) = re * re + im * im := by
+  have same (x : R) : (-x) * (-x) = x * x :=
+    (right (-x) x).trans ((congrArg (fun z : R => -z) (left x x)).trans (cancel (x * x)))
+  rw [same re, same im]
+
+end SpectralPower
