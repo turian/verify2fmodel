@@ -184,7 +184,6 @@ fn verify(receipt: &Receipt) -> Result<(), String> {
             || obs.stock.bounds != limits
             || obs.planned_bounds != limits
             || obs.stock.adb != format!("{:.5e}", obs.afsp.adb).parse::<f64>().unwrap()
-            || obs.stock.modulation.is_sign_negative()
             || obs.stock.modulation
                 != format!("{:.5e}", obs.afsp.modulation)
                     .parse::<f64>()

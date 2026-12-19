@@ -215,6 +215,20 @@ fn weaker_mcgill_block(source: &str) -> Result<String> {
     )
 }
 
+// frame_displacement consumes the full delay property. In this one
+// mutant, keep its proof under a separate name, so that the only
+// changed public contract is the one Comparator is asked to reject.
+fn delay_mutation(block: &str, model: &str) -> Result<(String, String)> {
+    let start = block.find("\ntheorem onset_delay ").ok_or("missing delay theorem")?;
+    let rest = &block[start..];
+    let end = rest.find("\n/-- Tight witness:").ok_or("missing delay witness")?;
+    let original = &rest[..end];
+    let helper = replace_once(original, "theorem onset_delay ", "theorem consumer_delay ")?;
+    let changed = replace_once(block, original, &format!("{helper}{}", weaker_mcgill_block(original)?))?;
+    let caller = replace_once(model, "McGillBlock.onset_delay ", "McGillBlock.consumer_delay ")?;
+    Ok((changed, caller))
+}
+
 fn weaker_mcgill_winning(source: &str) -> Result<String> {
     let theorem = "\ntheorem onset_of_winning (L R : Nat → Prop)";
     replace_once(source, theorem, &format!("{theorem} (_mono : L = R)"))
@@ -405,7 +419,9 @@ fn check(work: &Path) -> Result {
     fs::write(work.join(SATURATION), saturation)?;
 
     progress(7, "weaker McGill block delay", &remaining(13));
-    fs::write(work.join(MCGILL_BLOCK), weaker_mcgill_block(&mcgill_block)?)?;
+    let (changed, caller) = delay_mutation(&mcgill_block, &model)?;
+    fs::write(work.join(MCGILL_BLOCK), changed)?;
+    fs::write(work.join(MODEL), caller)?;
     run(Command::new("lake")
         .current_dir(work)
         .args(["build", "Model"]))?;
@@ -414,6 +430,7 @@ fn check(work: &Path) -> Result {
         "Challenge and solution theorem statement do not match: 'McGillBlock.onset_delay'",
     )?;
     fs::write(work.join(MCGILL_BLOCK), mcgill_block)?;
+    fs::write(work.join(MODEL), &model)?;
 
     progress(8, "weaker McGill winning block", &remaining(12));
     fs::write(
@@ -589,6 +606,10 @@ fn independent_mutations() {
         metric_state
     );
     let model = include_str!("../formal/lean/Model.lean");
+    let (changed, caller) = delay_mutation(mcgill_block, model).unwrap();
+    assert!(changed.contains("theorem onset_delay (left right : Option Nat) (_same : left = right)"));
+    assert!(changed.contains("theorem consumer_delay (left right : Option Nat) (historical paper : Nat)"));
+    assert_eq!(caller.replace("consumer_delay", "onset_delay"), model);
     for (_, anchor, restriction) in NUMERICAL_CONTROLS {
         let changed = replace_once(model, anchor, &format!("{anchor}{restriction}")).unwrap();
         assert_eq!(changed.replace(restriction, ""), model);
