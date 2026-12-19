@@ -94,6 +94,12 @@ pub fn weaker_magnitude_solution(source: &str) -> Result<String, String> {
         "r.val = (sample.val.natAbs : Int) ∧ 0 ≤ r.val ∧ r.val ≤ 32768",
         "r.val = (sample.val.natAbs : Int) ∧ 0 ≤ r.val",
     )?;
+    // Once `∧ r.val ≤ 32768` is dropped, `step*` closes the weakened goal directly.
+    let weakened = replace_once(
+        &weakened,
+        "\n  step*\n  simp_all\n  scalar_tac +split\n",
+        "\n  step*\n",
+    )?;
     replace_once(&weakened, end_marker, &format!("{helper}{end_marker}"))
 }
 
@@ -398,7 +404,7 @@ Your solution is okay!";
         let weak_mag_solution = weaker_magnitude_solution(MAG_PROOF).unwrap();
         assert!(weak_mag_solution.contains("theorem pcm_magnitude_refines (sample : I16) :"));
         assert!(weak_mag_solution.contains("r.val = (sample.val.natAbs : Int) ∧ 0 ≤ r.val ⦄"));
-        assert!(weak_mag_solution.contains("@[step]\ntheorem pcm_magnitude_step (sample : I16) :"));
+        assert!(weak_mag_solution.contains("\n  unfold pcm_start.pcm_magnitude\n  step*\n\n@[step]\ntheorem pcm_magnitude_step (sample : I16) :"));
         assert!(weak_mag_solution.contains("r.val = (sample.val.natAbs : Int) ∧ 0 ≤ r.val ∧ r.val ≤ 32768 ⦄"));
         assert!(weaker_magnitude_solution(&weak_mag_solution).is_err());
 
