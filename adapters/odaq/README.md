@@ -66,6 +66,14 @@ for the Python observer. It calls the installed wheel and streams observations
 over private pipes. Rust selects trials, applies the [comparison rules](checks.rs)
 and writes the [aggregate receipt](receipt.rs) for a full candidate replay.
 
+For candidate runs we pin the [score adapter](https://github.com/turian/torch2fmodel/blob/f22e46423100923636dc121b35275674caaffcab/experiments/odaq/score_stage.py)
+that imports `score_from_features` from `torch2fmodel.score`. The
+[0.9.0 development checkout](https://github.com/turian/torch2fmodel/blob/491f4d35d0210c5cdd0daead2003980547bd8a46/experiments/odaq/score_stage.py)
+uses a package-root alias absent from newer wheels. The
+[synthetic candidate test](observer_control.rs) checks both drivers against
+the same installed bytes. We keep the 0.9.0 standalone workflow and the
+original release records at their historical pins.
+
 In the audio pilot we check all 210 trial pairs in scalar and equal-length
 batched mode and run four independent original-driver comparisons.
 The [preregistration](https://github.com/turian/verify2fmodel/issues/30#issuecomment-7727462981)

@@ -11,6 +11,8 @@ mod fixtures;
 mod receipt;
 #[allow(dead_code)]
 mod source;
+#[cfg(test)]
+mod observer_control;
 
 use std::env;
 use std::ffi::OsString;

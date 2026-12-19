@@ -105,11 +105,22 @@ jobs:
           path: observers
           sparse-checkout: experiments/verification
           persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Get the historical source for the standalone development wheel
+        if: *standalone
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: turian/torch2fmodel
           ref: 491f4d35d0210c5cdd0daead2003980547bd8a46
           path: product
+          persist-credentials: false
+      - name: Get the pinned ODAQ driver for candidate wheels
+        if: &candidate github.repository == 'turian/torch2fmodel'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: turian/torch2fmodel
+          ref: f22e46423100923636dc121b35275674caaffcab
+          path: product
+          sparse-checkout: experiments
           persist-credentials: false
       - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e
         with:
@@ -117,7 +128,7 @@ jobs:
           checksum: bf65ac1a0af10f92c522d91ac096c7c0a39657647b155577e7836c2cbbb4526c
           enable-cache: false
       - name: Get the candidate dependency lock separately from the pinned historical observer
-        if: &candidate github.repository == 'turian/torch2fmodel'
+        if: *candidate
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: turian/torch2fmodel

@@ -189,3 +189,29 @@ jobs:
           "$GITHUB_WORKSPACE/verifier/target/debug/score-laws" inputs |
           ../env/bin/python -IB "$GITHUB_WORKSPACE/mono/experiments/verification/score_laws.py" torch2fmodel-0.9.0-py3-none-any.whl |
           "$GITHUB_WORKSPACE/verifier/target/debug/score-laws" check
+      - name: Get the separately pinned ODAQ candidate driver
+        if: github.repository == 'turian/verify2fmodel'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: turian/torch2fmodel
+          ref: f22e46423100923636dc121b35275674caaffcab
+          path: odaq-driver
+          sparse-checkout: experiments
+          persist-credentials: false
+      - name: Get a candidate without the package-root scorer
+        if: github.repository == 'turian/verify2fmodel'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: turian/torch2fmodel
+          ref: 0d820c6c2084be42e36869e0f654bdd11589ef0c
+          path: odaq-control
+          persist-credentials: false
+      - name: Reproduce the missing scorer and verify the candidate with the pinned ODAQ driver
+        if: github.repository == 'turian/verify2fmodel'
+        working-directory: verifier
+        shell: bash
+        run: >-
+          cargo test --locked --bin odaq_release -- --ignored --exact
+          observer_control::installed_candidate --nocapture |
+          tee "$RUNNER_TEMP/odaq-control.log" &&
+          grep -Fq 'Synthetic stereo exact replay and 14 controls passed.' "$RUNNER_TEMP/odaq-control.log"
