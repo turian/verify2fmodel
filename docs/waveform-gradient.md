@@ -25,7 +25,13 @@ For a unit-infinity-norm direction *d* and exact dyadic steps *h* = 2⁻¹⁹, 2
 and 2⁻²², we form *x±* = binary64(*x* ± *h d*) and compute:
 
 - Centered chord slope *s* = (*S*(*x+*) − *S*(*x−*)) / (2*h*).
-- Rounded-chord projection *p* = ∑ᵢ *gᵢ* (*x+ᵢ* − *x−ᵢ*) / (2*h*).
+- Rounded-chord projection *p* = ∑ᵢ (*gᵢ* *x+ᵢ* − *gᵢ* *x−ᵢ*) / (2*h*),
+  accumulated in exact dyadic fixed-point arithmetic over the exact binary64
+  products (and likewise for per-side projected changes ∑ᵢ (*gᵢ* *x±ᵢ* − *gᵢ* *xᵢ*))
+  so floating-point cancellation or exponent-separated displacement rounding
+  cannot hide a wrong gradient; we test |*p* − *s*| ≤ *b* directly against the
+  exact accumulator before rounding *p* once to binary64 for reporting, and
+  mark the sweep `UNRESOLVED` if arithmetic cannot be certified.
 - Per-step budget *b*(*h*) = 64 ε_S / *h* + 10⁻⁴ |*s*|, where ε_S = 100 · 2⁻⁵².
 - One-sided gap *q*(*h*) = (*S*(*x+*) − 2*S*(*x*) + *S*(*x−*)) / *h*, with
   Richardson extrapolation |2*q*(*h*) − *q*(2*h*)| ≤ 2(2*b*(*h*) + *b*(2*h*)) on the
@@ -87,9 +93,14 @@ measures `AvgModDiff1B` at `99.71%` L2 (`99.22%` directional) versus `ADBB` at
 
 For single-step bounded descent, we reconstruct
 *x*_updated = clamp(*x* − (*g* / ‖*g*‖∞) · 2⁻²², −1, 1), verify all three ordered
-SHA-256 estimate digests (`original`, `no_update`, `updated`), require a bit-identical
-`no_update` score and unchanged branches, and require a strict decrease exceeding
-`8 * SCORE_EPS`. Because `two_f_model` is a higher-is-better quality score on `[0, 100]`,
+SHA-256 estimate digests (`original`, `no_update`, `updated`), and revalidate the
+protocol identifier, finite `peak_step` in `(0, 2]`, `start_peak` in `[0, 1]`
+(not `-0.0`), `end_peak` against `estimate`, non-empty `[-1, 1]` `estimate`
+bounds, `start_sha256` format and distinctness from `sample_digest(estimate)`,
+all three observation branch fingerprints, margins, and `[0, 100]` score bounds,
+a bit-identical `no_update` score, unchanged branches, and a strict decrease
+exceeding `8 * SCORE_EPS` inside `Update::decreased`. Because `two_f_model`
+is a higher-is-better quality score on `[0, 100]`,
 this `−g` step intentionally lowers quality (`descent_delta = 2.8869e-4` on the pinned
 `0.9.4` replay), whereas quality-maximizing training would step along `+g`.
 
