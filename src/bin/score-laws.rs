@@ -198,7 +198,7 @@ fn check_row(
     if row.retained != retained {
         return Err(format!("{label} retained"));
     }
-    if !row.avg_mod_diff_1b.is_finite() || row.avg_mod_diff_1b < 0.0 {
+    if !row.avg_mod_diff_1b.is_finite() || row.avg_mod_diff_1b.is_sign_negative() {
         return Err(format!(
             "{label} invalid avg_mod_diff_1b {}",
             row.avg_mod_diff_1b
@@ -468,12 +468,14 @@ mod tests {
                 .contains("calibration overflow")
         );
         // Negative avg_mod_diff_1b must be rejected even if raw matches the formula.
-        let neg_mod = calibrated(-1.0, 0.0);
-        assert!(
-            check_row("neg", &neg_mod, "ref", "est", 5, false)
-                .unwrap_err()
-                .contains("invalid avg_mod_diff_1b")
-        );
+        check_row("zero", &calibrated(0.0, 0.0), "ref", "est", 5, false).unwrap();
+        for neg_mod in [calibrated(-1.0, 0.0), calibrated(-0.0, 0.0)] {
+            assert!(
+                check_row("neg", &neg_mod, "ref", "est", 5, false)
+                    .unwrap_err()
+                    .contains("invalid avg_mod_diff_1b")
+            );
+        }
         // -0.0 clipped score on a low-clipped row must be rejected.
         let mut neg_zero = calibrated(0.0, 5.0);
         assert!(neg_zero.raw < 0.0);

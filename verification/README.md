@@ -37,6 +37,37 @@ requires all requested cases to pass. We report each omitted stage's cases as
 comparator. We run the positive, changed and restored cases outside the checkout.
 The submission supplies data only.
 
+## Input limits and the sign of zero
+
+We count bytes before parsing. A valid prefix of a longer stream cannot
+qualify on its own.
+
+| Input | Limit |
+| --- | --- |
+| Portable JSONL | 64 KiB per row including any CR/LF. The selected fixtures fix the row count. |
+| [Detection and autograd](detection_and_autograd.rs) and [metric-state](metric_state.rs) observations | 8 MiB per JSON document. We stream the hashes of wheels and observer files, allowing 128 MiB per file. |
+| [Release evidence](../scripts/release.rs) from GitHub or local CUDA files | 8 MiB per JSON document or 32 MiB per log, with at most 1 MiB per log line including any LF. |
+
+We require unsigned JSON integer indices, including `0` for the first index.
+We reject `-0` even though its magnitude is zero. We require positive zero
+(`0x0000000000000000` in IEEE 754 binary64) for nonnegative evidence.
+This includes clipped scores, modulation differences, weights, detection
+probabilities and steps, absolute and relative error maxima, tolerances
+and ODAQ timings. We check the sign before aggregating or comparing within
+a tolerance. We reject `-0.0` (`0x8000000000000000`) and negative values that
+round to it.
+Signed quantities, including raw scores, audio samples and derivatives,
+retain their own comparison rules. For example, we can observe a raw
+score of `-0.0` and require a clipped score of `+0.0`.
+
+For [strict WAV decoding](wav.rs) we give FFmpeg 120 seconds and capture
+at most 64 KiB on each output stream. We require success and empty stdout
+and stderr, including no whitespace. Before replacing the destination we
+validate the staged WAV and check the requested codec, sample rate and any
+requested channel count. With `wav-guard decode-strict --odaq` we require
+stereo without asking FFmpeg to upmix mono. The same guard runs in
+[verifyzimtohrli](https://github.com/turian/verifyzimtohrli/pull/433).
+
 ## Construct the inputs
 
 We use `verify2fmodel-fixtures-v1`. Each stage lists its cases in order.

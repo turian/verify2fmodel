@@ -2,9 +2,9 @@
 mod compare;
 mod fixtures;
 
-use fixtures::{Result, SCHEMA, fixture_bytes, pack, parse, parse_indices, sha256};
+use fixtures::{Result, SCHEMA, fixture_bytes, pack, parse, sha256};
 use serde_json::Value;
-use std::io::{self, BufRead};
+use std::io::{self, BufRead, Read};
 use std::process::ExitCode;
 use std::{env, fs};
 
@@ -16,12 +16,7 @@ fn row(
     let line = lines
         .next()
         .ok_or_else(|| format!("NOT MEASURED {label}: missing row"))??;
-    let parsed = if label.starts_with("window/") || label.starts_with("boundary/") {
-        parse_indices(&line)
-    } else {
-        parse(&line)
-    };
-    let value = match parsed {
+    let value = match parse(&line) {
         // The original submitter control sends a bare NaN. JSON rejects it
         // before the usual finite-score check can identify the offending case.
         Err(e)
@@ -78,8 +73,26 @@ fn values(stage: &str, row: &Value, label: &str) -> Result<String> {
     }
 }
 
+// The fixture pack fixes the number of rows. Include any CR/LF in each byte budget.
+const MAX_ROW_BYTES: usize = 64 * 1024;
+
+fn bounded_rows(mut input: impl BufRead) -> impl Iterator<Item = io::Result<String>> {
+    std::iter::from_fn(move || {
+        let mut line = String::new();
+        match input.by_ref().take(MAX_ROW_BYTES as u64 + 1).read_line(&mut line) {
+            Ok(0) => None,
+            Ok(n) if n > MAX_ROW_BYTES => Some(Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "portable row exceeds 64 KiB",
+            ))),
+            Ok(_) => Some(Ok(line)),
+            Err(err) => Some(Err(err)),
+        }
+    })
+}
+
 fn decode(input: impl BufRead, pack: &Value) -> Result<Vec<(String, String, String)>> {
-    let mut lines = input.lines();
+    let mut lines = bounded_rows(input);
     let header = row(
         &mut lines,
         "header",
@@ -209,15 +222,38 @@ mod tests {
     }
 
     #[test]
+    fn portable_row_limit_counts_the_terminator_and_checks_for_truncation() {
+        let pack = pack().unwrap();
+        let mut rows = build_jsonl(&pack, &["window"]);
+        let padding = MAX_ROW_BYTES - rows[0].len() - 1;
+        rows[0].push_str(&" ".repeat(padding));
+        decode_lines(&rows, &pack).unwrap();
+        rows[0].push(' ');
+        assert!(decode_lines(&rows, &pack).unwrap_err().to_string().contains("exceeds 64 KiB"));
+        let mut long = io::Cursor::new(vec![b' '; MAX_ROW_BYTES * 2]);
+        assert!(bounded_rows(&mut long).next().unwrap().is_err());
+        assert_eq!(long.position(), MAX_ROW_BYTES as u64 + 1);
+    }
+
+    #[test]
+    fn calibration_preserves_signed_adb_and_requires_nonnegative_modulation() {
+        let bytes = fixture_bytes(&parse(r#"{"AvgModDiff1B":0,"ADBB":-0}"#).unwrap()).unwrap();
+        assert_eq!(&bytes[..8], &0.0_f64.to_le_bytes());
+        assert_eq!(&bytes[8..], &(-0.0_f64).to_le_bytes());
+        assert!(fixture_bytes(&parse(r#"{"AvgModDiff1B":-0,"ADBB":0}"#).unwrap()).is_err());
+    }
+
+    #[test]
     fn integer_indices_keep_their_json_type_and_range() {
         let start = |n: &str| {
             let ok = Ok::<String, std::io::Error>(format!(r#"{{"start":{n}}}"#));
             let row = row(&mut std::iter::once(ok), "window/test", vec!["start"])?;
             values("window", &row, "window/test")
         };
-        assert_eq!(start("-0").unwrap(), "0");
+        assert_eq!(start("0").unwrap(), "0");
+        assert_eq!(parse("-0").unwrap().as_f64().unwrap().to_bits(), 1 << 63);
         assert_eq!(start("9007199254740991").unwrap(), "9007199254740991");
-        for n in ["-1", "-0.0", "0e-0", "true", "9007199254740992"] {
+        for n in ["-1", "-0", "-0.0", "0e-0", "true", "9007199254740992"] {
             assert!(start(n).is_err(), "{n}");
         }
         let boundary = |line: &str| {
@@ -230,10 +266,17 @@ mod tests {
             values("boundary", &row, "boundary/test")
         };
         assert_eq!(
-            boundary(r#"{"start":-0,"end":-0,"retained":[-0]}"#).unwrap(),
+            boundary(r#"{"start":0,"end":0,"retained":[0]}"#).unwrap(),
             "0 0 0"
         );
-        assert!(boundary(r#"{"start":0,"end":0,"retained":[-0.0]}"#).is_err());
+        for line in [
+            r#"{"start":-0,"end":0,"retained":[0]}"#,
+            r#"{"start":0,"end":-0,"retained":[0]}"#,
+            r#"{"start":0,"end":0,"retained":[-0]}"#,
+            r#"{"start":0,"end":0,"retained":[-0.0]}"#,
+        ] {
+            assert!(boundary(line).is_err(), "{line}");
+        }
     }
 
     #[test]

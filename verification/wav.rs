@@ -10,8 +10,12 @@ use std::fmt;
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::process::{Command, ExitStatus, Stdio};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, AtomicUsize, Ordering},
+};
+use std::time::{Duration, Instant};
 
 #[cfg(unix)]
 use std::os::unix::fs::DirBuilderExt;
@@ -20,6 +24,9 @@ pub const WAV_RECEIPT_SCHEMA_VERSION: u64 = 1;
 pub const SENTINEL_SIZE: u32 = 0xFFFF_FFFF;
 pub const DEFAULT_SAMPLE_RATE: u32 = 48_000;
 pub const DEFAULT_MAX_FILE_BYTES: u64 = 512 * 1024 * 1024;
+pub const DEFAULT_FFMPEG_TIMEOUT: Duration = Duration::from_secs(120);
+pub const DEFAULT_FFMPEG_MAX_STDOUT_BYTES: usize = 64 * 1024;
+pub const DEFAULT_FFMPEG_MAX_STDERR_BYTES: usize = 64 * 1024;
 
 pub const WAVE_FORMAT_PCM: u16 = 0x0001;
 pub const WAVE_FORMAT_IEEE_FLOAT: u16 = 0x0003;
@@ -411,6 +418,13 @@ impl FfmpegOutputCodec {
         }
     }
 
+    pub const fn expected_sample_format(self) -> SampleFormat {
+        match self {
+            Self::PcmS16Le => SampleFormat::Pcm16,
+            Self::PcmF64Le => SampleFormat::IeeeFloat64,
+        }
+    }
+
     /// Maximum allowed absolute difference between pure-Rust f64 decode of a WAV
     /// and strict FFmpeg output decoded back by pure-Rust.
     pub fn equivalence_tolerance(self, input_format: SampleFormat) -> f64 {
@@ -426,6 +440,13 @@ impl FfmpegOutputCodec {
 #[derive(Clone, Debug, PartialEq)]
 pub enum StrictFfmpegError {
     Spawn(String),
+    TimedOut {
+        timeout_ms: u64,
+    },
+    OutputLimitExceeded {
+        stream: &'static str,
+        limit_bytes: usize,
+    },
     NonZeroExit {
         code: Option<i32>,
         stderr: String,
@@ -438,6 +459,9 @@ pub enum StrictFfmpegError {
     },
     InputValidation(WavError),
     OutputValidation(WavError),
+    OutputFormatMismatch {
+        reason: String,
+    },
     EquivalenceMismatch {
         reason: String,
         max_abs_diff: f64,
@@ -449,12 +473,23 @@ impl fmt::Display for StrictFfmpegError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Spawn(msg) => write!(f, "failed to run strict ffmpeg: {msg}"),
+            Self::TimedOut { timeout_ms } => {
+                write!(f, "strict ffmpeg timed out after {timeout_ms} ms")
+            }
+            Self::OutputLimitExceeded {
+                stream,
+                limit_bytes,
+            } => write!(
+                f,
+                "strict ffmpeg {stream} exceeded {limit_bytes}-byte capture limit"
+            ),
             Self::NonZeroExit { code, stderr } => {
                 write!(f, "strict ffmpeg exited with {code:?}: {}", stderr.trim())
             }
             Self::NonEmptyStderr { stderr } => write!(
                 f,
-                "strict ffmpeg emitted non-empty stderr despite exit 0: {}",
+                "strict ffmpeg emitted non-empty stderr ({} byte(s)) despite exit 0: {:?}",
+                stderr.len(),
                 stderr.trim()
             ),
             Self::NonEmptyStdout { bytes } => write!(
@@ -466,6 +501,12 @@ impl fmt::Display for StrictFfmpegError {
             }
             Self::OutputValidation(err) => {
                 write!(f, "strict ffmpeg output failed pure-Rust guard: {err}")
+            }
+            Self::OutputFormatMismatch { reason } => {
+                write!(
+                    f,
+                    "strict ffmpeg output did not match requested format: {reason}"
+                )
             }
             Self::EquivalenceMismatch {
                 reason,
@@ -1387,12 +1428,7 @@ fn is_wav_input(path: &Path, bytes: &[u8]) -> bool {
             .is_some_and(|ext| ext.eq_ignore_ascii_case("wav"))
 }
 
-/// Decode an input audio file through strict FFmpeg (`-v error -xerror -err_detect +crccheck+bitstream+buffer+explode -nostdin -hide_banner -protocol_whitelist pipe -i pipe:0`),
-/// feeding the exact hashed input bytes over stdin, writing into a fresh owner-only staging
-/// directory, rejecting non-zero exit OR non-empty stderr OR non-empty stdout, validating the
-/// staged output WAV with the pure-Rust guard, checking sample-level equivalence against pure-Rust
-/// WAV decode whenever the input is a WAV, and atomically installing the validated output.
-pub fn strict_ffmpeg_decode_with<F>(
+fn strict_ffmpeg_decode_core<F>(
     input: &Path,
     output: &Path,
     policy: &WavPolicy,
@@ -1403,10 +1439,12 @@ pub fn strict_ffmpeg_decode_with<F>(
     run_ffmpeg: F,
 ) -> Result<StrictFfmpegReceipt, StrictFfmpegError>
 where
-    F: FnOnce(&[OsString], &[u8], &Path) -> Result<FfmpegCommandOutput, String>,
+    F: FnOnce(&[OsString], Arc<Vec<u8>>, &Path) -> Result<FfmpegCommandOutput, StrictFfmpegError>,
 {
-    let input_bytes = read_regular_file_no_symlink(input, policy.max_file_bytes)
-        .map_err(StrictFfmpegError::InputValidation)?;
+    let input_bytes = Arc::new(
+        read_regular_file_no_symlink(input, policy.max_file_bytes)
+            .map_err(StrictFfmpegError::InputValidation)?,
+    );
     let input_sha256 = sha256_hex(&input_bytes);
 
     ensure_output_writable_regular(output).map_err(StrictFfmpegError::OutputValidation)?;
@@ -1424,14 +1462,14 @@ where
         StagedFfmpegDir::create_for_output(output).map_err(StrictFfmpegError::OutputValidation)?;
     let staged_out = staging.output_path();
     let args = strict_ffmpeg_args(&staged_out, sample_rate, channels, codec)?;
-    let cmd_out = run_ffmpeg(&args, &input_bytes, &staged_out).map_err(StrictFfmpegError::Spawn)?;
+    let cmd_out = run_ffmpeg(&args, input_bytes, &staged_out)?;
     if !cmd_out.success {
         return Err(StrictFfmpegError::NonZeroExit {
             code: cmd_out.status_code,
             stderr: cmd_out.stderr,
         });
     }
-    if !cmd_out.stderr.trim().is_empty() {
+    if !cmd_out.stderr.is_empty() {
         return Err(StrictFfmpegError::NonEmptyStderr {
             stderr: cmd_out.stderr,
         });
@@ -1444,6 +1482,36 @@ where
 
     let decoded_out =
         decode_wav_file(&staged_out, policy).map_err(StrictFfmpegError::OutputValidation)?;
+
+    let expected_format = codec.expected_sample_format();
+    if decoded_out.metadata.format != expected_format {
+        return Err(StrictFfmpegError::OutputFormatMismatch {
+            reason: format!(
+                "format mismatch: requested {} ({}) got {}",
+                codec.as_ffmpeg_codec(),
+                expected_format.as_str(),
+                decoded_out.metadata.format.as_str()
+            ),
+        });
+    }
+    if decoded_out.metadata.sample_rate != sample_rate {
+        return Err(StrictFfmpegError::OutputFormatMismatch {
+            reason: format!(
+                "sample_rate mismatch: requested {sample_rate} got {}",
+                decoded_out.metadata.sample_rate
+            ),
+        });
+    }
+    if let Some(expected_channels) = channels
+        && decoded_out.metadata.channels != expected_channels
+    {
+        return Err(StrictFfmpegError::OutputFormatMismatch {
+            reason: format!(
+                "channels mismatch: requested {expected_channels} got {}",
+                decoded_out.metadata.channels
+            ),
+        });
+    }
 
     let mut max_abs_diff = None;
     if let Some(ref_wav) = rust_reference {
@@ -1530,6 +1598,40 @@ where
     })
 }
 
+/// Decode an input audio file through strict FFmpeg (`-v error -xerror -err_detect +crccheck+bitstream+buffer+explode -nostdin -hide_banner -protocol_whitelist pipe -i pipe:0`),
+/// feeding the exact hashed input bytes over stdin, writing into a fresh owner-only staging
+/// directory, rejecting non-zero exit OR any non-empty stderr bytes OR non-empty stdout,
+/// validating the staged output WAV with the pure-Rust guard and checking exact requested
+/// codec/rate/channel agreement, checking sample-level equivalence against pure-Rust WAV decode
+/// whenever the input is a WAV, and atomically installing the validated output.
+#[allow(dead_code)]
+pub fn strict_ffmpeg_decode_with<F>(
+    input: &Path,
+    output: &Path,
+    policy: &WavPolicy,
+    sample_rate: u32,
+    channels: Option<u16>,
+    codec: FfmpegOutputCodec,
+    verify_rust_equivalence: bool,
+    run_ffmpeg: F,
+) -> Result<StrictFfmpegReceipt, StrictFfmpegError>
+where
+    F: FnOnce(&[OsString], &[u8], &Path) -> Result<FfmpegCommandOutput, String>,
+{
+    strict_ffmpeg_decode_core(
+        input,
+        output,
+        policy,
+        sample_rate,
+        channels,
+        codec,
+        verify_rust_equivalence,
+        |args, stdin_bytes, staged_out| {
+            run_ffmpeg(args, &stdin_bytes, staged_out).map_err(StrictFfmpegError::Spawn)
+        },
+    )
+}
+
 /// Classify the result of streaming all input bytes to FFmpeg's stdin against the child exit status.
 /// A `BrokenPipe` is ignored only when the child exited non-zero (so the caller receives the child's
 /// `NonZeroExit` status and stderr diagnostics); exiting 0 before consuming all stdin bytes fails closed.
@@ -1547,9 +1649,65 @@ pub fn check_stdin_write_result(
     }
 }
 
-/// Run real `ffmpeg` with strict fail-closed flags, stdin byte streaming, staged output validation,
-/// non-empty stderr/stdout rejection, and optional Rust equivalence.
-pub fn strict_ffmpeg_decode(
+struct AtomicFlagOnDrop(Arc<AtomicBool>);
+
+impl Drop for AtomicFlagOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
+    }
+}
+
+fn drain_bounded_stream<R: Read>(
+    mut reader: R,
+    max_bytes: usize,
+    exceeded: Arc<AtomicBool>,
+    done: Arc<AtomicBool>,
+) -> std::io::Result<(Vec<u8>, bool)> {
+    let _done_guard = AtomicFlagOnDrop(done);
+    let mut buf = Vec::new();
+    let mut chunk = [0_u8; 8192];
+    loop {
+        match reader.read(&mut chunk) {
+            Ok(0) => return Ok((buf, false)),
+            Ok(n) => {
+                let remaining = max_bytes.saturating_sub(buf.len());
+                if n <= remaining {
+                    buf.extend_from_slice(&chunk[..n]);
+                } else {
+                    buf.extend_from_slice(&chunk[..remaining]);
+                    exceeded.store(true, Ordering::Release);
+                    return Ok((buf, true));
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+fn wait_for_io_threads_briefly(
+    stdin_done: &AtomicBool,
+    stdout_done: &AtomicBool,
+    stderr_done: &AtomicBool,
+    grace: Duration,
+) {
+    let end = Instant::now() + grace;
+    while !(stdin_done.load(Ordering::Acquire)
+        && stdout_done.load(Ordering::Acquire)
+        && stderr_done.load(Ordering::Acquire))
+    {
+        if Instant::now() >= end {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+/// Run real `ffmpeg` with strict fail-closed flags, stdin byte streaming, concurrent bounded
+/// stdout/stderr readers, an explicit execution timeout, staged output validation, strict
+/// non-empty stderr/stdout rejection, requested format/rate/channel verification, and optional
+/// Rust equivalence.
+pub fn strict_ffmpeg_decode_with_limits(
     ffmpeg_bin: &Path,
     input: &Path,
     output: &Path,
@@ -1558,8 +1716,17 @@ pub fn strict_ffmpeg_decode(
     channels: Option<u16>,
     codec: FfmpegOutputCodec,
     verify_rust_equivalence: bool,
+    timeout: Duration,
+    max_stdout_bytes: usize,
+    max_stderr_bytes: usize,
 ) -> Result<StrictFfmpegReceipt, StrictFfmpegError> {
-    strict_ffmpeg_decode_with(
+    if timeout.is_zero() {
+        return Err(StrictFfmpegError::Spawn(
+            "strict ffmpeg timeout must be positive".to_owned(),
+        ));
+    }
+
+    strict_ffmpeg_decode_core(
         input,
         output,
         policy,
@@ -1574,59 +1741,212 @@ pub fn strict_ffmpeg_decode(
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
                 .spawn()
-                .map_err(|e| e.to_string())?;
+                .map_err(|e| StrictFfmpegError::Spawn(e.to_string()))?;
 
             let mut child_stdin = child
                 .stdin
                 .take()
-                .ok_or_else(|| "missing ffmpeg stdin pipe".to_owned())?;
-            let mut child_stdout = child
+                .ok_or_else(|| StrictFfmpegError::Spawn("missing ffmpeg stdin pipe".to_owned()))?;
+            let child_stdout = child
                 .stdout
                 .take()
-                .ok_or_else(|| "missing ffmpeg stdout pipe".to_owned())?;
-            let mut child_stderr = child
+                .ok_or_else(|| StrictFfmpegError::Spawn("missing ffmpeg stdout pipe".to_owned()))?;
+            let child_stderr = child
                 .stderr
                 .take()
-                .ok_or_else(|| "missing ffmpeg stderr pipe".to_owned())?;
+                .ok_or_else(|| StrictFfmpegError::Spawn("missing ffmpeg stderr pipe".to_owned()))?;
 
-            let (write_res, stdout_res, stderr_res) = std::thread::scope(|s| {
-                let writer = s.spawn(move || -> std::io::Result<()> {
-                    child_stdin.write_all(stdin_bytes)?;
-                    child_stdin.flush()
-                });
-                let stdout_reader = s.spawn(move || -> std::io::Result<Vec<u8>> {
-                    let mut buf = Vec::new();
-                    child_stdout.read_to_end(&mut buf)?;
-                    Ok(buf)
-                });
-                let stderr_res = {
-                    let mut buf = Vec::new();
-                    child_stderr.read_to_end(&mut buf).map(|_| buf)
-                };
-                let write_res = writer
-                    .join()
-                    .map_err(|_| std::io::Error::other("ffmpeg stdin writer thread panicked"))
-                    .and_then(|r| r);
-                let stdout_res = stdout_reader
-                    .join()
-                    .map_err(|_| std::io::Error::other("ffmpeg stdout reader thread panicked"))
-                    .and_then(|r| r);
-                (write_res, stdout_res, stderr_res)
+            let stop = Arc::new(AtomicBool::new(false));
+            let stdin_done = Arc::new(AtomicBool::new(false));
+            let stdout_done = Arc::new(AtomicBool::new(false));
+            let stderr_done = Arc::new(AtomicBool::new(false));
+            let stdout_exceeded = Arc::new(AtomicBool::new(false));
+            let stderr_exceeded = Arc::new(AtomicBool::new(false));
+
+            let stop_bg = Arc::clone(&stop);
+            let stdin_done_bg = Arc::clone(&stdin_done);
+            let writer_handle = std::thread::spawn(move || -> std::io::Result<()> {
+                let _done_guard = AtomicFlagOnDrop(stdin_done_bg);
+                for chunk in stdin_bytes.chunks(16 * 1024) {
+                    if stop_bg.load(Ordering::Acquire) {
+                        return Ok(());
+                    }
+                    child_stdin.write_all(chunk)?;
+                }
+                child_stdin.flush()
             });
 
-            let status = child.wait().map_err(|e| e.to_string())?;
-            let stdout = stdout_res.map_err(|e| e.to_string())?;
-            let stderr = stderr_res.map_err(|e| e.to_string())?;
+            let out_exceeded_bg = Arc::clone(&stdout_exceeded);
+            let out_done_bg = Arc::clone(&stdout_done);
+            let stdout_handle = std::thread::spawn(move || {
+                drain_bounded_stream(child_stdout, max_stdout_bytes, out_exceeded_bg, out_done_bg)
+            });
 
-            check_stdin_write_result(write_res, status.success())?;
+            let err_exceeded_bg = Arc::clone(&stderr_exceeded);
+            let err_done_bg = Arc::clone(&stderr_done);
+            let stderr_handle = std::thread::spawn(move || {
+                drain_bounded_stream(child_stderr, max_stderr_bytes, err_exceeded_bg, err_done_bg)
+            });
 
-            Ok(FfmpegCommandOutput {
-                status_code: status.code(),
-                success: status.success(),
-                stdout,
-                stderr: String::from_utf8_lossy(&stderr).into_owned(),
-            })
+            let deadline = Instant::now() + timeout;
+            let mut exit_status: Option<ExitStatus> = None;
+
+            loop {
+                let out_over = stdout_exceeded.load(Ordering::Acquire);
+                let err_over = stderr_exceeded.load(Ordering::Acquire);
+                if out_over || err_over {
+                    stop.store(true, Ordering::Release);
+                    if exit_status.is_none() {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                    }
+                    wait_for_io_threads_briefly(
+                        &stdin_done,
+                        &stdout_done,
+                        &stderr_done,
+                        Duration::from_millis(100),
+                    );
+                    if stdin_done.load(Ordering::Acquire) {
+                        let _ = writer_handle.join();
+                    }
+                    if stdout_done.load(Ordering::Acquire) {
+                        let _ = stdout_handle.join();
+                    }
+                    if stderr_done.load(Ordering::Acquire) {
+                        let _ = stderr_handle.join();
+                    }
+                    let (stream, limit_bytes) = if out_over {
+                        ("stdout", max_stdout_bytes)
+                    } else {
+                        ("stderr", max_stderr_bytes)
+                    };
+                    return Err(StrictFfmpegError::OutputLimitExceeded {
+                        stream,
+                        limit_bytes,
+                    });
+                }
+
+                if exit_status.is_none() {
+                    match child.try_wait() {
+                        Ok(Some(status)) => exit_status = Some(status),
+                        Ok(None) => {}
+                        Err(e) => {
+                            stop.store(true, Ordering::Release);
+                            let _ = child.kill();
+                            let _ = child.wait();
+                            return Err(StrictFfmpegError::Spawn(e.to_string()));
+                        }
+                    }
+                }
+
+                if let Some(status) = exit_status
+                    && stdin_done.load(Ordering::Acquire)
+                    && stdout_done.load(Ordering::Acquire)
+                    && stderr_done.load(Ordering::Acquire)
+                {
+                    let write_res = writer_handle.join().map_err(|_| {
+                        StrictFfmpegError::Spawn("ffmpeg stdin writer thread panicked".to_owned())
+                    })?;
+                    let (stdout, out_exceeded) = stdout_handle
+                        .join()
+                        .map_err(|_| {
+                            StrictFfmpegError::Spawn(
+                                "ffmpeg stdout reader thread panicked".to_owned(),
+                            )
+                        })?
+                        .map_err(|e| StrictFfmpegError::Spawn(e.to_string()))?;
+                    let (stderr, err_exceeded) = stderr_handle
+                        .join()
+                        .map_err(|_| {
+                            StrictFfmpegError::Spawn(
+                                "ffmpeg stderr reader thread panicked".to_owned(),
+                            )
+                        })?
+                        .map_err(|e| StrictFfmpegError::Spawn(e.to_string()))?;
+
+                    if out_exceeded {
+                        return Err(StrictFfmpegError::OutputLimitExceeded {
+                            stream: "stdout",
+                            limit_bytes: max_stdout_bytes,
+                        });
+                    }
+                    if err_exceeded {
+                        return Err(StrictFfmpegError::OutputLimitExceeded {
+                            stream: "stderr",
+                            limit_bytes: max_stderr_bytes,
+                        });
+                    }
+
+                    check_stdin_write_result(write_res, status.success())
+                        .map_err(StrictFfmpegError::Spawn)?;
+
+                    return Ok(FfmpegCommandOutput {
+                        status_code: status.code(),
+                        success: status.success(),
+                        stdout,
+                        stderr: String::from_utf8_lossy(&stderr).into_owned(),
+                    });
+                }
+
+                let now = Instant::now();
+                if now >= deadline {
+                    stop.store(true, Ordering::Release);
+                    if exit_status.is_none() {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                    }
+                    wait_for_io_threads_briefly(
+                        &stdin_done,
+                        &stdout_done,
+                        &stderr_done,
+                        Duration::from_millis(50),
+                    );
+                    if stdin_done.load(Ordering::Acquire) {
+                        let _ = writer_handle.join();
+                    }
+                    if stdout_done.load(Ordering::Acquire) {
+                        let _ = stdout_handle.join();
+                    }
+                    if stderr_done.load(Ordering::Acquire) {
+                        let _ = stderr_handle.join();
+                    }
+                    return Err(StrictFfmpegError::TimedOut {
+                        timeout_ms: u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX),
+                    });
+                }
+
+                let remaining = deadline.saturating_duration_since(now);
+                std::thread::sleep(remaining.min(Duration::from_millis(2)));
+            }
         },
+    )
+}
+
+/// Run real `ffmpeg` with strict fail-closed flags, default timeout and bounded stdout/stderr caps,
+/// stdin byte streaming, staged output validation, non-empty stderr/stdout rejection, and optional
+/// Rust equivalence.
+pub fn strict_ffmpeg_decode(
+    ffmpeg_bin: &Path,
+    input: &Path,
+    output: &Path,
+    policy: &WavPolicy,
+    sample_rate: u32,
+    channels: Option<u16>,
+    codec: FfmpegOutputCodec,
+    verify_rust_equivalence: bool,
+) -> Result<StrictFfmpegReceipt, StrictFfmpegError> {
+    strict_ffmpeg_decode_with_limits(
+        ffmpeg_bin,
+        input,
+        output,
+        policy,
+        sample_rate,
+        channels,
+        codec,
+        verify_rust_equivalence,
+        DEFAULT_FFMPEG_TIMEOUT,
+        DEFAULT_FFMPEG_MAX_STDOUT_BYTES,
+        DEFAULT_FFMPEG_MAX_STDERR_BYTES,
     )
 }
 
@@ -2006,4 +2326,433 @@ pub fn run_synthetic_controls() -> Result<(usize, usize), String> {
     negative += 1;
 
     Ok((positive, negative))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    struct ModTempDir(PathBuf);
+
+    impl ModTempDir {
+        fn new(label: &str) -> Self {
+            static COUNTER: AtomicUsize = AtomicUsize::new(0);
+            let dir = std::env::temp_dir().join(format!(
+                "wav-mod-{label}-{}-{}",
+                std::process::id(),
+                COUNTER.fetch_add(1, Ordering::Relaxed)
+            ));
+            fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+    }
+
+    impl Drop for ModTempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn make_pcm16_wav(channels: u16, sample_rate: u32, frames: usize) -> Vec<u8> {
+        let raw = vec![0_u8; frames * usize::from(channels) * 2];
+        build_wav_bytes(SampleFormat::Pcm16, channels, sample_rate, &raw, &[], &[], false)
+    }
+
+    fn make_f64_wav(channels: u16, sample_rate: u32, frames: usize) -> Vec<u8> {
+        let raw = vec![0_u8; frames * usize::from(channels) * 8];
+        build_wav_bytes(
+            SampleFormat::IeeeFloat64,
+            channels,
+            sample_rate,
+            &raw,
+            &[],
+            &[],
+            true,
+        )
+    }
+
+    #[test]
+    fn strict_ffmpeg_rejects_whitespace_only_stderr_and_preserves_prior_output() {
+        let tmp = ModTempDir::new("ws_stderr");
+        let input = tmp.0.join("input.flac");
+        let output = tmp.0.join("output.wav");
+        fs::write(&input, b"fLaCmock").unwrap();
+        let prior = make_pcm16_wav(2, 48_000, 4);
+        let fresh = make_pcm16_wav(2, 48_000, 8);
+        fs::write(&output, &prior).unwrap();
+        let policy = WavPolicy::odaq_stereo_48k();
+
+        for ws in [" ", "\n", "\r\n", "\t  \n"] {
+            let err = strict_ffmpeg_decode_with(
+                &input,
+                &output,
+                &policy,
+                48_000,
+                None,
+                FfmpegOutputCodec::PcmS16Le,
+                false,
+                |_args, _stdin, staged_out| {
+                    fs::write(staged_out, &fresh).unwrap();
+                    Ok(FfmpegCommandOutput {
+                        status_code: Some(0),
+                        success: true,
+                        stdout: Vec::new(),
+                        stderr: ws.to_owned(),
+                    })
+                },
+            )
+            .unwrap_err();
+            assert_eq!(
+                err,
+                StrictFfmpegError::NonEmptyStderr {
+                    stderr: ws.to_owned()
+                }
+            );
+            assert!(
+                err.to_string().contains(&format!("{} byte(s)", ws.len())),
+                "diagnostic should report exact byte count: {err}"
+            );
+            assert_eq!(
+                fs::read(&output).unwrap(),
+                prior,
+                "prior output must remain intact on whitespace-only stderr failure"
+            );
+        }
+    }
+
+    #[test]
+    fn strict_ffmpeg_enforces_requested_codec_sample_rate_and_channels() {
+        let tmp = ModTempDir::new("format_agreement");
+        let flac = tmp.0.join("input.flac");
+        let output = tmp.0.join("output.wav");
+        fs::write(&flac, b"fLaCmock").unwrap();
+        let prior = make_pcm16_wav(2, 48_000, 2);
+        fs::write(&output, &prior).unwrap();
+
+        let pcm16_48_stereo = make_pcm16_wav(2, 48_000, 4);
+        let f64_48_stereo = make_f64_wav(2, 48_000, 4);
+        let pcm16_48_mono = make_pcm16_wav(1, 48_000, 4);
+        let pcm16_441_stereo = make_pcm16_wav(2, 44_100, 4);
+        let pcm24_48_stereo = build_wav_bytes(
+            SampleFormat::Pcm24,
+            2,
+            48_000,
+            &[0_u8; 24],
+            &[],
+            &[],
+            false,
+        );
+
+        let multi_policy = WavPolicy {
+            allowed_sample_rates: vec![44_100, 48_000],
+            ..WavPolicy::strict_48k()
+        };
+
+        // 1. Requested PcmS16Le but FFmpeg emitted IeeeFloat64 (or Pcm24) -> OutputFormatMismatch.
+        for wrong_bytes in [&f64_48_stereo, &pcm24_48_stereo] {
+            let err = strict_ffmpeg_decode_with(
+                &flac,
+                &output,
+                &multi_policy,
+                48_000,
+                Some(2),
+                FfmpegOutputCodec::PcmS16Le,
+                false,
+                |_args, _stdin, staged_out| {
+                    fs::write(staged_out, wrong_bytes).unwrap();
+                    Ok(FfmpegCommandOutput {
+                        status_code: Some(0),
+                        success: true,
+                        stdout: Vec::new(),
+                        stderr: String::new(),
+                    })
+                },
+            )
+            .unwrap_err();
+            assert!(
+                matches!(err, StrictFfmpegError::OutputFormatMismatch { ref reason } if reason.contains("format mismatch")),
+                "expected format mismatch error, got {err:?}"
+            );
+            assert_eq!(fs::read(&output).unwrap(), prior);
+        }
+
+        // 2. Requested PcmF64Le but FFmpeg emitted Pcm16 -> OutputFormatMismatch.
+        let err_f64 = strict_ffmpeg_decode_with(
+            &flac,
+            &output,
+            &multi_policy,
+            48_000,
+            Some(2),
+            FfmpegOutputCodec::PcmF64Le,
+            false,
+            |_args, _stdin, staged_out| {
+                fs::write(staged_out, &pcm16_48_stereo).unwrap();
+                Ok(FfmpegCommandOutput {
+                    status_code: Some(0),
+                    success: true,
+                    stdout: Vec::new(),
+                    stderr: String::new(),
+                })
+            },
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err_f64, StrictFfmpegError::OutputFormatMismatch { ref reason } if reason.contains("format mismatch")),
+            "expected f64 format mismatch error, got {err_f64:?}"
+        );
+        assert_eq!(fs::read(&output).unwrap(), prior);
+
+        // 3. Requested 48000 Hz under a multi-rate policy allowing 44100 & 48000, but FFmpeg emitted 44100 Hz.
+        let err_rate = strict_ffmpeg_decode_with(
+            &flac,
+            &output,
+            &multi_policy,
+            48_000,
+            Some(2),
+            FfmpegOutputCodec::PcmS16Le,
+            false,
+            |_args, _stdin, staged_out| {
+                fs::write(staged_out, &pcm16_441_stereo).unwrap();
+                Ok(FfmpegCommandOutput {
+                    status_code: Some(0),
+                    success: true,
+                    stdout: Vec::new(),
+                    stderr: String::new(),
+                })
+            },
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err_rate, StrictFfmpegError::OutputFormatMismatch { ref reason } if reason.contains("sample_rate mismatch")),
+            "expected sample_rate mismatch error, got {err_rate:?}"
+        );
+        assert_eq!(fs::read(&output).unwrap(), prior);
+
+        // 4. Requested stereo (Some(2)) under strict_48k (allowing 1 or 2), but FFmpeg emitted mono.
+        let err_ch_mono = strict_ffmpeg_decode_with(
+            &flac,
+            &output,
+            &multi_policy,
+            48_000,
+            Some(2),
+            FfmpegOutputCodec::PcmS16Le,
+            false,
+            |_args, _stdin, staged_out| {
+                fs::write(staged_out, &pcm16_48_mono).unwrap();
+                Ok(FfmpegCommandOutput {
+                    status_code: Some(0),
+                    success: true,
+                    stdout: Vec::new(),
+                    stderr: String::new(),
+                })
+            },
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err_ch_mono, StrictFfmpegError::OutputFormatMismatch { ref reason } if reason.contains("channels mismatch")),
+            "expected channels mismatch error, got {err_ch_mono:?}"
+        );
+        assert_eq!(fs::read(&output).unwrap(), prior);
+
+        // 5. Requested mono (Some(1)) under strict_48k, but FFmpeg emitted stereo.
+        let err_ch_stereo = strict_ffmpeg_decode_with(
+            &flac,
+            &output,
+            &multi_policy,
+            48_000,
+            Some(1),
+            FfmpegOutputCodec::PcmS16Le,
+            false,
+            |_args, _stdin, staged_out| {
+                fs::write(staged_out, &pcm16_48_stereo).unwrap();
+                Ok(FfmpegCommandOutput {
+                    status_code: Some(0),
+                    success: true,
+                    stdout: Vec::new(),
+                    stderr: String::new(),
+                })
+            },
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err_ch_stereo, StrictFfmpegError::OutputFormatMismatch { ref reason } if reason.contains("channels mismatch")),
+            "expected channels mismatch error, got {err_ch_stereo:?}"
+        );
+        assert_eq!(fs::read(&output).unwrap(), prior);
+
+        // 6. Positive control: matching PcmF64Le, 48000 Hz, 2 channels succeeds.
+        let ok = strict_ffmpeg_decode_with(
+            &flac,
+            &output,
+            &multi_policy,
+            48_000,
+            Some(2),
+            FfmpegOutputCodec::PcmF64Le,
+            false,
+            |_args, _stdin, staged_out| {
+                fs::write(staged_out, &f64_48_stereo).unwrap();
+                Ok(FfmpegCommandOutput {
+                    status_code: Some(0),
+                    success: true,
+                    stdout: Vec::new(),
+                    stderr: String::new(),
+                })
+            },
+        )
+        .unwrap();
+        assert_eq!(ok.output.format, SampleFormat::IeeeFloat64);
+        assert_eq!(ok.output.sample_rate, 48_000);
+        assert_eq!(ok.output.channels, 2);
+        assert_eq!(fs::read(&output).unwrap(), f64_48_stereo);
+    }
+
+    #[test]
+    fn drain_bounded_stream_enforces_exact_cap_and_flags_overage() {
+        let exact = vec![b'z'; 64];
+        let exceeded = Arc::new(AtomicBool::new(false));
+        let done = Arc::new(AtomicBool::new(false));
+        let (buf, over) = drain_bounded_stream(
+            Cursor::new(&exact),
+            64,
+            Arc::clone(&exceeded),
+            Arc::clone(&done),
+        )
+        .unwrap();
+        assert_eq!(buf, exact);
+        assert!(!over);
+        assert!(!exceeded.load(Ordering::Acquire));
+        assert!(done.load(Ordering::Acquire));
+
+        let over_data = vec![b'q'; 65];
+        let exceeded2 = Arc::new(AtomicBool::new(false));
+        let done2 = Arc::new(AtomicBool::new(false));
+        let (buf2, over2) = drain_bounded_stream(
+            Cursor::new(&over_data),
+            64,
+            Arc::clone(&exceeded2),
+            Arc::clone(&done2),
+        )
+        .unwrap();
+        assert_eq!(buf2.len(), 64);
+        assert!(over2);
+        assert!(exceeded2.load(Ordering::Acquire));
+        assert!(done2.load(Ordering::Acquire));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn strict_ffmpeg_enforces_timeout_and_bounded_stdout_stderr_capture() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = ModTempDir::new("ffmpeg_limits");
+        let flac = tmp.0.join("input.flac");
+        let output = tmp.0.join("output.wav");
+        let prior = make_pcm16_wav(2, 48_000, 4);
+        fs::write(&flac, b"fLaCmock").unwrap();
+        fs::write(&output, &prior).unwrap();
+        let policy = WavPolicy::odaq_stereo_48k();
+
+        let write_script = |name: &str, body: &str| -> PathBuf {
+            let path = tmp.0.join(name);
+            fs::write(&path, body).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+            path
+        };
+
+        // 1. Zero timeout is rejected immediately.
+        let zero_err = strict_ffmpeg_decode_with_limits(
+            Path::new("/bin/true"),
+            &flac,
+            &output,
+            &policy,
+            48_000,
+            None,
+            FfmpegOutputCodec::PcmS16Le,
+            false,
+            Duration::ZERO,
+            64,
+            64,
+        )
+        .unwrap_err();
+        assert!(matches!(zero_err, StrictFfmpegError::Spawn(_)));
+
+        // 2. Hanging child is killed on timeout and preserves prior output.
+        let sleeper = write_script("fake_ffmpeg_hang.sh", "#!/bin/sh\nexec /bin/sleep 5\n");
+        let timeout_err = strict_ffmpeg_decode_with_limits(
+            &sleeper,
+            &flac,
+            &output,
+            &policy,
+            48_000,
+            None,
+            FfmpegOutputCodec::PcmS16Le,
+            false,
+            Duration::from_millis(120),
+            64,
+            64,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(timeout_err, StrictFfmpegError::TimedOut { timeout_ms: 120 }),
+            "expected TimedOut, got {timeout_err:?}"
+        );
+        assert_eq!(fs::read(&output).unwrap(), prior);
+
+        // 3. Noisy stdout exceeding cap is killed fail-closed without deadlock or unbounded memory.
+        let flood_stdout = write_script(
+            "fake_ffmpeg_stdout_flood.sh",
+            "#!/bin/sh\nexec head -c 131072 /dev/zero\n",
+        );
+        let out_cap_err = strict_ffmpeg_decode_with_limits(
+            &flood_stdout,
+            &flac,
+            &output,
+            &policy,
+            48_000,
+            None,
+            FfmpegOutputCodec::PcmS16Le,
+            false,
+            Duration::from_secs(5),
+            64,
+            64,
+        )
+        .unwrap_err();
+        assert_eq!(
+            out_cap_err,
+            StrictFfmpegError::OutputLimitExceeded {
+                stream: "stdout",
+                limit_bytes: 64,
+            }
+        );
+        assert_eq!(fs::read(&output).unwrap(), prior);
+
+        // 4. Noisy stderr exceeding cap is killed fail-closed without deadlock or unbounded memory.
+        let flood_stderr = write_script(
+            "fake_ffmpeg_stderr_flood.sh",
+            "#!/bin/sh\nexec head -c 131072 /dev/zero >&2\n",
+        );
+        let err_cap_err = strict_ffmpeg_decode_with_limits(
+            &flood_stderr,
+            &flac,
+            &output,
+            &policy,
+            48_000,
+            None,
+            FfmpegOutputCodec::PcmS16Le,
+            false,
+            Duration::from_secs(5),
+            64,
+            64,
+        )
+        .unwrap_err();
+        assert_eq!(
+            err_cap_err,
+            StrictFfmpegError::OutputLimitExceeded {
+                stream: "stderr",
+                limit_bytes: 64,
+            }
+        );
+        assert_eq!(fs::read(&output).unwrap(), prior);
+    }
 }

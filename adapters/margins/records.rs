@@ -211,6 +211,9 @@ fn main() -> Result<()> {
         let bits = &trace["anchors"][i]["original_reducer_bits"];
         let adb = replay::word(bits[0].as_str().ok_or("Missing ADBB")?)?;
         let modulation = replay::word(bits[1].as_str().ok_or("Missing AvgModDiff1B")?)?;
+        if modulation.is_sign_negative() {
+            return Err(format!("Negative AvgModDiff1B for pair {i}").into());
+        }
         let case = &cases[i];
         let historical = &case["historical"];
         if case["reference"] != manifest["cases"][i]["reference"]
@@ -222,7 +225,8 @@ fn main() -> Result<()> {
         }
         let clipped = historical["clipped"]
             .as_f64()
-            .ok_or("Missing clipped score")?;
+            .filter(|v| !v.is_sign_negative() && *v <= 100.0)
+            .ok_or("Invalid clipped score")?;
         let expected = [adb, modulation, p.raw, clipped];
         for j in 0..4 {
             stats[j].record(p.result[j], expected[j]);

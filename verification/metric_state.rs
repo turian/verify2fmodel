@@ -32,7 +32,7 @@ use serde_json::{Map, Number, Value, json};
 use sha2::{Digest, Sha256};
 use std::fmt;
 use std::fs;
-use std::io::{self, Read};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -252,10 +252,8 @@ fn is_lower_hex_sha256(s: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-fn sha256_file(path: &Path) -> Result<String, String> {
-    let bytes = fs::read(path).map_err(|err| format!("read {}: {err}", path.display()))?;
-    Ok(format!("{:x}", Sha256::digest(&bytes)))
-}
+mod observation_input;
+use observation_input::sha256_file;
 
 fn check_digest_pair(
     label: &str,
@@ -988,9 +986,9 @@ fn check_compute(label: &str, obs: &Option<F64Obs>, sum: f64, total: i64) -> Res
     };
     let actual = entry.decode(label)?;
     let expected = sum / (total as f64);
-    if !actual.is_finite() {
+    if !actual.is_finite() || actual.is_sign_negative() {
         return Err(format!(
-            "{label}: expected finite compute() {expected}, observed non-finite ({})",
+            "{label}: expected finite non-negative compute() {expected}, observed {actual} ({})",
             entry.kind
         ));
     }
@@ -1678,7 +1676,7 @@ fn check_full_state_snapshot(
 ) -> Result<(), String> {
     check_dtypes(label, &snap.sum_score_dtype, &snap.total_dtype)?;
     let sum_val = snap.sum_score.decode(&format!("{label}.sum_score"))?;
-    if !sum_val.is_finite() || sum_val < 0.0 {
+    if !sum_val.is_finite() || sum_val.is_sign_negative() {
         return Err(format!(
             "{label}.sum_score: expected finite non-negative float64, observed {sum_val}"
         ));
@@ -3378,11 +3376,13 @@ fn main() -> ExitCode {
                     return ExitCode::FAILURE;
                 }
             };
-            let mut buf = String::new();
-            if let Err(err) = io::stdin().read_to_string(&mut buf) {
-                eprintln!("FAIL read stdin: {err}");
-                return ExitCode::FAILURE;
-            }
+            let buf = match observation_input::observation(io::stdin().lock()) {
+                Ok(buf) => buf,
+                Err(err) => {
+                    eprintln!("FAIL read stdin: {err}");
+                    return ExitCode::FAILURE;
+                }
+            };
             match run_check_with_options(&opts, &buf) {
                 Ok(msg) => {
                     println!("{msg}");
@@ -3424,6 +3424,13 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn metric_mean_rejects_negative_zero_even_within_tolerance() {
+        let observed = |bits| Some(F64Obs::from_f64(f64::from_bits(bits)));
+        check_compute("mean", &observed(0), 0.0, 1).unwrap();
+        assert!(check_compute("mean", &observed(1 << 63), 0.0, 1).is_err());
+    }
 
     #[test]
     fn recipe_has_expected_case_order_and_nonzero_digest() {

@@ -26,10 +26,16 @@ pub fn reduce(rows: &[[f64; 6]], warmup: usize) -> Result<[f64; 4], String> {
         if !row.iter().all(|v| v.is_finite()) {
             return Err("non-finite reducer input".into());
         }
-        if row[2] < 0.0 || row[3] < 0.0 {
+        if row[0].is_sign_negative() || row[1].is_sign_negative() {
+            return Err("negative modulation difference".into());
+        }
+        if row[2].is_sign_negative() || row[3].is_sign_negative() {
             return Err("negative channel weight".into());
         }
-        if row[5] < 0.0 {
+        if row[4].is_sign_negative() || row[4] > 1.0 {
+            return Err("invalid pc".into());
+        }
+        if row[5].is_sign_negative() {
             return Err("negative qc".into());
         }
         if row[4] > 0.5 {
@@ -43,7 +49,7 @@ pub fn reduce(rows: &[[f64; 6]], warmup: usize) -> Result<[f64; 4], String> {
             }
         }
     }
-    if steps < 0.0 || !steps.is_finite() {
+    if steps.is_sign_negative() || !steps.is_finite() {
         return Err("invalid detected step sum".into());
     }
     let adb = if detected == 0 {
@@ -67,7 +73,8 @@ pub fn reduce(rows: &[[f64; 6]], warmup: usize) -> Result<[f64; 4], String> {
     if !(adb.is_finite() && modulation.is_finite() && denom.is_finite() && raw.is_finite()) {
         return Err("non-finite reducer output".into());
     }
-    Ok([adb, modulation, raw, raw.clamp(0.0, 100.0)])
+    let clipped = if raw <= 0.0 { 0.0 } else { raw.min(100.0) };
+    Ok([adb, modulation, raw, clipped])
 }
 
 #[derive(Default)]
@@ -183,6 +190,17 @@ mod tests {
             "7ff8000000000000",
         ] {
             assert!(word(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn reduce_rejects_negative_zero_in_each_frame_field_even_during_delay() {
+        let zeros = [[word("0000000000000000").unwrap(); 6]];
+        reduce(&zeros, 0).unwrap();
+        for column in 0..6 {
+            let mut bad = zeros;
+            bad[0][column] = word("8000000000000000").unwrap();
+            assert!(reduce(&bad, 0).is_err(), "column {column}");
         }
     }
 
