@@ -369,7 +369,7 @@ fn run_with_timeout(
 }
 
 fn run_status(cmd: &mut Command, label: &str) -> Result<()> {
-    let status = cmd.status()?;
+    let status = cmd.status().map_err(|e| format!("{label}: {e}"))?;
     if !status.success() {
         return Err(format!("{label} failed with {status}").into());
     }
@@ -377,7 +377,10 @@ fn run_status(cmd: &mut Command, label: &str) -> Result<()> {
 }
 
 fn run_stdout(cmd: &mut Command, label: &str) -> Result<String> {
-    let output = cmd.stderr(Stdio::inherit()).output()?;
+    let output = cmd
+        .stderr(Stdio::inherit())
+        .output()
+        .map_err(|e| format!("{label}: {e}"))?;
     if !output.status.success() {
         return Err(format!("{label} failed with {}", output.status).into());
     }
@@ -563,7 +566,8 @@ fn fetch_and_build_afsp(stage: &Path) -> Result<(PathBuf, PathBuf, bool)> {
     }
 
     let src_parent = stage.join("src");
-    fs::create_dir_all(&src_parent)?;
+    fs::create_dir_all(&src_parent)
+        .map_err(|e| format!("create_dir_all {}: {e}", src_parent.display()))?;
     run_status(
         Command::new("tar").args([
             "-xzf",
@@ -571,8 +575,15 @@ fn fetch_and_build_afsp(stage: &Path) -> Result<(PathBuf, PathBuf, bool)> {
             "-C",
             src_parent.to_str().ok_or("non-UTF-8 src path")?,
             "--no-same-owner",
+            "--no-same-permissions",
         ]),
         "tar extract AFsp-v9r0.tar.gz",
+    )?;
+    run_status(
+        Command::new("chmod")
+            .args(["-R", "u+rwX"])
+            .arg(&src_parent),
+        "chmod u+rwX extracted AFsp-v9r0 tree",
     )?;
 
     let afsp_root = src_parent.join("AFsp-v9r0");
@@ -586,7 +597,9 @@ fn fetch_and_build_afsp(stage: &Path) -> Result<(PathBuf, PathBuf, bool)> {
             .args([&cc_arg, "libtsp", "libAO"]),
         "make libtsp libAO",
     )?;
-    fs::create_dir_all(afsp_root.join("bin"))?;
+    let bin_dir = afsp_root.join("bin");
+    fs::create_dir_all(&bin_dir)
+        .map_err(|e| format!("create_dir_all {}: {e}", bin_dir.display()))?;
     run_status(
         Command::new("make")
             .current_dir(afsp_root.join("audio/PQevalAudio"))
