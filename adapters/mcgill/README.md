@@ -18,7 +18,7 @@ exact SHA-256 of `pins.json`, and [claims.rs](claims.rs) binds it directly to:
   `PINNED_MCGILL_SHA256` in [adapters/odaq/receipt.rs](../odaq/receipt.rs) and
   `PINNED_MCGILL` in [adapters/odaq/replay.rs](../odaq/replay.rs), and
 - the newest committed release record under
-  `results/torch2fmodel/*/odaq.json` (`0.9.2` today).
+  `results/torch2fmodel/*/odaq.json` (`0.9.4` today).
 
 We do **not** read `.github/workflows/odaq.yml` (scheduled for retirement in
 [verify2fmodel#233](https://github.com/turian/verify2fmodel/issues/233)) and do
@@ -84,6 +84,8 @@ milliseconds, while an honest forward re-pin of both `pins.json` and
   synthetic sweep under Octave `8.4.0` IEEE-754 round-to-nearest-even, `PQmovPD`
   produced `0` negative probabilities. However, `MOV/PQmovPD.m` has no `[0, 1]`
   guard: injecting `-2^-52 = -2.220446049250313e-16` (`0xbcb0000000000000`,
+  `1 ULP` above `1.0` reflected via `1.0 - (1.0 + 2^-52)`, distinct from
+  `1 ULP` below `0.0`, which is `-2^-1074 ≈ -4.9406564584124654e-324`;
   [torch2fmodel#401](https://github.com/turian/torch2fmodel/issues/401)) across
   all 109 bands is silently amplified `109×` by McGill's `PQframeMOV` to
   `Pc = -2.4202861936828413e-14` (`ADBB = 0`), whereas
@@ -94,12 +96,45 @@ milliseconds, while an honest forward re-pin of both `pins.json` and
   [claims.rs](claims.rs) checks both the synthetic boundary witnesses and the
   seven transcribed summary boundary values from each committed ODAQ and SASSEC
   qualification receipt on every test run.
-- **`1 - 0.5^x` cancellation and `L -> 0+` pole.** At `x = 1e-16`, naive
-  `1 - 0.5^x` suffers 100% cancellation (interval width `1.11e-16`), while
-  `-expm1(x * ln(0.5))` encloses `[6.9314718055994503e-17, 6.931471805599454e-17]`
-  (`3.0 × 10^15×` tighter). As excitation level `L -> 0+`, McGill's `PQmovPD`
-  sensitivity formula `s(L)` has an unbounded pole (evaluated directly in Octave
-  `8.4.0` at `L = 1e-6` as `2723422434147.2407`, `0x4283d0c5039b19ed`).
+- **`1 - 0.5^x` cancellation and `L -> 0+` pole.** At `x = 1e-16`, exact
+  `1 - 0.5^(1e-16) ≈ 6.931471805599453e-17 > 2^-54 ≈ 5.551115123125783e-17`, so
+  correctly rounded IEEE-754 binary64 evaluates `0.5^(1e-16) = 1 - 2^-53` and
+  naive `1 - 0.5^(1e-16) = 2^-53 ≈ 1.1102230246251565e-16` (`~60.2%` relative
+  error, not `0.0` / `100%` cancellation), while outward-rounded interval
+  arithmetic (`octave-interval`) encloses `[0, 2^-53]` (width `1.11e-16`)
+  versus `[6.9314718055994503e-17, 6.931471805599454e-17]` for
+  `-expm1(x * ln(0.5))` (`3.0 × 10^15×` tighter). Complete binary64
+  cancellation to `0.0` (`100%` relative error) begins once
+  `1 - 0.5^x <= 2^-54`, i.e. `x <= -ln(1 - 2^-54) / ln(2) ≈ 8.008566259537294e-17`
+  (checked in [claims.rs](claims.rs) at `x = 8e-17`, where naive
+  `1 - 0.5^(8e-17) = 0.0` while `-expm1(8e-17 * ln(0.5)) ≈ 5.545177444479563e-17`).
+  As excitation level `L -> 0+`, McGill's `PQmovPD` sensitivity formula `s(L)`
+  has an unbounded pole (evaluated directly in Octave `8.4.0` at `L = 1e-6` as
+  `2723422434147.2407`, `0x4283d0c5039b19ed`).
+- **PCM-reachable frame-6 ADB numerator witness (`MEASURED` trace,
+  [verify2fmodel#349](https://github.com/turian/verify2fmodel/issues/349)).**
+  In the archived pinned McGill PQevalAudio Basic v1r0 trace
+  [`mcgill-trace-49228900211.json`](https://github.com/turian/torch2fmodel/blob/d2d4c47459d6bdfa89e69b0896e426ee3c7f643e/experiments/first-slice/results/mcgill-trace-49228900211.json)
+  (SHA-256 `beae6287a96d0128e5c849b34eaed2bb09885395ba814ee3026ea59ae9764691`,
+  `sustained.historical`, `driver_frame_limits = [1, 63]`), five detected
+  frames (`1..=5`, `Pc > 0.5`) sum to `Qc_det = 906.0134643702683`, while
+  undetected absolute frame `6` has `Pc = 0.03509891994944325 <= 0.5` and
+  `Qc = 0.42118787961839865 > 0`. Summing `Qc` over all retained frames
+  instead of detected frames alone increases `ADBB` by `+0.00020185`
+  (`2.25816465 -> 2.25836650`) and lowers the raw and clipped 2f scores by
+  `-0.005479` (`57.232754 -> 57.227275`, shifting the 3-decimal displayed
+  score `57.233 -> 57.227`). [claims.rs](claims.rs) locks this PCM-reachable
+  witness and planted negative controls on every test run.
+- **Analytical gain vs literal ITU 10-frame calibration (`RECOMPUTED` in binary64).**
+  McGill's analytical `1019.5 Hz` Hann-window gain differs from the literal
+  ITU-R BS.1387-1 §2.1.3 10-frame maximum DFT modulus calibration on a
+  zero-phase binary64 sine by `-5.68 × 10^-7` (`-0.000005 dB` for
+  `literal / analytical`; equivalently, analytical gain is `+5.68 × 10^-7` /
+  `+0.000005 dB` higher). Varying initial tone phase shifts that float64
+  relative difference between `+1.24 × 10^-7` (`45°`) and `+5.69 × 10^-7`
+  (`90°`), and zero-phase PCM16 quantization shifts it to `+1.02 × 10^-6`
+  (`+0.000009 dB`). End-to-end 2f score impact across corpora remains
+  `UNMEASURED`.
 
 ## Bidirectional `torch2fmodel` mirror record
 

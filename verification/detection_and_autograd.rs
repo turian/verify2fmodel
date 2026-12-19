@@ -343,7 +343,8 @@ fn resolve_cli_provenance(opts: &CheckCliOptions) -> Result<ProvenanceInput, Str
 const OCTAVE_LOG10_1E_315_BITS: u64 = 0xc073_b000_0000_2d50;
 const OCTAVE_LOG10_5E_324_BITS: u64 = 0xc074_34e6_420f_4374;
 
-/// Exact `-2^-52` (-1 ULP below 0.0 from `1.0 - (1.0 + 2^-52)`).
+/// Exact `-2^-52` (`1 ULP` above `1.0`, reflected via `1.0 - (1.0 + 2^-52)`,
+/// distinct from `1 ULP` below `0.0`, which is `-2^-1074 ≈ -4.94e-324`).
 const NEG_ONE_ULP: f64 = -2.220_446_049_250_313e-16_f64;
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]

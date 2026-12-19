@@ -15,9 +15,11 @@ frozen statements independently of these probes.
 * Hypothesis satisfiability and necessity: an inhabitant of each hypothesis and
   a counterexample without it (bound definitionally to the model statement via
   `propOf ... := rfl`), or a proof that the hypothesis is redundant.
-* Reverse-scan locality and short prefixes: the reverse scan reads only the prefix
-  `[0, n)`, and for `n ≤ 4` both publication models report no activity. The McGill
-  rule differs there.
+* Reverse-scan extensional noninterference and short prefixes: the value of
+  `upper` depends only on channel values in the prefix `[0, n)` and window-test
+  outputs at cursors `c` with `c + 4 ≤ n - 1` (extensional value independence,
+  not an operational memory-access bound), and for `n ≤ 4` both publication
+  models report no activity. The McGill rule differs there.
 * Threshold table and exhaustive two-impulse onset grid compared with
   independently computed bounds.
 -/
@@ -45,9 +47,9 @@ end FirstSlice
 
 namespace FirstSlice.Historical.Checks
 
-/-! ## Locality of the reverse scan -/
+/-! ## Extensional noninterference of the reverse scan -/
 
-/-- A complete window starting at `i` reads only samples below `n`. -/
+/-- A complete window starting at `i` depends only on channel values below `n`. -/
 theorem mass_local (x x' : Channel) (n i : Nat) (same : ∀ j, j < n → x j = x' j)
     (inside : i + 4 < n) : mass x i = mass x' i := by
   unfold mass
@@ -70,8 +72,10 @@ private theorem scan_local (l l' r r' : Channel) (n : Nat)
         mass_local (rev n r) (rev n r') n d (rev_local r r' n hr) (by omega)]
     rw [scan, scan, same, ih (d + 1) (by omega)]
 
-/-- Channels that agree below `n` give the same upper endpoint. Samples at or
-beyond `n` are never read, including for `n ≤ 4`. -/
+/-- Extensional noninterference for `upper`: channels that agree on `[0, n)`
+give the same upper endpoint, including for `n ≤ 4`. This establishes value
+independence of the unread suffix `[n, ∞)` in the pure functional model, not
+an operational memory-access bound on an imperative implementation. -/
 theorem upper_local (l l' r r' : Channel) (n : Nat)
     (hl : ∀ j, j < n → l j = l' j) (hr : ∀ j, j < n → r j = r' j) :
     upper l r n = upper l' r' n := by
@@ -109,17 +113,19 @@ theorem correct_local (l l' r r' : Channel) (n : Nat)
     · rintro ⟨hu, greatest⟩
       exact ⟨(elig u).2 hu, fun e he => greatest e ((elig e).1 he)⟩
 
-/-- The conclusion of `reverse_correct` reads only the prefix `[0, n)`. -/
+/-- Extensional noninterference: the conclusion of `reverse_correct` depends
+only on channel values in `[0, n)`. -/
 theorem reverse_correct_local (l l' r r' : Channel) (n : Nat)
     (hl : ∀ j, j < n → l j = l' j) (hr : ∀ j, j < n → r j = r' j) :
     Correct l r n (upper l r n) ↔ Correct l' r' n (upper l' r' n) := by
   rw [upper_local l l' r r' n hl hr]
   exact correct_local l l' r r' n hl hr _
 
-/-- `rev n x j` truncates `n - 1 - j` to zero, so for `j ≥ n - 1` it reads
-sample 0. At `j = n - 1` the last window reads sample 0 legitimately. For
-`j ≥ n` the read would land inside the prefix, so locality alone cannot
-exclude it; `upper_cursors` below does. -/
+/-- `rev n x j` truncates `n - 1 - j` to zero, so for `j ≥ n - 1` it evaluates
+to `x 0`. At `j = n - 1` the last window references sample 0 legitimately. For
+`j ≥ n` the index would still fall inside `[0, n)`, so channel-value
+noninterference (`upper_local`) alone cannot rule out dependence on out-of-range
+cursors; `upper_cursors` below establishes cursor noninterference instead. -/
 theorem rev_at_or_beyond_last (n j : Nat) (x : Channel) (past : n ≤ j + 1) :
     rev n x j = x 0 := by
   show x (n - 1 - j) = x 0
@@ -143,12 +149,14 @@ theorem scanWith_cursors (t t' : Nat → Bool) (n d k : Nat) (span : d + k + 4 �
   | zero => rfl
   | succ k ih => rw [scanWith, scanWith, agree d (by omega), ih (d + 1) (by omega)]
 
-/-- `upper` is unchanged when the window test is replaced arbitrarily at every
-cursor `c` with `c + 4 > n - 1`. The scan therefore evaluates only windows whose
-reversed indices `c, …, c + 4` lie in `[0, n - 1]`, so it never reads a reversed
-index `≥ n` and the reversed sample index `n - 1 - j` never relies on truncated
-subtraction. The fuel `n - 4` in `upper` (which itself truncates to zero for
-`n ≤ 3`) is what bounds the cursor. -/
+/-- Extensional cursor noninterference for `upper`: its value is unchanged when
+the window test is replaced arbitrarily at every cursor `c` with `c + 4 > n - 1`.
+Thus `upper`'s mathematical value depends only on windows whose reversed indices
+`c, …, c + 4` lie in `[0, n - 1]`, where `n - 1 - j` does not rely on truncated
+subtraction; the fuel `n - 4` in `upper` (which itself truncates to zero for
+`n ≤ 3`) bounds the recursion depth. Like `upper_local`, this proves extensional
+noninterference in the pure Lean model rather than an operational memory-access
+bound on compiled code. -/
 theorem upper_cursors (l r : Channel) (n : Nat) (t : Nat → Bool)
     (agree : ∀ c, c + 4 ≤ n - 1 → t c = hit (rev n l) (rev n r) c) :
     upper l r n = scanWith t n 0 (n - 4) := by
@@ -199,7 +207,8 @@ theorem extraCursorIncorrect :
 
 /-! ## Short prefixes and the hypothesis `5 ≤ n` -/
 
-/-- With four or fewer samples there is no complete window and no read. -/
+/-- With four or fewer samples there is no complete window and `upper` returns
+`none` independently of the channel functions. -/
 theorem upper_short (l r : Channel) (n : Nat) (short : n ≤ 4) : upper l r n = none := by
   unfold upper
   cases h : n - 4 with

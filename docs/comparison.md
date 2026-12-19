@@ -102,12 +102,17 @@ With a 1,024-sample hop the first retained frames are 0 and 3 respectively.
 The [score effect on this input](https://github.com/turian/verify2fmodel/issues/12)
 remains unmeasured.
 
-**Publication interpretation.** On a separate late-tail fixture,
-[clause 3 of our frozen reading](https://github.com/turian/torch2fmodel/blob/68a921c33b9aa064972b028e36e310fc595cde0e/research/publications-only/spec.md#reference-samples-and-frame-coordinates)
-keeps complete frames 6–12 that intersect the bound. [McGill, audioeval-rs
+**Publication interpretation.** [Clause 3 of our frozen reading](https://github.com/turian/torch2fmodel/blob/68a921c33b9aa064972b028e36e310fc595cde0e/research/publications-only/spec.md#reference-samples-and-frame-coordinates)
+retains every candidate frame on the chosen grid that intersects the active
+bound, while clause 4 leaves complete-frame vs right-padded end policies
+underspecified (our verified Rust scanner in
+[`formal/rust/src/lib.rs`](../formal/rust/src/lib.rs#L67-L70) treats all
+zero-origin frame starts before EOF as candidates, allowing right padding). On
+a separate late-tail fixture, both the complete-frame and right-padded
+zero-origin candidate grids keep frames 6–12, whereas [McGill, audioeval-rs
 and PyEvalAudio kept 7–11, and Seabass kept 7–10](https://github.com/turian/torch2fmodel/blob/7d41aacdf1c23d6891f7e429d2929910298824c2/experiments/upstream-paper/README.md#results-on-four-pinned-implementations).
-Frames 6, 11 and 12 fit inside the file. End padding cannot explain
-this difference.
+Frames 6, 11 and 12 fit physically inside the file, so end padding cannot
+explain this difference.
 
 ## What does the reverse scan establish?
 

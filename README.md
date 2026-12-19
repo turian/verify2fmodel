@@ -235,11 +235,15 @@ score difference on this signal.
 ### Implementations select different frames
 
 We [read the specification](https://github.com/turian/torch2fmodel/blob/main/research/publications-only/spec.md#reference-samples-and-frame-coordinates)
-as retaining every complete frame that overlaps the active interval. For a
-signal with late activity, that rule selected frames 6–12.
+(clause 3) as retaining every candidate frame on the chosen zero-origin grid
+that overlaps the active interval, while clause 4 leaves the finite-file
+end-padding policy underspecified (our verified Rust scanner in
+[`formal/rust/src/lib.rs`](formal/rust/src/lib.rs#L67-L70) allows right padding
+for all frame starts before EOF). For a signal with late activity, both the
+complete-frame and right-padded zero-origin grids selected frames 6–12.
 [McGill, audioeval-rs and PyEvalAudio retained 7–11, and Seabass retained 7–10](https://github.com/turian/torch2fmodel/tree/main/experiments/upstream-paper#results-on-four-pinned-implementations).
-All seven frames fit inside the recording, which rules out end padding as the
-explanation.
+All seven frames fit physically inside the recording, which rules out end
+padding as the explanation.
 
 ### A one-sample delay can move the start earlier
 
@@ -247,7 +251,7 @@ Delaying the right channel by one sample moved the scoring start
 [2,043 samples earlier](https://github.com/turian/torch2fmodel/issues/69#issuecomment-7698822242)
 in McGill and torch2fmodel. The delay moved the right onset outside the first
 active search block, leaving the earlier left onset to determine the start. We
-[proved in Lean](https://github.com/turian/torch2fmodel/blob/main/experiments/frame-pilot/McGillBlock.lean)
+[proved in Lean](formal/lean/McGillBlock.lean)
 that 2,043 samples is the largest gap between the block rule and the earliest
 qualifying window in our model.
 

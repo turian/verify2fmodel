@@ -12,8 +12,32 @@ const PINS_SCHEMA: &str = "mcgill-reference-pins-v1";
 const SUMMARY_SCHEMA: &str = "mcgill-characterization-summary-v1";
 
 /// Exact binary64 representation of `-2^-52` (`-2.220446049250313e-16_f64`),
-/// the -1 ULP rounding witness from `torch2fmodel#401`.
+/// which is `1 ULP` above `1.0` reflected via `1.0 - (1.0 + 2^-52)` (the
+/// perturbation witness from `torch2fmodel#401`, distinct from `1 ULP` below
+/// `0.0`, which is `-2^-1074 ≈ -4.9406564584124654e-324`).
 const NEGATIVE_ONE_ULP_BITS: u64 = 0xbcb0_0000_0000_0000;
+
+/// Archived pinned McGill PQevalAudio Basic v1r0 trace (`sustained.historical`,
+/// `driver_frame_limits = [1, 63]`) from `torch2fmodel`
+/// `experiments/first-slice/results/mcgill-trace-49228900211.json`
+/// (SHA-256 `beae6287a96d0128e5c849b34eaed2bb09885395ba814ee3026ea59ae9764691`).
+/// Frames 1..=5 are detected (`Pc > 0.5`), while undetected absolute frame 6
+/// has `Pc = 0.03509891994944325 <= 0.5` and `Qc = 0.42118787961839865 > 0.0`,
+/// proving PCM16 reachability of the ADB numerator divergence between Kabal's
+/// detected-only sum (`Pc > 0.5`) and a literal sum over all retained frames
+/// (<https://github.com/turian/verify2fmodel/issues/349>).
+const SUSTAINED_TRACE_RETAINED_FRAMES: usize = 63;
+const SUSTAINED_TRACE_AVG_MOD_DIFF_1B_BITS: u64 = 0x3f03_79eb_abdd_2bf4;
+const SUSTAINED_TRACE_ADBB_BITS: u64 = 0x4002_10b8_a06f_96a2;
+const SUSTAINED_TRACE_RAW_SCORE: f64 = 57.232_754_305_563_46;
+const SUSTAINED_NONZERO_QC_FRAMES: [(usize, u64, u64); 6] = [
+    (1, 0x3ff0_0000_0000_0000, 0x4085_670f_4631_8092),
+    (2, 0x3ff0_0000_0000_0000, 0x4067_f918_c7ee_8c54),
+    (3, 0x3ff0_0000_0000_0000, 0x4037_0da9_e98d_2f05),
+    (4, 0x3fef_fb59_e4bd_f9dc, 0x4010_38cd_466f_0509),
+    (5, 0x3fe0_3945_18f1_00a2, 0x4001_e731_2ec4_8c26),
+    (6, 0x3fa1_f87c_529d_9570, 0x3fda_f4be_021b_afd6),
+];
 
 /// Number of Basic critical bands in McGill PQevalAudio Basic v1r0.
 const BASIC_BANDS: usize = 109;
@@ -426,7 +450,7 @@ fn extract_rust_str_const(source: &str, const_name: &str) -> Result<String, &'st
 }
 
 /// Scan `results/torch2fmodel/<x.y.z>/odaq.json` and return the newest release
-/// record by semantic version (e.g. `0.9.2` today, `0.9.3` once added).
+/// record by semantic version (e.g. `0.9.4` today).
 fn load_newest_odaq_record(results_dir: &Path) -> Result<(SemVer, QualificationRecord), &'static str> {
     let entries = fs::read_dir(results_dir).map_err(|_| "cannot read results/torch2fmodel directory")?;
     let mut newest: Option<(SemVer, QualificationRecord)> = None;
@@ -967,7 +991,7 @@ fn equal_length_pair_contract_model(
 /// clamp in `torch2fmodel#408`; neither unmodified McGill nor `torch2fmodel`
 /// `pool_detection` at `ef6edea8` rejects `-0.0`).
 ///
-/// Checked against synthetic `-1 ULP` boundary arrays and the seven transcribed
+/// Checked against synthetic `-2^-52` (`-1 ULP` at `1.0`) boundary arrays and the seven transcribed
 /// summary boundary values (`min_raw_p`, `min_positive_p`, `p0_1_all`, `p1_all`,
 /// `p0_1_positive`, `p1_positive`, `1.0 - min_one_minus_p`) from each committed
 /// ODAQ (`210` stereo trials, `26,419,638` bands) and SASSEC (`182` stereo
@@ -1003,6 +1027,186 @@ fn stable_detection_probability(x: f64) -> f64 {
     -((x * 0.5_f64.ln()).exp_m1())
 }
 
+/// April 2020 AudioLabs 2f-model calibration mapping from `(AvgModDiff1B, ADBB)`
+/// to `(raw, clipped)`.
+fn audiolabs_2020_score(avg_mod_diff_1b: f64, adb_b: f64) -> (f64, f64) {
+    let offset = 0.0282_f64 * avg_mod_diff_1b + 0.8628_f64;
+    let raw = 56.1345_f64 / (1.0_f64 + offset * offset) - 27.1451_f64 * adb_b + 86.3515_f64;
+    let clipped = raw.clamp(0.0, 100.0);
+    let clipped = if clipped == 0.0 { 0.0 } else { clipped };
+    (raw, clipped)
+}
+
+/// Reconstruct the 63 retained `(abs_frame, Pc, Qc)` rows from the pinned McGill
+/// `sustained.historical` trace (`driver_frame_limits = [1, 63]`).
+fn sustained_historical_frame_rows() -> Vec<(usize, f64, f64)> {
+    let mut rows = Vec::with_capacity(SUSTAINED_TRACE_RETAINED_FRAMES);
+    for &(abs_frame, pc_bits, qc_bits) in &SUSTAINED_NONZERO_QC_FRAMES {
+        rows.push((abs_frame, f64::from_bits(pc_bits), f64::from_bits(qc_bits)));
+    }
+    for abs_frame in 7..=SUSTAINED_TRACE_RETAINED_FRAMES {
+        rows.push((abs_frame, 0.0, 0.0));
+    }
+    rows
+}
+
+/// Kabal / McGill `ADBB` reduction: count detected frames (`Pc > 0.5`) and sum
+/// `Qc` strictly over those detected frames.
+fn adb_b_detected_only(frames: &[(usize, f64, f64)]) -> Result<(usize, f64, f64), &'static str> {
+    if frames.is_empty() {
+        return Err("empty frame trace");
+    }
+    let mut n_det = 0usize;
+    let mut qc_sum = 0.0_f64;
+    for &(_, pc, qc) in frames {
+        if !pc.is_finite() || !qc.is_finite() || pc < 0.0 || pc > 1.0 || qc < 0.0 {
+            return Err("invalid frame detection values");
+        }
+        if pc > 0.5 {
+            n_det += 1;
+            qc_sum += qc;
+        }
+    }
+    let adbb = if n_det == 0 {
+        0.0
+    } else if qc_sum == 0.0 {
+        -0.5
+    } else {
+        (qc_sum / (n_det as f64)).log10()
+    };
+    Ok((n_det, qc_sum, adbb))
+}
+
+/// Planted-mistake / literal-ITU `ADBB` numerator variant: count detected frames
+/// (`Pc > 0.5`) for the denominator `N_det`, but sum `Qc` over ALL retained frames.
+fn adb_b_all_retained_frames_bug(
+    frames: &[(usize, f64, f64)],
+) -> Result<(usize, f64, f64), &'static str> {
+    if frames.is_empty() {
+        return Err("empty frame trace");
+    }
+    let mut n_det = 0usize;
+    let mut qc_sum = 0.0_f64;
+    for &(_, pc, qc) in frames {
+        if !pc.is_finite() || !qc.is_finite() || pc < 0.0 || pc > 1.0 || qc < 0.0 {
+            return Err("invalid frame detection values");
+        }
+        if pc > 0.5 {
+            n_det += 1;
+        }
+        qc_sum += qc;
+    }
+    let adbb = if n_det == 0 {
+        0.0
+    } else if qc_sum == 0.0 {
+        -0.5
+    } else {
+        (qc_sum / (n_det as f64)).log10()
+    };
+    Ok((n_det, qc_sum, adbb))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct AdbNumeratorWitness {
+    retained_frames: usize,
+    n_det: usize,
+    undetected_pos_qc_count: usize,
+    witness_abs_frame: usize,
+    witness_pc: f64,
+    witness_qc: f64,
+    qc_det: f64,
+    qc_all: f64,
+    adbb_det: f64,
+    adbb_all: f64,
+    raw_det: f64,
+    clipped_det: f64,
+    raw_all: f64,
+    clipped_all: f64,
+}
+
+fn evaluate_adb_numerator_witness(
+    frames: &[(usize, f64, f64)],
+    avg_mod_diff_1b: f64,
+) -> Result<AdbNumeratorWitness, &'static str> {
+    let (n_det, qc_det, adbb_det) = adb_b_detected_only(frames)?;
+    let (n_det_all, qc_all, adbb_all) = adb_b_all_retained_frames_bug(frames)?;
+    if n_det != n_det_all {
+        return Err("detected frame count mismatch between ADB reducers");
+    }
+    let undetected_pos: Vec<(usize, f64, f64)> = frames
+        .iter()
+        .copied()
+        .filter(|&(_, pc, qc)| pc <= 0.5 && qc > 0.0)
+        .collect();
+    let Some(&(witness_abs_frame, witness_pc, witness_qc)) = undetected_pos.first() else {
+        return Err("no undetected frame with positive Qc in trace");
+    };
+    let (raw_det, clipped_det) = audiolabs_2020_score(avg_mod_diff_1b, adbb_det);
+    let (raw_all, clipped_all) = audiolabs_2020_score(avg_mod_diff_1b, adbb_all);
+    Ok(AdbNumeratorWitness {
+        retained_frames: frames.len(),
+        n_det,
+        undetected_pos_qc_count: undetected_pos.len(),
+        witness_abs_frame,
+        witness_pc,
+        witness_qc,
+        qc_det,
+        qc_all,
+        adbb_det,
+        adbb_all,
+        raw_det,
+        clipped_det,
+        raw_all,
+        clipped_all,
+    })
+}
+
+fn verify_adb_numerator_witness(w: &AdbNumeratorWitness) -> Result<(), &'static str> {
+    let trace_adbb = f64::from_bits(SUSTAINED_TRACE_ADBB_BITS);
+    if w.retained_frames != SUSTAINED_TRACE_RETAINED_FRAMES {
+        return Err("unexpected retained frame count in sustained.historical witness");
+    }
+    if w.n_det != 5 {
+        return Err("expected 5 detected frames in sustained.historical witness");
+    }
+    if w.undetected_pos_qc_count != 1 || w.witness_abs_frame != 6 {
+        return Err("expected unique undetected positive-Qc witness at absolute frame 6");
+    }
+    if !(w.witness_pc > 0.0 && w.witness_pc <= 0.5 && (w.witness_pc - 0.035_098_919_949_443_25).abs() < 1e-16) {
+        return Err("frame-6 Pc disagrees with pinned McGill trace");
+    }
+    if !(w.witness_qc > 0.0 && (w.witness_qc - 0.421_187_879_618_398_65).abs() < 1e-16) {
+        return Err("frame-6 Qc disagrees with pinned McGill trace");
+    }
+    if (w.qc_det - 906.013_464_370_268_3).abs() > 1e-12 {
+        return Err("detected-only Qc sum disagrees with pinned McGill trace");
+    }
+    if (w.qc_all - 906.434_652_249_886_7).abs() > 1e-12 {
+        return Err("all-retained Qc sum disagrees with pinned McGill trace");
+    }
+    if (w.adbb_det - trace_adbb).abs() > 1e-14 {
+        return Err("detected-only ADBB disagrees with pinned McGill trace");
+    }
+    let delta_adbb = w.adbb_all - w.adbb_det;
+    if !(delta_adbb > 2.0e-4 && (delta_adbb - 0.000_201_848_067_900_9).abs() < 1e-11) {
+        return Err("all-retained ADBB shift disagrees with pinned McGill frame-6 witness");
+    }
+    if (w.raw_det - SUSTAINED_TRACE_RAW_SCORE).abs() > 1e-12 || w.clipped_det != w.raw_det {
+        return Err("detected-only raw/clipped score disagrees with pinned McGill trace");
+    }
+    if w.clipped_all != w.raw_all {
+        return Err("all-retained score unexpectedly clipped");
+    }
+    let delta_raw = w.raw_all - w.raw_det;
+    if !(delta_raw < -5.0e-3 && (delta_raw - (-0.005_479_185_987_98)).abs() < 1e-10) {
+        return Err("all-retained score shift disagrees with pinned McGill frame-6 witness");
+    }
+    if format!("{:.3}", w.clipped_det) != "57.233" || format!("{:.3}", w.clipped_all) != "57.227" {
+        return Err("frame-6 ADB numerator divergence did not shift 3-decimal score 57.233 -> 57.227");
+    }
+    Ok(())
+}
+
 /// McGill `MOV/PQmovPD.m` sensitivity polynomial `s(L)` for `L > 0`.
 fn mcgill_sensitivity(level: f64) -> f64 {
     let poly = 0.0550197 + level * (-0.00102438 + level * (5.05622e-6 + level * 9.01033e-11));
@@ -1015,8 +1219,12 @@ struct CharacterizationWitnesses {
     plan: McGillBoundsPlan,
     clean_min_p: f64,
     amplified_pc: f64,
+    naive_p_1e_16: f64,
     stable_p_1e_16: f64,
+    naive_p_8e_17: f64,
+    stable_p_8e_17: f64,
     sensitivity_1e_6: f64,
+    adb_numerator: AdbNumeratorWitness,
 }
 
 fn verify_characterization_witnesses(w: &CharacterizationWitnesses) -> Result<(), &'static str> {
@@ -1034,13 +1242,27 @@ fn verify_characterization_witnesses(w: &CharacterizationWitnesses) -> Result<()
     {
         return Err("unexpected unguarded complement-product amplification");
     }
+    // Exact 1 - 0.5^(1e-16) ≈ 6.93147e-17 > 2^-54, so RNE binary64 evaluates
+    // 1 - 0.5^(1e-16) = 2^-53 ≈ 1.11022e-16 (~60.2% relative error, NOT 0.0).
+    if w.naive_p_1e_16.to_bits() != 0x3ca0_0000_0000_0000 {
+        return Err("unexpected naive binary64 1 - 0.5^(1e-16) value (expected 2^-53)");
+    }
     if !(w.stable_p_1e_16 > 6.93e-17 && w.stable_p_1e_16 < 6.94e-17) {
         return Err("unexpected stable detection probability at 1e-16");
+    }
+    // Total cancellation to 0.0 begins at x <= -ln(1 - 2^-54)/ln(2) ≈ 8.00857e-17;
+    // witness at x = 8e-17 cancels completely to 0.0 while -expm1 stays positive.
+    if w.naive_p_8e_17 != 0.0 {
+        return Err("expected complete binary64 cancellation of naive 1 - 0.5^(8e-17) to 0.0");
+    }
+    if !(w.stable_p_8e_17 > 5.54e-17 && w.stable_p_8e_17 < 5.55e-17) {
+        return Err("unexpected stable detection probability at 8e-17");
     }
     let rel_err = (w.sensitivity_1e_6 - MEASURED_SENSITIVITY_1E_6).abs() / MEASURED_SENSITIVITY_1E_6;
     if !(w.sensitivity_1e_6.is_finite() && rel_err < 1.0e-12) {
         return Err("L -> 0+ sensitivity pole witness disagrees with Octave PQmovPD measurement");
     }
+    verify_adb_numerator_witness(&w.adb_numerator)?;
     Ok(())
 }
 
@@ -1060,15 +1282,24 @@ fn check_characterization_invariants() -> Result<CharacterizationWitnesses, &'st
     let clean_min_p = validate_band_probabilities(&clean)?;
     let neg_1ulp = [f64::from_bits(NEGATIVE_ONE_ULP_BITS); BASIC_BANDS];
     if validate_band_probabilities(&neg_1ulp).is_ok() {
-        return Err("negative -1 ULP band probability unexpectedly passed");
+        return Err("negative -2^-52 band probability unexpectedly passed");
     }
+    let sustained_rows = sustained_historical_frame_rows();
+    let adb_numerator = evaluate_adb_numerator_witness(
+        &sustained_rows,
+        f64::from_bits(SUSTAINED_TRACE_AVG_MOD_DIFF_1B_BITS),
+    )?;
     let witnesses = CharacterizationWitnesses {
         equal_len_ok,
         plan,
         clean_min_p,
         amplified_pc: pool_complement_unguarded(&neg_1ulp),
+        naive_p_1e_16: 1.0_f64 - 0.5_f64.powf(1.0e-16_f64),
         stable_p_1e_16: stable_detection_probability(1.0e-16_f64),
+        naive_p_8e_17: 1.0_f64 - 0.5_f64.powf(8.0e-17_f64),
+        stable_p_8e_17: stable_detection_probability(8.0e-17_f64),
         sensitivity_1e_6: mcgill_sensitivity(1.0e-6_f64),
+        adb_numerator,
     };
     verify_characterization_witnesses(&witnesses)?;
     Ok(witnesses)
@@ -1432,11 +1663,16 @@ mod tests {
         let unit_bands = [1.0_f64; BASIC_BANDS];
         assert_eq!(validate_band_probabilities(&unit_bands), Ok(1.0));
 
-        // Exact PQmovPD.m missing-guard injection witness (-2.220446049250313e-16 across 109 bands):
-        // unguarded McGill PQframeMOV amplifies it 109x to Pc = -2.4202861936828413e-14,
-        // while validate_band_probabilities rejects it (along with -0.0, NaN, ±Inf, and > 1.0).
+        // Exact PQmovPD.m missing-guard injection witness (-2^-52 = -2.220446049250313e-16,
+        // i.e. 1 ULP above 1.0 reflected via `1.0 - (1.0 + 2^-52)`, NOT 1 ULP below 0.0,
+        // which is `-2^-1074 = -4.9406564584124654e-324`): unguarded McGill PQframeMOV
+        // amplifies it 109x to Pc = -2.4202861936828413e-14, while
+        // validate_band_probabilities rejects it (along with -0.0, NaN, ±Inf, and > 1.0).
         let neg_1ulp = f64::from_bits(NEGATIVE_ONE_ULP_BITS);
         assert_eq!(neg_1ulp, -2.220446049250313e-16_f64);
+        assert_eq!(neg_1ulp, 1.0_f64 - 1.0_f64.next_up());
+        assert_eq!(0.0_f64.next_down().to_bits(), 0x8000_0000_0000_0001);
+        assert_ne!(neg_1ulp, 0.0_f64.next_down());
         let injected = [neg_1ulp; BASIC_BANDS];
         let amplified_pc = pool_complement_unguarded(&injected);
         assert!(amplified_pc < 0.0);
@@ -1445,6 +1681,7 @@ mod tests {
 
         for bad in [
             -0.0_f64,
+            0.0_f64.next_down(),
             neg_1ulp,
             -1.0,
             1.0_f64.next_up(),
@@ -1455,14 +1692,31 @@ mod tests {
             assert!(validate_band_probabilities(&[0.5, bad]).is_err(), "{bad:?}");
         }
 
-        // Budget note 1: naive `1 - 0.5^x` cancels to 0.0 at x = 1e-16 while `-expm1(x * ln(0.5))`
+        // Budget note 1a: at x = 1e-16, exact 1 - 0.5^(1e-16) ≈ 6.93147e-17 > 2^-54,
+        // so RNE binary64 evaluates 0.5^(1e-16) = 1 - 2^-53 and naive `1 - 0.5^x` yields
+        // 2^-53 ≈ 1.1102230246251565e-16 (~60.2% relative error, NOT 0.0 / 100% cancellation).
+        let x_partial = 1.0e-16_f64;
+        let naive_partial = 1.0_f64 - 0.5_f64.powf(x_partial);
+        let stable_partial = stable_detection_probability(x_partial);
+        assert_eq!(naive_partial.to_bits(), 0x3ca0_0000_0000_0000);
+        assert_ne!(naive_partial, 0.0);
+        assert!(stable_partial > 6.93e-17 && stable_partial < 6.94e-17);
+        assert!((stable_partial - 6.931471805599453e-17_f64).abs() < 1e-31);
+        let rel_err_partial = (naive_partial - stable_partial).abs() / stable_partial;
+        assert!(
+            (rel_err_partial - 0.601_713_25).abs() < 1e-4,
+            "unexpected relative error at x = 1e-16: {rel_err_partial}"
+        );
+
+        // Budget note 1b: genuine total cancellation to 0.0 (100% relative error) in
+        // binary64 begins once 1 - 0.5^x <= 2^-54, i.e. x <= -ln(1 - 2^-54)/ln(2) ≈ 8.00857e-17.
+        // Witness at x = 8e-17 cancels completely to 0.0 while `-expm1(x * ln(0.5))`
         // preserves strict positivity and full binary64 precision.
-        let x = 1.0e-16_f64;
-        let naive = 1.0_f64 - 0.5_f64.powf(x);
-        let stable = stable_detection_probability(x);
-        assert!(naive == 0.0 || (naive - 1.1102230246251565e-16).abs() < 1e-30);
-        assert!(stable > 6.93e-17 && stable < 6.94e-17);
-        assert!((stable - 6.931471805599453e-17_f64).abs() < 1e-31);
+        let x_total = 8.0e-17_f64;
+        let naive_total = 1.0_f64 - 0.5_f64.powf(x_total);
+        let stable_total = stable_detection_probability(x_total);
+        assert_eq!(naive_total, 0.0);
+        assert!((stable_total - 5.545177444479563e-17_f64).abs() < 1e-31);
 
         // Budget note 2: `L -> 0+` sensitivity pole matches Octave's measured PQmovPD
         // value `2723422434147.2407` at L = 1e-6 tightly (rejecting exponent drift).
@@ -1472,6 +1726,75 @@ mod tests {
             s.is_finite() && rel_err < 1.0e-12,
             "unexpected sensitivity {s} (rel_err={rel_err})"
         );
+    }
+
+    #[test]
+    fn pcm_reachable_frame6_adb_numerator_witness_and_planted_controls() {
+        let rows = sustained_historical_frame_rows();
+        let avg_mod = f64::from_bits(SUSTAINED_TRACE_AVG_MOD_DIFF_1B_BITS);
+        let witness = evaluate_adb_numerator_witness(&rows, avg_mod)
+            .expect("pinned McGill sustained.historical trace must yield frame-6 witness");
+        verify_adb_numerator_witness(&witness)
+            .expect("pinned McGill frame-6 ADB numerator witness must verify");
+
+        // Planted-mistake negative control 1: summing Qc over all retained frames instead
+        // of detected frames alone fails parity against the pinned McGill trace ADBB and
+        // shifts the 3-decimal displayed score from 57.233 to 57.227.
+        let trace_adbb = f64::from_bits(SUSTAINED_TRACE_ADBB_BITS);
+        assert!((witness.adbb_det - trace_adbb).abs() <= 1e-14);
+        assert!((witness.adbb_all - trace_adbb).abs() > 2.0e-4);
+        assert_eq!(format!("{:.3}", witness.clipped_det), "57.233");
+        assert_eq!(format!("{:.3}", witness.clipped_all), "57.227");
+
+        // Planted-mistake negative control 2: zeroing frame 6's Qc removes the undetected
+        // positive-Qc frame and must be rejected as an absent witness.
+        let mut zeroed_frame6 = rows.clone();
+        zeroed_frame6[5].2 = 0.0;
+        assert_eq!(
+            evaluate_adb_numerator_witness(&zeroed_frame6, avg_mod).unwrap_err(),
+            "no undetected frame with positive Qc in trace"
+        );
+
+        // Planted-mistake negative control 3: promoting frame 6 above Pc = 0.5 changes
+        // n_det from 5 to 6 and removes the undetected positive-Qc frame.
+        let mut detected_frame6 = rows.clone();
+        detected_frame6[5].1 = 0.500_000_1;
+        assert_eq!(
+            evaluate_adb_numerator_witness(&detected_frame6, avg_mod).unwrap_err(),
+            "no undetected frame with positive Qc in trace"
+        );
+
+        // Planted-mistake negative control 4: single-field mutations on the witness fail.
+        let mut bad_ndet = witness;
+        bad_ndet.n_det = 6;
+        assert!(verify_adb_numerator_witness(&bad_ndet).is_err());
+
+        let mut bad_frame = witness;
+        bad_frame.witness_abs_frame = 5;
+        assert!(verify_adb_numerator_witness(&bad_frame).is_err());
+
+        let mut bad_adbb_all = witness;
+        bad_adbb_all.adbb_all = witness.adbb_det;
+        assert!(verify_adb_numerator_witness(&bad_adbb_all).is_err());
+
+        let mut bad_raw_all = witness;
+        bad_raw_all.raw_all = witness.raw_det;
+        bad_raw_all.clipped_all = witness.clipped_det;
+        assert!(verify_adb_numerator_witness(&bad_raw_all).is_err());
+
+        // Guard checks on CharacterizationWitnesses for naive_p_1e_16 and naive_p_8e_17.
+        let cw = check_characterization_invariants().unwrap();
+        let mut bad_cw = cw;
+        bad_cw.naive_p_1e_16 = 0.0;
+        assert!(verify_characterization_witnesses(&bad_cw).is_err());
+
+        let mut bad_cw = cw;
+        bad_cw.naive_p_8e_17 = f64::from_bits(0x3ca0_0000_0000_0000);
+        assert!(verify_characterization_witnesses(&bad_cw).is_err());
+
+        let mut bad_cw = cw;
+        bad_cw.stable_p_8e_17 = 0.0;
+        assert!(verify_characterization_witnesses(&bad_cw).is_err());
     }
 
     #[test]
