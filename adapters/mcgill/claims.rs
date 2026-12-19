@@ -459,11 +459,25 @@ fn check_corpus_band_receipt(
     expected_trials: usize,
     expected_distinct_pairs: usize,
 ) -> Result<(), &'static str> {
+    let Some(expected_total_bands) = corpus
+        .retained_frames
+        .checked_mul(2)
+        .and_then(|n| n.checked_mul(BASIC_BANDS))
+    else {
+        return Err("qualification corpus band-probability receipt failed invariants");
+    };
+    let Some(disjoint_count_sum) = corpus
+        .zero_count
+        .checked_add(corpus.one_count)
+        .and_then(|n| n.checked_add(corpus.below_1e_6_positive_count))
+    else {
+        return Err("qualification corpus band-probability receipt failed invariants");
+    };
     if corpus.corpus_digest_sha256 != expected_digest
         || corpus.trials != expected_trials
         || corpus.distinct_pairs != expected_distinct_pairs
         || corpus.retained_frames == 0
-        || corpus.total_band_evaluations != corpus.retained_frames * 2 * BASIC_BANDS
+        || corpus.total_band_evaluations != expected_total_bands
         || format!("{:016x}", corpus.min_raw_p.to_bits()) != corpus.min_raw_p_bits
         || corpus.min_raw_p_bits != "0000000000000000"
         || format!("{:016x}", corpus.min_positive_p.to_bits()) != corpus.min_positive_p_bits
@@ -480,6 +494,7 @@ fn check_corpus_band_receipt(
         || format!("{:016x}", corpus.min_one_minus_p.to_bits()) != corpus.min_one_minus_p_bits
         || corpus.min_one_minus_p_bits != "0000000000000000"
         || corpus.below_1e_6_positive_count == 0
+        || disjoint_count_sum > corpus.total_band_evaluations
         || corpus.expm1_cancellation_count == 0
         || corpus.expm1_cancellation_count > corpus.zero_count
         || !corpus.max_cancelled_expm1_p.is_finite()
@@ -494,6 +509,7 @@ fn check_corpus_band_receipt(
         || !corpus.max_abs_diff_below_1e_6.is_finite()
         || corpus.max_abs_diff_below_1e_6 < 0.0
         || corpus.max_abs_diff_below_1e_6 > corpus.min_positive_p
+        || corpus.max_abs_diff_below_1e_6 > corpus.max_abs_diff_all
         || !corpus.max_abs_log10_diff_below_1e_6.is_finite()
         || corpus.max_abs_log10_diff_below_1e_6 < 0.0
         || corpus.max_abs_log10_diff_below_1e_6 > 1.0e-4
@@ -518,6 +534,15 @@ fn check_corpus_band_receipt(
         1.0 - corpus.min_one_minus_p,
     ];
     validate_band_probabilities(&observed_boundaries)?;
+    if !(corpus.min_raw_p <= corpus.p0_1_all
+        && corpus.p0_1_all <= corpus.p1_all
+        && corpus.min_positive_p <= corpus.p0_1_positive
+        && corpus.p0_1_positive <= corpus.p1_positive
+        && corpus.p0_1_all <= corpus.p0_1_positive
+        && corpus.p1_all <= corpus.p1_positive)
+    {
+        return Err("qualification corpus band-probability receipt failed invariants");
+    }
     Ok(())
 }
 
@@ -815,18 +840,26 @@ fn check_pin_summary(
     }
     check_corpus_band_receipt(&qc.odaq, PINNED_ODAQ_MANIFEST_SHA256, 210, 194)?;
     check_corpus_band_receipt(&qc.sassec, PINNED_SASSEC_ZIP_SHA256, 182, 182)?;
-    if qc.combined.trials != qc.odaq.trials + qc.sassec.trials
-        || qc.combined.distinct_pairs != qc.odaq.distinct_pairs + qc.sassec.distinct_pairs
-        || qc.combined.retained_frames != qc.odaq.retained_frames + qc.sassec.retained_frames
-        || qc.combined.total_band_evaluations
-            != qc.odaq.total_band_evaluations + qc.sassec.total_band_evaluations
-        || qc.combined.zero_count != qc.odaq.zero_count + qc.sassec.zero_count
+    if qc.odaq.trials.checked_add(qc.sassec.trials) != Some(qc.combined.trials)
+        || qc.odaq.distinct_pairs.checked_add(qc.sassec.distinct_pairs)
+            != Some(qc.combined.distinct_pairs)
+        || qc.odaq.retained_frames.checked_add(qc.sassec.retained_frames)
+            != Some(qc.combined.retained_frames)
+        || qc
+            .odaq
+            .total_band_evaluations
+            .checked_add(qc.sassec.total_band_evaluations)
+            != Some(qc.combined.total_band_evaluations)
+        || qc.odaq.zero_count.checked_add(qc.sassec.zero_count) != Some(qc.combined.zero_count)
         || qc.combined.negative_count != 0
         || qc.combined.guard_triggered_count != 0
         || qc.combined.nonfinite_count != 0
-        || qc.combined.one_count != qc.odaq.one_count + qc.sassec.one_count
-        || qc.combined.expm1_cancellation_count
-            != qc.odaq.expm1_cancellation_count + qc.sassec.expm1_cancellation_count
+        || qc.odaq.one_count.checked_add(qc.sassec.one_count) != Some(qc.combined.one_count)
+        || qc
+            .odaq
+            .expm1_cancellation_count
+            .checked_add(qc.sassec.expm1_cancellation_count)
+            != Some(qc.combined.expm1_cancellation_count)
         || qc.combined.max_abs_diff_all
             != qc.odaq.max_abs_diff_all.max(qc.sassec.max_abs_diff_all)
         || qc.combined.max_abs_diff_below_1e_6
@@ -1670,18 +1703,38 @@ mod tests {
         check_corpus_band_receipt(&base, PINNED_ODAQ_MANIFEST_SHA256, 210, 194)
             .expect("committed ODAQ band-probability receipt must pass");
 
-        // Exact inclusive boundaries that MUST pass (distinguishing > vs >=, < vs <=, > vs <).
+        // Physically realizable inclusive boundaries that MUST pass (distinguishing
+        // > vs >=, < vs <=, and disjoint-sum saturation).
         for mutator in [
-            Box::new(|r: &mut CorpusBandProbabilityReceipt| r.zero_count = r.total_band_evaluations)
-                as Box<dyn Fn(&mut CorpusBandProbabilityReceipt)>,
-            Box::new(|r| r.one_count = r.total_band_evaluations),
-            Box::new(|r| r.max_abs_diff_all = 0.0),
+            Box::new(|r: &mut CorpusBandProbabilityReceipt| {
+                r.zero_count =
+                    r.total_band_evaluations - r.one_count - r.below_1e_6_positive_count;
+            }) as Box<dyn Fn(&mut CorpusBandProbabilityReceipt)>,
+            Box::new(|r| {
+                r.one_count =
+                    r.total_band_evaluations - r.zero_count - r.below_1e_6_positive_count;
+            }),
+            Box::new(|r| {
+                r.below_1e_6_positive_count =
+                    r.total_band_evaluations - r.zero_count - r.one_count;
+            }),
+            Box::new(|r| {
+                r.max_abs_diff_all = 0.0;
+                r.max_abs_diff_below_1e_6 = 0.0;
+            }),
+            Box::new(|r| r.max_abs_diff_all = r.max_abs_diff_below_1e_6),
             Box::new(|r| r.max_abs_diff_all = 1.0e-11),
             Box::new(|r| r.max_abs_diff_below_1e_6 = 0.0),
             Box::new(|r| r.max_abs_log10_diff_below_1e_6 = 0.0),
             Box::new(|r| r.max_abs_log10_diff_below_1e_6 = 1.0e-4),
             Box::new(|r| r.max_rel_diff_below_1e_6 = 0.0),
             Box::new(|r| r.max_rel_diff_below_1e_6 = 1.0e-4),
+            Box::new(|r| {
+                r.p0_1_all = r.min_raw_p;
+                r.p1_all = r.p0_1_all;
+                r.p0_1_positive = r.min_positive_p;
+                r.p1_positive = r.p0_1_positive;
+            }),
         ] {
             let mut r = load_odaq();
             mutator(&mut r);
@@ -1750,6 +1803,66 @@ mod tests {
             ("p1_all_negative", Box::new(|r| r.p1_all = -1.0e-16)),
             ("p0_1_positive_gt_one", Box::new(|r| r.p0_1_positive = 1.0_f64.next_up())),
             ("p1_positive_nan", Box::new(|r| r.p1_positive = f64::NAN)),
+            // Cross-field impossible receipts, integer-overflow, and monotonicity controls:
+            ("zero_count_eq_total_impossible", Box::new(|r| r.zero_count = r.total_band_evaluations)),
+            ("one_count_eq_total_impossible", Box::new(|r| r.one_count = r.total_band_evaluations)),
+            (
+                "disjoint_sum_exceeds_total_by_one",
+                Box::new(|r| {
+                    r.below_1e_6_positive_count =
+                        r.total_band_evaluations - r.zero_count - r.one_count + 1;
+                }),
+            ),
+            (
+                "disjoint_sum_overflow_usize",
+                Box::new(|r| r.below_1e_6_positive_count = usize::MAX),
+            ),
+            (
+                "retained_frames_mul_overflow",
+                Box::new(|r| r.retained_frames = usize::MAX),
+            ),
+            (
+                "max_abs_diff_below_gt_all",
+                Box::new(|r| r.max_abs_diff_all = 0.0),
+            ),
+            (
+                "p0_1_all_gt_p1_all",
+                Box::new(|r| {
+                    r.p0_1_positive = 1.0e-11;
+                    r.p1_positive = 1.0e-11;
+                    r.p0_1_all = 1.0e-12;
+                    r.p1_all = 1.0e-13;
+                }),
+            ),
+            (
+                "p0_1_positive_lt_min_positive_p",
+                Box::new(|r| r.p0_1_positive = 0.5 * r.min_positive_p),
+            ),
+            (
+                "p0_1_positive_gt_p1_positive",
+                Box::new(|r| {
+                    r.p0_1_positive = 1.0e-12;
+                    r.p1_positive = 1.0e-13;
+                }),
+            ),
+            (
+                "p0_1_all_gt_p0_1_positive",
+                Box::new(|r| {
+                    r.p0_1_all = 1.0e-12;
+                    r.p1_all = 1.0e-12;
+                    r.p0_1_positive = r.min_positive_p;
+                    r.p1_positive = 1.0e-12;
+                }),
+            ),
+            (
+                "p1_all_gt_p1_positive",
+                Box::new(|r| {
+                    r.p0_1_all = 0.0;
+                    r.p1_all = 1.0e-12;
+                    r.p0_1_positive = r.min_positive_p;
+                    r.p1_positive = r.min_positive_p;
+                }),
+            ),
         ];
         for (label, mutator) in neg_cases {
             let mut r = load_odaq();

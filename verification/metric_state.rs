@@ -461,6 +461,8 @@ struct MetricStateObservation {
 enum CaseExpectation {
     ValidPromote {
         id: &'static str,
+        pre_load_sum: f64,
+        pre_load_total: i64,
         post_load_sum: f64,
         post_load_total: i64,
         post_update_sum: f64,
@@ -537,7 +539,7 @@ fn canonical_recipe_value() -> Value {
                 "call_pre_load_compute": true,
                 "state_dict": {
                     "sum_score": {"dtype": "float32", "value": "nan"},
-                    "total": {"dtype": "int64", "value": 1}
+                    "total": {"dtype": "int64", "value": 7}
                 },
                 "run_silent_update": false,
                 "run_merge_state": false
@@ -551,7 +553,7 @@ fn canonical_recipe_value() -> Value {
                 "call_pre_load_compute": true,
                 "state_dict": {
                     "sum_score": {"dtype": "float16", "value": "+inf"},
-                    "total": {"dtype": "int64", "value": 1}
+                    "total": {"dtype": "int64", "value": 7}
                 },
                 "run_silent_update": false,
                 "run_merge_state": false
@@ -565,7 +567,7 @@ fn canonical_recipe_value() -> Value {
                 "call_pre_load_compute": true,
                 "state_dict": {
                     "sum_score": {"dtype": "float64", "value": "-inf"},
-                    "total": {"dtype": "int64", "value": 1}
+                    "total": {"dtype": "int64", "value": 7}
                 },
                 "run_silent_update": false,
                 "run_merge_state": false
@@ -578,7 +580,7 @@ fn canonical_recipe_value() -> Value {
                 "silent_samples": 4096,
                 "call_pre_load_compute": true,
                 "state_dict": {
-                    "sum_score": {"dtype": "float64", "value": 100.0},
+                    "sum_score": {"dtype": "float64", "value": 250.0},
                     "total": {"dtype": "int32", "value": -1}
                 },
                 "run_silent_update": false,
@@ -592,8 +594,8 @@ fn canonical_recipe_value() -> Value {
                 "silent_samples": 4096,
                 "call_pre_load_compute": true,
                 "state_dict": {
-                    "sum_score": {"dtype": "float64", "value": 100.0},
-                    "total": {"dtype": "float32", "value": 1.0}
+                    "sum_score": {"dtype": "float64", "value": 250.0},
+                    "total": {"dtype": "float32", "value": 7.0}
                 },
                 "run_silent_update": false,
                 "run_merge_state": false
@@ -606,7 +608,7 @@ fn canonical_recipe_value() -> Value {
                 "silent_samples": 4096,
                 "call_pre_load_compute": true,
                 "state_dict": {
-                    "sum_score": {"dtype": "float64", "value": 100.0},
+                    "sum_score": {"dtype": "float64", "value": 250.0},
                     "total": {"dtype": "bool", "value": true}
                 },
                 "run_silent_update": false,
@@ -620,8 +622,8 @@ fn canonical_recipe_value() -> Value {
                 "silent_samples": 4096,
                 "call_pre_load_compute": true,
                 "state_dict": {
-                    "sum_score": {"dtype": "float64", "value": 100.0},
-                    "total": {"dtype": "uint64", "value": 1}
+                    "sum_score": {"dtype": "float64", "value": 250.0},
+                    "total": {"dtype": "uint64", "value": 7}
                 },
                 "run_silent_update": false,
                 "run_merge_state": false
@@ -634,8 +636,8 @@ fn canonical_recipe_value() -> Value {
                 "silent_samples": 4096,
                 "call_pre_load_compute": true,
                 "state_dict": {
-                    "sum_score": {"dtype": "int64", "value": 100},
-                    "total": {"dtype": "int64", "value": 1}
+                    "sum_score": {"dtype": "int64", "value": 250},
+                    "total": {"dtype": "int64", "value": 7}
                 },
                 "run_silent_update": false,
                 "run_merge_state": false
@@ -648,8 +650,8 @@ fn canonical_recipe_value() -> Value {
                 "silent_samples": 4096,
                 "call_pre_load_compute": true,
                 "state_dict": {
-                    "sum_score": {"dtype": "float64", "value": [100.0]},
-                    "total": {"dtype": "int64", "value": 1}
+                    "sum_score": {"dtype": "float64", "value": [250.0]},
+                    "total": {"dtype": "int64", "value": 7}
                 },
                 "run_silent_update": false,
                 "run_merge_state": false
@@ -675,6 +677,8 @@ fn expectations() -> Vec<CaseExpectation> {
     vec![
         CaseExpectation::ValidPromote {
             id: "promote-float16-int32-inplace",
+            pre_load_sum: 0.0,
+            pre_load_total: 0,
             post_load_sum: 65504.0,
             post_load_total: 655,
             post_update_sum: 65604.0,
@@ -682,6 +686,8 @@ fn expectations() -> Vec<CaseExpectation> {
         },
         CaseExpectation::ValidPromote {
             id: "promote-float16-int32-assign",
+            pre_load_sum: 0.0,
+            pre_load_total: 0,
             post_load_sum: 65504.0,
             post_load_total: 655,
             post_update_sum: 65604.0,
@@ -689,6 +695,8 @@ fn expectations() -> Vec<CaseExpectation> {
         },
         CaseExpectation::ValidPromote {
             id: "promote-float32-int16-inplace",
+            pre_load_sum: 0.0,
+            pre_load_total: 0,
             post_load_sum: 300.0,
             post_load_total: 3,
             post_update_sum: 400.0,
@@ -860,12 +868,30 @@ fn verify_observation(
 
         match *expected {
             CaseExpectation::ValidPromote {
+                pre_load_sum,
+                pre_load_total,
                 post_load_sum,
                 post_load_total,
                 post_update_sum,
                 post_update_total,
                 ..
             } => {
+                check_exact_f64(
+                    &format!("{id}.pre_load.sum_score"),
+                    &actual.pre_load.sum_score,
+                    pre_load_sum,
+                )?;
+                if actual.pre_load.total != Some(pre_load_total) {
+                    return Err(format!(
+                        "{id}.pre_load.total: expected {pre_load_total}, observed {:?}",
+                        actual.pre_load.total
+                    ));
+                }
+                if actual.pre_load.compute.is_some() {
+                    return Err(format!(
+                        "{id}.pre_load.compute: expected None when call_pre_load_compute=false"
+                    ));
+                }
                 if let Some(err) = &actual.load_error {
                     return Err(format!(
                         "{id}: unexpected load_state_dict error {}: {}",
@@ -886,6 +912,11 @@ fn verify_observation(
                     return Err(format!(
                         "{id}.post_load.total: expected {post_load_total}, observed {:?}",
                         actual.post_load.total
+                    ));
+                }
+                if actual.post_load.compute.is_some() {
+                    return Err(format!(
+                        "{id}.post_load.compute: expected None from observer snapshot_state"
                     ));
                 }
                 if let Some(err) = &actual.update_error {
@@ -958,6 +989,23 @@ fn verify_observation(
                 preserved_total,
                 ..
             } => {
+                check_exact_f64(
+                    &format!("{id}.pre_load.sum_score"),
+                    &actual.pre_load.sum_score,
+                    preserved_sum,
+                )?;
+                if actual.pre_load.total != Some(preserved_total) {
+                    return Err(format!(
+                        "{id}.pre_load.total: expected {preserved_total}, observed {:?}",
+                        actual.pre_load.total
+                    ));
+                }
+                check_compute(
+                    &format!("{id}.pre_load.compute"),
+                    &actual.pre_load.compute,
+                    preserved_sum,
+                    preserved_total,
+                )?;
                 let Some(err) = &actual.load_error else {
                     return Err(format!(
                         "{id}: invalid state_dict was silently accepted without raising {error_type}"
@@ -968,6 +1016,9 @@ fn verify_observation(
                         "{id}: expected {error_type}, observed {}: {}",
                         err.error_type, err.message
                     ));
+                }
+                if err.message.is_empty() {
+                    return Err(format!("{id}: empty load_error message on rejected load"));
                 }
                 check_dtypes(
                     &format!("{id}.post_load"),
@@ -983,6 +1034,33 @@ fn verify_observation(
                     return Err(format!(
                         "{id}.post_load.total: expected atomic preservation of {preserved_total}, observed {:?}",
                         actual.post_load.total
+                    ));
+                }
+                if actual.post_load.compute.is_some() {
+                    return Err(format!(
+                        "{id}.post_load.compute: expected None from observer snapshot_state"
+                    ));
+                }
+                let expected_post_load = StateSnapshot {
+                    compute: None,
+                    ..actual.pre_load.clone()
+                };
+                if actual.post_load != expected_post_load {
+                    return Err(format!(
+                        "{id}.post_load: rejected load mutated prior state (post_load != pre_load)"
+                    ));
+                }
+                // The pinned 0.9.4 observer (`experiments/verification/metric_state.py`,
+                // SHA-256 `1227b126...`) gates `run_silent_update` and `run_merge_state`
+                // on `load_error is None`, so post-rejection `update()` / `merge_state()`
+                // execution is not emitted by this observer revision; assert the fields
+                // remain explicitly `None` rather than silently ignoring them.
+                if actual.update_error.is_some()
+                    || actual.post_update.is_some()
+                    || actual.merge_state.is_some()
+                {
+                    return Err(format!(
+                        "{id}: unexpected post-rejection update/merge observation from pinned 0.9.4 observer"
                     ));
                 }
             }
@@ -1228,6 +1306,78 @@ fn run_planted_controls() -> Result<usize, String> {
                 o.results[3].post_load.sum_score = Some(F64Obs::from_f64(0.0));
             }),
             "expected 100",
+        ),
+        (
+            "partial-overwrite-of-sibling-total-on-rejected-load",
+            Box::new(|o| {
+                o.results[3].post_load.total = Some(7);
+            }),
+            "post_load.total",
+        ),
+        (
+            "partial-overwrite-of-sibling-sum-score-on-rejected-load",
+            Box::new(|o| {
+                o.results[6].post_load.sum_score = Some(F64Obs::from_f64(250.0));
+            }),
+            "post_load.sum_score",
+        ),
+        (
+            "tampered-pre-load-sum-score-valid-case",
+            Box::new(|o| {
+                o.results[0].pre_load.sum_score = Some(F64Obs::from_f64(1.0));
+            }),
+            "pre_load.sum_score",
+        ),
+        (
+            "tampered-pre-load-total-valid-case",
+            Box::new(|o| {
+                o.results[0].pre_load.total = Some(1);
+            }),
+            "pre_load.total",
+        ),
+        (
+            "tampered-pre-load-sum-score-reject-case",
+            Box::new(|o| {
+                o.results[3].pre_load.sum_score = Some(F64Obs::from_f64(50.0));
+                o.results[3].post_load.sum_score = Some(F64Obs::from_f64(50.0));
+            }),
+            "pre_load.sum_score",
+        ),
+        (
+            "tampered-pre-load-total-reject-case",
+            Box::new(|o| {
+                o.results[3].pre_load.total = Some(7);
+                o.results[3].post_load.total = Some(7);
+            }),
+            "pre_load.total",
+        ),
+        (
+            "tampered-pre-load-compute-value",
+            Box::new(|o| {
+                o.results[3].pre_load.compute = Some(F64Obs::from_f64(50.0));
+            }),
+            "pre_load.compute",
+        ),
+        (
+            "missing-pre-load-compute-on-reject-case",
+            Box::new(|o| {
+                o.results[3].pre_load.compute = None;
+            }),
+            "pre_load.compute: missing compute()",
+        ),
+        (
+            "empty-load-error-message-on-reject-case",
+            Box::new(|o| {
+                o.results[3].load_error.as_mut().unwrap().message.clear();
+            }),
+            "empty load_error message",
+        ),
+        (
+            "unexpected-post-rejection-post-load-compute",
+            Box::new(|o| {
+                o.results[3].post_load.compute = Some(F64Obs::from_f64(100.0));
+            }),
+            "post_load.compute: expected None",
         ),
         (
             "recipe-digest-mismatch",
@@ -1628,13 +1778,32 @@ mod tests {
         assert_eq!(cases.len(), expectations().len());
         for (case, exp) in cases.iter().zip(expectations()) {
             assert_eq!(case["id"].as_str().unwrap(), exp.id());
+            if let CaseExpectation::RejectAtomic {
+                preserved_sum,
+                preserved_total,
+                ..
+            } = exp
+            {
+                let sd = &case["state_dict"];
+                let sum_differs = sd["sum_score"]["value"]
+                    .as_f64()
+                    .is_none_or(|v| v.to_bits() != preserved_sum.to_bits());
+                let total_differs = sd["total"]["value"]
+                    .as_i64()
+                    .is_none_or(|v| v != preserved_total);
+                assert!(
+                    sum_differs && total_differs,
+                    "{}: reject case valid sibling field must differ from initial pre_load state so partial overwrites are observable",
+                    exp.id()
+                );
+            }
         }
     }
 
     #[test]
     fn planted_controls_all_fail_verifier() {
         let count = run_planted_controls().expect("controls should pass");
-        assert!(count >= 27);
+        assert!(count >= 37);
     }
 
     #[test]

@@ -629,11 +629,14 @@ fn ldexp_f64(mut x: f64, mut exp: i32) -> f64 {
     x * factor
 }
 
-/// Independent model of the bounded `[-4*eps, 0)` detection roundoff guard
-/// (`torch2fmodel#401`), returning `Err` if the guarded probability still falls
-/// outside `[0, 1]`.
-fn guarded_detection_probability(raw_prob: f64, exponent_arg: f64) -> Result<f64, &'static str> {
-    let min_roundoff = -4.0 * f64::EPSILON;
+/// Independent parameterized model of the bounded `[min_roundoff, 0)` detection
+/// roundoff guard (`torch2fmodel#401`), returning `Err` if the guarded
+/// probability still falls outside `[0, 1]`.
+fn guarded_detection_probability_with_bound(
+    raw_prob: f64,
+    exponent_arg: f64,
+    min_roundoff: f64,
+) -> Result<f64, &'static str> {
     let guarded = if raw_prob < 0.0
         && raw_prob >= min_roundoff
         && exponent_arg >= 0.0
@@ -647,6 +650,13 @@ fn guarded_detection_probability(raw_prob: f64, exponent_arg: f64) -> Result<f64
         return Err("Band probabilities must be in [0, 1]");
     }
     Ok(guarded)
+}
+
+/// Independent model of the bounded `[-4*eps, 0)` detection roundoff guard
+/// (`torch2fmodel#401`), returning `Err` if the guarded probability still falls
+/// outside `[0, 1]`.
+fn guarded_detection_probability(raw_prob: f64, exponent_arg: f64) -> Result<f64, &'static str> {
+    guarded_detection_probability_with_bound(raw_prob, exponent_arg, -4.0 * f64::EPSILON)
 }
 
 /// Independent McGill `PQmovPD` sensitivity `s(L)` and its derivative `s'(L)`
@@ -847,6 +857,61 @@ fn weighted_mean_hvp_oracle(
     }
 
     (fwd_sum * inv_c, out_m, out_w)
+}
+
+/// Independent exponent-normalized full analytic Hessian oracle for
+/// `avg_mod_diff_1b(m, w, warmup_frames=24)` flattened as `[m_flat, w_flat]`,
+/// avoiding intermediate overflow/underflow even at `w ~ 1e-308`.
+fn weighted_mean_hessian_oracle(m: &[Vec<f64>], w: &[Vec<f64>]) -> Vec<Vec<f64>> {
+    let channels = m.len();
+    let inv_c = 1.0 / (channels as f64);
+    let block_n: usize = m.iter().map(Vec::len).sum();
+    let total_n = 2 * block_n;
+    let mut hess = vec![vec![0.0_f64; total_n]; total_n];
+
+    let max_exp = |row: &[f64]| -> i32 {
+        let mut best: Option<i32> = None;
+        for &v in row {
+            if v != 0.0 {
+                let (_, e) = frexp_f64(v);
+                best = Some(best.map_or(e, |b| b.max(e)));
+            }
+        }
+        best.unwrap_or(0)
+    };
+
+    let mut offset = 0usize;
+    for c in 0..channels {
+        let frames = m[c].len();
+        let ew = max_exp(&w[c]);
+        let em = max_exp(&m[c]);
+
+        let w_u: Vec<f64> = w[c].iter().map(|&v| ldexp_f64(v, -ew)).collect();
+        let m_u: Vec<f64> = m[c].iter().map(|&v| ldexp_f64(v, -em)).collect();
+        let w_tot_u: f64 = w_u.iter().sum();
+        let mu_u: f64 = m_u.iter().zip(&w_u).map(|(a, b)| a * b).sum::<f64>() / w_tot_u;
+        let delta_u: Vec<f64> = m_u.iter().map(|&x| x - mu_u).collect();
+
+        for a in 0..frames {
+            let p_a = w_u[a] / w_tot_u;
+            for b in 0..frames {
+                let delta_ab = if a == b { 1.0 } else { 0.0 };
+                let h_mw_u = inv_c * (delta_ab - p_a) / w_tot_u;
+                let h_mw = ldexp_f64(h_mw_u, -ew);
+                let h_mw = if h_mw == 0.0 { 0.0 } else { h_mw };
+                hess[offset + a][block_n + offset + b] = h_mw;
+                hess[block_n + offset + b][offset + a] = h_mw;
+
+                let h_ww_u = -inv_c * (delta_u[a] + delta_u[b]) / (w_tot_u * w_tot_u);
+                let h_ww = ldexp_f64(h_ww_u, em - 2 * ew);
+                let h_ww = if h_ww == 0.0 { 0.0 } else { h_ww };
+                hess[block_n + offset + a][block_n + offset + b] = h_ww;
+            }
+        }
+        offset += frames;
+    }
+
+    hess
 }
 
 // ---------------------------------------------------------------------------
@@ -1113,6 +1178,32 @@ fn canonical_recipe_value() -> Value {
             "compute_grads": true
         }),
         json!({
+            "id": "det-exact-neg-four-eps-guarded",
+            "kind": "detection_pow_perturbation",
+            "ref_value": 100.0,
+            "delta_db": 0.0,
+            "pow_mode": "grossly_negative",
+            "gross_delta": 4.0 * f64::EPSILON,
+            "compute_grads": false
+        }),
+        json!({
+            "id": "det-neg-five-eps-rejected",
+            "kind": "detection_pow_perturbation",
+            "ref_value": 100.0,
+            "delta_db": 0.0,
+            "pow_mode": "grossly_negative",
+            "gross_delta": 5.0 * f64::EPSILON,
+            "compute_grads": false
+        }),
+        json!({
+            "id": "det-exact-zero-delta-normal-grads",
+            "kind": "detection_pow_perturbation",
+            "ref_value": 100.0,
+            "delta_db": 0.0,
+            "pow_mode": "normal",
+            "compute_grads": true
+        }),
+        json!({
             "id": "det-grossly-negative-pow",
             "kind": "detection_pow_perturbation",
             "ref_value": 100.0,
@@ -1283,7 +1374,18 @@ fn check_numeric_zero(label: &str, obs: &F64Obs) -> Result<(), String> {
 
 fn check_oracle_f64(label: &str, obs: &F64Obs, expected: f64, rtol: f64) -> Result<(), String> {
     let actual = obs.decode(label)?;
-    if expected == 0.0 && expected.is_sign_positive() {
+    if expected.is_nan() {
+        return Err(format!("{label}: invalid NaN oracle expectation"));
+    }
+    if !rtol.is_finite() || rtol < 0.0 {
+        return Err(format!("{label}: invalid relative tolerance {rtol:?}"));
+    }
+    if expected == 0.0 {
+        if expected.is_sign_negative() {
+            return Err(format!(
+                "{label}: invalid negative-zero (-0.0) oracle expectation"
+            ));
+        }
         return check_exact_pos_zero(label, obs);
     }
     if expected.is_infinite() {
@@ -1302,7 +1404,7 @@ fn check_oracle_f64(label: &str, obs: &F64Obs, expected: f64, rtol: f64) -> Resu
         ));
     }
     let rel = (actual - expected).abs() / expected.abs();
-    if rel > rtol {
+    if !(rel <= rtol) {
         return Err(format!(
             "{label}: expected {expected:e}, observed {actual:e} (rel_err={rel:e} > {rtol:e})"
         ));
@@ -1384,10 +1486,18 @@ fn verify_detection_case(obs: &DetectionObs) -> Result<(), String> {
                 .max_probability
                 .as_ref()
                 .ok_or("det-plus-one-ulp-at-zero: missing max_probability")?;
+            let b0 = obs
+                .band0_probability
+                .as_ref()
+                .ok_or("det-plus-one-ulp-at-zero: missing band0_probability")?;
             let pc = obs
                 .pc
                 .as_ref()
                 .ok_or("det-plus-one-ulp-at-zero: missing pc")?;
+            let qc = obs
+                .qc
+                .as_ref()
+                .ok_or("det-plus-one-ulp-at-zero: missing qc")?;
             let g1 = obs
                 .g1_band0
                 .as_ref()
@@ -1410,7 +1520,9 @@ fn verify_detection_case(obs: &DetectionObs) -> Result<(), String> {
                 .ok_or("det-plus-one-ulp-at-zero: missing hvp_band0")?;
             check_exact_pos_zero("det-plus-one-ulp-at-zero.min_probability", min_p)?;
             check_exact_pos_zero("det-plus-one-ulp-at-zero.max_probability", max_p)?;
+            check_exact_pos_zero("det-plus-one-ulp-at-zero.band0_probability", b0)?;
             check_exact_pos_zero("det-plus-one-ulp-at-zero.pc", pc)?;
+            check_exact_pos_zero("det-plus-one-ulp-at-zero.qc", qc)?;
             check_exact_pos_zero("det-plus-one-ulp-at-zero.g1_band0", g1)?;
             check_exact_pos_zero("det-plus-one-ulp-at-zero.g1_max_abs", g1_max)?;
             check_exact_pos_zero("det-plus-one-ulp-at-zero.g2_band0", g2)?;
@@ -1418,7 +1530,104 @@ fn verify_detection_case(obs: &DetectionObs) -> Result<(), String> {
             check_exact_pos_zero("det-plus-one-ulp-at-zero.hvp_band0", hvp)?;
             Ok(())
         }
-        "det-grossly-negative-pow" | "det-direct-pool-neg-one-ulp" => {
+        "det-exact-neg-four-eps-guarded" => {
+            if let Some(err) = &obs.error {
+                return Err(format!(
+                    "{}: exact -4*eps pow perturbation should be guarded, got {}: {}",
+                    obs.id, err.error_type, err.message
+                ));
+            }
+            let min_p = obs
+                .min_probability
+                .as_ref()
+                .ok_or("det-exact-neg-four-eps-guarded: missing min_probability")?;
+            let max_p = obs
+                .max_probability
+                .as_ref()
+                .ok_or("det-exact-neg-four-eps-guarded: missing max_probability")?;
+            let b0 = obs
+                .band0_probability
+                .as_ref()
+                .ok_or("det-exact-neg-four-eps-guarded: missing band0_probability")?;
+            let pc = obs
+                .pc
+                .as_ref()
+                .ok_or("det-exact-neg-four-eps-guarded: missing pc")?;
+            let qc = obs
+                .qc
+                .as_ref()
+                .ok_or("det-exact-neg-four-eps-guarded: missing qc")?;
+            check_exact_pos_zero("det-exact-neg-four-eps-guarded.min_probability", min_p)?;
+            check_exact_pos_zero("det-exact-neg-four-eps-guarded.max_probability", max_p)?;
+            check_exact_pos_zero("det-exact-neg-four-eps-guarded.band0_probability", b0)?;
+            check_exact_pos_zero("det-exact-neg-four-eps-guarded.pc", pc)?;
+            check_exact_pos_zero("det-exact-neg-four-eps-guarded.qc", qc)?;
+            Ok(())
+        }
+        "det-exact-zero-delta-normal-grads" => {
+            if let Some(err) = &obs.error {
+                return Err(format!(
+                    "{}: unexpected error {}: {}",
+                    obs.id, err.error_type, err.message
+                ));
+            }
+            let min_p = obs
+                .min_probability
+                .as_ref()
+                .ok_or("det-exact-zero-delta-normal-grads: missing min_probability")?;
+            let max_p = obs
+                .max_probability
+                .as_ref()
+                .ok_or("det-exact-zero-delta-normal-grads: missing max_probability")?;
+            let b0 = obs
+                .band0_probability
+                .as_ref()
+                .ok_or("det-exact-zero-delta-normal-grads: missing band0_probability")?;
+            let pc = obs
+                .pc
+                .as_ref()
+                .ok_or("det-exact-zero-delta-normal-grads: missing pc")?;
+            let qc = obs
+                .qc
+                .as_ref()
+                .ok_or("det-exact-zero-delta-normal-grads: missing qc")?;
+            let g1 = obs
+                .g1_band0
+                .as_ref()
+                .ok_or("det-exact-zero-delta-normal-grads: missing g1_band0")?;
+            let g1_max = obs
+                .g1_max_abs
+                .as_ref()
+                .ok_or("det-exact-zero-delta-normal-grads: missing g1_max_abs")?;
+            let g2 = obs
+                .g2_band0
+                .as_ref()
+                .ok_or("det-exact-zero-delta-normal-grads: missing g2_band0")?;
+            let g2_max = obs
+                .g2_max_abs
+                .as_ref()
+                .ok_or("det-exact-zero-delta-normal-grads: missing g2_max_abs")?;
+            let hvp = obs
+                .hvp_band0
+                .as_ref()
+                .ok_or("det-exact-zero-delta-normal-grads: missing hvp_band0")?;
+            check_exact_pos_zero("det-exact-zero-delta-normal-grads.min_probability", min_p)?;
+            check_exact_pos_zero("det-exact-zero-delta-normal-grads.max_probability", max_p)?;
+            check_exact_pos_zero("det-exact-zero-delta-normal-grads.band0_probability", b0)?;
+            check_exact_pos_zero("det-exact-zero-delta-normal-grads.pc", pc)?;
+            check_exact_pos_zero("det-exact-zero-delta-normal-grads.qc", qc)?;
+            // Differentiating signed_db = ref_db - test_db at signed_db == 0 multiplies
+            // +0.0 by -1.0, so signed derivatives can carry -0.0 while remaining exact zero.
+            check_numeric_zero("det-exact-zero-delta-normal-grads.g1_band0", g1)?;
+            check_exact_pos_zero("det-exact-zero-delta-normal-grads.g1_max_abs", g1_max)?;
+            check_numeric_zero("det-exact-zero-delta-normal-grads.g2_band0", g2)?;
+            check_exact_pos_zero("det-exact-zero-delta-normal-grads.g2_max_abs", g2_max)?;
+            check_numeric_zero("det-exact-zero-delta-normal-grads.hvp_band0", hvp)?;
+            Ok(())
+        }
+        "det-neg-five-eps-rejected"
+        | "det-grossly-negative-pow"
+        | "det-direct-pool-neg-one-ulp" => {
             let Some(err) = &obs.error else {
                 return Err(format!(
                     "{}: grossly negative or unguarded -1 ULP probability was silently masked without ValueError",
@@ -1441,17 +1650,35 @@ fn verify_detection_case(obs: &DetectionObs) -> Result<(), String> {
             }
             let (exp_p, exp_g1, exp_g2) = detection_prob_and_derivs(100.0, 1e-4);
             assert_eq!(exp_p.to_bits(), 0u64, "oracle must round to +0.0 at delta_db=1e-4");
+            let min_p = obs
+                .min_probability
+                .as_ref()
+                .ok_or("det-tiny-delta: missing min_probability")?;
+            let max_p = obs
+                .max_probability
+                .as_ref()
+                .ok_or("det-tiny-delta: missing max_probability")?;
             let b0 = obs
                 .band0_probability
                 .as_ref()
                 .ok_or("det-tiny-delta: missing band0_probability")?;
+            let pc = obs.pc.as_ref().ok_or("det-tiny-delta: missing pc")?;
+            let qc = obs.qc.as_ref().ok_or("det-tiny-delta: missing qc")?;
+            check_exact_pos_zero("det-tiny-delta.min_probability", min_p)?;
+            check_exact_pos_zero("det-tiny-delta.max_probability", max_p)?;
             check_exact_pos_zero("det-tiny-delta.band0_probability", b0)?;
+            check_exact_pos_zero("det-tiny-delta.pc", pc)?;
+            check_exact_pos_zero("det-tiny-delta.qc", qc)?;
 
             let g1 = obs.g1_band0.as_ref().ok_or("det-tiny-delta: missing g1_band0")?;
+            let g1_max = obs.g1_max_abs.as_ref().ok_or("det-tiny-delta: missing g1_max_abs")?;
             let g2 = obs.g2_band0.as_ref().ok_or("det-tiny-delta: missing g2_band0")?;
+            let g2_max = obs.g2_max_abs.as_ref().ok_or("det-tiny-delta: missing g2_max_abs")?;
             let hvp = obs.hvp_band0.as_ref().ok_or("det-tiny-delta: missing hvp_band0")?;
             check_oracle_f64("det-tiny-delta.g1_band0", g1, exp_g1, 1e-9)?;
+            check_oracle_f64("det-tiny-delta.g1_max_abs", g1_max, exp_g1.abs(), 1e-9)?;
             check_oracle_f64("det-tiny-delta.g2_band0", g2, exp_g2, 1e-9)?;
+            check_oracle_f64("det-tiny-delta.g2_max_abs", g2_max, exp_g2.abs(), 1e-9)?;
             check_oracle_f64("det-tiny-delta.hvp_band0", hvp, exp_g2, 1e-9)?;
             Ok(())
         }
@@ -1460,13 +1687,29 @@ fn verify_detection_case(obs: &DetectionObs) -> Result<(), String> {
                 return Err(format!("{}: unexpected error {}: {}", obs.id, err.error_type, err.message));
             }
             let (exp_p, exp_g1, exp_g2) = detection_prob_and_derivs(100.0, 2.0);
+            let exp_pc = 1.0 - (1.0 - exp_p).powi(109);
+            let min_p = obs.min_probability.as_ref().ok_or("det-2db: missing min_probability")?;
+            let max_p = obs.max_probability.as_ref().ok_or("det-2db: missing max_probability")?;
             let b0 = obs.band0_probability.as_ref().ok_or("det-2db: missing band0_probability")?;
+            let pc = obs.pc.as_ref().ok_or("det-2db: missing pc")?;
+            let qc = obs.qc.as_ref().ok_or("det-2db: missing qc")?;
             let g1 = obs.g1_band0.as_ref().ok_or("det-2db: missing g1_band0")?;
+            let g1_max = obs.g1_max_abs.as_ref().ok_or("det-2db: missing g1_max_abs")?;
             let g2 = obs.g2_band0.as_ref().ok_or("det-2db: missing g2_band0")?;
+            let g2_max = obs.g2_max_abs.as_ref().ok_or("det-2db: missing g2_max_abs")?;
             let hvp = obs.hvp_band0.as_ref().ok_or("det-2db: missing hvp_band0")?;
+            check_oracle_f64("det-2db.min_probability", min_p, exp_p, 1e-12)?;
+            check_oracle_f64("det-2db.max_probability", max_p, exp_p, 1e-12)?;
             check_oracle_f64("det-2db.band0_probability", b0, exp_p, 1e-12)?;
+            check_oracle_f64("det-2db.pc", pc, exp_pc, 1e-12)?;
+            let qc_val = qc.decode("det-2db.qc")?;
+            if !qc_val.is_finite() || qc_val <= 0.0 {
+                return Err(format!("det-2db.qc: expected positive finite qc, observed {qc_val:e}"));
+            }
             check_oracle_f64("det-2db.g1_band0", g1, exp_g1, 1e-11)?;
+            check_oracle_f64("det-2db.g1_max_abs", g1_max, exp_g1.abs(), 1e-11)?;
             check_oracle_f64("det-2db.g2_band0", g2, exp_g2, 1e-11)?;
+            check_oracle_f64("det-2db.g2_max_abs", g2_max, exp_g2.abs(), 1e-11)?;
             check_oracle_f64("det-2db.hvp_band0", hvp, exp_g2, 1e-11)?;
             Ok(())
         }
@@ -1536,6 +1779,64 @@ fn verify_modulation_case(obs: &ModulationHvpObs, expected_mode: &str) -> Result
             Ok(())
         }
         "logspace_sweep" => {
+            let mod_val = obs
+                .modulation
+                .decode(&format!("{}.modulation", obs.id))?;
+            if !mod_val.is_finite() || mod_val <= 0.0 {
+                return Err(format!(
+                    "{}.modulation: expected positive finite modulation sum, observed {mod_val:e}",
+                    obs.id
+                ));
+            }
+            let hvp_max_abs = obs
+                .functional_hvp_max_abs
+                .decode(&format!("{}.functional_hvp_max_abs", obs.id))?;
+            let vhp_max_abs = obs
+                .functional_vhp_max_abs
+                .decode(&format!("{}.functional_vhp_max_abs", obs.id))?;
+            let jvp_max_abs = obs
+                .jvp_of_grad_max_abs
+                .decode(&format!("{}.jvp_of_grad_max_abs", obs.id))?;
+            let band0 = obs
+                .functional_hvp_band0
+                .decode(&format!("{}.functional_hvp_band0", obs.id))?;
+            if !hvp_max_abs.is_finite() || hvp_max_abs <= 0.0 {
+                return Err(format!(
+                    "{}.functional_hvp_max_abs: expected positive finite max_abs, observed {hvp_max_abs:e}",
+                    obs.id
+                ));
+            }
+            if !vhp_max_abs.is_finite() || vhp_max_abs <= 0.0 {
+                return Err(format!(
+                    "{}.functional_vhp_max_abs: expected positive finite max_abs, observed {vhp_max_abs:e}",
+                    obs.id
+                ));
+            }
+            if !jvp_max_abs.is_finite() || jvp_max_abs <= 0.0 {
+                return Err(format!(
+                    "{}.jvp_of_grad_max_abs: expected positive finite max_abs, observed {jvp_max_abs:e}",
+                    obs.id
+                ));
+            }
+            if !band0.is_finite() {
+                return Err(format!(
+                    "{}.functional_hvp_band0: expected finite value, observed {band0:e}",
+                    obs.id
+                ));
+            }
+            check_oracle_f64(
+                &format!("{}.functional_vhp_max_abs", obs.id),
+                &obs.functional_vhp_max_abs,
+                hvp_max_abs,
+                1e-12,
+            )?;
+            check_oracle_f64(
+                &format!("{}.jvp_of_grad_max_abs", obs.id),
+                &obs.jvp_of_grad_max_abs,
+                hvp_max_abs,
+                1e-12,
+            )?;
+
             let indices = obs
                 .sample_indices
                 .as_ref()
@@ -1579,8 +1880,21 @@ fn verify_modulation_case(obs: &ModulationHvpObs, expected_mode: &str) -> Result
                 check_oracle_f64(&format!("mod-sweep.jvp_grad[{idx}]"), &jvp_s[k], cd, 1e-6)?;
                 // Cross-mode AD consistency should be tight (< 1e-12).
                 let hv = hvp_s[k].decode(&format!("mod-sweep.hvp[{idx}]"))?;
+                let vv = vhp_s[k].decode(&format!("mod-sweep.vhp[{idx}]"))?;
+                let jv = jvp_s[k].decode(&format!("mod-sweep.jvp_grad[{idx}]"))?;
                 check_oracle_f64(&format!("mod-sweep.vhp_vs_hvp[{idx}]"), &vhp_s[k], hv, 1e-12)?;
                 check_oracle_f64(&format!("mod-sweep.jvp_vs_hvp[{idx}]"), &jvp_s[k], hv, 1e-12)?;
+                if hv.abs() > hvp_max_abs || vv.abs() > vhp_max_abs || jv.abs() > jvp_max_abs {
+                    return Err(format!(
+                        "mod-sweep[{idx}]: sample magnitude exceeds observer-reported *_max_abs"
+                    ));
+                }
+                if idx == 0 && band0.to_bits() != hv.to_bits() {
+                    return Err(format!(
+                        "{}.functional_hvp_band0: disagrees with hvp_samples[0] ({} vs {})",
+                        obs.id, obs.functional_hvp_band0.bits, hvp_s[k].bits
+                    ));
+                }
             }
             Ok(())
         }
@@ -1621,12 +1935,18 @@ fn verify_weighted_mean_case(obs: &WeightedMeanObs, spec: &WeightedCaseSpec) -> 
             let Some(hess) = &obs.hessian else {
                 return Err(format!("{}: missing expected hessian matrix", obs.id));
             };
-            let n = hess.len();
-            if n == 0 || hess.iter().any(|row| row.len() != n) {
-                return Err(format!("{}: non-square hessian", obs.id));
+            let block_n: usize = spec.m.iter().map(Vec::len).sum();
+            let total_n = 2 * block_n;
+            if hess.len() != total_n || hess.iter().any(|row| row.len() != total_n) {
+                return Err(format!(
+                    "{}: expected {total_n}x{total_n} hessian, got {} rows",
+                    obs.id,
+                    hess.len()
+                ));
             }
-            for i in 0..n {
-                for j in 0..n {
+            let mut decoded = vec![vec![0.0_f64; total_n]; total_n];
+            for i in 0..total_n {
+                for j in 0..total_n {
                     let hij = hess[i][j].decode(&format!("{}.hess[{i}][{j}]", obs.id))?;
                     let hji = hess[j][i].decode(&format!("{}.hess[{j}][{i}]", obs.id))?;
                     if !hij.is_finite() || !hji.is_finite() {
@@ -1642,6 +1962,53 @@ fn verify_weighted_mean_case(obs: &WeightedMeanObs, spec: &WeightedCaseSpec) -> 
                             obs.id
                         ));
                     }
+                    decoded[i][j] = hij;
+                }
+            }
+            let expected_hess = weighted_mean_hessian_oracle(&spec.m, &spec.w);
+            check_matrix_oracle(
+                &format!("{}.hessian", obs.id),
+                hess,
+                &expected_hess,
+                1e-12,
+                false,
+            )?;
+            let mut v_flat = Vec::with_capacity(total_n);
+            for row in &spec.vm {
+                v_flat.extend_from_slice(row);
+            }
+            for row in &spec.vw {
+                v_flat.extend_from_slice(row);
+            }
+            let mut hv_flat = vec![0.0_f64; total_n];
+            for i in 0..total_n {
+                let mut acc = 0.0_f64;
+                for j in 0..total_n {
+                    acc += decoded[i][j] * v_flat[j];
+                }
+                hv_flat[i] = if acc == 0.0 { 0.0 } else { acc };
+            }
+            let mut idx = 0usize;
+            for (r, row) in obs.hvp_m.iter().enumerate() {
+                for (c, cell) in row.iter().enumerate() {
+                    check_oracle_f64(
+                        &format!("{}.hess_vs_hvp_m[{r}][{c}]", obs.id),
+                        cell,
+                        hv_flat[idx],
+                        1e-12,
+                    )?;
+                    idx += 1;
+                }
+            }
+            for (r, row) in obs.hvp_w.iter().enumerate() {
+                for (c, cell) in row.iter().enumerate() {
+                    check_oracle_f64(
+                        &format!("{}.hess_vs_hvp_w[{r}][{c}]", obs.id),
+                        cell,
+                        hv_flat[idx],
+                        1e-12,
+                    )?;
+                    idx += 1;
                 }
             }
         }
@@ -1677,6 +2044,14 @@ fn verify_weighted_mean_case(obs: &WeightedMeanObs, spec: &WeightedCaseSpec) -> 
                     }
                 }
             }
+            let expected_hess = weighted_mean_hessian_oracle(&spec.m, &spec.w);
+            check_matrix_oracle(
+                &format!("{}.hessian", obs.id),
+                hess,
+                &expected_hess,
+                1e-12,
+                false,
+            )?;
         }
     }
     Ok(())
@@ -1775,7 +2150,9 @@ fn verify_adb_case(obs: &AdbObs, spec: &AdbCaseSpec) -> Result<(), String> {
         let Some(batch) = &obs.batch else {
             return Err(format!("{}: missing _adb_b_batch mirror observation", obs.id));
         };
-        if batch.forward.bits != obs.forward.bits {
+        let scalar_fwd = obs.forward.decode(&format!("{}.forward", obs.id))?;
+        let batch_fwd = batch.forward.decode(&format!("{}.batch.forward", obs.id))?;
+        if batch_fwd.to_bits() != scalar_fwd.to_bits() || batch.forward != obs.forward {
             return Err(format!(
                 "{}.batch.forward: bit mismatch vs scalar adb_b ({} vs {})",
                 obs.id, batch.forward.bits, obs.forward.bits
@@ -1953,6 +2330,51 @@ fn synthetic_passing_observation() -> AutogradEdgesObservation {
             hvp_band0: Some(F64Obs::from_f64(0.0)),
         }),
         CaseObs::Detection(DetectionObs {
+            id: "det-exact-neg-four-eps-guarded".into(),
+            error: None,
+            min_probability: Some(F64Obs::from_f64(0.0)),
+            max_probability: Some(F64Obs::from_f64(0.0)),
+            band0_probability: Some(F64Obs::from_f64(0.0)),
+            pc: Some(F64Obs::from_f64(0.0)),
+            qc: Some(F64Obs::from_f64(0.0)),
+            g1_band0: None,
+            g1_max_abs: None,
+            g2_band0: None,
+            g2_max_abs: None,
+            hvp_band0: None,
+        }),
+        CaseObs::Detection(DetectionObs {
+            id: "det-neg-five-eps-rejected".into(),
+            error: Some(ErrorObs {
+                error_type: "ValueError".into(),
+                message: "Band probabilities must be in [0, 1]".into(),
+            }),
+            min_probability: None,
+            max_probability: None,
+            band0_probability: None,
+            pc: None,
+            qc: None,
+            g1_band0: None,
+            g1_max_abs: None,
+            g2_band0: None,
+            g2_max_abs: None,
+            hvp_band0: None,
+        }),
+        CaseObs::Detection(DetectionObs {
+            id: "det-exact-zero-delta-normal-grads".into(),
+            error: None,
+            min_probability: Some(F64Obs::from_f64(0.0)),
+            max_probability: Some(F64Obs::from_f64(0.0)),
+            band0_probability: Some(F64Obs::from_f64(0.0)),
+            pc: Some(F64Obs::from_f64(0.0)),
+            qc: Some(F64Obs::from_f64(0.0)),
+            g1_band0: Some(F64Obs::from_f64(-0.0)),
+            g1_max_abs: Some(F64Obs::from_f64(0.0)),
+            g2_band0: Some(F64Obs::from_f64(0.0)),
+            g2_max_abs: Some(F64Obs::from_f64(0.0)),
+            hvp_band0: Some(F64Obs::from_f64(0.0)),
+        }),
+        CaseObs::Detection(DetectionObs {
             id: "det-grossly-negative-pow".into(),
             error: Some(ErrorObs {
                 error_type: "ValueError".into(),
@@ -2006,7 +2428,7 @@ fn synthetic_passing_observation() -> AutogradEdgesObservation {
             min_probability: Some(F64Obs::from_f64(det_p_2)),
             max_probability: Some(F64Obs::from_f64(det_p_2)),
             band0_probability: Some(F64Obs::from_f64(det_p_2)),
-            pc: Some(F64Obs::from_f64(1.0)),
+            pc: Some(F64Obs::from_f64(1.0 - (1.0 - det_p_2).powi(109))),
             qc: Some(F64Obs::from_f64(10.0)),
             g1_band0: Some(F64Obs::from_f64(det_g1_2)),
             g1_max_abs: Some(F64Obs::from_f64(det_g1_2.abs())),
@@ -2065,7 +2487,7 @@ fn synthetic_passing_observation() -> AutogradEdgesObservation {
             functional_hvp_max_abs: F64Obs::from_f64(1e100),
             functional_vhp_max_abs: F64Obs::from_f64(1e100),
             jvp_of_grad_max_abs: F64Obs::from_f64(1e100),
-            functional_hvp_band0: F64Obs::from_f64(-1e100),
+            functional_hvp_band0: F64Obs::from_f64(-2.0e50),
             sample_indices: Some(MOD_SWEEP_INDICES.to_vec()),
             hvp_samples: Some(vec![F64Obs::from_f64(-2.0e50); MOD_SWEEP_INDICES.len()]),
             vhp_samples: Some(vec![F64Obs::from_f64(-2.0e50); MOD_SWEEP_INDICES.len()]),
@@ -2086,19 +2508,8 @@ fn synthetic_passing_observation() -> AutogradEdgesObservation {
         let (fwd, hm, hw) = weighted_mean_hvp_oracle(&spec.m, &spec.w, &spec.vm, &spec.vw);
         let hess = match spec.hessian_check {
             HessianCheckMode::None => None,
-            HessianCheckMode::FullFinite => {
-                let n = spec.m[0].len() * 2;
-                Some(encode_mat(&vec![vec![0.0; n]; n]))
-            }
-            HessianCheckMode::MixedBlocksFinite => {
-                let h0 = hm[0][0];
-                let h1 = hm[0][1];
-                Some(encode_mat(&[
-                    vec![0.0, 0.0, h0, h1],
-                    vec![0.0, 0.0, h1, h0],
-                    vec![h0, h1, f64::INFINITY, 0.0],
-                    vec![h1, h0, 0.0, f64::NEG_INFINITY],
-                ]))
+            HessianCheckMode::FullFinite | HessianCheckMode::MixedBlocksFinite => {
+                Some(encode_mat(&weighted_mean_hessian_oracle(&spec.m, &spec.w)))
             }
         };
         results.push(CaseObs::WeightedMean(WeightedMeanObs {
@@ -2267,13 +2678,119 @@ fn find_case_mut<'a>(obs: &'a mut AutogradEdgesObservation, id: &str) -> &'a mut
 }
 
 fn run_planted_controls() -> Result<usize, String> {
-    // Guard model checks (#401): bounded [-4*eps, 0) guard accepts -2^-52 -> 0.0
-    // and rejects grossly negative -1e-6.
-    if guarded_detection_probability(NEG_ONE_ULP, 0.0)? != 0.0 {
-        return Err("bounded detection guard did not map -2^-52 to +0.0".into());
+    // Guard model checks (#401): bounded [-4*eps, 0) guard covers exact -4*eps,
+    // adjacent ULPs, +/-0.0, negative/non-finite exponent_arg, positive
+    // preservation, and +/-1 ULP guard-width mutants.
+    let neg_four_eps = -4.0 * f64::EPSILON;
+    for guarded_in in [
+        neg_four_eps,
+        neg_four_eps.next_up(),
+        NEG_ONE_ULP,
+        (-0.0_f64).next_down(),
+    ] {
+        let out = guarded_detection_probability(guarded_in, 0.0)?;
+        if out.to_bits() != 0u64 {
+            return Err(format!(
+                "bounded detection guard did not map {guarded_in:e} to +0.0 (got {:016x})",
+                out.to_bits()
+            ));
+        }
     }
-    if guarded_detection_probability(-1e-6, 0.0).is_ok() {
-        return Err("bounded detection guard masked grossly negative -1e-6".into());
+    if guarded_detection_probability(0.0, 0.0)?.to_bits() != 0u64 {
+        return Err("bounded detection guard corrupted +0.0".into());
+    }
+    if guarded_detection_probability(-0.0, 0.0)?.to_bits() != (-0.0_f64).to_bits() {
+        return Err("bounded detection guard unexpectedly triggered on -0.0".into());
+    }
+    for pos in [
+        f64::MIN_POSITIVE,
+        2.0_f64.powi(-53),
+        1e-16,
+        0.25,
+        0.5,
+        1.0,
+    ] {
+        let out = guarded_detection_probability(pos, 1.0)?;
+        if out.to_bits() != pos.to_bits() {
+            return Err(format!(
+                "bounded detection guard modified positive probability {pos:e}"
+            ));
+        }
+    }
+    for bad_prob in [
+        neg_four_eps.next_down(),
+        -5.0 * f64::EPSILON,
+        -1e-6,
+        1.0_f64.next_up(),
+        f64::NAN,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+    ] {
+        if guarded_detection_probability(bad_prob, 0.0).is_ok() {
+            return Err(format!(
+                "bounded detection guard masked invalid probability {bad_prob:?}"
+            ));
+        }
+    }
+    for bad_exp in [
+        (-0.0_f64).next_down(),
+        -1e-16,
+        -1.0,
+        f64::NAN,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+    ] {
+        if guarded_detection_probability(NEG_ONE_ULP, bad_exp).is_ok() {
+            return Err(format!(
+                "bounded detection guard fired for invalid exponent_arg {bad_exp:?}"
+            ));
+        }
+    }
+    // Planted +/-1 ULP guard-width mutants must diverge at the -4*eps boundary.
+    if guarded_detection_probability_with_bound(neg_four_eps, 0.0, neg_four_eps.next_up()).is_ok() {
+        return Err("narrower (+1 ULP) guard-width mutant failed to reject -4*eps".into());
+    }
+    if guarded_detection_probability_with_bound(
+        neg_four_eps.next_down(),
+        0.0,
+        neg_four_eps.next_down(),
+    )
+    .is_err()
+    {
+        return Err("wider (-1 ULP) guard-width mutant failed to mask (-4*eps).next_down()".into());
+    }
+
+    // Oracle soundness checks: check_oracle_f64 must reject NaN expectations,
+    // negative-zero expectations, observed -0.0 for +0.0, and invalid rtol.
+    if check_oracle_f64("nan-oracle", &F64Obs::from_f64(1.0), f64::NAN, 1e-12)
+        .err()
+        .is_none_or(|e| !e.contains("NaN oracle"))
+    {
+        return Err("check_oracle_f64 silently accepted NaN oracle expectation".into());
+    }
+    if check_oracle_f64("neg-zero-oracle", &F64Obs::from_f64(0.0), -0.0, 1e-12)
+        .err()
+        .is_none_or(|e| !e.contains("negative-zero"))
+    {
+        return Err("check_oracle_f64 silently accepted -0.0 oracle expectation".into());
+    }
+    if check_oracle_f64("neg-zero-obs", &F64Obs::from_f64(-0.0), 0.0, 1e-12)
+        .err()
+        .is_none_or(|e| !e.contains("expected exact +0.0"))
+    {
+        return Err("check_oracle_f64 silently accepted observed -0.0 for +0.0".into());
+    }
+    if check_oracle_f64("nan-rtol", &F64Obs::from_f64(1.0), 1.0, f64::NAN)
+        .err()
+        .is_none_or(|e| !e.contains("invalid relative tolerance"))
+    {
+        return Err("check_oracle_f64 silently accepted NaN rtol".into());
+    }
+    if check_oracle_f64("neg-rtol", &F64Obs::from_f64(1.0), 1.0, -1e-12)
+        .err()
+        .is_none_or(|e| !e.contains("invalid relative tolerance"))
+    {
+        return Err("check_oracle_f64 silently accepted negative rtol".into());
     }
 
     let sha = canonical_recipe_sha256();
@@ -2300,6 +2817,43 @@ fn run_planted_controls() -> Result<usize, String> {
                 });
             }),
             "should be guarded",
+        ),
+        (
+            "narrower-guard-rejects-exact-neg-four-eps",
+            Box::new(|o| {
+                let CaseObs::Detection(d) = find_case_mut(o, "det-exact-neg-four-eps-guarded")
+                else {
+                    unreachable!();
+                };
+                d.error = Some(ErrorObs {
+                    error_type: "ValueError".into(),
+                    message: "Band probabilities must be in [0, 1]".into(),
+                });
+            }),
+            "exact -4*eps pow perturbation should be guarded",
+        ),
+        (
+            "wider-guard-masks-neg-five-eps",
+            Box::new(|o| {
+                let CaseObs::Detection(d) = find_case_mut(o, "det-neg-five-eps-rejected") else {
+                    unreachable!();
+                };
+                d.error = None;
+                d.min_probability = Some(F64Obs::from_f64(0.0));
+            }),
+            "silently masked",
+        ),
+        (
+            "exact-zero-delta-normal-corrupts-prob",
+            Box::new(|o| {
+                let CaseObs::Detection(d) =
+                    find_case_mut(o, "det-exact-zero-delta-normal-grads")
+                else {
+                    unreachable!();
+                };
+                d.band0_probability = Some(F64Obs::from_f64(-0.0));
+            }),
+            "det-exact-zero-delta-normal-grads.band0_probability: expected exact +0.0",
         ),
         (
             "unbounded-clamp-masks-grossly-negative-prob",
@@ -2440,6 +2994,66 @@ fn run_planted_controls() -> Result<usize, String> {
             }),
             "mod-sweep.hvp[0]",
         ),
+        (
+            "modulation-sweep-inconsistent-modulation-f64obs",
+            Box::new(|o| {
+                let CaseObs::ModulationHvp(m) = find_case_mut(o, "mod-logspace-sweep") else {
+                    unreachable!();
+                };
+                m.modulation.value = Some(2.0);
+            }),
+            "mod-logspace-sweep.modulation: finite value",
+        ),
+        (
+            "modulation-sweep-inconsistent-hvp-max-abs-f64obs",
+            Box::new(|o| {
+                let CaseObs::ModulationHvp(m) = find_case_mut(o, "mod-logspace-sweep") else {
+                    unreachable!();
+                };
+                m.functional_hvp_max_abs.value = Some(2.0);
+            }),
+            "mod-logspace-sweep.functional_hvp_max_abs: finite value",
+        ),
+        (
+            "modulation-sweep-inconsistent-vhp-max-abs-f64obs",
+            Box::new(|o| {
+                let CaseObs::ModulationHvp(m) = find_case_mut(o, "mod-logspace-sweep") else {
+                    unreachable!();
+                };
+                m.functional_vhp_max_abs.value = Some(2.0);
+            }),
+            "mod-logspace-sweep.functional_vhp_max_abs: finite value",
+        ),
+        (
+            "modulation-sweep-inconsistent-jvp-max-abs-f64obs",
+            Box::new(|o| {
+                let CaseObs::ModulationHvp(m) = find_case_mut(o, "mod-logspace-sweep") else {
+                    unreachable!();
+                };
+                m.jvp_of_grad_max_abs.value = Some(2.0);
+            }),
+            "mod-logspace-sweep.jvp_of_grad_max_abs: finite value",
+        ),
+        (
+            "modulation-sweep-inconsistent-band0-f64obs",
+            Box::new(|o| {
+                let CaseObs::ModulationHvp(m) = find_case_mut(o, "mod-logspace-sweep") else {
+                    unreachable!();
+                };
+                m.functional_hvp_band0.value = Some(2.0);
+            }),
+            "mod-logspace-sweep.functional_hvp_band0: finite value",
+        ),
+        (
+            "modulation-sweep-band0-disagrees-with-sample0",
+            Box::new(|o| {
+                let CaseObs::ModulationHvp(m) = find_case_mut(o, "mod-logspace-sweep") else {
+                    unreachable!();
+                };
+                m.functional_hvp_band0 = F64Obs::from_f64(-1.0e50);
+            }),
+            "functional_hvp_band0: disagrees with hvp_samples[0]",
+        ),
         // #407 planted controls (pointing at witness A, where pre-#408 actually fails)
         (
             "outer-shift-w-nan-at-witness-a-hvp",
@@ -2509,6 +3123,56 @@ fn run_planted_controls() -> Result<usize, String> {
                 w.hessian.as_mut().unwrap()[0][1] = F64Obs::from_f64(1.0);
             }),
             "Schwarz symmetry violated",
+        ),
+        (
+            "all-zero-full-hessian-rejected",
+            Box::new(|o| {
+                let CaseObs::WeightedMean(w) =
+                    find_case_mut(o, "weighted-mean-schwarz-small-weights")
+                else {
+                    unreachable!();
+                };
+                w.hessian = Some(encode_mat(&vec![vec![0.0; 6]; 6]));
+            }),
+            "weighted-mean-schwarz-small-weights.hessian[0][3]",
+        ),
+        (
+            "wrong-dimension-full-hessian-rejected",
+            Box::new(|o| {
+                let CaseObs::WeightedMean(w) =
+                    find_case_mut(o, "weighted-mean-schwarz-small-weights")
+                else {
+                    unreachable!();
+                };
+                w.hessian = Some(encode_mat(&vec![vec![0.0; 4]; 4]));
+            }),
+            "expected 6x6 hessian",
+        ),
+        (
+            "symmetric-wrong-mixed-partial-value-at-witness-a",
+            Box::new(|o| {
+                let CaseObs::WeightedMean(w) =
+                    find_case_mut(o, "weighted-mean-witness-a-1e-308")
+                else {
+                    unreachable!();
+                };
+                let h = w.hessian.as_mut().unwrap();
+                h[0][2] = F64Obs::from_f64(1.0e307);
+                h[2][0] = F64Obs::from_f64(1.0e307);
+            }),
+            "weighted-mean-witness-a-1e-308.hessian[0][2]",
+        ),
+        (
+            "nonzero-mm-block-at-witness-a",
+            Box::new(|o| {
+                let CaseObs::WeightedMean(w) =
+                    find_case_mut(o, "weighted-mean-witness-a-1e-308")
+                else {
+                    unreachable!();
+                };
+                w.hessian.as_mut().unwrap()[0][0] = F64Obs::from_f64(1.0);
+            }),
+            "weighted-mean-witness-a-1e-308.hessian[0][0]: expected exact +0.0",
         ),
         (
             "nonzero-hvp-on-constant-modulation-subnormal",
@@ -2595,6 +3259,16 @@ fn run_planted_controls() -> Result<usize, String> {
                 a.batch.as_mut().unwrap().functional_hvp[1] = F64Obs::from_f64(f64::NAN);
             }),
             "adb-small-normal-scaled.batch.functional_hvp[1]",
+        ),
+        (
+            "batch-adb-forward-inconsistent-f64obs",
+            Box::new(|o| {
+                let CaseObs::AdbB(a) = find_case_mut(o, "adb-small-normal-scaled") else {
+                    unreachable!();
+                };
+                a.batch.as_mut().unwrap().forward.value = Some(0.0);
+            }),
+            "adb-small-normal-scaled.batch.forward: finite value",
         ),
         (
             "adb-rev-over-rev-nan",
@@ -3133,11 +3807,43 @@ mod tests {
         );
         assert_eq!(hm[0][0].to_bits(), 0);
         assert_eq!(hw[0][0].to_bits(), 0);
+        // Weighted mean Hessian oracle matches witness A mixed partials (+/-2.5e307),
+        // zero (m,m) block, and signed +/-inf (w,w) diagonals, and matches H*v = hvp
+        // on weighted-mean-schwarz-small-weights.
+        let hess_a = weighted_mean_hessian_oracle(&[vec![1.0, 2.0]], &[vec![1e-308, 1e-308]]);
+        assert_eq!(hess_a.len(), 4);
+        assert_eq!(hess_a[0][0].to_bits(), 0);
+        assert_eq!(hess_a[0][1].to_bits(), 0);
+        assert_eq!(hess_a[1][0].to_bits(), 0);
+        assert_eq!(hess_a[1][1].to_bits(), 0);
+        assert_eq!(hess_a[0][2].to_bits(), 0x7fc1_ccf3_85eb_c8a0);
+        assert_eq!(hess_a[0][3].to_bits(), 0xffc1_ccf3_85eb_c8a0);
+        assert_eq!(hess_a[2][0].to_bits(), 0x7fc1_ccf3_85eb_c8a0);
+        assert_eq!(hess_a[3][0].to_bits(), 0xffc1_ccf3_85eb_c8a0);
+        assert!(hess_a[2][2].is_infinite() && hess_a[2][2].is_sign_positive());
+        assert_eq!(hess_a[2][3].to_bits(), 0);
+        assert_eq!(hess_a[3][2].to_bits(), 0);
+        assert!(hess_a[3][3].is_infinite() && hess_a[3][3].is_sign_negative());
+
+        let m_s = vec![vec![1.0, 2.5, 4.0]];
+        let w_s = vec![vec![1.0e-140, 2.0e-140, 3.0e-140]];
+        let vm_s = vec![vec![0.25, -0.5, 0.75]];
+        let vw_s = vec![vec![-1.0e-142, 2.0e-142, 0.5e-142]];
+        let (_, hm_s, hw_s) = weighted_mean_hvp_oracle(&m_s, &w_s, &vm_s, &vw_s);
+        let hess_s = weighted_mean_hessian_oracle(&m_s, &w_s);
+        assert_eq!(hess_s.len(), 6);
+        let v_s = [0.25, -0.5, 0.75, -1.0e-142, 2.0e-142, 0.5e-142];
+        for i in 0..6 {
+            let hv_i: f64 = (0..6).map(|j| hess_s[i][j] * v_s[j]).sum();
+            let expected_i = if i < 3 { hm_s[0][i] } else { hw_s[0][i - 3] };
+            let rel = (hv_i - expected_i).abs() / expected_i.abs();
+            assert!(rel < 1e-12, "row {i}: hv={hv_i:e}, expected={expected_i:e}, rel={rel:e}");
+        }
     }
 
     #[test]
     fn planted_controls_all_fail_verifier() {
         let count = run_planted_controls().expect("all planted controls should fail verifier");
-        assert!(count >= 50);
+        assert!(count >= 64);
     }
 }
