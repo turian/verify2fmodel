@@ -2394,16 +2394,59 @@ fn fma_contraction_canary_distinguishes_uncontracted_zero_from_fused_tail_and_re
     );
 
     guards::check_glibc_tunables_fma(None).unwrap();
-    guards::check_glibc_tunables_fma(Some("glibc.cpu.hwcaps=FMA")).unwrap();
+    guards::check_glibc_tunables_fma(Some("glibc.cpu.hwcaps=FMA,AVX2")).unwrap();
+    let fma_host = guards::FmaHostProbe {
+        is_x86_64: true,
+        has_fma: true,
+        has_avx2: true,
+    };
+    guards::verify_fma_runtime(uncontracted, contracted, fma_host, None).unwrap();
+
+    // Planted-mistake negative controls through the exact production check:
+    // x86_64 host lacking hardware FMA or lacking hardware AVX2.
+    assert_eq!(
+        guards::verify_fma_runtime(
+            uncontracted,
+            contracted,
+            guards::FmaHostProbe {
+                is_x86_64: true,
+                has_fma: false,
+                has_avx2: true,
+            },
+            None,
+        )
+        .unwrap_err(),
+        "FMA canary failed: x86_64 host lacks hardware FMA"
+    );
+    assert_eq!(
+        guards::verify_fma_runtime(
+            uncontracted,
+            contracted,
+            guards::FmaHostProbe {
+                is_x86_64: true,
+                has_fma: true,
+                has_avx2: false,
+            },
+            None,
+        )
+        .unwrap_err(),
+        "FMA canary failed: x86_64 host lacks hardware AVX2 required by glibc libm FMA paths"
+    );
+
+    // Planted-mistake negative controls: GLIBC_TUNABLES disabling -FMA, -AVX2, or -AVX2_Usable.
     for bad in [
         "glibc.cpu.hwcaps=-FMA",
+        "glibc.cpu.hwcaps=-AVX2",
+        "glibc.cpu.hwcaps=-AVX2_Usable",
         "glibc.cpu.hwcaps=-AVX2,-FMA",
         "glibc.cpu.hwcaps=-fma,-AVX512F",
+        "glibc.cpu.hwcaps=FMA,-avx2_usable",
         "glibc.malloc.arena_max=2:glibc.cpu.hwcaps=-FMA",
+        "glibc.malloc.arena_max=2:glibc.cpu.hwcaps=-AVX2_Usable",
     ] {
         assert_eq!(
-            guards::check_glibc_tunables_fma(Some(bad)).unwrap_err(),
-            "GLIBC_TUNABLES disables FMA in glibc libm",
+            guards::verify_fma_runtime(uncontracted, contracted, fma_host, Some(bad)).unwrap_err(),
+            "GLIBC_TUNABLES disables FMA or AVX2 in glibc libm",
             "expected rejection for GLIBC_TUNABLES={bad}"
         );
     }
@@ -2420,7 +2463,7 @@ fn pinned_fftw_and_openblas_env_rejects_wrong_values_and_rewrites_octave_args() 
 
     // Planted-mistake negative controls: wrong OPENBLAS_CORETYPE, missing var,
     // multi-thread OMP/OPENBLAS/MKL, wrong FFTW threads/planner, and -FMA tunable.
-    let bad_envs: [(&str, &[(&str, &str)], usize, &str, &str); 8] = [
+    let bad_envs: [(&str, &[(&str, &str)], usize, &str, &str); 9] = [
         (
             "wrong OPENBLAS_CORETYPE",
             &[
@@ -2505,7 +2548,20 @@ fn pinned_fftw_and_openblas_env_rejects_wrong_values_and_rewrites_octave_args() 
             ],
             1,
             "estimate",
-            "GLIBC_TUNABLES disables FMA in glibc libm",
+            "GLIBC_TUNABLES disables FMA or AVX2 in glibc libm",
+        ),
+        (
+            "GLIBC_TUNABLES=-AVX2_Usable",
+            &[
+                ("OMP_NUM_THREADS", "1"),
+                ("MKL_NUM_THREADS", "1"),
+                ("OPENBLAS_NUM_THREADS", "1"),
+                ("OPENBLAS_CORETYPE", "Haswell"),
+                ("GLIBC_TUNABLES", "glibc.cpu.hwcaps=-AVX2_Usable"),
+            ],
+            1,
+            "estimate",
+            "GLIBC_TUNABLES disables FMA or AVX2 in glibc libm",
         ),
     ];
     for (label, envs, fftw_threads, fftw_planner, expected_err) in bad_envs {
@@ -2573,16 +2629,22 @@ fn planted_allocate_until_fail_child() {
     if std::env::var_os("VERIFY2FMODEL_ALLOC_CANARY").is_none() {
         return;
     }
+    let count: usize = std::env::var("VERIFY2FMODEL_ALLOC_BLOCKS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(64);
     let mut blocks: Vec<Vec<u8>> = Vec::new();
     let chunk = 16 * 1024 * 1024;
-    for _ in 0..64 {
+    for _ in 0..count {
         let mut buf: Vec<u8> = Vec::new();
         if buf.try_reserve_exact(chunk).is_err() {
+            eprintln!("ALLOC_CANARY_HIT_RLIMIT_AS");
             std::process::exit(42);
         }
         buf.resize(chunk, 1);
         blocks.push(buf);
     }
+    eprintln!("ALLOC_CANARY_COMPLETED");
     std::process::exit(0);
 }
 
@@ -2613,10 +2675,14 @@ fn guarded_subprocess_enforces_timeout_and_rlimit_as_canary() {
         "expected wall-clock timeout to kill sleeping child, got {timeout_outcome:?}"
     );
 
-    // Planted-mistake negative control 2 (Linux): RLIMIT_AS via prlimit terminates
-    // an allocate-until-fail child cleanly well before reaching 1 GiB.
-    if cfg!(target_os = "linux") {
-        let outcome = guards::run_guarded(
+    // Planted-mistake negative & positive controls (Linux): RLIMIT_AS via prlimit terminates
+    // an allocate-until-fail child cleanly under a 256 MiB cap (exit 42 with marker or OOM/abort
+    // signal), while the exact same child completes with exit 0 under a 2 GiB cap for 4 blocks.
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::process::ExitStatusExt;
+
+        let neg_outcome = guards::run_guarded(
             &exe,
             &[
                 "--exact",
@@ -2624,20 +2690,58 @@ fn guarded_subprocess_enforces_timeout_and_rlimit_as_canary() {
                 "--ignored",
                 "--nocapture",
             ],
-            &[("VERIFY2FMODEL_ALLOC_CANARY", "1")],
+            &[
+                ("VERIFY2FMODEL_ALLOC_CANARY", "1"),
+                ("VERIFY2FMODEL_ALLOC_BLOCKS", "64"),
+            ],
             256 * 1024 * 1024,
             Duration::from_secs(5),
         )
         .unwrap();
-        match outcome {
+        match neg_outcome {
             guards::GuardedOutcome::Exited(output) => {
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                let hit_try_reserve = output.status.code() == Some(42)
+                    && stderr.contains("ALLOC_CANARY_HIT_RLIMIT_AS");
+                let hit_oom_signal = matches!(output.status.signal(), Some(6 | 9 | 11));
                 assert!(
-                    !output.status.success(),
-                    "RLIMIT_AS canary unexpectedly allocated 1 GiB under 256 MiB cap"
+                    hit_try_reserve || hit_oom_signal,
+                    "expected RLIMIT_AS failure (exit 42 + marker or SIGABRT/SIGKILL/SIGSEGV), got status={:?} stderr={stderr:?}",
+                    output.status
                 );
             }
             guards::GuardedOutcome::TimedOut => {
                 panic!("RLIMIT_AS allocate-until-fail canary timed out instead of failing fast");
+            }
+        }
+
+        let pos_outcome = guards::run_guarded(
+            &exe,
+            &[
+                "--exact",
+                "replay_tests::planted_allocate_until_fail_child",
+                "--ignored",
+                "--nocapture",
+            ],
+            &[
+                ("VERIFY2FMODEL_ALLOC_CANARY", "1"),
+                ("VERIFY2FMODEL_ALLOC_BLOCKS", "4"),
+            ],
+            2 * 1024 * 1024 * 1024,
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        match pos_outcome {
+            guards::GuardedOutcome::Exited(output) => {
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                assert!(
+                    output.status.success() && stderr.contains("ALLOC_CANARY_COMPLETED"),
+                    "RLIMIT_AS positive control failed under 2 GiB cap: status={:?} stderr={stderr:?}",
+                    output.status
+                );
+            }
+            guards::GuardedOutcome::TimedOut => {
+                panic!("RLIMIT_AS positive control timed out under 2 GiB cap");
             }
         }
     }

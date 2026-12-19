@@ -87,33 +87,92 @@ pub fn verify_fma_canary_values(uncontracted: f32, contracted: f32) -> Result<()
     Ok(())
 }
 
-/// Reject `GLIBC_TUNABLES` settings that disable hardware FMA in glibc `libm`.
+/// Observed host CPU capability flags required for glibc `libm` hardware FMA paths.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FmaHostProbe {
+    pub is_x86_64: bool,
+    pub has_fma: bool,
+    pub has_avx2: bool,
+}
+
+impl FmaHostProbe {
+    /// Detect live host hardware FMA and AVX2 support via safe CPU feature queries.
+    pub fn detect() -> Self {
+        #[cfg(target_arch = "x86_64")]
+        {
+            Self {
+                is_x86_64: true,
+                has_fma: std::arch::is_x86_feature_detected!("fma"),
+                has_avx2: std::arch::is_x86_feature_detected!("avx2"),
+            }
+        }
+        #[cfg(not(target_arch = "x86_64"))]
+        {
+            Self {
+                is_x86_64: false,
+                has_fma: false,
+                has_avx2: false,
+            }
+        }
+    }
+}
+
+fn is_fma_disabling_hwcap(token: &str) -> bool {
+    let candidate = token
+        .split_once('=')
+        .map_or(token, |(_, rhs)| rhs)
+        .trim();
+    candidate.eq_ignore_ascii_case("-FMA")
+        || candidate.eq_ignore_ascii_case("-AVX2")
+        || candidate.eq_ignore_ascii_case("-AVX2_Usable")
+}
+
+/// Reject `GLIBC_TUNABLES` settings that disable hardware FMA or AVX2 in glibc `libm`.
 pub fn check_glibc_tunables_fma(tunables: Option<&str>) -> Result<(), &'static str> {
     let Some(raw) = tunables else {
         return Ok(());
     };
     for segment in raw.split(':') {
         for token in segment.split(',') {
-            let trimmed = token.trim();
-            if trimmed.eq_ignore_ascii_case("-FMA")
-                || trimmed.eq_ignore_ascii_case("glibc.cpu.hwcaps=-FMA")
-                || trimmed
-                    .split_once('=')
-                    .is_some_and(|(_, rhs)| rhs.trim().eq_ignore_ascii_case("-FMA"))
-            {
-                return Err("GLIBC_TUNABLES disables FMA in glibc libm");
+            if is_fma_disabling_hwcap(token.trim()) {
+                return Err("GLIBC_TUNABLES disables FMA or AVX2 in glibc libm");
             }
         }
     }
     Ok(())
 }
 
-/// Run the live runtime FMA canary and verify `GLIBC_TUNABLES` does not disable FMA.
+/// Validate the FMA canary values, host `x86_64` FMA+AVX2 CPU capabilities, and
+/// `GLIBC_TUNABLES` environment through one production check.
+pub fn verify_fma_runtime(
+    uncontracted: f32,
+    contracted: f32,
+    host: FmaHostProbe,
+    glibc_tunables: Option<&str>,
+) -> Result<(), &'static str> {
+    verify_fma_canary_values(uncontracted, contracted)?;
+    if host.is_x86_64 {
+        if !host.has_fma {
+            return Err("FMA canary failed: x86_64 host lacks hardware FMA");
+        }
+        if !host.has_avx2 {
+            return Err("FMA canary failed: x86_64 host lacks hardware AVX2 required by glibc libm FMA paths");
+        }
+    }
+    check_glibc_tunables_fma(glibc_tunables)
+}
+
+/// Run the live runtime FMA canary, check host FMA+AVX2 hardware features on `x86_64`,
+/// and verify `GLIBC_TUNABLES` does not disable FMA or AVX2 in glibc `libm`.
 pub fn verify_fma_canary() -> Result<(), &'static str> {
     let (uncontracted, contracted) = evaluate_fma_canary();
-    verify_fma_canary_values(uncontracted, contracted)?;
     let tunables = env::var("GLIBC_TUNABLES").ok();
-    check_glibc_tunables_fma(tunables.as_deref())
+    verify_fma_runtime(
+        uncontracted,
+        contracted,
+        FmaHostProbe::detect(),
+        tunables.as_deref(),
+    )
 }
 
 /// Verify that the pinned numeric runtime environment and FFTW configuration match

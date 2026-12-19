@@ -994,13 +994,15 @@ fn run_harness(stage_arg: &Path, receipt_out: Option<&Path>) -> Result<ExitCode>
             .or_else(|| first_nonempty_line(&res.stdout))
             .unwrap_or_else(|| "-".to_owned());
         println!(
-            "CASE {:<34} cat={:<17} ch={} n=({},{}) outcome={:?} unmasked={:?} ok={} bounds={:?} odg={:?} adbb={:?} mod={:?} msg={:?}",
+            "CASE {:<34} cat={:<17} ch={} n=({},{}) outcome={:?} code={:?} sig={:?} unmasked={:?} ok={} bounds={:?} odg={:?} adbb={:?} mod={:?} msg={:?}",
             spec.name,
             spec.category,
             spec.channels,
             spec.ref_samples,
             spec.test_samples,
             outcome,
+            exit_code,
+            signal,
             unmasked_outcome,
             matched_expectation,
             metrics.boundaries,
