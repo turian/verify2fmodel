@@ -243,6 +243,7 @@ const MODEL_PUBLIC: &[&str] = &[
     "Verification.rounding_bin",
     "Verification.window_endpoints",
     "SpectralPower.polarity_invariant",
+    "ScoreDistance.symmetric_quadratic_form",
 ];
 const METRIC_STATE_PUBLIC: &[&str] = &[
     "MetricState.checked_int64_add_precondition",
@@ -384,6 +385,7 @@ const CHALLENGE_THEOREMS: &[&str] = &[
     "Verification.rounding_bin",
     "Verification.window_endpoints",
     "SpectralPower.polarity_invariant",
+    "ScoreDistance.symmetric_quadratic_form",
 ];
 
 const CHALLENGE_PRIVATE: &[&str] = &[

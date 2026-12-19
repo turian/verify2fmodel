@@ -106,8 +106,12 @@ milliseconds, while an honest forward re-pin of both `pins.json` and
   `-expm1(x * ln(0.5))` (`3.0 × 10^15×` tighter). Complete binary64
   cancellation to `0.0` (`100%` relative error) begins once
   `1 - 0.5^x <= 2^-54`, i.e. `x <= -ln(1 - 2^-54) / ln(2) ≈ 8.008566259537294e-17`
-  (checked in [claims.rs](claims.rs) at `x = 8e-17`, where naive
-  `1 - 0.5^(8e-17) = 0.0` while `-expm1(8e-17 * ln(0.5)) ≈ 5.545177444479563e-17`).
+  (checked in [claims.rs](claims.rs) at `x = 5e-17` and `8e-17`). In a
+  [direct Octave evaluation](https://modal.com/apps/turian/main/ap-dB4pxeImxr5tnRYmTh4his),
+  `1 - 0.5^x` returned zero for both, while `-expm1(x * ln(0.5))` gave
+  `3.4657359027997264e-17` and `5.545177444479563e-17`. The smaller input
+  puts the power about 0.19 of the spacing below 1 away from the rounding
+  midpoint, compared with just 0.00053 for the larger input.
   As excitation level `L -> 0+`, McGill's `PQmovPD` sensitivity formula `s(L)`
   has an unbounded pole (evaluated directly in Octave `8.4.0` at `L = 1e-6` as
   `2723422434147.2407`, `0x4283d0c5039b19ed`).
@@ -124,15 +128,18 @@ milliseconds, while an honest forward re-pin of both `pins.json` and
   (`2.25816465 -> 2.25836650`) and lowers the raw and clipped 2f scores by
   `-0.005479` (`57.232754 -> 57.227275`, shifting the 3-decimal displayed
   score `57.233 -> 57.227`). [claims.rs](claims.rs) locks this PCM-reachable
-  witness and planted negative controls on every test run.
+  witness and planted negative controls on every test run. We also
+  [replayed the same WAVs](../../verification/frame_edges.json) with
+  torch2fmodel 0.9.4 and the pinned development snapshot. Both CPU and CUDA
+  reproduced the detected-only result within 10⁻¹² points.
 - **Analytical gain vs literal ITU 10-frame calibration (`RECOMPUTED` in binary64).**
   McGill's analytical `1019.5 Hz` Hann-window gain differs from the literal
   ITU-R BS.1387-1 §2.1.3 10-frame maximum DFT modulus calibration on a
   zero-phase binary64 sine by `-5.68 × 10^-7` (`-0.000005 dB` for
   `literal / analytical`; equivalently, analytical gain is `+5.68 × 10^-7` /
-  `+0.000005 dB` higher). Varying initial tone phase shifts that float64
-  relative difference between `+1.24 × 10^-7` (`45°`) and `+5.69 × 10^-7`
-  (`90°`), and zero-phase PCM16 quantization shifts it to `+1.02 × 10^-6`
+  `+0.000005 dB` higher). For the sampled phases `45°` and `90°`, analytical gain was higher
+  by `+1.24 × 10^-7` and `+5.69 × 10^-7`, respectively. Zero-phase PCM16
+  quantization increased this difference to `+1.02 × 10^-6`
   (`+0.000009 dB`). End-to-end 2f score impact across corpora remains
   `UNMEASURED`.
 

@@ -392,3 +392,20 @@ theorem polarity_invariant {R : Type} [Neg R] [Mul R] [Add R]
 #print axioms polarity_invariant
 
 end SpectralPower
+
+namespace ScoreDistance
+
+/-- Expand vᵀDv for v = (1, -2, 1) and symmetric zero-diagonal D.
+We take integer entries in common units, e.g. the sums of the two
+directed distances in 10⁻⁸ points represent their means in half-units.
+We make no claim about floating-point evaluation. -/
+theorem symmetric_quadratic_form (d01 d02 d12 : Int) :
+    1 * (0 * 1 + d01 * (-2) + d02 * 1) +
+    (-2) * (d01 * 1 + 0 * (-2) + d12 * 1) +
+    1 * (d02 * 1 + d12 * (-2) + 0 * 1) =
+    2 * d02 - 4 * d01 - 4 * d12 := by
+  omega
+
+#print axioms symmetric_quadratic_form
+
+end ScoreDistance

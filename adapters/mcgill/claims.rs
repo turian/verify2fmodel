@@ -1030,18 +1030,10 @@ fn stable_detection_probability(x: f64) -> f64 {
     -((x * 0.5_f64.ln()).exp_m1())
 }
 
-/// April 2020 AudioLabs 2f-model calibration mapping from `(AvgModDiff1B, ADBB)`
-/// to `(raw, clipped)`.
-fn audiolabs_2020_score(avg_mod_diff_1b: f64, adb_b: f64) -> (f64, f64) {
-    let offset = 0.0282_f64 * avg_mod_diff_1b + 0.8628_f64;
-    let raw = 56.1345_f64 / (1.0_f64 + offset * offset) - 27.1451_f64 * adb_b + 86.3515_f64;
-    let clipped = raw.clamp(0.0, 100.0);
-    let clipped = if clipped == 0.0 { 0.0 } else { clipped };
-    (raw, clipped)
-}
-
-/// Reconstruct the 63 retained `(abs_frame, Pc, Qc)` rows from the pinned McGill
+/// Represent the 63 retained `(abs_frame, Pc, Qc)` rows from the pinned McGill
 /// `sustained.historical` trace (`driver_frame_limits = [1, 63]`).
+/// Raw frames 7–14 have Pc up to 1.1e-3 and Qc = 0. The compact fixture
+/// zero-fills them. They remain undetected and neither Qc sum changes.
 fn sustained_historical_frame_rows() -> Vec<(usize, f64, f64)> {
     let mut rows = Vec::with_capacity(SUSTAINED_TRACE_RETAINED_FRAMES);
     for &(abs_frame, pc_bits, qc_bits) in &SUSTAINED_NONZERO_QC_FRAMES {
@@ -1148,8 +1140,12 @@ fn evaluate_adb_numerator_witness(
     let Some(&(witness_abs_frame, witness_pc, witness_qc)) = undetected_pos.first() else {
         return Err("no undetected frame with positive Qc in trace");
     };
-    let (raw_det, clipped_det) = audiolabs_2020_score(avg_mod_diff_1b, adbb_det);
-    let (raw_all, clipped_all) = audiolabs_2020_score(avg_mod_diff_1b, adbb_all);
+    let calibrate = |adb| verify2fmodel::april_2020_raw(avg_mod_diff_1b, adb)
+        .ok_or("non-finite ADB calibration");
+    let raw_det = calibrate(adbb_det)?;
+    let raw_all = calibrate(adbb_all)?;
+    let clipped_det = raw_det.clamp(0.0, 100.0);
+    let clipped_all = raw_all.clamp(0.0, 100.0);
     Ok(AdbNumeratorWitness {
         retained_frames: frames.len(),
         n_det,
@@ -1230,6 +1226,8 @@ struct CharacterizationWitnesses {
     stable_p_1e_16: f64,
     naive_p_8e_17: f64,
     stable_p_8e_17: f64,
+    naive_p_5e_17: f64,
+    stable_p_5e_17: f64,
     sensitivity_1e_6: f64,
     adb_numerator: AdbNumeratorWitness,
 }
@@ -1264,6 +1262,14 @@ fn verify_characterization_witnesses(w: &CharacterizationWitnesses) -> Result<()
     }
     if !(w.stable_p_8e_17 > 5.54e-17 && w.stable_p_8e_17 < 5.55e-17) {
         return Err("unexpected stable detection probability at 8e-17");
+    }
+    // At 5e-17 the exact power is ~0.19 of the gap below 1 away from
+    // the rounding midpoint, versus ~0.00053 at 8e-17.
+    if w.naive_p_5e_17.to_bits() != 0 {
+        return Err("expected total cancellation at 5e-17");
+    }
+    if !(w.stable_p_5e_17 > 3.46e-17 && w.stable_p_5e_17 < 3.47e-17) {
+        return Err("unexpected stable detection probability at 5e-17");
     }
     let rel_err = (w.sensitivity_1e_6 - MEASURED_SENSITIVITY_1E_6).abs() / MEASURED_SENSITIVITY_1E_6;
     if !(w.sensitivity_1e_6.is_finite() && rel_err < 1.0e-12) {
@@ -1305,6 +1311,8 @@ fn check_characterization_invariants() -> Result<CharacterizationWitnesses, &'st
         stable_p_1e_16: stable_detection_probability(1.0e-16_f64),
         naive_p_8e_17: 1.0_f64 - 0.5_f64.powf(8.0e-17_f64),
         stable_p_8e_17: stable_detection_probability(8.0e-17_f64),
+        naive_p_5e_17: 1.0 - 0.5_f64.powf(5.0e-17),
+        stable_p_5e_17: stable_detection_probability(5.0e-17),
         sensitivity_1e_6: mcgill_sensitivity(1.0e-6_f64),
         adb_numerator,
     };
@@ -1719,11 +1727,10 @@ mod tests {
         // binary64 begins once 1 - 0.5^x <= 2^-54, i.e. x <= -ln(1 - 2^-54)/ln(2) ≈ 8.00857e-17.
         // Witness at x = 8e-17 cancels completely to 0.0 while `-expm1(x * ln(0.5))`
         // preserves strict positivity and full binary64 precision.
-        let x_total = 8.0e-17_f64;
-        let naive_total = 1.0_f64 - 0.5_f64.powf(x_total);
-        let stable_total = stable_detection_probability(x_total);
-        assert_eq!(naive_total, 0.0);
-        assert!((stable_total - 5.545177444479563e-17_f64).abs() < 1e-31);
+        for (x, expected) in [(8e-17, 5.545177444479563e-17), (5e-17, 3.4657359027997264e-17)] {
+            assert_eq!((1.0 - 0.5_f64.powf(x)).to_bits(), 0);
+            assert!((stable_detection_probability(x) - expected).abs() < 1e-31);
+        }
 
         // Budget note 2: `L -> 0+` sensitivity pole matches Octave's measured PQmovPD
         // value `2723422434147.2407` at L = 1e-6 tightly (rejecting exponent drift).
@@ -1802,6 +1809,11 @@ mod tests {
         let mut bad_cw = cw;
         bad_cw.stable_p_8e_17 = 0.0;
         assert!(verify_characterization_witnesses(&bad_cw).is_err());
+
+        let mut bad_cw = cw;
+        bad_cw.stable_p_5e_17 = 0.0;
+        assert_eq!(verify_characterization_witnesses(&bad_cw),
+                   Err("unexpected stable detection probability at 5e-17"));
     }
 
     #[test]
@@ -1986,6 +1998,10 @@ mod tests {
             let mut bad = witnesses;
             bad.naive_p_8e_17 = invalid_zero;
             assert!(verify_characterization_witnesses(&bad).is_err());
+            let mut bad = witnesses;
+            bad.naive_p_5e_17 = invalid_zero;
+            assert_eq!(verify_characterization_witnesses(&bad),
+                       Err("expected total cancellation at 5e-17"));
         }
 
         for bad_amp in [

@@ -1966,3 +1966,14 @@ theorem polarity_invariant {R : Type} [Neg R] [Mul R] [Add R]
   rw [same re, same im]
 
 end SpectralPower
+
+namespace ScoreDistance
+
+theorem symmetric_quadratic_form (d01 d02 d12 : Int) :
+    1 * (0 * 1 + d01 * (-2) + d02 * 1) +
+    (-2) * (d01 * 1 + 0 * (-2) + d12 * 1) +
+    1 * (d02 * 1 + d12 * (-2) + 0 * 1) =
+    2 * d02 - 4 * d01 - 4 * d12 := by
+  omega
+
+end ScoreDistance

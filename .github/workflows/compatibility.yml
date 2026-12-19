@@ -6,6 +6,7 @@ on:
       - .github/workflows/compatibility.yml
       - Cargo.toml
       - Cargo.lock
+      - src/lib.rs
       - verification/**
       - adapters/margins/**
       - formal/rust/src/lib.rs

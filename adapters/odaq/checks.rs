@@ -3,6 +3,7 @@ use super::Result;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
+pub use verify2fmodel::april_2020_raw;
 
 type Actual = HashMap<String, Value>;
 type Expected = HashMap<(String, String), Value>;
@@ -170,16 +171,6 @@ fn decisions(expected: &Value, actual: &Value) -> std::result::Result<(), Diverg
         }
     }
     Ok(())
-}
-
-pub fn april_2020_raw(avg_mod_diff_1b: f64, adb_b: f64) -> Option<f64> {
-    if !avg_mod_diff_1b.is_finite() || !adb_b.is_finite() {
-        return None;
-    }
-    let offset = 0.0282_f64 * avg_mod_diff_1b + 0.8628_f64;
-    let denom = 1.0_f64 + offset * offset;
-    let raw = 56.1345_f64 / denom - 27.1451_f64 * adb_b + 86.3515_f64;
-    (offset.is_finite() && denom.is_finite() && raw.is_finite()).then_some(raw)
 }
 
 pub fn reconcile_inventory(manifest: &[Value], observed: &[Value]) -> Result<()> {

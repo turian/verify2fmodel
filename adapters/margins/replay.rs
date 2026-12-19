@@ -67,12 +67,8 @@ pub fn reduce(rows: &[[f64; 6]], warmup: usize) -> Result<[f64; 4], String> {
         }
         (weighted[0] / weight[0] + weighted[1] / weight[1]) / 2.0
     };
-    let x = -0.0282 * modulation - 0.8628;
-    let denom = 1.0 + x * x;
-    let raw = 56.1345 / denom - 27.1451 * adb + 86.3515;
-    if !(adb.is_finite() && modulation.is_finite() && denom.is_finite() && raw.is_finite()) {
-        return Err("non-finite reducer output".into());
-    }
+    let raw = verify2fmodel::april_2020_raw(modulation, adb)
+        .ok_or_else(|| "non-finite reducer output".to_string())?;
     let clipped = if raw <= 0.0 { 0.0 } else { raw.min(100.0) };
     Ok([adb, modulation, raw, clipped])
 }

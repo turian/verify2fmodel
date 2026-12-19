@@ -89,7 +89,8 @@
     "Verification.score_bounds",
     "Verification.rounding_bin",
     "Verification.window_endpoints",
-    "SpectralPower.polarity_invariant"
+    "SpectralPower.polarity_invariant",
+    "ScoreDistance.symmetric_quadratic_form"
   ],
   "permitted_axioms": [
     "propext",

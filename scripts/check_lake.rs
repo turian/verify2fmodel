@@ -67,6 +67,7 @@ import Model
 #check @Verification.rounding_bin
 #check @Verification.window_endpoints
 #check @SpectralPower.polarity_invariant
+#check @ScoreDistance.symmetric_quadratic_form
 #check @MetricState.checked_int64_add_precondition
 #check @MetricState.metric_state_checked_addition_contract
 

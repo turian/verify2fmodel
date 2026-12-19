@@ -21,6 +21,7 @@ on:
       - .github/producer-uv.toml
       - Cargo.toml
       - Cargo.lock
+      - src/lib.rs
       - adapters/odaq/**/*.rs
       - adapters/release/**
       - src/bin/score-laws.rs
