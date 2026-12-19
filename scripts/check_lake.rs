@@ -15,7 +15,7 @@ type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 const PACKAGE: &str = "verify2fmodel";
 const EXPECTED_TARGETS: [&str; 1] = ["Model"];
-const EXPECTED_LIBS: [&str; 11] = [
+const EXPECTED_LIBS: [&str; 12] = [
     "PcmBounds",
     "ReverseEndpoint",
     "EndpointBridge",
@@ -24,6 +24,7 @@ const EXPECTED_LIBS: [&str; 11] = [
     "McGillWinning",
     "BandGeometry",
     "BoundsSpec",
+    "WeightedMean",
     "Model",
     "Challenge",
     "StatementChecks",
@@ -45,6 +46,8 @@ import Model
 #check @McGillBlock.onset_of_winning
 #check @BandGeometry.shared_edge
 #check @TwoF.Bounds.laterBlocksPreserveStart
+#check @WeightedMean.constant_weightGrad_zero
+#check @WeightedMean.canceling_opposing_jvp_zero
 
 example : FirstSlice.PcmBounds.fiveSampleHit 40 40 40 40 40 = false := by decide
 example : FirstSlice.PcmBounds.fiveSampleHit 40 40 40 40 41 = true := by decide
@@ -698,6 +701,7 @@ fn check(root: &Path, work: &Path) -> Result {
         "formal/lean/BandGeometry.lean",
         "formal/lean/band-edges.tsv",
         "formal/lean/BoundsSpec.lean",
+        "formal/lean/WeightedMean.lean",
         "formal/lean/Model.lean",
         "formal/lean/StatementChecks.lean",
     ] {

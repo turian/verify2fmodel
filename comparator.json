@@ -58,7 +58,17 @@
     "BandGeometry.edge_witnesses",
     "TwoF.Bounds.firstActive_append",
     "TwoF.Bounds.laterBlocksPreserveStart",
-    "TwoF.Bounds.delayedRightChannel"
+    "TwoF.Bounds.delayedRightChannel",
+    "WeightedMean.weightSum_nonneg",
+    "WeightedMean.weightSum_pos",
+    "WeightedMean.constant_weightedNum",
+    "WeightedMean.constant_weightedMean",
+    "WeightedMean.constant_weightGrad_zero",
+    "WeightedMean.constant_jvpWeight_zero",
+    "WeightedMean.singleWeightPos",
+    "WeightedMean.single_observation_mean_and_zero_deriv",
+    "WeightedMean.pairSameWeightPos",
+    "WeightedMean.canceling_opposing_jvp_zero"
   ],
   "permitted_axioms": [
     "propext",

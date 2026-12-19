@@ -15,6 +15,7 @@ const MCGILL_BLOCK: &str = "formal/lean/McGillBlock.lean";
 const MCGILL_WINNING: &str = "formal/lean/McGillWinning.lean";
 const BAND_GEOMETRY: &str = "formal/lean/BandGeometry.lean";
 const BOUNDS_SPEC: &str = "formal/lean/BoundsSpec.lean";
+const WEIGHTED_MEAN: &str = "formal/lean/WeightedMean.lean";
 const MODEL: &str = "formal/lean/Model.lean";
 const STATEMENT_CHECKS: &str = "formal/lean/StatementChecks.lean";
 const CHALLENGE: &str = "Challenge.lean";
@@ -28,7 +29,7 @@ const GATE_RULES: &str = "formal/aeneas/GateRules.lean";
 const ALLOWED: [&str; 3] = ["propext", "Classical.choice", "Quot.sound"];
 const CONFIGS: [&str; 1] = ["comparator.json"];
 
-const FORMAL_LEAN_FILES: [&str; 10] = [
+const FORMAL_LEAN_FILES: [&str; 11] = [
     "BandGeometry.lean",
     "BoundsSpec.lean",
     "EndpointBridge.lean",
@@ -39,6 +40,7 @@ const FORMAL_LEAN_FILES: [&str; 10] = [
     "PcmSaturation.lean",
     "ReverseEndpoint.lean",
     "StatementChecks.lean",
+    "WeightedMean.lean",
 ];
 
 const FORMAL_AENEAS_FILES: [&str; 5] = [
@@ -186,6 +188,41 @@ const BOUNDS_SPEC_PUBLIC: &[&str] = &[
     "TwoF.Bounds.delayedRightChannel",
 ];
 
+const WEIGHTED_MEAN_PUBLIC: &[&str] = &[
+    "WeightedMean.weightSum_nonneg",
+    "WeightedMean.weightSum_pos",
+    "WeightedMean.constant_weightedNum",
+    "WeightedMean.constant_weightedMean",
+    "WeightedMean.constant_weightGrad_zero",
+    "WeightedMean.constant_jvpWeight_zero",
+    "WeightedMean.singleWeightPos",
+    "WeightedMean.single_observation_mean_and_zero_deriv",
+    "WeightedMean.pairSameWeightPos",
+    "WeightedMean.canceling_opposing_jvp_zero",
+];
+
+const WEIGHTED_MEAN_PRIVATE: &[&str] = &[
+    "int_mul_pos",
+    "int_mul_nonneg_of_pos",
+    "int_mul_left_comm",
+    "int_mul_right_cancel",
+    "eqv_symm",
+    "eqv_trans",
+    "add_eqv",
+    "add_zero_eqv",
+    "sub_eqv_right",
+    "mul_eqv_right",
+    "mul_add_eqv",
+    "mul_add_left_eqv",
+    "divPos_eqv_left",
+    "divPos_eqv_of_mul_eqv",
+    "jvpWeightNum_zero_of_eqv",
+    "jvpWeightNum_eqv_mean",
+    "jvpWeight_eqv_mean",
+    "opposing_add_eqv_double",
+    "opposing_jvp_num_zero",
+];
+
 const STATEMENT_CHECKS_PUBLIC: &[&str] = &[
     "FirstSlice.Historical.Checks.mass_local",
     "FirstSlice.Historical.Checks.rev_local",
@@ -289,6 +326,16 @@ const CHALLENGE_THEOREMS: &[&str] = &[
     "TwoF.Bounds.firstActive_append",
     "TwoF.Bounds.laterBlocksPreserveStart",
     "TwoF.Bounds.delayedRightChannel",
+    "WeightedMean.weightSum_nonneg",
+    "WeightedMean.weightSum_pos",
+    "WeightedMean.constant_weightedNum",
+    "WeightedMean.constant_weightedMean",
+    "WeightedMean.constant_weightGrad_zero",
+    "WeightedMean.constant_jvpWeight_zero",
+    "WeightedMean.singleWeightPos",
+    "WeightedMean.single_observation_mean_and_zero_deriv",
+    "WeightedMean.pairSameWeightPos",
+    "WeightedMean.canceling_opposing_jvp_zero",
 ];
 
 const CHALLENGE_PRIVATE: &[&str] = &[
@@ -318,6 +365,25 @@ const CHALLENGE_PRIVATE: &[&str] = &[
     "both_delay",
     "first_unique",
     "earliest_active",
+    "int_mul_pos",
+    "int_mul_nonneg_of_pos",
+    "int_mul_left_comm",
+    "int_mul_right_cancel",
+    "eqv_symm",
+    "eqv_trans",
+    "add_eqv",
+    "add_zero_eqv",
+    "sub_eqv_right",
+    "mul_eqv_right",
+    "mul_add_eqv",
+    "mul_add_left_eqv",
+    "divPos_eqv_left",
+    "divPos_eqv_of_mul_eqv",
+    "jvpWeightNum_zero_of_eqv",
+    "jvpWeightNum_eqv_mean",
+    "jvpWeight_eqv_mean",
+    "opposing_add_eqv_double",
+    "opposing_jvp_num_zero",
 ];
 
 const GATE_REFINEMENT_PUBLIC: &[&str] = &["FirstSlice.Extracted.five_sample_hit_refines"];
@@ -355,7 +421,7 @@ const STATEMENT_CHECKS_SPEC: FileSpec = FileSpec {
     allowed_challenge_sorries: 0,
 };
 
-const FILE_SPECS: [FileSpec; 17] = [
+const FILE_SPECS: [FileSpec; 18] = [
     FileSpec {
         path: PCM_BOUNDS,
         public_theorems: PCM_BOUNDS_PUBLIC,
@@ -418,6 +484,14 @@ const FILE_SPECS: [FileSpec; 17] = [
         private_theorems: &[],
         inline_prints: BOUNDS_SPEC_PUBLIC,
         rename_probe: Some("delayedRightChannel"),
+        allowed_challenge_sorries: 0,
+    },
+    FileSpec {
+        path: WEIGHTED_MEAN,
+        public_theorems: WEIGHTED_MEAN_PUBLIC,
+        private_theorems: WEIGHTED_MEAN_PRIVATE,
+        inline_prints: WEIGHTED_MEAN_PUBLIC,
+        rename_probe: Some("canceling_opposing_jvp_zero"),
         allowed_challenge_sorries: 0,
     },
     FileSpec {
@@ -1290,6 +1364,7 @@ fn all_model_theorems() -> Vec<&'static str> {
         MCGILL_WINNING_PUBLIC,
         BAND_GEOMETRY_PUBLIC,
         BOUNDS_SPEC_PUBLIC,
+        WEIGHTED_MEAN_PUBLIC,
     ] {
         all.extend_from_slice(list);
     }
