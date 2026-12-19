@@ -1,8 +1,8 @@
 # Which decisions survive an approximation?
 
-These contracts bound how far an approximation or an alternative rule can move
-a discrete decision, such as a retained frame, a detector threshold or a
-rounded score. We compare the contracts in [Challenge.lean](../Challenge.lean) with
+We ask when an approximation or a change of rule can alter which frames we
+retain, whether a detector crosses its threshold or how we round a score.
+We compare the contracts in [Challenge.lean](../Challenge.lean) with
 [Model.lean](../formal/lean/Model.lean). We use the
 [executable witnesses](../verification/numerical_claims.rs) to exercise
 representations outside the arithmetic proofs.

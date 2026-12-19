@@ -42,8 +42,8 @@ and `characterization-summary.json` passes.
 
   The shorter WAV is a prefix of the longer one, so the two streams are
   identical over the minimum length that McGill announces. Unmodified McGill
-  under GNU Octave `8.4.0` nevertheless reports a nonzero `ADBB` whenever the
-  lengths differ. We pinned `OMP_NUM_THREADS=1`, `OPENBLAS_NUM_THREADS=1`,
+  under GNU Octave `8.4.0` nevertheless reports a nonzero `ADBB` in both
+  orders of this unequal-length pair. We pinned `OMP_NUM_THREADS=1`, `OPENBLAS_NUM_THREADS=1`,
   `MKL_NUM_THREADS=1`, `OPENBLAS_CORETYPE=Haswell`, `fftw('threads', 1)`, and
   `fftw('planner', 'estimate')` on FMA-capable x86-64 hosts.
   - `(8192, 4096)` scores `ADBB = 3.3609510895500123` (`0x400ae33a5328953d`,
@@ -156,8 +156,9 @@ and `characterization-summary.json` passes.
 
 ## Bidirectional `torch2fmodel` mirror record
 
-We replayed unequal-length, negative-EHS and non-finite inputs against
-`torch2fmodel` on CPU and CUDA. All `80/80` cases (`40` CPU + `40` CUDA) raised
+We tested unequal waveform lengths, invalid detection inputs, an out-of-range
+band probability and non-finite samples against `torch2fmodel` on CPU and CUDA.
+All `80/80` cases (`40` CPU + `40` CUDA) raised
 `ValueError`. These were `40/40` CPU semantic rejections, `27/40` CUDA semantic
 rejections on `two_f_model`, `TwoFModel`, and `score_batch`, and `13/40` CUDA
 CPU-only tensor-guard rejections on `score`, `mcgill_detection`, and
