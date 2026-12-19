@@ -1622,6 +1622,338 @@ theorem metric_state_checked_addition_contract (cur inc s1 t1 s2 t2 : Nat)
 
 end MetricState
 
+namespace Verification
+
+def halfEnd (k : Nat) := 1024 * k + 1023
+def intersects (l u k : Nat) := 1024 * k ≤ u ∧ l < 1024 * k + 2048
+
+theorem retained_frames (l u k : Nat) (_valid : l ≤ u) :
+    (l / 1024 ≤ k ∧ k < (u + 1) / 1024 ↔ l ≤ halfEnd k ∧ halfEnd k ≤ u) ∧
+    (l ≤ halfEnd k ∧ halfEnd k ≤ u → intersects l u k) ∧
+    ((¬ ∃ j, l ≤ halfEnd j ∧ halfEnd j ≤ u) ↔ u < halfEnd (l / 1024)) ∧
+    (intersects l u k ↔ l / 1024 - 1 ≤ k ∧ k < u / 1024 + 1) := by
+  unfold halfEnd intersects
+  refine ⟨by omega, by omega, ⟨?_, ?_⟩, by omega⟩
+  · intro empty
+    apply Classical.byContradiction
+    intro le
+    exact empty ⟨l / 1024, by omega, by omega⟩
+  · rintro small ⟨j, lo, hi⟩
+    omega
+
+theorem frame_displacement (left right : Option Nat) (hist paper upper : Nat)
+    (h : McGillBlock.onset left right = some hist)
+    (p : McGillBlock.paperOnset left right = some paper) (_valid : hist ≤ upper) :
+    paper / 1024 - 1 ≤ hist / 1024 ∧
+    hist / 1024 ≤ (paper / 1024 - 1) + 3 ∧
+    (upper + 1) / 1024 ≤ upper / 1024 + 1 ∧
+    upper / 1024 + 1 ≤ (upper + 1) / 1024 + 1 ∧
+    (∀ k, hist ≤ halfEnd k ∧ halfEnd k ≤ upper → intersects paper upper k) := by
+  have delay := McGillBlock.onset_delay left right hist paper h p
+  unfold halfEnd intersects
+  refine ⟨by omega, by omega, by omega, by omega, ?_⟩
+  intro k cond
+  omega
+
+/-- Scaled probabilities and error radii in a shared integer unit, with half
+the common denominator as threshold. Equality is a miss. -/
+def classify (lo hi half : Int) : Option Bool :=
+  if half < lo then some true else if hi ≤ half then some false else none
+
+theorem detection_margin (exactValue binary error half : Int)
+    (err : exactValue - error ≤ binary ∧ binary ≤ exactValue + error) :
+    (half < exactValue - error ∨ exactValue + error ≤ half →
+      (half < exactValue ↔ half < binary)) ∧
+    (classify (exactValue - error) (exactValue + error) half = none ↔
+      exactValue - error ≤ half ∧ half < exactValue + error) ∧
+    (classify (exactValue - error) (exactValue + error) half = some (decide (half < binary)) ∨
+      classify (exactValue - error) (exactValue + error) half = none) := by
+  unfold classify
+  split <;> simp <;> omega
+
+/-- A finite encoding has a sign and a magnitude below the sign bit.
+The signed rank counts negative encodings backwards, including -0. -/
+def signedRank (negative : Bool) (mag : Int) : Int :=
+  if negative then -1 - mag else mag
+
+def biasedRank (sign : Int) (negative : Bool) (mag : Int) : Int :=
+  if negative then 2 * sign - 1 - (sign + mag) else sign + mag
+
+def earlier (a b : Bool) (x y : Int) : Prop :=
+  if a then (if b then y < x else True) else (if b then False else x < y)
+
+theorem ulp_order (sign x y : Int) (a b : Bool)
+    (hx : 0 ≤ x ∧ x < sign) (hy : 0 ≤ y ∧ y < sign) :
+    (earlier a b x y ↔ signedRank a x < signedRank b y) ∧
+    (earlier a b x y ↔ biasedRank sign a x < biasedRank sign b y) ∧
+    biasedRank sign a x - biasedRank sign b y = signedRank a x - signedRank b y ∧
+    signedRank true 1 + 1 = signedRank true 0 ∧
+    signedRank true 0 + 1 = signedRank false 0 ∧
+    signedRank false 0 + 1 = signedRank false 1 := by
+  cases a <;> cases b <;> simp [signedRank, biasedRank, earlier] <;> omega
+
+theorem int64_span (low high : Int)
+    (bounds : -9223372036854775808 ≤ low ∧ low ≤ high ∧ high ≤ 9223372036854775807) :
+    0 ≤ high - low ∧ high - low ≤ 18446744073709551615 ∧
+    (high - low = 18446744073709551615 ↔
+      low = -9223372036854775808 ∧ high = 9223372036854775807) ∧
+    (9223372036854775807 : Int) - (-9223372036854775808) = 2 ^ 64 - 1 := by
+  refine ⟨by omega, by omega, by omega, by decide⟩
+
+theorem accumulator_range (a b : Int)
+    (ha : -1074 ≤ a ∧ a ≤ 1023) (hb : -1074 ≤ b ∧ b ≤ 1023) :
+    -2148 ≤ a + b ∧ a + b + 1 < 2048 ∧
+    a + b + 1 + 155 < -2148 + 68 * 64 - 1 ∧
+    (-2148 : Int) + 68 * 64 - 1 = 2203 := by omega
+
+
+/-- Each pair gives closed lower and upper endpoints. The series variable
+is (x-1)/(x+1) after inversion of arguments below one. -/
+abbrev Box := Rat × Rat
+
+def refines (inner outer : Box) : Prop :=
+  outer.1 ≤ inner.1 ∧ inner.1 ≤ inner.2 ∧ inner.2 ≤ outer.2
+
+def oddIndex (n : Nat) : Rat := ((2*n+1 : Nat) : Rat)
+def term (t : Rat) (n : Nat) := 2 * t ^ (2*n+1) / oddIndex n
+def series (t : Rat) (n : Nat) :=
+  (List.range n).foldl (fun total j => total + term t j) 0
+def lnBox (t : Rat) (n : Nat) : Box :=
+  (series t n, series t n + 2 * t ^ (2*n+1) / (oddIndex n * (1 - t*t)))
+
+theorem quotient_order (a b c d : Rat)
+    (ha : 0 ≤ a) (hab : a ≤ b) (hc : 0 < c) (hcd : c ≤ d) :
+    a / d ≤ b / c := by
+  have hd : 0 < d := by grind
+  have hap : 0 ≤ a / d := by
+    rw [Rat.div_def]
+    exact Rat.mul_nonneg ha (Rat.le_of_lt (Rat.inv_pos.mpr hd))
+  apply Rat.le_of_mul_le_mul_right _ hc
+  rw [Rat.div_mul_cancel (Rat.ne_of_gt hc)]
+  have bound := Rat.mul_le_mul_of_nonneg_left hcd hap
+  rw [Rat.div_mul_cancel (Rat.ne_of_gt hd)] at bound
+  exact Rat.le_trans bound hab
+
+theorem series_step (t : Rat) (n : Nat) (ht : 0 ≤ t) (lt : t < 1) :
+    0 ≤ (lnBox t n).1 ∧ (lnBox t n).1 ≤ (lnBox t n).2 ∧
+    (lnBox t n).1 ≤ (lnBox t (n+1)).1 ∧ (lnBox t (n+1)).2 ≤ (lnBox t n).2 := by
+  have sq : t*t < 1 := by
+    have m := Rat.mul_le_mul_of_nonneg_left (Rat.le_of_lt lt) ht
+    rw [Rat.mul_one] at m
+    grind
+  have rem : 0 < 1 - t*t := (Rat.lt_iff_sub_pos _ _).mp sq
+  have pos (i : Nat) : 0 < oddIndex i := Rat.natCast_lt_natCast.mpr (show 0 < 2*i+1 by omega)
+  have num (i : Nat) : 0 ≤ 2 * t ^ (2*i+1) :=
+    Rat.mul_nonneg (by decide) (Rat.pow_nonneg ht)
+  have tpos (i : Nat) : 0 ≤ term t i := by
+    unfold term
+    rw [Rat.div_def]
+    exact Rat.mul_nonneg (num i) (Rat.le_of_lt (Rat.inv_pos.mpr (pos i)))
+  have succ (i : Nat) : series t (i+1) = series t i + term t i := by
+    simp [series, List.range_succ]
+  have sumpos (i : Nat) : 0 ≤ series t i := by
+    induction i with
+    | zero => exact Rat.le_refl
+    | succ j ih =>
+      rw [succ]
+      exact Rat.le_trans ih (by simpa only [Rat.add_zero] using (Rat.add_le_add_left (c := series t j)).mpr (tpos j))
+  unfold lnBox
+  dsimp only
+  rw [succ, Rat.add_assoc]
+  refine ⟨sumpos n, ?_, ?_, Rat.add_le_add_left.mpr ?_⟩
+  · rw [Rat.div_def]
+    have tail := Rat.mul_nonneg (num n) (Rat.le_of_lt (Rat.inv_pos.mpr (Rat.mul_pos (pos n) rem)))
+    simpa only [Rat.add_zero] using (Rat.add_le_add_left (c := series t n)).mpr tail
+  · simpa only [Rat.add_zero] using (Rat.add_le_add_left (c := series t n)).mpr (tpos n)
+  · have denom := Rat.mul_pos (pos n) rem
+    have shift := quotient_order _ _ _ _ (num (n+1)) Rat.le_refl denom
+      (Rat.mul_le_mul_of_nonneg_right (Rat.natCast_le_natCast.mpr
+        (show 2*n+1 ≤ 2*(n+1)+1 by omega)) (Rat.le_of_lt rem))
+    apply Rat.le_of_mul_le_mul_right _ denom
+    rw [Rat.add_mul, Rat.div_mul_cancel (Rat.ne_of_gt denom), ← Rat.mul_assoc,
+        term, Rat.div_mul_cancel (Rat.ne_of_gt (pos n))]
+    have rel := Rat.mul_le_mul_of_nonneg_right shift (Rat.le_of_lt denom)
+    rw [Rat.div_mul_cancel (Rat.ne_of_gt denom)] at rel
+    have raisePow : 2 * t ^ (2*(n+1)+1) = 2 * t ^ (2*n+1) * (t*t) := by
+      rw [show 2*(n+1)+1 = (2*n+1)+1+1 by omega, Rat.pow_succ, Rat.pow_succ,
+        Rat.mul_assoc, Rat.mul_assoc]
+    have bound : 2 * t ^ (2*(n+1)+1) / (oddIndex (n+1) * (1 - t*t)) *
+        (oddIndex n * (1 - t*t)) ≤ 2 * t ^ (2*n+1) * (t*t) := by
+      rw [← raisePow]
+      exact rel
+    rw [Rat.sub_eq_add_neg] at bound
+    rw [Rat.sub_eq_add_neg, Rat.mul_add, Rat.mul_one, Rat.mul_neg]
+    exact Rat.le_trans (Rat.add_le_add_left.mpr bound) (by
+      rw [Rat.add_assoc, Rat.neg_add_cancel, Rat.add_zero]; exact Rat.le_refl)
+
+theorem series_bounds (t : Rat) (n m : Nat) (h : n ≤ m) (ht : 0 ≤ t) (lt : t < 1) :
+    0 ≤ (lnBox t n).1 ∧ refines (lnBox t m) (lnBox t n) := by
+  have s := series_step t n ht lt
+  induction h with
+  | refl => exact ⟨s.1, Rat.le_refl, s.2.1, Rat.le_refl⟩
+  | @step i _ ih =>
+    have r := series_step t i ht lt
+    exact ⟨s.1, Rat.le_trans ih.2.1 r.2.2.1, (series_step t (i+1) ht lt).2.1,
+           Rat.le_trans r.2.2.2 ih.2.2.2⟩
+
+def variableOf (x : Rat) : Rat :=
+  let y := if x < 1 then 1 / x else x
+  (y - 1) / (y + 1)
+
+theorem variable_range (x : Rat) (hx : 0 < x) :
+    0 ≤ variableOf x ∧ variableOf x < 1 := by
+  let y := if x < 1 then 1 / x else x
+  have h : 1 ≤ y := by
+    unfold y
+    split
+    · apply Rat.le_of_mul_le_mul_right _ hx
+      rw [Rat.div_mul_cancel (Rat.ne_of_gt hx), Rat.one_mul]
+      grind
+    · grind
+  have hp : 0 < y + 1 := by grind
+  change 0 ≤ (y - 1) / (y + 1) ∧ (y - 1) / (y + 1) < 1
+  constructor
+  · rw [Rat.div_def]
+    exact Rat.mul_nonneg (by grind) (Rat.le_of_lt (Rat.inv_pos.mpr hp))
+  · rw [Rat.div_lt_iff hp, Rat.one_mul]
+    grind
+
+def ratioBox (invert : Bool) (a b : Box) : Box :=
+  if invert then (-(a.2 / b.1), -(a.1 / b.2)) else (a.1 / b.2, a.2 / b.1)
+
+def log10Bounds (x : Rat) (extra : Nat) : Box :=
+  ratioBox (decide (x < 1)) (lnBox (variableOf x) (extra+1)) (lnBox (variableOf 10) (extra+1))
+
+def logApprox (x : Rat) (extra : Nat) : Rat :=
+  let q := series (variableOf x) (extra+1) / series (variableOf 10) (extra+1)
+  if x < 1 then -q else q
+
+theorem log_refines (x : Rat) (n m : Nat) (hx : 0 < x) (hm : n ≤ m) :
+    refines (log10Bounds x m) (log10Bounds x n) ∧
+    (log10Bounds x m).1 ≤ logApprox x m ∧ logApprox x m ≤ (log10Bounds x m).2 := by
+  have tx := variable_range x hx
+  have b := variable_range 10 (by decide)
+  have hx' := series_bounds (variableOf x) (n+1) (m+1) (by omega) tx.1 tx.2
+  have hb := (series_bounds (variableOf 10) (n+1) (m+1) (by omega) b.1 b.2).2
+  have first := (series_bounds (variableOf 10) 1 (n+1) (by omega) b.1 b.2).2.1
+  have pos : 0 < (lnBox (variableOf 10) (n+1)).1 := by
+    have f : 0 < (lnBox (variableOf 10) 1).1 := by decide +kernel
+    exact Rat.not_le.mp (fun no => (Rat.not_le.mpr f) (Rat.le_trans first no))
+  have pos' := Rat.not_le.mp (fun no => (Rat.not_le.mpr pos) (Rat.le_trans hb.1 no))
+  have nonneg := Rat.le_trans hx'.1 hx'.2.1
+  have nonneg' := Rat.le_trans nonneg hx'.2.2.1
+  have low := quotient_order _ _ _ _ hx'.1 hx'.2.1
+    (Rat.not_le.mp (fun no => (Rat.not_le.mpr pos') (Rat.le_trans hb.2.1 no))) hb.2.2
+  have high := quotient_order _ _ _ _ nonneg' hx'.2.2.2 pos hb.1
+  have above := quotient_order _ _ _ _ nonneg Rat.le_refl pos' hb.2.1
+  have below := quotient_order _ _ _ _ nonneg hx'.2.2.1 pos' Rat.le_refl
+  have mid := Rat.le_trans above below
+  by_cases inv : x < 1
+  · simp only [log10Bounds, ratioBox, logApprox, inv, decide_true, ite_true]
+    exact ⟨⟨Rat.neg_le_neg high, Rat.neg_le_neg mid, Rat.neg_le_neg low⟩,
+           Rat.neg_le_neg below, Rat.neg_le_neg above⟩
+  · simp only [log10Bounds, ratioBox, logApprox, inv, decide_false, Bool.false_eq_true, ite_false]
+    exact ⟨⟨low, mid, high⟩, above, below⟩
+
+def rawScore (x d : Rat) : Rat :=
+  let t := -282/10000 * x - 8628/10000
+  561345/10000 / (1+t*t) - 271451/10000*d + 863515/10000
+
+def clip (x : Rat) : Rat := if x < 0 then 0 else if 100 < x then 100 else x
+def rawBox (x : Rat) (d : Box) : Box := (rawScore x d.2, rawScore x d.1)
+def clipBox (b : Box) : Box := (clip b.1, clip b.2)
+
+theorem score_order (x a b : Rat) (h : a ≤ b) :
+    rawScore x b ≤ rawScore x a ∧ clip a ≤ clip b := by
+  constructor
+  · unfold rawScore
+    dsimp only
+    apply Rat.add_le_add_right.mpr
+    rw [Rat.sub_eq_add_neg, Rat.sub_eq_add_neg _ (271451/10000*a)]
+    exact Rat.add_le_add_left.mpr (Rat.neg_le_neg
+      (Rat.mul_le_mul_of_nonneg_left h (by decide +kernel)))
+  · unfold clip
+    split <;> split <;> grind
+
+theorem score_refines (x : Rat) (a b : Box) (h : refines a b) :
+    refines (rawBox x a) (rawBox x b) ∧
+    refines (clipBox (rawBox x a)) (clipBox (rawBox x b)) := by
+  have l := (score_order x _ _ h.2.2).1
+  have m := (score_order x _ _ h.2.1).1
+  have u := (score_order x _ _ h.1).1
+  exact ⟨⟨l,m,u⟩, (score_order x _ _ l).2, (score_order x _ _ m).2, (score_order x _ _ u).2⟩
+
+/-- One scalar convention for a real limit, expressed by strict separation
+from rational test points. We need neither decidable equality nor a rounded
+evaluator on the target type. -/
+def Limit {R : Type} [LE R] (embed : Rat → R) (a : Nat → Rat) (v : R) : Prop :=
+  (∀ q, ¬ embed q ≤ v → ∃ n, ∀ i, n ≤ i → a i < q) ∧
+  (∀ q, ¬ v ≤ embed q → ∃ n, ∀ i, n ≤ i → q < a i)
+
+theorem closed_limit {R : Type} [LE R] (embed : Rat → R) (a : Nat → Rat) (v : R) (b : Box)
+    (limit : Limit embed a v) (n : Nat) (late : ∀ i, n ≤ i → b.1 ≤ a i ∧ a i ≤ b.2) :
+    embed b.1 ≤ v ∧ v ≤ embed b.2 := by
+  constructor
+  · apply Classical.byContradiction
+    intro h
+    obtain ⟨j, below⟩ := limit.1 b.1 h
+    exact (Rat.not_lt.mpr (late (max j n) (Nat.le_max_right j n)).1)
+      (below _ (Nat.le_max_left j n))
+  · apply Classical.byContradiction
+    intro h
+    obtain ⟨j, above⟩ := limit.2 b.2 h
+    exact (Rat.not_lt.mpr (late (max j n) (Nat.le_max_right j n)).2)
+      (above _ (Nat.le_max_left j n))
+
+/-- The real interpretation supplies convergence of the signed quotient
+of the two atanh series, and continuity of calibration and clipping.
+No hypothesis states any error estimate or interval membership. -/
+theorem score_bounds {R : Type} [LE R] (embed : Rat → R) (arg x : Rat) (extra : Nat)
+    (logValue raw clipped : R) (positive : 0 < arg)
+    (logLaw : Limit embed (logApprox arg) logValue)
+    (rawLaw : Limit embed (fun i => rawScore x (logApprox arg i)) raw)
+    (clipLaw : Limit embed (fun i => clip (rawScore x (logApprox arg i))) clipped) :
+    let d := log10Bounds arg extra
+    let b := rawBox x d
+    (embed d.1 ≤ logValue ∧ logValue ≤ embed d.2) ∧
+    (embed b.1 ≤ raw ∧ raw ≤ embed b.2) ∧
+    (embed (clip b.1) ≤ clipped ∧ clipped ≤ embed (clip b.2)) := by
+  have enclosure (i : Nat) (hi : extra ≤ i) :
+      (log10Bounds arg extra).1 ≤ logApprox arg i ∧ logApprox arg i ≤ (log10Bounds arg extra).2 := by
+    have r := log_refines arg extra i positive hi
+    exact ⟨Rat.le_trans r.1.1 r.2.1, Rat.le_trans r.2.2 r.1.2.2⟩
+  have scores (i : Nat) (hi : extra ≤ i) :=
+    score_refines x (logApprox arg i, logApprox arg i) (log10Bounds arg extra)
+      ⟨(enclosure i hi).1, Rat.le_refl, (enclosure i hi).2⟩
+  exact ⟨closed_limit _ _ _ _ logLaw extra enclosure,
+         closed_limit _ _ _ (rawBox x (log10Bounds arg extra)) rawLaw extra
+           (fun i h => ⟨(scores i h).1.1, (scores i h).1.2.2⟩),
+         closed_limit _ _ _ (clipBox (rawBox x (log10Bounds arg extra))) clipLaw extra
+           (fun i h => ⟨(scores i h).2.1, (scores i h).2.2.2⟩)⟩
+
+theorem rounding_bin {R : Type} [LE R] (embed : Rat → R) (round : R → Int)
+    (v : R) (answer : Int) (lo hi l u : Rat)
+    (trans : ∀ a b c : R, a ≤ b → b ≤ c → a ≤ c)
+    (mono : ∀ a b, a ≤ b → embed a ≤ embed b)
+    (bin : ∀ z, embed lo ≤ z → z ≤ embed hi → round z = answer)
+    (inside : lo ≤ l ∧ u ≤ hi) (enclosed : embed l ≤ v ∧ v ≤ embed u) :
+    round v = answer :=
+  bin v (trans _ _ _ (mono _ _ inside.1) enclosed.1)
+        (trans _ _ _ enclosed.2 (mono _ _ inside.2))
+
+/-- We require the usual full-turn cosine and arithmetic laws at the two
+Hann endpoints of the archived spectrum interface. -/
+theorem window_endpoints {R : Type} (zero one scale : R) (mul sub : R → R → R)
+    (cosTurns : Nat → Nat → R) (cosZero : cosTurns 0 2047 = one)
+    (cancel : sub one one = zero) (left : ∀ x, mul zero x = zero)
+    (right : ∀ x, mul x zero = zero) (x : Nat → R) (n k : Nat)
+    (endpt : k = 0 ∨ k = 2047) :
+    mul (mul scale (sub one (cosTurns (k % 2047) 2047))) (x (1024*n+k)) = zero := by
+  have eq : k % 2047 = 0 := by omega
+  rw [eq, cosZero, cancel, right, left]
+
+end Verification
+
 namespace SpectralPower
 
 theorem polarity_invariant {R : Type} [Neg R] [Mul R] [Add R]
