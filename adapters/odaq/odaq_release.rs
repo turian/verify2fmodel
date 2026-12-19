@@ -458,8 +458,6 @@ fn build_replay_args(
         stage.as_os_str().to_owned(),
         OsString::from("--workers"),
         OsString::from(config.workers.to_string()),
-        OsString::from("--odaq-source"),
-        OsString::from(&config.odaq_source),
         OsString::from("--setup-seconds"),
         OsString::from(format!("{setup_s:.6}")),
         OsString::from("--acquire-seconds"),
@@ -605,13 +603,13 @@ fn verify_and_publish_outputs(
     staged_receipt: &Path,
     staged_sha256: &Path,
     stage: &Path,
-    stage_is_temporary: bool,
+    acquired_hub_revision: Option<&str>,
     config: &Config,
     verifier_sha: &str,
     observer_sha: &str,
     verified: &candidate::VerifiedCandidate,
 ) -> StepResult<String> {
-    let (digest, verified_receipt) =
+    let (_, verified_receipt) =
         receipt::verify_release_receipt_files(staged_receipt, Some(staged_sha256))
             .map_err(|e| (FAIL, format!("post-flight receipt verification failed: {e}")))?;
     if verified_receipt["verifier_sha"].as_str() != Some(verifier_sha)
@@ -628,11 +626,7 @@ fn verify_and_publish_outputs(
         ));
     }
 
-    let receipt_bytes = fs::read(staged_receipt)
-        .map_err(|_| (FAIL, "cannot read staged odaq.json".to_owned()))?;
-    let sha256_bytes = fs::read(staged_sha256)
-        .map_err(|_| (FAIL, "cannot read staged odaq.sha256".to_owned()))?;
-    let saved_answers_bytes = if config.save_answers && stage_is_temporary {
+    let saved_answers_bytes = if config.save_answers && acquired_hub_revision.is_some() {
         let answers_sha = verified_receipt["mcgill"]["answers_sha256"]
             .as_str()
             .ok_or_else(|| (FAIL, "saved-answers receipt missing answers_sha256".to_owned()))?;
@@ -640,6 +634,12 @@ fn verify_and_publish_outputs(
     } else {
         None
     };
+
+    // Publish the verified contents without reopening either staged file.
+    let receipt_bytes = receipt::publication_bytes(verified_receipt, acquired_hub_revision)
+        .map_err(|e| (FAIL, format!("cannot bind ODAQ origin: {e}")))?;
+    let digest = candidate::sha256_hex(&receipt_bytes);
+    let sha256_bytes = format!("{digest}  odaq.json\n").into_bytes();
 
     check_out_dir_clean(&config.out_dir, saved_answers_bytes.is_some())?;
     let mut published = Vec::new();
@@ -1000,21 +1000,21 @@ fn run_release_with(
     // Acquire or verify the private ODAQ stage. Explicit STAGE_DIR fails closed
     // and never silently falls back to fresh Hub acquisition.
     let acquire_start = Instant::now();
-    let (stage, stage_is_temporary) = if config.stage_dir_explicit {
+    let (stage, acquired_hub_revision) = if config.stage_dir_explicit {
         let existing = config
             .stage_dir
             .as_ref()
             .ok_or_else(|| (BLOCKED, "explicit STAGE_DIR is missing".to_owned()))?;
         validate_explicit_stage_dir(existing)?;
         runner.check_stage(existing)?;
-        (existing.clone(), false)
+        (existing.clone(), None)
     } else if let Some(ref existing) = config.stage_dir
         && is_dir_no_symlink(existing)
         && fs::symlink_metadata(existing.join("manifest.json"))
             .is_ok_and(|m| m.is_file() && m.len() > 0)
     {
         runner.check_stage(existing)?;
-        (existing.clone(), false)
+        (existing.clone(), None)
     } else if source::select_source(&config.odaq_source) == Ok(source::SourceKind::Hub) {
         let mut collection_candidates = Vec::new();
         let mut prepare_candidates = Vec::new();
@@ -1047,7 +1047,7 @@ fn run_release_with(
             &stderr_log,
             &config.odaq_source,
         )?;
-        (stage_path, true)
+        (stage_path, Some(config.odaq_source.as_str()))
     } else {
         return Err((
             BLOCKED,
@@ -1078,7 +1078,7 @@ fn run_release_with(
         &staged_receipt,
         &staged_sha256,
         &stage,
-        stage_is_temporary,
+        acquired_hub_revision,
         &config,
         &verifier_sha,
         &observer_sha,
@@ -1239,35 +1239,7 @@ mod tests {
 
     fn write_test_candidate(dir: &Path, version: &str) -> candidate::VerifiedCandidate {
         fs::create_dir_all(dir).unwrap();
-        let wheel_name = candidate::wheel_filename(version);
-        let sdist_name = candidate::sdist_filename(version);
-        let wheel_bytes = format!("wheel-{version}").into_bytes();
-        let sdist_bytes = format!("sdist-{version}").into_bytes();
-        let wheel_sha = candidate::sha256_hex(&wheel_bytes);
-        let sdist_sha = candidate::sha256_hex(&sdist_bytes);
-        fs::write(dir.join(&wheel_name), &wheel_bytes).unwrap();
-        fs::write(dir.join(&sdist_name), &sdist_bytes).unwrap();
-        let checksums = format!("{sdist_sha}  {sdist_name}\n{wheel_sha}  {wheel_name}\n");
-        fs::write(dir.join("checksums.sha256"), checksums).unwrap();
-        let qual = json!({
-            "schema_version": 1,
-            "repository": candidate::REPOSITORY,
-            "distribution": candidate::DISTRIBUTION,
-            "version": version,
-            "mode": "public",
-            "source_sha": "1".repeat(40),
-            "run_id": 49720767660_u64,
-            "run_attempt": 1_u64,
-            "artifacts": {
-                (wheel_name.as_str()): {"sha256": wheel_sha, "size": wheel_bytes.len()},
-                (sdist_name.as_str()): {"sha256": sdist_sha, "size": sdist_bytes.len()},
-            },
-        });
-        fs::write(
-            dir.join("qualification.json"),
-            serde_json::to_vec(&qual).unwrap(),
-        )
-        .unwrap();
+        candidate::tests::write_qualified_dist(dir, version, "public", false);
         candidate::load_candidate_dir(dir, version).unwrap()
     }
 
@@ -1315,7 +1287,6 @@ mod tests {
         verified: &candidate::VerifiedCandidate,
         verifier_sha: &str,
         workers: usize,
-        odaq_source: &str,
         mcgill: &receipt::McgillProvenance,
     ) -> serde_json::Value {
         let zero = json!({
@@ -1367,7 +1338,6 @@ mod tests {
             observed_wheel: &verified.wheel_sha256,
             verifier_sha,
             observer_sha: candidate::PINNED_OBSERVER_SHA,
-            odaq_source,
             manifest_sha256: receipt::PINNED_MANIFEST_SHA256,
             runtime: &runtime,
             host: &host,
@@ -1479,7 +1449,6 @@ mod tests {
                         verified,
                         &self.verifier_sha,
                         config.workers,
-                        &config.odaq_source,
                         &receipt::McgillProvenance::Fresh {
                             answers_sha256: None,
                         },
@@ -1822,10 +1791,7 @@ mod tests {
             .map(|a| a.to_string_lossy().into_owned())
             .collect();
         assert!(text.windows(2).any(|w| w == ["--workers", "32"]));
-        assert!(
-            text.windows(2)
-                .any(|w| w == ["--odaq-source", source::DEFAULT_HUB_REVISION])
-        );
+        assert!(!text.iter().any(|s| s == "--odaq-source"));
         assert!(text.windows(2).any(|w| w == ["--receipt-out", "/out/odaq.json"]));
         assert!(
             text.windows(2)
@@ -2333,14 +2299,13 @@ mod tests {
             &verified,
             &verifier_sha,
             32,
-            source::DEFAULT_HUB_REVISION,
             &receipt::McgillProvenance::Fresh {
                 answers_sha256: Some(answer_sha),
             },
         );
         let staged_json = staged.join("odaq.json");
         let staged_sha = staged.join("odaq.sha256");
-        let expected_digest =
+        let staged_digest =
             receipt::write_release_receipt(&doc, &staged_json, &staged_sha).unwrap();
 
         let cfg = Config {
@@ -2364,7 +2329,7 @@ mod tests {
             &staged_json,
             &staged_sha,
             &stage,
-            true,
+            Some(source::DEFAULT_HUB_REVISION),
             &cfg,
             &"9".repeat(40),
             observer_sha,
@@ -2379,7 +2344,7 @@ mod tests {
             &staged_json,
             &staged_sha,
             &stage,
-            true,
+            Some(source::DEFAULT_HUB_REVISION),
             &cfg,
             &verifier_sha,
             observer_sha,
@@ -2396,7 +2361,7 @@ mod tests {
             &staged_json,
             &staged_sha,
             &stage,
-            true,
+            Some(source::DEFAULT_HUB_REVISION),
             &cfg,
             &verifier_sha,
             observer_sha,
@@ -2415,7 +2380,7 @@ mod tests {
             &staged_json,
             &staged_sha,
             &stage,
-            true,
+            Some(source::DEFAULT_HUB_REVISION),
             &cfg,
             &verifier_sha,
             observer_sha,
@@ -2434,14 +2399,14 @@ mod tests {
             &staged_json,
             &staged_sha,
             &stage,
-            true,
+            Some(source::DEFAULT_HUB_REVISION),
             &cfg,
             &verifier_sha,
             observer_sha,
             &verified,
         )
         .unwrap();
-        assert_eq!(published_digest, expected_digest);
+        assert_ne!(published_digest, staged_digest);
         let mut names: Vec<_> = fs::read_dir(&out)
             .unwrap()
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
@@ -2459,19 +2424,51 @@ mod tests {
                 & 0o777,
             0o600
         );
-        let (verified_digest, _) = receipt::verify_release_receipt_files(
+        let (verified_digest, published) = receipt::verify_release_receipt_files(
             &out.join("odaq.json"),
             Some(&out.join("odaq.sha256")),
         )
         .unwrap();
-        assert_eq!(verified_digest, expected_digest);
+        assert_eq!(verified_digest, published_digest);
+        assert_eq!(published["odaq_source"]["dataset"], source::DEFAULT_HUB_DATASET);
+        assert_eq!(published["odaq_source"]["revision"], source::DEFAULT_HUB_REVISION);
+        assert!(receipt::publication_bytes(published, None).is_err());
+
+        // Reusing the same staged data must not infer origin from a requested source.
+        for configured in [source::DEFAULT_HUB_REVISION, source::EXPLICIT_ZENODO_SOURCE] {
+            let reused_dir = TempDir::new("unattributed");
+            let reused = Config {
+                out_dir: reused_dir.0.clone(),
+                odaq_source: configured.to_owned(),
+                ..cfg.clone()
+            };
+            let reused_digest = verify_and_publish_outputs(
+                &staged_json,
+                &staged_sha,
+                &stage,
+                None,
+                &reused,
+                &verifier_sha,
+                observer_sha,
+                &verified,
+            )
+            .unwrap();
+            assert_eq!(reused_digest, staged_digest);
+            let (_, output) = receipt::verify_release_receipt_files(
+                &reused.out_dir.join("odaq.json"),
+                Some(&reused.out_dir.join("odaq.sha256")),
+            ).unwrap();
+            assert_eq!(output["odaq_source"]["dataset"], "unknown");
+            assert_eq!(output["odaq_source"]["revision"], "unknown");
+            assert_eq!(output["odaq_source"]["manifest_sha256"], receipt::PINNED_MANIFEST_SHA256);
+        }
 
         // 6. Second publication into the same OUT_DIR refuses to overwrite existing files.
         let (code, _) = verify_and_publish_outputs(
             &staged_json,
             &staged_sha,
             &stage,
-            true,
+            Some(source::DEFAULT_HUB_REVISION),
             &cfg,
             &verifier_sha,
             observer_sha,

@@ -841,19 +841,17 @@ fn standalone_receipt_cli_options_and_negative_controls() {
     let rev = source::DEFAULT_HUB_REVISION;
     let fake_sha = "a".repeat(40);
 
-    let cmd = format!(
-        "product --candidate-dir cand --stage stage --workers 32 \
+    let cmd = "product --candidate-dir cand --stage stage --workers 32 \
          --receipt-out out/odaq.json --receipt-sha256-out out/odaq.sha256 \
-         --odaq-source {rev} --setup-seconds 1.5 --acquire-seconds 2.25"
-    );
-    let opts = parse(&cmd, true, false).unwrap();
+         --setup-seconds 1.5 --acquire-seconds 2.25";
+    let opts = parse(cmd, true, false).unwrap();
     assert_eq!(opts.workers, 32);
     assert_eq!(opts.receipt_out, Some(PathBuf::from("out/odaq.json")));
     assert_eq!(
         opts.receipt_sha256_out,
         Some(PathBuf::from("out/odaq.sha256"))
     );
-    assert_eq!(opts.odaq_source.as_deref(), Some(rev));
+    assert!(parse(&format!("{cmd} --odaq-source {rev}"), true, false).is_err());
     assert_eq!(opts.setup_seconds, 1.5);
     assert_eq!(opts.acquire_seconds, 2.25);
 
@@ -1091,7 +1089,6 @@ fn verify_receipt_subcommand_accepts_valid_and_rejects_tampered() {
         run_attempt: Some("1".to_owned()),
         artifact_id: None,
         artifact_digest: None,
-        odaq_source: None,
     };
     let zero = json!({"avg_mod_diff_1b": 0.0, "adb_b": 0.0, "raw": 0.0, "clipped": 0.0});
     let by_cond = json!({"DE": zero, "LP": zero, "PE": zero, "SH": zero, "TM": zero, "UN": zero});
@@ -1130,7 +1127,6 @@ fn verify_receipt_subcommand_accepts_valid_and_rejects_tampered() {
         observed_wheel: &cand.wheel_sha256,
         verifier_sha: &"3".repeat(40),
         observer_sha: candidate::PINNED_OBSERVER_SHA,
-        odaq_source: acquire::DEFAULT_HUB_REVISION,
         manifest_sha256: receipt::PINNED_MANIFEST_SHA256,
         runtime: &runtime,
         host: &host,
@@ -1170,6 +1166,52 @@ fn verify_receipt_subcommand_accepts_valid_and_rejects_tampered() {
         ]),
         Some(ExitCode::SUCCESS)
     );
+
+    // Even a consistent receipt and sidecar cannot supply external expectations.
+    let digest = candidate::sha256_hex(&fs::read(&receipt_path).unwrap());
+    let mut args = vec![
+        OsString::from("--verify-receipt"),
+        receipt_path.as_os_str().to_owned(),
+        OsString::from("--receipt-sha256"),
+        sha_path.as_os_str().to_owned(),
+    ];
+    let label = |args: &[OsString]| {
+        let (_, _, pins) = receipt_options(&args[1..]).unwrap();
+        pins.check(&digest, &doc).unwrap()
+    };
+    assert_eq!(label(&args), "VALID RECEIPT");
+    for (flag, value) in [
+        ("--expected-wheel-sha256", cand.wheel_sha256.as_str()),
+        ("--expected-source-sha", cand.source_sha.as_str()),
+        ("--expected-verifier-sha", doc["verifier_sha"].as_str().unwrap()),
+        ("--expected-sha256", digest.as_str()),
+    ] {
+        assert_eq!(label(&args), "VALID RECEIPT");
+        args.push(flag.into());
+        assert_eq!(maybe_verify_receipt(&args), Some(ExitCode::from(2)));
+        args.push("A".repeat(value.len()).into());
+        assert_eq!(maybe_verify_receipt(&args), Some(ExitCode::from(2)));
+        *args.last_mut().unwrap() = "0".repeat(value.len()).into();
+        assert_eq!(maybe_verify_receipt(&args), Some(ExitCode::FAILURE));
+        *args.last_mut().unwrap() = value.into();
+        assert_eq!(maybe_verify_receipt(&args), Some(ExitCode::SUCCESS));
+        let mut duplicate = args.clone();
+        duplicate.extend([OsString::from(flag), OsString::from(value)]);
+        assert_eq!(maybe_verify_receipt(&duplicate), Some(ExitCode::from(2)));
+    }
+    assert_eq!(label(&args), "MATCHED ALL PINS");
+
+    // Replace the receipt and its sidecar together. Without a trusted digest,
+    // the file pair is still internally valid, with identical release pins.
+    let other = dir.join("other.json");
+    let other_sha = dir.join("other.sha256");
+    let mut changed = doc.clone();
+    changed["runtime"]["cpu_cores"] = json!(64);
+    receipt::write_release_receipt(&changed, &other, &other_sha).unwrap();
+    args[1] = other.into_os_string();
+    args[3] = other_sha.into_os_string();
+    assert_eq!(maybe_verify_receipt(&args[..4]), Some(ExitCode::SUCCESS));
+    assert_eq!(maybe_verify_receipt(&args), Some(ExitCode::FAILURE));
 
     // Tampered receipt fails closed.
     let raw = fs::read_to_string(&receipt_path).unwrap();
@@ -1226,11 +1268,8 @@ fn verify_receipt_subcommand_accepts_valid_and_rejects_tampered() {
 fn cli_options_reject_duplicate_flags_and_inline_values_on_booleans() {
     let parse =
         |s: &str, extend, hosted| options(s.split_whitespace().map(String::from), extend, hosted);
-    let rev = source::DEFAULT_HUB_REVISION;
-    let base = format!(
-        "product --candidate-dir cand --stage stage --workers 32 --receipt-out out/odaq.json \
-         --receipt-sha256-out out/odaq.sha256 --odaq-source {rev} --setup-seconds 1.0 --acquire-seconds 2.0"
-    );
+    let base = "product --candidate-dir cand --stage stage --workers 32 --receipt-out out/odaq.json \
+         --receipt-sha256-out out/odaq.sha256 --setup-seconds 1.0 --acquire-seconds 2.0";
     for dup in [
         format!("{base} --receipt-out other.json"),
         format!("{base} --receipt-sha256-out other.sha256"),
@@ -2097,7 +2136,6 @@ fn study_enforces_toctou_checkout_stability_and_writes_verified_release_receipt(
         run_attempt: Some("1".to_owned()),
         artifact_id: None,
         artifact_digest: None,
-        odaq_source: None,
     };
 
     // 1. TOCTOU negative control: mutating the verifier checkout mid-replay MUST fail.
@@ -2157,7 +2195,6 @@ fn study_enforces_toctou_checkout_stability_and_writes_verified_release_receipt(
         answers: None,
         receipt_out: Some(receipt_out.clone()),
         receipt_sha256_out: Some(sha_out.clone()),
-        odaq_source: Some(source::DEFAULT_HUB_REVISION.to_owned()),
         setup_seconds: 1.25,
         acquire_seconds: 2.5,
     };
@@ -2197,6 +2234,8 @@ fn study_enforces_toctou_checkout_stability_and_writes_verified_release_receipt(
     assert_eq!(digest.len(), 64);
     assert_eq!(verified_doc["trials"], 210);
     assert_eq!(verified_doc["retained_frames"], 121_191);
+    assert_eq!(verified_doc["odaq_source"]["dataset"], "unknown");
+    assert_eq!(verified_doc["odaq_source"]["revision"], "unknown");
     let replay_s = verified_doc["timings_s"]["replay_s"].as_f64().unwrap();
     let total_s = verified_doc["timings_s"]["total_s"].as_f64().unwrap();
     assert!(
@@ -2217,7 +2256,6 @@ fn study_enforces_toctou_checkout_stability_and_writes_verified_release_receipt(
         answers: None,
         receipt_out: None,
         receipt_sha256_out: None,
-        odaq_source: None,
         setup_seconds: 0.0,
         acquire_seconds: 0.0,
     };
@@ -2288,7 +2326,6 @@ fn pass_and_run_orchestrate_compare_reuse_save_answers_and_wheel_only_modes() {
         answers: None,
         receipt_out: None,
         receipt_sha256_out: None,
-        odaq_source: None,
         setup_seconds: 0.0,
         acquire_seconds: 0.0,
     };
@@ -2967,7 +3004,6 @@ fn study_reconciles_observer_inventory_against_authenticated_manifest() {
         answers: None,
         receipt_out: None,
         receipt_sha256_out: None,
-        odaq_source: None,
         setup_seconds: 0.0,
         acquire_seconds: 0.0,
     };
@@ -3117,7 +3153,6 @@ fn study_and_decisions_reject_physically_impossible_past_eof_schedule() {
         answers: None,
         receipt_out: None,
         receipt_sha256_out: None,
-        odaq_source: None,
         setup_seconds: 0.0,
         acquire_seconds: 0.0,
     };
@@ -3239,7 +3274,6 @@ fn record_and_study_reject_matching_uncalibrated_april_2020_scores() {
         answers: None,
         receipt_out: None,
         receipt_sha256_out: None,
-        odaq_source: None,
         setup_seconds: 0.0,
         acquire_seconds: 0.0,
     };
@@ -3309,7 +3343,6 @@ fn runtime_provenance_is_validated_before_logging_and_aliased_receipt_paths_are_
         answers: None,
         receipt_out: None,
         receipt_sha256_out: None,
-        odaq_source: None,
         setup_seconds: 0.0,
         acquire_seconds: 0.0,
     };

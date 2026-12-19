@@ -287,12 +287,25 @@ requiring `GITHUB_STEP_SUMMARY` or `GITHUB_OUTPUT`. Both `replay_odaq
 and `historical_product_sha` strictly from clean git checkouts and refuse
 asserted overrides. `--candidate-dir DIR` verifies either an unpacked
 `qualified-dist` directory (`qualification.json`, `checksums.sha256`, sdist,
-wheel, and optional `evidence.json`) or a legacy `identity.json` directory. The
-receipt records whether all 194 McGill pairs ran fresh
+wheel, and `evidence.json` whenever declared) or a legacy `identity.json`
+directory. We use the [same archive checks](../release/bundle.rs) in both
+layouts, including wheel RECORD hashes, distribution metadata and agreement
+on the metrics extra. Only a private legacy rehearsal can omit the sdist.
+When CPU evidence accompanies the archives we validate the
+[recorded observations](../release/cpu_evidence.rs). We still need an
+independent record of the archive hashes to identify the approved build.
+
+We report the checked manifest SHA-256 for every stage. A standalone replay
+only reads the stage, so its dataset and revision are both `unknown`.
+When `make odaq-release` completes a fresh Hub acquisition it records the
+observed source in the final published receipt and recomputes its digest.
+For an existing `STAGE_DIR` or `DEVBOX_DATA_DIR/stage` we retain `unknown`,
+even if the caller specified a requested source or the candidate declared one.
+The receipt records whether all 194 McGill pairs ran fresh
 (`mcgill.provenance = "fresh"`) or whether 4 fresh Octave pilot controls
 verified 190 reused pairs against a pinned `mcgill.answers_sha256`
 (`mcgill.provenance = "reused"`). We check any emitted receipt offline with
-`replay_odaq --verify-receipt odaq.json --receipt-sha256 odaq.sha256`.
+[an independent set of receipt and release pins](../../docs/release.md#checking-a-standalone-receipt).
 
 ## When will the replay finish?
 

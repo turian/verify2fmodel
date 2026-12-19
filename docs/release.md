@@ -219,16 +219,39 @@ Each standalone `odaq.json` receipt observes `verifier_sha`, `observer_sha`,
 and `historical_product_sha` strictly from clean git checkouts (never from
 caller-supplied overrides or `qualification.json` fallbacks) and binds the
 candidate source commit, both candidate archive filenames and SHA-256 digests,
-the Hub dataset and commit with the staged manifest digest, the McGill archive
+the staged manifest digest, the McGill archive
 digest and explicit provenance (`fresh` 194-pair vs `reused` 4-fresh +
 190-reused with `answers_sha256`), runtime versions (`python`, `torch`,
 `octave`, `ffmpeg`, `workers`, `cpu_cores`, `cpu_model`), full 210-trial /
 194-pair / 22-reference / 121,191-frame coverage, overall and per-condition
 error maxima, budget verdict (`PASS`), and separate wall-clock timings
 (`setup_s`, `acquire_s`, `replay_s`, `cpu_s`, `mcgill_s`, `total_s`), with no
-private audio, per-trial predictions, or host paths. We verify an emitted
-receipt offline with
+private audio, per-trial predictions, or host paths.
+
+When this run acquires the Hub data we record its dataset and revision in the
+published receipt. Otherwise both fields are `unknown`. The manifest identifies
+the decoded audio but cannot establish whether a reused stage came from
+Zenodo or the Hub. We use the digest from the final `odaq.sha256` in
+`OUT_DIR`, since the intermediate replay cannot observe acquisition.
+
+### Checking a standalone receipt
+
+We can check structure, budgets and sidecar consistency offline with
 `replay_odaq --verify-receipt odaq.json --receipt-sha256 odaq.sha256`.
+The result `VALID RECEIPT` alone cannot identify an approved build. To check
+provenance, we obtain the expected values independently from the reviewed
+release record and the trusted record of the qualification run.
+
+```sh
+replay_odaq --verify-receipt odaq.json --receipt-sha256 odaq.sha256 --expected-sha256 "$RECEIPT_SHA256" --expected-wheel-sha256 "$WHEEL_SHA256" --expected-source-sha "$SOURCE_SHA" --expected-verifier-sha "$VERIFIER_SHA"
+```
+
+We reject every mismatched pin, even when the receipt and sidecar agree.
+We print `MATCHED ALL PINS` only with all four comparisons. Fewer pins
+still give `VALID RECEIPT` on success. We use the verifier commit observed
+during replay. A build workflow can reference a different verifier commit
+in `candidate.qualification_verifier_sha`. Neither outcome authorizes
+publication. The product checks its own release requirements separately.
 
 Relaxed saved-answers rule: `--save-answers` and `--reuse-answers <SHA256>`
 runs can now emit a standalone `schema_version: 2` release receipt when paired

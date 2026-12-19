@@ -40,9 +40,9 @@ const PINNED_MCGILL: &str = "3ea1d0d6edc72ca5a13566369e011c35a485c81d72b0d4812e6
 const MAX_OBSERVER_LINE: u64 = 64 << 20;
 const PROBABILITY_TOLERANCE: f64 = 1e-9;
 const THREADS: [&str; 3] = ["OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"];
-const USAGE: &str = "replay_odaq PRODUCT [--candidate-dir DIR] [--check-wheel-only | --stage DIR] [--workers 4|16|24|32] [--timing-only | --compare-reuse | --save-answers | --reuse-answers SHA256] [--receipt-out PATH [--receipt-sha256-out PATH] [--odaq-source REVISION|zenodo] [--setup-seconds SECS] [--acquire-seconds SECS]]";
+const USAGE: &str = "replay_odaq PRODUCT [--candidate-dir DIR] [--check-wheel-only | --stage DIR] [--workers 4|16|24|32] [--timing-only | --compare-reuse | --save-answers | --reuse-answers SHA256] [--receipt-out PATH [--receipt-sha256-out PATH] [--setup-seconds SECS] [--acquire-seconds SECS]]";
 const VERIFY_RECEIPT_USAGE: &str =
-    "replay_odaq --verify-receipt PATH [--receipt-sha256 PATH]";
+    "replay_odaq --verify-receipt PATH [--receipt-sha256 PATH] [--expected-sha256 HASH] [--expected-wheel-sha256 HASH] [--expected-source-sha COMMIT] [--expected-verifier-sha COMMIT]";
 const PILOT: [(&str, usize); 4] = [
     ("DE_ElephantsDream_LD0/", 0),
     ("LP_11_guitar/", 2),
@@ -251,7 +251,6 @@ struct Options {
     answers: Option<answers::Mode>,
     receipt_out: Option<PathBuf>,
     receipt_sha256_out: Option<PathBuf>,
-    odaq_source: Option<String>,
     setup_seconds: f64,
     acquire_seconds: f64,
 }
@@ -269,7 +268,6 @@ fn options(mut args: impl Iterator<Item = String>, extend: bool, hosted: bool) -
     let mut answers = None;
     let mut receipt_out = None;
     let mut receipt_sha256_out = None;
-    let mut odaq_source = None;
     let mut setup_seconds: Option<f64> = None;
     let mut acquire_seconds: Option<f64> = None;
     while let Some(arg) = args.next() {
@@ -298,11 +296,6 @@ fn options(mut args: impl Iterator<Item = String>, extend: bool, hosted: bool) -
             "--receipt-out" if receipt_out.is_none() => receipt_out = Some(PathBuf::from(value()?)),
             "--receipt-sha256-out" if receipt_sha256_out.is_none() => {
                 receipt_sha256_out = Some(PathBuf::from(value()?))
-            }
-            "--odaq-source" if odaq_source.is_none() => {
-                let selected = value()?;
-                source::select_source(&selected).map_err(|()| USAGE)?;
-                odaq_source = Some(selected);
             }
             "--setup-seconds" if setup_seconds.is_none() => {
                 setup_seconds = Some(parse_non_negative_seconds(&value()?)?);
@@ -356,7 +349,6 @@ fn options(mut args: impl Iterator<Item = String>, extend: bool, hosted: bool) -
         answers,
         receipt_out,
         receipt_sha256_out,
-        odaq_source,
         setup_seconds: match setup_seconds {
             Some(v) => v,
             None => env_seconds("ODAQ_SETUP_SECONDS")?,
@@ -1522,11 +1514,6 @@ fn study(
         };
         let mcgill_provenance =
             mcgill_provenance_for_receipt(args.answers.as_ref(), saved_digest)?;
-        let odaq_source = args
-            .odaq_source
-            .as_deref()
-            .or(verified.odaq_source.as_deref())
-            .unwrap_or(source::DEFAULT_HUB_REVISION);
         let host = receipt::HostInfo::detect();
         let timings = receipt::Timings {
             setup_s: args.setup_seconds,
@@ -1541,7 +1528,6 @@ fn study(
             observed_wheel: wheel,
             verifier_sha: &verifier_sha,
             observer_sha: &observer_sha,
-            odaq_source,
             manifest_sha256: pin,
             runtime: &runtime,
             host: &host,
@@ -1647,6 +1633,69 @@ fn run(args: Options, env: &mut ReplayEnv) -> Result<()> {
     Ok(())
 }
 
+#[derive(Default)]
+struct ReceiptPins<'a> {
+    receipt: Option<&'a str>,
+    wheel: Option<&'a str>,
+    source: Option<&'a str>,
+    verifier: Option<&'a str>,
+}
+
+impl ReceiptPins<'_> {
+    fn check(&self, digest: &str, doc: &Value) -> Result<&'static str> {
+        let checks = [
+            (self.receipt, Some(digest), "receipt SHA-256"),
+            (self.wheel, doc["candidate"]["wheel_sha256"].as_str(), "wheel SHA-256"),
+            (self.source, doc["source_sha"].as_str(), "source commit"),
+            (self.verifier, doc["verifier_sha"].as_str(), "verifier commit"),
+        ];
+        let mut complete = true;
+        for (expected, actual, field) in checks {
+            if expected.is_none() {
+                complete = false;
+            } else if actual != expected {
+                return Err(format!("expected {field} mismatch").into());
+            }
+        }
+        Ok(if complete { "MATCHED ALL PINS" } else { "VALID RECEIPT" })
+    }
+}
+
+fn receipt_options(args: &[OsString]) -> Option<(PathBuf, Option<PathBuf>, ReceiptPins<'_>)> {
+    let mut receipt_path = None;
+    let mut sha256_path = None;
+    let mut pins = ReceiptPins::default();
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        if !arg.as_encoded_bytes().starts_with(b"-") {
+            if receipt_path.replace(PathBuf::from(arg)).is_some() {
+                return None;
+            }
+            continue;
+        }
+        let value = iter.next()?;
+        if value.as_encoded_bytes().starts_with(b"-") {
+            return None;
+        }
+        let (slot, len) = match arg.to_str()? {
+            "--receipt-sha256" if sha256_path.is_none() => {
+                sha256_path = Some(PathBuf::from(value));
+                continue;
+            }
+            "--expected-sha256" => (&mut pins.receipt, 64),
+            "--expected-wheel-sha256" => (&mut pins.wheel, 64),
+            "--expected-source-sha" => (&mut pins.source, 40),
+            "--expected-verifier-sha" => (&mut pins.verifier, 40),
+            _ => return None,
+        };
+        let text = value.to_str()?;
+        if !candidate::is_lower_hex(text, len) || slot.replace(text).is_some() {
+            return None;
+        }
+    }
+    Some((receipt_path?, sha256_path, pins))
+}
+
 fn maybe_verify_receipt(args: &[OsString]) -> Option<ExitCode> {
     if args.first().and_then(|a| a.to_str()) != Some("--verify-receipt") {
         return None;
@@ -1655,34 +1704,15 @@ fn maybe_verify_receipt(args: &[OsString]) -> Option<ExitCode> {
         println!("{VERIFY_RECEIPT_USAGE}");
         return Some(ExitCode::SUCCESS);
     }
-    let mut receipt_path: Option<PathBuf> = None;
-    let mut sha256_path: Option<PathBuf> = None;
-    let mut iter = args[1..].iter();
-    while let Some(arg) = iter.next() {
-        if arg == "--receipt-sha256" {
-            if sha256_path.is_some() {
-                eprintln!("{VERIFY_RECEIPT_USAGE}");
-                return Some(ExitCode::from(2));
-            }
-            let Some(val) = iter.next() else {
-                eprintln!("{VERIFY_RECEIPT_USAGE}");
-                return Some(ExitCode::from(2));
-            };
-            sha256_path = Some(PathBuf::from(val));
-        } else if arg.to_str().is_some_and(|s| s.starts_with('-')) || receipt_path.is_some() {
-            eprintln!("{VERIFY_RECEIPT_USAGE}");
-            return Some(ExitCode::from(2));
-        } else {
-            receipt_path = Some(PathBuf::from(arg));
-        }
-    }
-    let Some(receipt_path) = receipt_path else {
+    let Some((receipt_path, sha256_path, pins)) = receipt_options(&args[1..]) else {
         eprintln!("{VERIFY_RECEIPT_USAGE}");
         return Some(ExitCode::from(2));
     };
-    match receipt::verify_release_receipt_files(&receipt_path, sha256_path.as_deref()) {
-        Ok((digest, _)) => {
-            println!("PASS {digest}");
+    let result = receipt::verify_release_receipt_files(&receipt_path, sha256_path.as_deref())
+        .and_then(|(digest, doc)| Ok((pins.check(&digest, &doc)?, digest)));
+    match result {
+        Ok((label, digest)) => {
+            println!("{label} {digest}");
             Some(ExitCode::SUCCESS)
         }
         Err(error) => {

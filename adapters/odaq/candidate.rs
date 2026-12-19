@@ -1,4 +1,8 @@
 //! Verify a local release candidate directory offline without GitHub API access.
+#[allow(dead_code)]
+#[path = "../release/bundle.rs"]
+mod bundle;
+
 use super::Result;
 use super::fixtures;
 use super::source;
@@ -58,7 +62,6 @@ pub struct VerifiedCandidate {
     pub run_attempt: Option<String>,
     pub artifact_id: Option<String>,
     pub artifact_digest: Option<String>,
-    pub odaq_source: Option<String>,
 }
 
 pub fn is_lower_hex(value: &str, len: usize) -> bool {
@@ -101,7 +104,8 @@ fn read_regular_file(path: &Path, reason: &'static str) -> Result<Vec<u8>> {
     if !meta.is_file() {
         return Err(reason.into());
     }
-    fs::read(path).map_err(|_| reason.into())
+    let file = fs::File::open(path).map_err(|_| reason)?;
+    bundle::read_bounded(file, meta.len(), bundle::MAX_MEMBER).map_err(|_| reason.into())
 }
 
 fn require_str<'a>(value: &'a Value, reason: &'static str) -> Result<&'a str> {
@@ -220,33 +224,25 @@ fn load_legacy_identity(dir: &Path, expected_version: &str) -> Result<VerifiedCa
     {
         return Err("candidate version mismatch".into());
     }
-    let mut wheels = Vec::new();
-    for entry in fs::read_dir(dir).map_err(|_| "wheel directory")? {
-        let path = entry.map_err(|_| "wheel entry")?.path();
-        if path.extension().is_some_and(|ext| ext == "whl") {
-            wheels.push(path);
-        }
-    }
-    let [wheel_path] = wheels.as_slice() else {
-        return Err("expected one wheel".into());
-    };
-    let wheel_bytes = read_regular_file(wheel_path, "missing candidate wheel")?;
+    let wheel_name = wheel_filename(expected_version);
+    let wheel_path = dir.join(&wheel_name);
+    let wheel_bytes = read_regular_file(&wheel_path, "missing candidate wheel")?;
     if sha256_hex(&wheel_bytes) != wheel_sha256 {
         return Err("candidate wheel digest mismatch".into());
     }
-    let wheel_name = wheel_path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .ok_or("candidate wheel name")?
-        .to_owned();
     let expected_sdist = sdist_filename(expected_version);
     let sdist_path = dir.join(&expected_sdist);
-    if fs::symlink_metadata(&sdist_path).is_ok() {
-        let sdist_bytes = read_regular_file(&sdist_path, "missing candidate sdist")?;
-        if sha256_hex(&sdist_bytes) != sdist_sha256 {
-            return Err("candidate sdist digest mismatch".into());
+    let sdist_bytes = match fs::symlink_metadata(&sdist_path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && mode == "private" => None,
+        _ => {
+            let bytes = read_regular_file(&sdist_path, "missing candidate sdist")?;
+            if sha256_hex(&bytes) != sdist_sha256 {
+                return Err("candidate sdist digest mismatch".into());
+            }
+            Some(bytes)
         }
-    }
+    };
+    bundle::check_archives(&wheel_path, &wheel_bytes, sdist_bytes.as_deref())?;
     let opt_str = |key: &str| identity.get(key).and_then(Value::as_str).map(str::to_owned);
     Ok(VerifiedCandidate {
         layout: Layout::LegacyIdentity,
@@ -257,7 +253,7 @@ fn load_legacy_identity(dir: &Path, expected_version: &str) -> Result<VerifiedCa
         mode: mode.to_owned(),
         source_sha: source_sha.to_owned(),
         verifier_sha: Some(verifier_sha.to_owned()),
-        wheel_path: wheel_path.clone(),
+        wheel_path,
         wheel_filename: wheel_name,
         wheel_sha256: wheel_sha256.to_owned(),
         sdist_filename: expected_sdist,
@@ -266,7 +262,6 @@ fn load_legacy_identity(dir: &Path, expected_version: &str) -> Result<VerifiedCa
         run_attempt: opt_str("run_attempt"),
         artifact_id: opt_str("artifact_id"),
         artifact_digest: opt_str("artifact_digest"),
-        odaq_source: opt_str("odaq_source"),
     })
 }
 
@@ -362,19 +357,6 @@ fn load_qualified_dist(dir: &Path, expected_version: &str) -> Result<VerifiedCan
     let (wheel_sha256, wheel_size) = parse_artifact(&expected_wheel)?;
     let (sdist_sha256, sdist_size) = parse_artifact(&expected_sdist)?;
 
-    // Reject unexpected extra wheel or source archives in the candidate directory.
-    for entry in fs::read_dir(dir).map_err(|_| "candidate directory")? {
-        let path = entry.map_err(|_| "candidate entry")?.path();
-        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
-            continue;
-        };
-        if (name.ends_with(".whl") && name != expected_wheel)
-            || (name.ends_with(".tar.gz") && name != expected_sdist)
-        {
-            return Err("unexpected candidate archive".into());
-        }
-    }
-
     let checksums_bytes = read_regular_file(
         &dir.join("checksums.sha256"),
         "missing candidate checksums.sha256",
@@ -397,8 +379,10 @@ fn load_qualified_dist(dir: &Path, expected_version: &str) -> Result<VerifiedCan
         return Err("candidate sdist digest mismatch".into());
     }
 
+    bundle::check_archives(&wheel_path, &wheel_bytes, Some(&sdist_bytes))?;
+
     let evidence_path = dir.join("evidence.json");
-    if fs::symlink_metadata(&evidence_path).is_ok() {
+    if evidence_sha256.is_some() || fs::symlink_metadata(&evidence_path).is_ok() {
         let ev_bytes = read_regular_file(&evidence_path, "candidate evidence.json")?;
         let expected_ev_sha = evidence_sha256.ok_or("candidate evidence_sha256")?;
         if sha256_hex(&ev_bytes) != expected_ev_sha {
@@ -420,6 +404,7 @@ fn load_qualified_dist(dir: &Path, expected_version: &str) -> Result<VerifiedCan
         {
             return Err("candidate evidence mismatch".into());
         }
+        bundle::validate_cpu_evidence(&ev).map_err(|e| format!("CPU evidence: {e}"))?;
     }
 
     let mut identity = json!({
@@ -457,7 +442,6 @@ fn load_qualified_dist(dir: &Path, expected_version: &str) -> Result<VerifiedCan
         run_attempt,
         artifact_id: None,
         artifact_digest: None,
-        odaq_source: None,
     })
 }
 
@@ -465,6 +449,17 @@ pub fn load_candidate_dir(dir: &Path, expected_version: &str) -> Result<Verified
     let clean: PathBuf = dir.components().collect();
     if !fs::symlink_metadata(&clean).is_ok_and(|m| m.is_dir()) {
         return Err("missing candidate directory".into());
+    }
+    let wheel = wheel_filename(expected_version);
+    let sdist = sdist_filename(expected_version);
+    for entry in fs::read_dir(&clean).map_err(|_| "candidate directory")? {
+        let name = entry.map_err(|_| "candidate entry")?.file_name();
+        let name = name.to_string_lossy();
+        if (name.ends_with(".whl") && name != wheel)
+            || (name.ends_with(".tar.gz") && name != sdist)
+        {
+            return Err("unexpected candidate archive".into());
+        }
     }
     let has_identity = fs::symlink_metadata(clean.join("identity.json")).is_ok();
     let has_qualification = fs::symlink_metadata(clean.join("qualification.json")).is_ok();
@@ -477,7 +472,7 @@ pub fn load_candidate_dir(dir: &Path, expected_version: &str) -> Result<Verified
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -502,11 +497,25 @@ mod tests {
         }
     }
 
-    fn write_qualified_dist(dir: &Path, version: &str, mode: &str, with_evidence: bool) -> Value {
+    pub(crate) fn write_qualified_dist(dir: &Path, version: &str, mode: &str, with_evidence: bool) -> Value {
+        write_dist_with_change(dir, version, mode, with_evidence, "")
+    }
+
+    fn write_dist_with_change(
+        dir: &Path, version: &str, mode: &str, with_evidence: bool, changed: &str,
+    ) -> Value {
         let wheel_name = wheel_filename(version);
         let sdist_name = sdist_filename(version);
-        let wheel_bytes = format!("fake-wheel-{version}").into_bytes();
-        let sdist_bytes = format!("fake-sdist-{version}").into_bytes();
+        let wheel_bytes = if changed == "invalid wheel" {
+            b"not a ZIP".to_vec()
+        } else {
+            bundle::tests::wheel_bytes(changed).unwrap()
+        };
+        let sdist_bytes = if changed == "invalid sdist" {
+            b"not a tarball".to_vec()
+        } else {
+            bundle::tests::source_bytes(changed).unwrap()
+        };
         let wheel_sha = sha256_hex(&wheel_bytes);
         let sdist_sha = sha256_hex(&sdist_bytes);
         fs::write(dir.join(&wheel_name), &wheel_bytes).unwrap();
@@ -519,7 +528,7 @@ mod tests {
         let verifier_sha = "2".repeat(40);
         let evidence = json!({
             "schema": 1,
-            "reference_cpu": {"status": "passed"},
+            "reference_cpu": bundle::tests::cpu_fixture(),
             "commit": source_sha,
             "version": version,
             "artifacts": {
@@ -562,6 +571,44 @@ mod tests {
         )
         .unwrap();
         qual
+    }
+
+    #[test]
+    fn rejects_status_only_cpu_evidence_even_with_updated_digest() {
+        let dir = TempDir::new("status-only");
+        let mut qual = write_qualified_dist(&dir.0, CANDIDATE_VERSION, "public", true);
+        let path = dir.0.join("evidence.json");
+        let mut ev: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        ev["reference_cpu"] = json!({"status": "passed"});
+        let bytes = serde_json::to_vec(&ev).unwrap();
+        qual["evidence_sha256"] = json!(sha256_hex(&bytes));
+        fs::write(path, bytes).unwrap();
+        fs::write(dir.0.join("qualification.json"), qual.to_string()).unwrap();
+        let error = load_candidate_dir(&dir.0, CANDIDATE_VERSION).unwrap_err();
+        assert!(error.to_string().contains("CPU evidence"));
+        fs::remove_file(dir.0.join("evidence.json")).unwrap();
+        let missing = load_candidate_dir(&dir.0, CANDIDATE_VERSION).unwrap_err();
+        assert_eq!(missing.to_string(), "candidate evidence.json");
+    }
+
+    #[test]
+    fn rejects_structural_errors_even_after_rebinding_all_hashes() {
+        for changed in ["invalid wheel", "invalid sdist"] {
+            let dir = TempDir::new("invalid");
+            write_dist_with_change(&dir.0, CANDIDATE_VERSION, "public", true, changed);
+            assert!(load_candidate_dir(&dir.0, CANDIDATE_VERSION).is_err(), "{changed}");
+        }
+        for (changed, reason) in [
+            ("wheel version", "expected torch2fmodel"),
+            ("PKG-INFO", "expected torch2fmodel"),
+            ("pyproject.toml", "wrong sdist project"),
+            ("wheel metrics", "sdist and wheel metrics extra disagree"),
+        ] {
+            let dir = TempDir::new("rebound");
+            write_dist_with_change(&dir.0, CANDIDATE_VERSION, "public", true, changed);
+            let error = load_candidate_dir(&dir.0, CANDIDATE_VERSION).unwrap_err();
+            assert!(error.to_string().contains(reason), "{changed}: {error}");
+        }
     }
 
     #[test]
@@ -744,8 +791,8 @@ mod tests {
     #[test]
     fn verifies_legacy_identity_layout() {
         let dir = TempDir::new("legacy");
-        let wheel_bytes = b"legacy-wheel-bytes";
-        let sdist_bytes = b"legacy-sdist-bytes";
+        let wheel_bytes = &bundle::tests::wheel_bytes("").unwrap();
+        let sdist_bytes = &bundle::tests::source_bytes("").unwrap();
         let wheel_sha = sha256_hex(wheel_bytes);
         let sdist_sha = sha256_hex(sdist_bytes);
         fs::write(dir.0.join(wheel_filename(CANDIDATE_VERSION)), wheel_bytes).unwrap();
@@ -771,6 +818,27 @@ mod tests {
         assert_eq!(loaded.layout, Layout::LegacyIdentity);
         assert_eq!(loaded.wheel_sha256, wheel_sha);
         assert_eq!(loaded.sdist_sha256, sdist_sha);
+        let error = || {
+            load_candidate_dir(&dir.0, CANDIDATE_VERSION)
+                .unwrap_err()
+                .to_string()
+        };
+        let wrong = dir.0.join("wrong.whl");
+        fs::rename(&loaded.wheel_path, &wrong).unwrap();
+        assert_eq!(error(), "unexpected candidate archive");
+        fs::rename(&wrong, &loaded.wheel_path).unwrap();
+        fs::remove_file(dir.0.join(&loaded.sdist_filename)).unwrap();
+        assert_eq!(error(), "missing candidate sdist");
+        let mut private = identity;
+        private["mode"] = json!("private");
+        let meta = dir.0.join("identity.json");
+        fs::write(&meta, private.to_string()).unwrap();
+        load_candidate_dir(&dir.0, CANDIDATE_VERSION).unwrap();
+        let wrong = bundle::tests::wheel_bytes("wheel version").unwrap();
+        fs::write(&loaded.wheel_path, &wrong).unwrap();
+        private["wheel_sha256"] = json!(sha256_hex(&wrong));
+        fs::write(meta, private.to_string()).unwrap();
+        assert!(error().contains("expected torch2fmodel"));
     }
 
     #[test]
