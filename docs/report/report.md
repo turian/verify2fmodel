@@ -20,7 +20,7 @@ We built a clean-room native PyTorch implementation ([torch2fmodel](https://gith
 
 1. `torch2fmodel` reproduces pinned McGill `PQevalAudio-v1r0` to machine precision across all `16` official ITU-R BS.1387 conformance pairs (`≤ 2.22 × 10⁻¹⁶` CPU / `≤ 4.44 × 10⁻¹⁶` L4 CUDA on `ADBB` and `≤ 1.42 × 10⁻¹⁴` in `0.9.4` / `≤ 2.84 × 10⁻¹⁴` in `0.9.3` on `2f`).
 2. All `327` entries of ITU-R BS.1387-1/2 Table 6 agree between the two editions, and McGill departs from four of them. Live `GstPEAQ` (`7397e49f`) execution and exact `2^11` Shapley per-MOV attribution show `EHSB` dominance, are consistent with the concern in `HSU-ANT/gstpeaq#23` and overturn our prior `Total NMRB` conjecture.
-3. Class A engineering guards leave valid-domain scores unchanged. For example, we observed McGill’s modulation state decay into binary64 subnormals. In a separate test with `torch2fmodel`, flushing subnormals to zero changed `AvgModDiff1B`, `ADBB`, `2f`, VJP and HVP by `0 ULP`. Class B and C specification and calibration changes do move scores, so we keep them out of the default profile.
+3. With the runtime configuration fixed, Class A engineering guards leave scores unchanged for valid inputs. For example, we observed McGill’s modulation state decay into binary64 subnormals. In a separate test with `torch2fmodel`, flushing subnormals to zero changed `AvgModDiff1B`, `ADBB`, `2f`, VJP and HVP by `0 ULP`. Class B and C specification and calibration changes do move scores, so we keep them out of the default profile.
 4. The `69` deterministic psychoacoustic probes expose four blind spots, including a silent reference that scores `100.0`. Torcoli et al. (2021) boundary variants shift rank correlation `|ρ|` by at most `0.0207` across five open human listening corpora (`1,608` trials). Causal NISQA VoIP lag alignment closes `96.9%` of the `NISQA_TEST_P501` gap to `torchzimtohrli`.
 5. `torch2fmodel` runs `103×–116×` faster than persistent McGill Octave on one CPU thread and `~5,300×` faster batched on an NVIDIA L4 GPU. Section 6 maps the full GPU/CPU speed and memory frontier.
 6. We verify discrete boundary and geometry rules with **`59` Comparator-frozen Lean 4 theorems replayed across six independent kernels** (`57` core model + `2` Aeneas/Charon extracted Rust gate refinement theorems). Supporting checks include a hardened `159`-report full-name JSON axiom and `40`-keyword escape audit, `10` weakening controls (`9` core + `1` extracted gate) and `2` extra-axiom controls, `8` targeted Rust source mutants, `35`-fixture cross-language replay, and `63` constant-table negative controls.
@@ -347,7 +347,7 @@ The Lean proofs cover the discrete rules that decide which samples the model sco
 
 ### 7.3 Class A / Class B / Class C reference ledger governance (`OBSERVED`)
 
-We sort each finding by what a fix would change. Class A fixes leave valid-domain scores unchanged, Class B fixes move them, and Class C changes the regression, conformance or model definition. Only Class A fixes apply by default in `1.x`.
+We sort each finding by what a fix would change. With the runtime configuration fixed, Class A fixes preserve scores for valid inputs. Class B fixes can change those scores. Class C changes the regression, conformance or model definition. Only Class A fixes apply by default in `1.x`.
 
 | Class | Definition | 2f-model / PEAQ Basic findings | Default policy |
 | --- | --- | --- | --- |
