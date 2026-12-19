@@ -1375,7 +1375,7 @@ mod tests {
             mode: "public".to_owned(),
             source_sha: "1".repeat(40),
             verifier_sha: Some("2".repeat(40)),
-            wheel_path: PathBuf::from("/tmp/private-host/torch2fmodel-0.9.4-py3-none-any.whl"),
+            wheel_path: PathBuf::from("/tmp/private-host/torch2fmodel-0.9.5-py3-none-any.whl"),
             wheel_filename: wheel_filename(super::super::candidate::CANDIDATE_VERSION),
             wheel_sha256: "a".repeat(64),
             sdist_filename: sdist_filename(super::super::candidate::CANDIDATE_VERSION),
