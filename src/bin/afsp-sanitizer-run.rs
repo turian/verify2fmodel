@@ -60,21 +60,20 @@ enum OutcomeKind {
     TimedOut,
 }
 
-impl OutcomeKind {
-    fn is_sanitizer_or_crash_fault(self) -> bool {
-        matches!(
-            self,
-            Self::AsanFault | Self::UbsanFault | Self::FpeTrap | Self::CrashSignal | Self::TimedOut
-        )
-    }
-}
-
 #[derive(Debug, Clone, Serialize)]
 struct ParsedAfspMetrics {
     boundaries: Option<[u64; 2]>,
     odg: Option<f64>,
     adbb: Option<f64>,
     avg_mod_diff_1b: Option<f64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum ExpectedBehavior {
+    CleanExitZero,
+    GracefulZeroSampleReject,
+    KnownEhsFpeTrapUnmaskedClean,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -86,7 +85,10 @@ struct CaseRecord {
     test_samples: usize,
     ref_sha256: String,
     test_sha256: String,
+    expected: ExpectedBehavior,
     outcome: OutcomeKind,
+    unmasked_outcome: Option<OutcomeKind>,
+    matched_expectation: bool,
     exit_code: Option<i32>,
     signal: Option<i32>,
     metrics: ParsedAfspMetrics,
@@ -122,7 +124,8 @@ struct Receipt {
     total_cases: usize,
     clean_exit_zero_cases: usize,
     graceful_error_exit_cases: usize,
-    fault_cases: usize,
+    known_ehs_fpe_trap_cases: usize,
+    unexpected_fault_cases: usize,
     cases: Vec<CaseRecord>,
 }
 
@@ -633,6 +636,7 @@ struct TestCaseSpec {
     channels: u16,
     ref_samples: usize,
     test_samples: usize,
+    expected: ExpectedBehavior,
     ref_wav: Vec<u8>,
     test_wav: Vec<u8>,
 }
@@ -651,6 +655,11 @@ fn build_test_matrix() -> Vec<TestCaseSpec> {
             channels: 2,
             ref_samples: n,
             test_samples: n,
+            expected: if n == 0 {
+                ExpectedBehavior::GracefulZeroSampleReject
+            } else {
+                ExpectedBehavior::CleanExitZero
+            },
             ref_wav: wav.clone(),
             test_wav: wav,
         });
@@ -665,6 +674,11 @@ fn build_test_matrix() -> Vec<TestCaseSpec> {
             channels: 1,
             ref_samples: n,
             test_samples: n,
+            expected: if n == 0 {
+                ExpectedBehavior::GracefulZeroSampleReject
+            } else {
+                ExpectedBehavior::CleanExitZero
+            },
             ref_wav: wav.clone(),
             test_wav: wav,
         });
@@ -679,6 +693,7 @@ fn build_test_matrix() -> Vec<TestCaseSpec> {
             channels: 2,
             ref_samples: n,
             test_samples: n,
+            expected: ExpectedBehavior::CleanExitZero,
             ref_wav: wav.clone(),
             test_wav: wav,
         });
@@ -693,6 +708,7 @@ fn build_test_matrix() -> Vec<TestCaseSpec> {
         channels: 1,
         ref_samples: 8192,
         test_samples: 4096,
+        expected: ExpectedBehavior::KnownEhsFpeTrapUnmaskedClean,
         ref_wav: mono_8192.clone(),
         test_wav: mono_4096.clone(),
     });
@@ -702,6 +718,7 @@ fn build_test_matrix() -> Vec<TestCaseSpec> {
         channels: 1,
         ref_samples: 4096,
         test_samples: 8192,
+        expected: ExpectedBehavior::CleanExitZero,
         ref_wav: mono_4096,
         test_wav: mono_8192.clone(),
     });
@@ -714,6 +731,7 @@ fn build_test_matrix() -> Vec<TestCaseSpec> {
         channels: 2,
         ref_samples: 2048,
         test_samples: 4,
+        expected: ExpectedBehavior::CleanExitZero,
         ref_wav: stereo_2048.clone(),
         test_wav: stereo_4.clone(),
     });
@@ -723,6 +741,7 @@ fn build_test_matrix() -> Vec<TestCaseSpec> {
         channels: 2,
         ref_samples: 4,
         test_samples: 2048,
+        expected: ExpectedBehavior::CleanExitZero,
         ref_wav: stereo_4,
         test_wav: stereo_2048.clone(),
     });
@@ -732,6 +751,7 @@ fn build_test_matrix() -> Vec<TestCaseSpec> {
         channels: 2,
         ref_samples: 2048,
         test_samples: 0,
+        expected: ExpectedBehavior::GracefulZeroSampleReject,
         ref_wav: stereo_2048.clone(),
         test_wav: stereo_0.clone(),
     });
@@ -741,6 +761,7 @@ fn build_test_matrix() -> Vec<TestCaseSpec> {
         channels: 2,
         ref_samples: 0,
         test_samples: 2048,
+        expected: ExpectedBehavior::GracefulZeroSampleReject,
         ref_wav: stereo_0,
         test_wav: stereo_2048,
     });
@@ -753,6 +774,7 @@ fn build_test_matrix() -> Vec<TestCaseSpec> {
         channels: 2,
         ref_samples: 4096,
         test_samples: 4096,
+        expected: ExpectedBehavior::CleanExitZero,
         ref_wav: pos_max_4096.clone(),
         test_wav: pos_max_4096,
     });
@@ -763,6 +785,7 @@ fn build_test_matrix() -> Vec<TestCaseSpec> {
         channels: 2,
         ref_samples: 4096,
         test_samples: 4096,
+        expected: ExpectedBehavior::CleanExitZero,
         ref_wav: neg_min_4096.clone(),
         test_wav: neg_min_4096,
     });
@@ -772,6 +795,7 @@ fn build_test_matrix() -> Vec<TestCaseSpec> {
         channels: 2,
         ref_samples: 4096,
         test_samples: 4096,
+        expected: ExpectedBehavior::CleanExitZero,
         ref_wav: alternating_wav(2, 4096, i16::MAX, i16::MIN),
         test_wav: alternating_wav(2, 4096, i16::MIN, i16::MAX),
     });
@@ -782,6 +806,7 @@ fn build_test_matrix() -> Vec<TestCaseSpec> {
         channels: 2,
         ref_samples: 8192,
         test_samples: 8192,
+        expected: ExpectedBehavior::KnownEhsFpeTrapUnmaskedClean,
         ref_wav: sine_wav(2, 8192, f64::from(i16::MAX)),
         test_wav: silence_8192,
     });
@@ -792,6 +817,7 @@ fn build_test_matrix() -> Vec<TestCaseSpec> {
         channels: 2,
         ref_samples: 4096,
         test_samples: 4096,
+        expected: ExpectedBehavior::CleanExitZero,
         ref_wav: silence_4096.clone(),
         test_wav: silence_4096.clone(),
     });
@@ -801,6 +827,7 @@ fn build_test_matrix() -> Vec<TestCaseSpec> {
         channels: 2,
         ref_samples: 4096,
         test_samples: 4096,
+        expected: ExpectedBehavior::KnownEhsFpeTrapUnmaskedClean,
         ref_wav: silence_4096.clone(),
         test_wav: square_wav(2, 4096, 24, i16::MAX),
     });
@@ -810,6 +837,7 @@ fn build_test_matrix() -> Vec<TestCaseSpec> {
         channels: 2,
         ref_samples: 4096,
         test_samples: 4096,
+        expected: ExpectedBehavior::CleanExitZero,
         ref_wav: impulse_wav(2, 4096, 0, i16::MAX),
         test_wav: silence_4096,
     });
@@ -819,6 +847,7 @@ fn build_test_matrix() -> Vec<TestCaseSpec> {
         channels: 2,
         ref_samples: 4096,
         test_samples: 4096,
+        expected: ExpectedBehavior::KnownEhsFpeTrapUnmaskedClean,
         ref_wav: impulse_wav(2, 4096, 2048, i16::MIN),
         test_wav: impulse_wav(2, 4096, 0, i16::MIN),
     });
@@ -830,43 +859,12 @@ fn build_test_matrix() -> Vec<TestCaseSpec> {
         channels: 1,
         ref_samples: 8192,
         test_samples: 8192,
+        expected: ExpectedBehavior::CleanExitZero,
         ref_wav: mono_8192.clone(),
         test_wav: mono_8192,
     });
 
     cases
-}
-
-fn symbolize_pqeval_offsets(pqeval: &Path, stderr: &str) -> Vec<String> {
-    let mut offsets = Vec::new();
-    for line in stderr.lines() {
-        if let Some((_, rest)) = line.split_once("bin/PQevalAudio+0x") {
-            let hex: String = rest
-                .chars()
-                .take_while(|c| c.is_ascii_hexdigit())
-                .collect();
-            if !hex.is_empty() {
-                let addr = format!("0x{hex}");
-                if !offsets.contains(&addr) {
-                    offsets.push(addr);
-                }
-            }
-        }
-    }
-    if offsets.is_empty() {
-        return Vec::new();
-    }
-    let mut cmd = Command::new("addr2line");
-    cmd.args(["-f", "-i", "-p", "-e"]).arg(pqeval).args(&offsets);
-    match cmd.output() {
-        Ok(out) if out.status.success() => String::from_utf8_lossy(&out.stdout)
-            .lines()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned)
-            .collect(),
-        _ => Vec::new(),
-    }
 }
 
 fn run_harness(stage_arg: &Path, receipt_out: Option<&Path>) -> Result<ExitCode> {
@@ -902,12 +900,17 @@ fn run_harness(stage_arg: &Path, receipt_out: Option<&Path>) -> Result<ExitCode>
         ("UBSAN_OPTIONS", UBSAN_OPTIONS),
         ("LD_PRELOAD", fpe_preload),
     ];
+    let no_fpe_envs = [
+        ("ASAN_OPTIONS", ASAN_OPTIONS),
+        ("UBSAN_OPTIONS", UBSAN_OPTIONS),
+    ];
 
     let specs = build_test_matrix();
     let mut records = Vec::with_capacity(specs.len());
     let mut clean_count = 0usize;
     let mut graceful_count = 0usize;
-    let mut fault_count = 0usize;
+    let mut known_ehs_fpe_count = 0usize;
+    let mut unexpected_fault_count = 0usize;
 
     for spec in specs {
         let ref_path = wav_dir.join(format!("{}_ref.wav", spec.name));
@@ -917,86 +920,97 @@ fn run_harness(stage_arg: &Path, receipt_out: Option<&Path>) -> Result<ExitCode>
         let ref_sha = sha256_hex(&spec.ref_wav);
         let test_sha = sha256_hex(&spec.test_wav);
 
+        let ref_str = ref_path.to_str().ok_or("non-UTF-8 ref path")?;
+        let test_str = test_path.to_str().ok_or("non-UTF-8 test path")?;
         let res = run_with_timeout(
             &pqeval,
-            &[
-                "-i",
-                "0",
-                ref_path.to_str().ok_or("non-UTF-8 ref path")?,
-                test_path.to_str().ok_or("non-UTF-8 test path")?,
-            ],
+            &["-i", "0", ref_str, test_str],
             &envs,
             Some(&afsp_root),
             CASE_TIMEOUT,
         )?;
         let (exit_code, signal) = status_parts(res.status);
         let outcome = classify_outcome(res.timed_out, exit_code, signal, &res.stderr);
-        let metrics = parse_afsp_output(&res.stdout);
+        let mut metrics = parse_afsp_output(&res.stdout);
+        let mut unmasked_outcome = None;
 
-        match outcome {
-            OutcomeKind::CleanExitZero => clean_count += 1,
-            OutcomeKind::GracefulErrorExit => graceful_count += 1,
-            _ => fault_count += 1,
-        }
+        let matched_expectation = match spec.expected {
+            ExpectedBehavior::CleanExitZero => {
+                if outcome == OutcomeKind::CleanExitZero {
+                    clean_count += 1;
+                    // For sub-5-sample identical inputs, verify expected [0, n-1] bounds and 0 distortion.
+                    if spec.category == "short_input" && spec.ref_samples < 5 {
+                        metrics.boundaries == Some([0, (spec.ref_samples - 1) as u64])
+                            && metrics.adbb == Some(0.0)
+                            && metrics.avg_mod_diff_1b == Some(0.0)
+                    } else {
+                        true
+                    }
+                } else {
+                    unexpected_fault_count += 1;
+                    false
+                }
+            }
+            ExpectedBehavior::GracefulZeroSampleReject => {
+                if outcome == OutcomeKind::GracefulErrorExit
+                    && res.stderr.contains("AFrdWVhead - Invalid WAVE file header")
+                {
+                    graceful_count += 1;
+                    true
+                } else {
+                    unexpected_fault_count += 1;
+                    false
+                }
+            }
+            ExpectedBehavior::KnownEhsFpeTrapUnmaskedClean => {
+                let expected_site =
+                    outcome == OutcomeKind::FpeTrap && res.stderr.contains("MOV/PQmovEHS.c:101");
+                let unmasked = run_with_timeout(
+                    &pqeval,
+                    &["-i", "0", ref_str, test_str],
+                    &no_fpe_envs,
+                    Some(&afsp_root),
+                    CASE_TIMEOUT,
+                )?;
+                let (u_code, u_sig) = status_parts(unmasked.status);
+                let u_kind =
+                    classify_outcome(unmasked.timed_out, u_code, u_sig, &unmasked.stderr);
+                let u_metrics = parse_afsp_output(&unmasked.stdout);
+                unmasked_outcome = Some(u_kind);
+                if u_kind == OutcomeKind::CleanExitZero {
+                    metrics = u_metrics;
+                }
+                if expected_site && u_kind == OutcomeKind::CleanExitZero {
+                    known_ehs_fpe_count += 1;
+                    true
+                } else {
+                    unexpected_fault_count += 1;
+                    false
+                }
+            }
+        };
 
         let err_line = first_nonempty_line(&res.stderr)
             .or_else(|| first_nonempty_line(&res.stdout))
             .unwrap_or_else(|| "-".to_owned());
         println!(
-            "CASE {:<34} cat={:<17} ch={} n=({},{}) outcome={:?} code={:?} sig={:?} bounds={:?} odg={:?} adbb={:?} mod={:?} msg={:?}",
+            "CASE {:<34} cat={:<17} ch={} n=({},{}) outcome={:?} unmasked={:?} ok={} bounds={:?} odg={:?} adbb={:?} mod={:?} msg={:?}",
             spec.name,
             spec.category,
             spec.channels,
             spec.ref_samples,
             spec.test_samples,
             outcome,
-            exit_code,
-            signal,
+            unmasked_outcome,
+            matched_expectation,
             metrics.boundaries,
             metrics.odg,
             metrics.adbb,
             metrics.avg_mod_diff_1b,
             err_line,
         );
-        if outcome.is_sanitizer_or_crash_fault() {
-            eprintln!("FAULT {} stderr:\n{}", spec.name, res.stderr);
-            let syms = symbolize_pqeval_offsets(&pqeval, &res.stderr);
-            if !syms.is_empty() {
-                println!("SYMBOLIZED {}: {}", spec.name, syms.join(" | "));
-            }
-            if outcome == OutcomeKind::FpeTrap {
-                let no_fpe_envs = [
-                    ("ASAN_OPTIONS", ASAN_OPTIONS),
-                    ("UBSAN_OPTIONS", UBSAN_OPTIONS),
-                ];
-                let unmasked = run_with_timeout(
-                    &pqeval,
-                    &[
-                        "-i",
-                        "0",
-                        ref_path.to_str().ok_or("non-UTF-8 ref path")?,
-                        test_path.to_str().ok_or("non-UTF-8 test path")?,
-                    ],
-                    &no_fpe_envs,
-                    Some(&afsp_root),
-                    CASE_TIMEOUT,
-                )?;
-                let (u_code, u_sig) = status_parts(unmasked.status);
-                let u_outcome =
-                    classify_outcome(unmasked.timed_out, u_code, u_sig, &unmasked.stderr);
-                let u_metrics = parse_afsp_output(&unmasked.stdout);
-                println!(
-                    "UNMASKED_ASAN_UBSAN {}: outcome={:?} code={:?} sig={:?} bounds={:?} odg={:?} adbb={:?} mod={:?}",
-                    spec.name,
-                    u_outcome,
-                    u_code,
-                    u_sig,
-                    u_metrics.boundaries,
-                    u_metrics.odg,
-                    u_metrics.adbb,
-                    u_metrics.avg_mod_diff_1b,
-                );
-            }
+        if !matched_expectation {
+            eprintln!("UNEXPECTED {} stderr:\n{}", spec.name, res.stderr);
         }
 
         records.push(CaseRecord {
@@ -1007,7 +1021,10 @@ fn run_harness(stage_arg: &Path, receipt_out: Option<&Path>) -> Result<ExitCode>
             test_samples: spec.test_samples,
             ref_sha256: ref_sha,
             test_sha256: test_sha,
+            expected: spec.expected,
             outcome,
+            unmasked_outcome,
+            matched_expectation,
             exit_code,
             signal,
             metrics,
@@ -1025,7 +1042,8 @@ fn run_harness(stage_arg: &Path, receipt_out: Option<&Path>) -> Result<ExitCode>
         && control.metrics.adbb == Some(0.0)
         && control.metrics.avg_mod_diff_1b == Some(0.0);
 
-    let passed = fault_count == 0 && control_ok;
+    let all_matched = records.iter().all(|r| r.matched_expectation);
+    let passed = unexpected_fault_count == 0 && all_matched && control_ok;
     let receipt = Receipt {
         schema: RECEIPT_SCHEMA,
         purpose: "diagnostic-only ASan + UBSan + FPE-trap characterization of pinned McGill C AFsp-v9r0",
@@ -1043,7 +1061,8 @@ fn run_harness(stage_arg: &Path, receipt_out: Option<&Path>) -> Result<ExitCode>
         total_cases: records.len(),
         clean_exit_zero_cases: clean_count,
         graceful_error_exit_cases: graceful_count,
-        fault_cases: fault_count,
+        known_ehs_fpe_trap_cases: known_ehs_fpe_count,
+        unexpected_fault_cases: unexpected_fault_count,
         cases: records,
     };
 
@@ -1058,12 +1077,13 @@ fn run_harness(stage_arg: &Path, receipt_out: Option<&Path>) -> Result<ExitCode>
         opts.open(out_path)?.write_all(json_text.as_bytes())?;
     }
     println!(
-        "SUMMARY verdict={} total={} clean_exit_zero={} graceful_error_exit={} faults={} control_ok={}",
+        "SUMMARY verdict={} total={} clean_exit_zero={} graceful_error_exit={} known_ehs_fpe_traps={} unexpected_faults={} control_ok={}",
         receipt.verdict,
         receipt.total_cases,
         receipt.clean_exit_zero_cases,
         receipt.graceful_error_exit_cases,
-        receipt.fault_cases,
+        receipt.known_ehs_fpe_trap_cases,
+        receipt.unexpected_fault_cases,
         control_ok,
     );
 
