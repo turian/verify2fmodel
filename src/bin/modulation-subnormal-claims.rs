@@ -35,8 +35,14 @@ const BAND_CENTERS_HZ: [f64; 109] = [
     13780.887, 14282.503, 14802.338, 15341.057, 15899.345, 16477.914, 17077.504, 17690.045,
 ];
 
-/// Pinned binary64 retention words measured in `torch2fmodel 0.9.4` (CPU and L4 CUDA)
-/// and McGill `PQevalAudio-v1r0` (`PQtConst` under GNU Octave `8.4.0`).
+/// Pinned binary64 retention words measured in `torch2fmodel 0.9.4` (CPU and L4 CUDA,
+/// matching glibc `libm` `exp` within `<= 1 ULP`). Direct comparison against McGill
+/// `PQevalAudio-v1r0` (`PQtConst` under GNU Octave `8.4.0`) was measured on modulation
+/// bands `0`, `3`, `4`, and `108`: bands `0`, `3`, and `108` are bit-identical, while
+/// band `4` is `0x3fdf_cace_52b8_c462` in Octave vs `0x3fdf_cace_52b8_c461` here (1 ULP,
+/// both `< 0.5`). Modulation bands `1`, `2`, `54` and the three `tau_100 = 0.030`
+/// temporal words are pinned from `torch2fmodel 0.9.4` (not directly compared against
+/// Octave `PQtConst`).
 const MOD_RET_BAND_0: f64 = f64::from_bits(0x3fe5_863f_5219_fe2e);
 const MOD_RET_BAND_1: f64 = f64::from_bits(0x3fe3_cd8e_8118_4abb);
 const MOD_RET_BAND_2: f64 = f64::from_bits(0x3fe2_518e_7631_8cf4);
@@ -216,8 +222,13 @@ fn verify_unit_contraction_witnesses(ftz: bool) -> Result<(), String> {
         || temp_b108.subnormal_steps != 14
     {
         return Err(format!(
-            "standalone temporal_spread band 108 mismatch (ftz={ftz}): first={:?}, zero={:?}",
-            temp_b108.first_subnormal_step, temp_b108.first_zero_step
+            "standalone temporal_spread band 108 mismatch (ftz={ftz}): first={:?}/{:?} (expected 270/0x0008f05a62513607), last={:?}/{:?} (expected 283/0x0000000000000004), zero={:?} (expected 284), count={} (expected 14)",
+            temp_b108.first_subnormal_step,
+            temp_b108.first_subnormal_bits.map(|b| format!("0x{b:016x}")),
+            temp_b108.last_subnormal_step,
+            temp_b108.last_subnormal_bits.map(|b| format!("0x{b:016x}")),
+            temp_b108.first_zero_step,
+            temp_b108.subnormal_steps
         ));
     }
 
@@ -229,8 +240,10 @@ fn verify_unit_contraction_witnesses(ftz: bool) -> Result<(), String> {
         || temp_b0_end != 1
     {
         return Err(format!(
-            "standalone temporal_spread band 0 fixed-point mismatch (ftz={ftz}): first={:?}, zero={:?}, step2500=0x{temp_b0_end:016x}",
-            temp_b0.first_subnormal_step, temp_b0.first_zero_step
+            "standalone temporal_spread band 0 fixed-point mismatch (ftz={ftz}): first={:?}/{:?} (expected 1063/0x00099bed4153adc3), zero={:?} (expected None), step2500=0x{temp_b0_end:016x} (expected 0x0000000000000001)",
+            temp_b0.first_subnormal_step,
+            temp_b0.first_subnormal_bits.map(|b| format!("0x{b:016x}")),
+            temp_b0.first_zero_step
         ));
     }
 
@@ -238,8 +251,12 @@ fn verify_unit_contraction_witnesses(ftz: bool) -> Result<(), String> {
 }
 
 fn verify_measured_waveform_witnesses(ftz: bool) -> Result<(), String> {
-    // Witness A (transient_silence_42s) band 108 from frame 2 (difference == 0.0 exact):
-    // Measured identically on torch2fmodel 0.9.4 CPU, L4 CUDA, and McGill Octave PQevalAudio-v1r0.
+    // Transient-silence witness (`transient_silence_42s`) band 108 from frame 2
+    // (`difference == 0.0` exact): measured on `torch2fmodel 0.9.4` CPU and NVIDIA L4
+    // CUDA (first subnormal `0x000f_af52_f58e_474a` at frame 275, last subnormal `0x1`
+    // at frame 289, `+0.0` at frame 290). On the 7 s witness (`transient_silence_7s`),
+    // McGill `PQevalAudio-v1r0` (GNU Octave `8.4.0`) matched the exact frame indices
+    // 275, 289 (`0x1`), and 290 (`+0.0`), with first subnormal word `0x000f_af52_f58e_473d`.
     let sil_b108 = replay_contraction(
         MOD_RET_BAND_108,
         f64::from_bits(0x3fcf_98d9_2101_50e5),
@@ -249,7 +266,7 @@ fn verify_measured_waveform_witnesses(ftz: bool) -> Result<(), String> {
     );
     if sil_b108.states_bits[1] != 0x3f92_f78a_c8b8_851f {
         return Err(format!(
-            "transient_silence_42s band 108 frame 3 mismatch: got 0x{:016x}",
+            "transient_silence_42s band 108 frame 3 mismatch: got 0x{:016x} (expected 0x3f92f78ac8b8851f)",
             sil_b108.states_bits[1]
         ));
     }
@@ -261,15 +278,19 @@ fn verify_measured_waveform_witnesses(ftz: bool) -> Result<(), String> {
         || sil_b108.subnormal_steps != 15
     {
         return Err(format!(
-            "transient_silence_42s band 108 subnormal trace mismatch (ftz={ftz}): first={:?}/{:?}, zero={:?}",
+            "transient_silence_42s band 108 subnormal trace mismatch (ftz={ftz}): first={:?}/{:?} (expected 275/0x000faf52f58e474a), last={:?}/{:?} (expected 289/0x0000000000000001), zero={:?} (expected 290), count={} (expected 15)",
             sil_b108.first_subnormal_step,
             sil_b108.first_subnormal_bits.map(|b| format!("0x{b:016x}")),
-            sil_b108.first_zero_step
+            sil_b108.last_subnormal_step,
+            sil_b108.last_subnormal_bits.map(|b| format!("0x{b:016x}")),
+            sil_b108.first_zero_step,
+            sil_b108.subnormal_steps
         ));
     }
 
-    // Witness A (transient_silence_42s) band 0 from frame 2:
-    // enters subnormals at frame 1795 (0x000e_90dd_15b4_dacb) and locks at 0x0000_0000_0000_0001.
+    // Transient-silence witness (`transient_silence_42s`) band 0 from frame 2:
+    // measured on `torch2fmodel 0.9.4` CPU and NVIDIA L4 CUDA; enters subnormals at
+    // frame 1795 (`0x000e_90dd_15b4_dacb`) and locks at `0x0000_0000_0000_0001`.
     let sil_b0 = replay_contraction(
         MOD_RET_BAND_0,
         f64::from_bits(0x4028_e34d_2bd4_54fc),
@@ -279,7 +300,7 @@ fn verify_measured_waveform_witnesses(ftz: bool) -> Result<(), String> {
     );
     if sil_b0.states_bits[1] != 0x4020_bd93_b745_7c38 {
         return Err(format!(
-            "transient_silence_42s band 0 frame 3 mismatch: got 0x{:016x}",
+            "transient_silence_42s band 0 frame 3 mismatch: got 0x{:016x} (expected 0x4020bd93b7457c38)",
             sil_b0.states_bits[1]
         ));
     }
@@ -290,14 +311,19 @@ fn verify_measured_waveform_witnesses(ftz: bool) -> Result<(), String> {
         || sil_b0_frame1964 != 1
     {
         return Err(format!(
-            "transient_silence_42s band 0 fixed-point mismatch (ftz={ftz}): first={:?}/{:?}, frame1964=0x{sil_b0_frame1964:016x}",
+            "transient_silence_42s band 0 fixed-point mismatch (ftz={ftz}): first={:?}/{:?} (expected 1795/0x000e90dd15b4dacb), zero={:?} (expected None), frame1964=0x{sil_b0_frame1964:016x} (expected 0x0000000000000001)",
             sil_b0.first_subnormal_step,
             sil_b0.first_subnormal_bits.map(|b| format!("0x{b:016x}")),
+            sil_b0.first_zero_step,
         ));
     }
 
-    // Witness B (transient_stationary_tone_42s, 984.375 Hz hop-periodic tone, zero silence)
-    // band 108 from frame 2: bit-identical across torch2fmodel CPU, L4 CUDA, and McGill Octave!
+    // Transient-stationary-tone witness (`transient_stationary_tone_42s`, 984.375 Hz
+    // hop-periodic tone, zero silence) band 108 from frame 2: measured on
+    // `torch2fmodel 0.9.4` CPU and NVIDIA L4 CUDA. McGill `PQevalAudio-v1r0` (GNU
+    // Octave `8.4.0`) matched `0x000f_b004_e5ec_a309` bit-for-bit at frame 275 (and
+    // `0x1` at frame 289, `+0.0` at frame 290) on the 7 s prefix
+    // (`transient_stationary_tone_7s`); the same prefix on 42 s is inferred.
     let tone_b108 = replay_contraction(
         MOD_RET_BAND_108,
         f64::from_bits(0x3fcf_9a3f_9600_12df),
@@ -307,7 +333,7 @@ fn verify_measured_waveform_witnesses(ftz: bool) -> Result<(), String> {
     );
     if tone_b108.states_bits[1] != 0x3f92_f861_f50d_937d {
         return Err(format!(
-            "transient_stationary_tone_42s band 108 frame 3 mismatch: got 0x{:016x}",
+            "transient_stationary_tone_42s band 108 frame 3 mismatch: got 0x{:016x} (expected 0x3f92f861f50d937d)",
             tone_b108.states_bits[1]
         ));
     }
@@ -319,10 +345,13 @@ fn verify_measured_waveform_witnesses(ftz: bool) -> Result<(), String> {
         || tone_b108.subnormal_steps != 15
     {
         return Err(format!(
-            "transient_stationary_tone_42s band 108 trace mismatch (ftz={ftz}): first={:?}/{:?}, zero={:?}",
+            "transient_stationary_tone_42s band 108 trace mismatch (ftz={ftz}): first={:?}/{:?} (expected 275/0x000fb004e5eca309), last={:?}/{:?} (expected 289/0x0000000000000001), zero={:?} (expected 290), count={} (expected 15)",
             tone_b108.first_subnormal_step,
             tone_b108.first_subnormal_bits.map(|b| format!("0x{b:016x}")),
-            tone_b108.first_zero_step
+            tone_b108.last_subnormal_step,
+            tone_b108.last_subnormal_bits.map(|b| format!("0x{b:016x}")),
+            tone_b108.first_zero_step,
+            tone_b108.subnormal_steps
         ));
     }
 
@@ -331,6 +360,8 @@ fn verify_measured_waveform_witnesses(ftz: bool) -> Result<(), String> {
 
 /// Verify the exact 109-band fixed-point vs underflow partition induced by `r > 0.5`
 /// under IEEE-754 binary64 round-to-nearest-even (`rn(r * 2^-1074) == 2^-1074 iff r > 0.5`).
+/// Trapping specifically at `2^-1074` (rather than a higher subnormal multiple) holds
+/// for `0.5 < r < 0.75`, which covers every Basic band here (`max r <= 0.6727 < 0.75`).
 fn verify_band_partition(
     retentions: &[f64; 109],
     expected_trapped_prefix: usize,
@@ -520,7 +551,7 @@ fn run_controls() -> Result<usize, String> {
     band3_below_half[3] = f64::from_bits(0x3fdf_ffff_ffff_ffff); // 0.5 - 2^-54
     let err = verify_band_partition(&band3_below_half, 4, false)
         .expect_err("band-3 < 0.5 mutant must fail 4-band fixed-point partition check");
-    if !err.contains("trapped [0, 1, 2]") {
+    if !err.contains("trapped [0, 1, 2] (expected") {
         return Err(format!("unexpected band-3 threshold control error: {err}"));
     }
     caught += 1;
