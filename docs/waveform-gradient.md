@@ -45,8 +45,8 @@ non-smooth or straight-through surfaces of `torch2fmodel`:
 1. **Positive PCM16 straight-through clamp** (`torch2fmodel/functional.py`): sorted
    sample indices where `preds * 32768 > 32767` and minimum normalized margin to
    `32767`. On `(32767/32768, 1]`, the forward score is locally constant (`slope = 0`)
-   while the straight-through estimator passes the inward derivative; the verifier
-   explicitly witnesses this as `MISMATCH` when probing a clamped sample.
+   while the straight-through estimator passes the unclamped identity derivative; the
+   verifier explicitly witnesses this as `MISMATCH` when probing a clamped sample.
 2. **Integer dB truncation** (`torch2fmodel/detection.py`): exact integer
    `trunc(signed_db)` across retained frames, channels, and all 109 Basic bands, with
    minimum margin of `signed_db` to nonzero integer jump points `±1, ±2, ...`.
@@ -59,11 +59,13 @@ non-smooth or straight-through surfaces of `torch2fmodel`:
    ternary sign vectors for `signed_db > 0`, `level > 0`, stereo `probability`/`steps`
    channel pooling winners, `pc > 0.5`, plus `adb_total_regime` and `score_clip_regime`.
 5. **Chunk boundaries and batch/channel isolation** (`torch2fmodel/batch.py`):
-   `frames`, `channels`, `bands`, and `chunk_frames` metadata, exact score and
-   gradient parity across `chunk_frames` in `{16, 7, 1}`, and `owned_vjp` exact-zero
-   isolation on both `[2, 2, T]` (`channel_dim=None`) and staggered-length stereo
-   `[2, 2, T]` (`channel_dim=-2`, `chunk_frames=7`, active frames `26` vs `30`
-   exercising chunk-boundary lane compaction).
+   `frames`, `channels`, `bands`, and `chunk_frames` metadata, bit-identical scores
+   and features; gradients within 10⁻¹³ · (1 + ‖*g*‖∞) across `chunk_frames` in
+   `{16, 7, 1}`, and `owned_vjp` exact-zero isolation on both `[2, 2, T]`
+   (`channel_dim=None`) and staggered-length stereo `[2, 2, T]` (`channel_dim=-2`,
+   `chunk_frames=7`, `active_frames` `26` vs `30`, where chunk-boundary lane
+   compaction at `start=28` is inferred from the recomputed read plan and
+   `torch2fmodel/batch.py:147-157` rather than directly observed via a hook).
 
 When any branch entry differs between the unperturbed input and a perturbation,
 `Branch::diff` reports `changed_entries` and the exact `first_change` (`field`,
@@ -76,13 +78,20 @@ margins are rejected as `InvalidTrace`.
 On the interior smooth mono case, the verifier independently computes the closed-form
 partials ∂raw/∂`AvgModDiff1B` and ∂raw/∂`ADBB` of `score_from_features`, checks that
 `g_total` matches the linear combination `w_mod * g_mod + w_adb * g_adb` sample-by-sample,
-and reports both L2 and directional shares of `AvgModDiff1B` versus `ADBB`.
+and reports both L2 and directional shares of `AvgModDiff1B` versus `ADBB`. On the
+pinned `torch2fmodel 0.9.4` wheel (`f018d40a87f03df919d33bddb0cec54a3fdb2ea3399ac9ef06c9a7a0d6193d6c`)
+and pinned `turian/torch2fmodel@cbb776e88ec5a184317d57c1e2e69379181acae3` observer
+(`e3e35da312c57ef199f7df114e928ef3b082dee308dab0e2dcc6c89dcb7d3b64`), CPU replay
+measures `AvgModDiff1B` at `99.71%` L2 (`99.22%` directional) versus `ADBB` at
+`0.29%` L2 (`0.78%` directional), with peak reconstruction residual `6.44e-15`.
 
 For single-step bounded descent, we reconstruct
 *x*_updated = clamp(*x* − (*g* / ‖*g*‖∞) · 2⁻²², −1, 1), verify all three ordered
 SHA-256 estimate digests (`original`, `no_update`, `updated`), require a bit-identical
 `no_update` score and unchanged branches, and require a strict decrease exceeding
-`8 * SCORE_EPS`.
+`8 * SCORE_EPS`. Because `two_f_model` is a higher-is-better quality score on `[0, 100]`,
+this `−g` step intentionally lowers quality (`descent_delta = 2.8869e-4` on the pinned
+`0.9.4` replay), whereas quality-maximizing training would step along `+g`.
 
 ## Running the controls and replay
 

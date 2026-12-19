@@ -70,7 +70,7 @@ fn main() -> ExitCode {
                 }
                 Err(reason) => {
                     eprintln!("FAIL {reason}");
-                    return ExitCode::FAILURE;
+                    ExitCode::FAILURE
                 }
             }
         }

@@ -1681,9 +1681,11 @@ fn build_canonical_inputs() -> CanonicalInputs {
         batch_mono_est.extend(synth_degraded(batch_mono_len, f1, f_alt, f3, phase));
     }
 
-    // Staggered-length stereo lane-drop isolation: shape [2, 2, 30*1024], channel_dim=-2, chunk_frames=7.
-    // Example 0 is active on frames 0..26 (zero tail on 26..30), so batch.py drops it at start=28
-    // while Example 1 continues through frames 28..30.
+    // Staggered-length stereo isolation: shape [2, 2, 30*1024], channel_dim=-2, chunk_frames=7.
+    // Example 0 is active on frames 0..26 (zero tail on 26..30) while Example 1 is active on
+    // 0..30; chunk-boundary lane compaction at start=28 is inferred from the recomputed read plan
+    // (active_frames [26, 30]) and torch2fmodel/batch.py:147-157 rather than directly observed via
+    // a hook inside batch.py.
     let stereo_len = 30 * 1024;
     let active_short = 26 * 1024;
     let mut ex0_ref_l = synth_reference(stereo_len, 430.0, 1290.0, 2600.0, 0.1);
@@ -2330,8 +2332,6 @@ fn analytic_branch(channels: usize, frames: [usize; 2], chunk_frames: usize) -> 
 }
 
 fn analytic_wire_obs(score: f64, margin: f64, branch: Branch) -> WireObservation {
-    let (raw, _clipped, _, _) = score_from_features_and_partials(15.0, 1.25);
-    let _ = raw;
     WireObservation {
         score: F64Obs::from_f64(score),
         raw_score: F64Obs::from_f64(score),
@@ -3117,7 +3117,7 @@ mod tests {
     #[test]
     fn planted_controls_all_fail_verifier() {
         let count = run_planted_controls().expect("all planted controls should fail verifier");
-        assert!(count >= 45, "expected at least 45 planted controls, got {count}");
+        assert_eq!(count, 64, "expected 64 planted controls, got {count}");
     }
 
     #[test]
