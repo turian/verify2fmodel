@@ -35,8 +35,8 @@ pub const STEPS: [f64; 4] = [
     1.0 / 4_194_304.0,
 ];
 
-/// Exact dyadic binary64 step size for single-step bounded descent: 2^-16.
-pub const DESCENT_STEP: f64 = 1.0 / 65_536.0;
+/// Exact dyadic binary64 step size for single-step bounded descent: 2^-22.
+pub const DESCENT_STEP: f64 = 1.0 / 4_194_304.0;
 
 /// Full-scale score unit epsilon (`100 * f64::EPSILON`) for scores on `[0, 100]`.
 pub const SCORE_EPS: f64 = 100.0 * f64::EPSILON;
@@ -2173,14 +2173,17 @@ pub fn check_observation_json(
     )
     .map_err(|err| format!("mono-interior-sweep replay_descent failed: {err:?}"))?;
     if !update.decreased() {
+        let diff = update.original.branch.diff(&update.updated.branch);
         return Err(format!(
-            "mono-interior-sweep single-step descent did not strictly decrease score on stable branch: orig={}, ctrl={}, upd={}, margins=({:.3e},{:.3e},{:.3e})",
+            "mono-interior-sweep single-step descent did not strictly decrease score on stable branch: orig={}, ctrl={}, upd={}, margins=({:.3e},{:.3e},{:.3e}), branch_changes={}, first_change={:?}",
             update.original.score,
             update.control.score,
             update.updated.score,
             update.original.margin,
             update.control.margin,
-            update.updated.margin
+            update.updated.margin,
+            diff.changed_entries,
+            diff.first_change,
         ));
     }
 

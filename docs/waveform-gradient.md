@@ -79,7 +79,7 @@ partials ∂raw/∂`AvgModDiff1B` and ∂raw/∂`ADBB` of `score_from_features`,
 and reports both L2 and directional shares of `AvgModDiff1B` versus `ADBB`.
 
 For single-step bounded descent, we reconstruct
-*x*_updated = clamp(*x* − (*g* / ‖*g*‖∞) · 2⁻¹⁶, −1, 1), verify all three ordered
+*x*_updated = clamp(*x* − (*g* / ‖*g*‖∞) · 2⁻²², −1, 1), verify all three ordered
 SHA-256 estimate digests (`original`, `no_update`, `updated`), require a bit-identical
 `no_update` score and unchanged branches, and require a strict decrease exceeding
 `8 * SCORE_EPS`.
