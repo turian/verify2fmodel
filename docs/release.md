@@ -128,6 +128,12 @@ cross-repo prerequisites in three strict steps:
    observers work across both `0.9.x` and `1.0` wheels)
    works with the next candidate; if any observer change is required, we merge
    that reviewed commit to torch2fmodel `main` first.
+   We also verify the separate `product` checkout. Its
+   [ODAQ score adapter](https://github.com/turian/torch2fmodel/blob/f22e46423100923636dc121b35275674caaffcab/experiments/odaq/score_stage.py)
+   must import the scorer from `torch2fmodel.score` for candidates that
+   omit the old top-level alias. We check both the old and new drivers
+   with [one synthetic candidate](../adapters/odaq/observer_control.rs)
+   before staging a full study.
 2. **Candidate pin in verify2fmodel.** We update `CANDIDATE` in
    [bundle.rs](../adapters/release/bundle.rs) and `CANDIDATE_VERSION` in
    [candidate.rs](../adapters/odaq/candidate.rs), bump
@@ -315,8 +321,10 @@ following directories and files.
 - We stage the [pinned reader](https://github.com/turian/torchzimtohrli/blob/ece944926a161d2cd4dab900d4e70b8ee0d942d8/benchmarks/odaq.py)
   as `reader.py` and the [McGill archive](https://www.mmsp.ece.mcgill.ca/Documents/Downloads/PQevalAudio/PQevalAudio-v1r0.tar.gz)
   as `extras/mcgill.tar.gz`. We use clean Git checkouts at the
-  [pinned commits](../adapters/odaq/candidate.rs) under `product/` and
-  `observers/`. We retain Git metadata and use sparse checkouts of
+  [pinned commits](../adapters/odaq/candidate.rs) under `product/`
+  ([score adapter and McGill driver](https://github.com/turian/torch2fmodel/tree/f22e46423100923636dc121b35275674caaffcab))
+  and `observers/` ([wheel observer](https://github.com/turian/torch2fmodel/tree/1be924f9123d69a8c0b8a310e7c750f53eb7ef38)).
+  We retain Git metadata and use sparse checkouts of
   `/.gitignore` and `/experiments/` so the transfer contains no symlinks.
 - For the [0.9.4 candidate runtime](https://github.com/turian/torch2fmodel/tree/0d820c6c2084be42e36869e0f654bdd11589ef0c)
   we put the exact `pyproject.toml` and `uv.lock` in `candidate-runtime/`.

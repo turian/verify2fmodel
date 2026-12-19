@@ -15,7 +15,9 @@ use std::process::Command;
 // The reviewed verifier pins the candidate release version and observer revisions.
 pub const CANDIDATE_VERSION: &str = "0.9.4";
 pub const PINNED_OBSERVER_SHA: &str = "1be924f9123d69a8c0b8a310e7c750f53eb7ef38";
-pub const PINNED_HISTORICAL_PRODUCT_SHA: &str = "491f4d35d0210c5cdd0daead2003980547bd8a46";
+// This driver imports the scorer from torch2fmodel.score. The older 0.9.0
+// checkout calls a package-root alias absent from newer wheels.
+pub const PINNED_HISTORICAL_PRODUCT_SHA: &str = "f22e46423100923636dc121b35275674caaffcab";
 pub const REPOSITORY: &str = "turian/torch2fmodel";
 pub const DISTRIBUTION: &str = "torch2fmodel";
 pub const VERIFIER_REPOSITORY: &str = "turian/verify2fmodel";
@@ -852,6 +854,24 @@ pub(crate) mod tests {
             bundle_src.contains(&expected),
             "CANDIDATE_VERSION ({CANDIDATE_VERSION}) out of sync with adapters/release/bundle.rs"
         );
+    }
+
+    #[test]
+    fn hosted_candidate_and_standalone_release_use_the_same_driver() {
+        let workflow = include_str!("../../.github/workflows/odaq.yml");
+        let doc: serde_yaml_ng::Value = serde_yaml_ng::from_str(workflow).unwrap();
+        let doc = serde_json::to_value(doc).unwrap();
+        let steps = doc["jobs"]["compare"]["steps"].as_array().unwrap();
+        let drivers: Vec<_> = steps
+            .iter()
+            .filter(|step| {
+                step["with"]["path"] == "product"
+                    && step["with"]["repository"] == REPOSITORY
+                    && step["if"] == "github.repository == 'turian/torch2fmodel'"
+            })
+            .map(|step| step["with"]["ref"].as_str().unwrap())
+            .collect();
+        assert_eq!(drivers, [PINNED_HISTORICAL_PRODUCT_SHA]);
     }
 
     fn verify_observers_checkout_pin(
