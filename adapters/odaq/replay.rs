@@ -6,6 +6,7 @@ mod checks;
 #[allow(dead_code)]
 #[path = "../../verification/fixtures.rs"]
 mod fixtures;
+mod guards;
 mod progress;
 mod receipt;
 #[cfg(test)]
@@ -24,8 +25,10 @@ use std::ffi::OsString;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdout, Command, ExitCode, Stdio};
-use std::time::Instant;
+use std::process::{Child, Command, ExitCode, Stdio};
+use std::sync::mpsc;
+use std::thread;
+use std::time::{Duration, Instant};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 type Actual = HashMap<String, Value>;
@@ -369,7 +372,9 @@ struct Observer {
 enum ObserverIo {
     Child {
         child: Child,
-        output: Option<BufReader<ChildStdout>>,
+        lines: Option<mpsc::Receiver<std::result::Result<String, &'static str>>>,
+        _octave_shim: Option<guards::OctaveShimDir>,
+        finished: bool,
     },
     #[cfg(test)]
     Fake {
@@ -400,30 +405,78 @@ fn read_bounded_line(reader: &mut impl BufRead, limit: u64) -> Result<String> {
 }
 
 impl Observer {
+    fn from_child(mut child: Child, octave_shim: Option<guards::OctaveShimDir>) -> Result<Self> {
+        let stdout = child.stdout.take().ok_or("observer stdout")?;
+        let (tx, rx) = mpsc::sync_channel(64);
+        thread::spawn(move || {
+            let mut reader = BufReader::new(stdout);
+            loop {
+                match read_bounded_line(&mut reader, MAX_OBSERVER_LINE) {
+                    Ok(line) if line.is_empty() => break,
+                    Ok(line) => {
+                        if tx.send(Ok(line)).is_err() {
+                            break;
+                        }
+                    }
+                    Err(err) => {
+                        let msg: &'static str = match err.to_string().as_str() {
+                            "oversized observer response" => "oversized observer response",
+                            "observer pipe failed" => "observer pipe failed",
+                            _ => "missing or malformed observer response",
+                        };
+                        let _ = tx.send(Err(msg));
+                        break;
+                    }
+                }
+            }
+        });
+        Ok(Self {
+            io: ObserverIo::Child {
+                child,
+                lines: Some(rx),
+                _octave_shim: octave_shim,
+                finished: false,
+            },
+        })
+    }
+
     fn start(product: &Path, wheel: &Path) -> Result<Self> {
+        guards::verify_fma_canary()?;
+        guards::validate_pinned_runtime_env(
+            &guards::PINNED_RUNTIME_ENV,
+            guards::FFTW_THREADS,
+            guards::FFTW_PLANNER,
+        )?;
+        let octave_shim = guards::OctaveShimDir::prepare()?;
         let python = env::var_os("PYTHON")
             .filter(|v| !v.is_empty())
             .map(PathBuf::from)
             .or_else(|| env::var_os("RUNNER_TEMP").map(|p| PathBuf::from(p).join("env/bin/python")))
             .unwrap_or_else(|| "env/bin/python".into());
-        let mut child = Command::new(python)
-            .arg("-I")
+        let mut cmd = if cfg!(target_os = "linux") {
+            let mut wrapped = Command::new("prlimit");
+            wrapped
+                .arg(format!("--as={}", guards::OBSERVER_RLIMIT_AS_BYTES))
+                .arg("--")
+                .arg(&python);
+            wrapped
+        } else {
+            Command::new(&python)
+        };
+        cmd.arg("-I")
             .arg(observer_root().join("experiments/verification/odaq.py"))
             .arg(product)
             .arg(wheel)
-            .envs(THREADS.map(|k| (k, "1")))
+            .envs(guards::PINNED_RUNTIME_ENV)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|_| "cannot launch isolated observer")?;
-        let output = BufReader::new(child.stdout.take().ok_or("observer stdout")?);
-        Ok(Self {
-            io: ObserverIo::Child {
-                child,
-                output: Some(output),
-            },
-        })
+            .stderr(Stdio::null());
+        if let Some(ref shim) = octave_shim {
+            cmd.env("PATH", shim.prepended_path())
+                .env(guards::REAL_OCTAVE_ENV, shim.real_octave());
+        }
+        let child = cmd.spawn().map_err(|_| "cannot launch isolated observer")?;
+        Self::from_child(child, octave_shim)
     }
 
     #[cfg(test)]
@@ -461,31 +514,82 @@ impl Observer {
         }
     }
 
-    fn read_line(&mut self) -> Result<String> {
+    fn read_line_timeout(&mut self, timeout: Duration) -> Result<String> {
         match &mut self.io {
-            ObserverIo::Child { output, .. } => {
-                let output = output.as_mut().ok_or("observer stdout")?;
-                read_bounded_line(output, MAX_OBSERVER_LINE)
+            ObserverIo::Child {
+                child,
+                lines,
+                finished,
+                ..
+            } => {
+                let rx = lines.as_ref().ok_or("observer stdout")?;
+                match rx.recv_timeout(timeout) {
+                    Ok(Ok(line)) => Ok(line),
+                    Ok(Err(msg)) => Err(msg.into()),
+                    Err(mpsc::RecvTimeoutError::Disconnected) => Ok(String::new()),
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        *finished = true;
+                        Err("observer batch timed out".into())
+                    }
+                }
             }
             #[cfg(test)]
             ObserverIo::Fake { pending, .. } => Ok(pending.pop_front().unwrap_or_default()),
         }
     }
 
+    fn read_line(&mut self) -> Result<String> {
+        self.read_line_timeout(guards::OBSERVER_BATCH_TIMEOUT)
+    }
+
     fn finish(mut self) -> Result<()> {
         match &mut self.io {
-            ObserverIo::Child { child, output } => {
+            ObserverIo::Child {
+                child,
+                lines,
+                finished,
+                ..
+            } => {
                 child.stdin.take();
-                require(
-                    output
-                        .as_mut()
-                        .ok_or("observer stdout")?
-                        .fill_buf()
-                        .map_err(|_| "observer pipe failed")?
-                        .is_empty(),
-                    "extra observer output",
-                )?;
-                require(child.wait().is_ok_and(|s| s.success()), "observer failed")
+                let rx = lines.take().ok_or("observer stdout")?;
+                match rx.recv_timeout(guards::OBSERVER_FINISH_TIMEOUT) {
+                    Err(mpsc::RecvTimeoutError::Disconnected) => {}
+                    Ok(Ok(line)) if line.is_empty() => {}
+                    Ok(Ok(_)) => return Err("extra observer output".into()),
+                    Ok(Err(msg)) => return Err(msg.into()),
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        *finished = true;
+                        return Err("observer batch timed out".into());
+                    }
+                }
+                let start = Instant::now();
+                loop {
+                    match child.try_wait() {
+                        Ok(Some(status)) => {
+                            *finished = true;
+                            return require(status.success(), "observer failed");
+                        }
+                        Ok(None) => {
+                            if start.elapsed() >= guards::OBSERVER_FINISH_TIMEOUT {
+                                let _ = child.kill();
+                                let _ = child.wait();
+                                *finished = true;
+                                return Err("observer batch timed out".into());
+                            }
+                            thread::sleep(Duration::from_millis(5));
+                        }
+                        Err(_) => {
+                            let _ = child.kill();
+                            let _ = child.wait();
+                            *finished = true;
+                            return Err("observer failed".into());
+                        }
+                    }
+                }
             }
             #[cfg(test)]
             ObserverIo::Fake {
@@ -503,12 +607,36 @@ impl Observer {
 
 impl Drop for Observer {
     fn drop(&mut self) {
-        if let ObserverIo::Child { child, output } = &mut self.io {
+        if let ObserverIo::Child {
+            child,
+            lines,
+            finished,
+            ..
+        } = &mut self.io
+        {
+            if *finished {
+                return;
+            }
             // Close both pipes on rejection too. Let Python unwind the temporary
-            // WAV directories and join active Octave jobs before exiting.
+            // WAV directories and join active Octave jobs, bounding the wait so a
+            // wedged child cannot hang Drop indefinitely.
             child.stdin.take();
-            output.take();
-            let _ = child.wait();
+            lines.take();
+            let start = Instant::now();
+            loop {
+                match child.try_wait() {
+                    Ok(Some(_)) => break,
+                    Ok(None) if start.elapsed() < guards::OBSERVER_FINISH_TIMEOUT => {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    _ => {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        break;
+                    }
+                }
+            }
+            *finished = true;
         }
     }
 }
@@ -1429,7 +1557,12 @@ fn help_text() -> String {
 }
 
 fn main() -> ExitCode {
-    let raw_args: Vec<_> = env::args_os().skip(1).collect();
+    let mut argv = env::args_os();
+    let argv0 = argv.next();
+    let raw_args: Vec<_> = argv.collect();
+    if let Some(code) = guards::maybe_run_octave_guard(argv0.as_deref(), &raw_args) {
+        return code;
+    }
     if let Some(code) = acquire::maybe_run(&raw_args) {
         return code;
     }
