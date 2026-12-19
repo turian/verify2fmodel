@@ -48,6 +48,7 @@ const PINNED_INSTALLATION_HELPER_SHA256: &str =
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PinPolicy {
     PinnedRelease,
+    WeightedDevelopment,
     CandidateFormat,
 }
 
@@ -135,7 +136,7 @@ fn verify_provenance(
     cli: &ProvenanceInput,
     pin_policy: PinPolicy,
 ) -> Result<VerifiedProvenance, String> {
-    let require_cli = pin_policy == PinPolicy::PinnedRelease;
+    let require_cli = pin_policy != PinPolicy::CandidateFormat;
     let wheel_sha256 = check_digest_pair(
         "wheel_sha256",
         cli.wheel_sha256.as_deref(),
@@ -156,7 +157,14 @@ fn verify_provenance(
         ));
     }
 
-    if pin_policy == PinPolicy::PinnedRelease {
+    if require_cli {
+        let (expected_wheel, expected_observer) = match pin_policy {
+            PinPolicy::WeightedDevelopment => {
+                (weighted_derivatives::WHEEL, weighted_derivatives::OBSERVER)
+            }
+            PinPolicy::PinnedRelease => (PINNED_WHEEL_SHA256, PINNED_OBSERVER_SHA256),
+            PinPolicy::CandidateFormat => unreachable!(),
+        };
         if obs_version != PINNED_VERSION {
             return Err(format!(
                 "torch2fmodel_version mismatch: expected pinned {PINNED_VERSION:?}, observed {obs_version:?}"
@@ -165,17 +173,17 @@ fn verify_provenance(
         let wheel = wheel_sha256
             .as_deref()
             .expect("require_cli guarantees Some(wheel_sha256)");
-        if wheel != PINNED_WHEEL_SHA256 {
+        if wheel != expected_wheel {
             return Err(format!(
-                "wheel_sha256 mismatch: expected pinned {PINNED_WHEEL_SHA256}, observed {wheel}"
+                "wheel_sha256 mismatch: expected pinned {expected_wheel}, observed {wheel}"
             ));
         }
         let observer = observer_sha256
             .as_deref()
             .expect("require_cli guarantees Some(observer_sha256)");
-        if observer != PINNED_OBSERVER_SHA256 {
+        if observer != expected_observer {
             return Err(format!(
-                "observer_sha256 mismatch: expected pinned {PINNED_OBSERVER_SHA256}, observed {observer}"
+                "observer_sha256 mismatch: expected pinned {expected_observer}, observed {observer}"
             ));
         }
         let Some(ref helper) = cli.installation_helper_sha256 else {
@@ -313,7 +321,7 @@ fn resolve_cli_provenance(opts: &CheckCliOptions) -> Result<ProvenanceInput, Str
                 let helper_path = parent.join("installation.py");
                 let helper_digest = if helper_path.exists() {
                     Some(sha256_file(&helper_path)?)
-                } else if opts.pin_policy == PinPolicy::PinnedRelease {
+                } else if opts.pin_policy != PinPolicy::CandidateFormat {
                     return Err(format!(
                         "missing sibling installation.py beside observer at {}",
                         helper_path.display()
@@ -571,7 +579,7 @@ impl CaseObs {
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
-struct AutogradEdgesObservation {
+struct AutogradEdgesObservation<T = CaseObs> {
     schema: String,
     recipe_sha256: String,
     python: String,
@@ -581,7 +589,7 @@ struct AutogradEdgesObservation {
     wheel_sha256: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     observer_sha256: Option<String>,
-    results: Vec<CaseObs>,
+    results: Vec<T>,
 }
 
 // ---------------------------------------------------------------------------
@@ -888,7 +896,7 @@ fn weighted_mean_vjp_oracle(
     (fwd_sum * inv_c, grad_m, grad_w)
 }
 
-/// Planted-mistake historical model of pre-`#485` unanchored VJP residual
+/// Unanchored VJP residual before <https://github.com/turian/torch2fmodel/pull/485>.
 /// `delta_u = m_u - (sum(m_u * w_u) / w_tot_u)`, which rounds `+1 ULP` above `25.6`
 /// on `m = [[25.6]]`, `w = [[3 * ulp(0.0)]]` and overflows `grad_w` to `-inf`.
 fn weighted_mean_vjp_unanchored_buggy(
@@ -960,8 +968,8 @@ fn weighted_mean_jvp_oracle(
     (fwd_sum * inv_c, total, jvp_dm, jvp_dw)
 }
 
-/// Planted-mistake historical model of pre-`#485` pre-sum rescaled JVP weight term,
-/// which scales each summand before summing and produces `(-inf) + (+inf) = NaN`
+/// Before <https://github.com/turian/torch2fmodel/pull/485>, rescaling JVP
+/// weight terms before summation produced `(-inf) + (+inf) = NaN`
 /// on canceling opposing subnormals (`m = [[0.0, 2.0]]`, `w = [[1e-320, 1e-320]]`,
 /// `dw = [[1.0, 1.0]]`).
 fn weighted_mean_jvp_presum_rescaled_buggy(
@@ -1124,6 +1132,23 @@ struct WeightedCaseSpec {
     vw: Vec<Vec<f64>>,
     hessian_check: HessianCheckMode,
     expect_exact_zero: bool,
+}
+
+mod weighted_derivatives;
+
+impl WeightedCaseSpec {
+    fn input(&self, kind: &str) -> Value {
+        json!({
+            "id": self.id,
+            "kind": kind,
+            "modulation": self.m,
+            "weights": self.w,
+            "v_modulation": self.vm,
+            "v_weights": self.vw,
+            "warmup_frames": 24,
+            "check_hessian": self.hessian_check != HessianCheckMode::None
+        })
+    }
 }
 
 fn weighted_case_specs() -> Vec<WeightedCaseSpec> {
@@ -1493,16 +1518,7 @@ fn canonical_recipe_value() -> Value {
     ];
 
     for spec in weighted_case_specs() {
-        cases.push(json!({
-            "id": spec.id,
-            "kind": "weighted_channel_mean_hvp",
-            "modulation": spec.m,
-            "weights": spec.w,
-            "v_modulation": spec.vm,
-            "v_weights": spec.vw,
-            "warmup_frames": 24,
-            "check_hessian": !matches!(spec.hessian_check, HessianCheckMode::None)
-        }));
+        cases.push(spec.input("weighted_channel_mean_hvp"));
     }
 
     for spec in adb_case_specs() {
@@ -3873,23 +3889,23 @@ fn run_planted_controls() -> Result<usize, String> {
 }
 
 /// Deterministic Rust claims and planted-mistake negative controls for
-/// `torch2fmodel#479` / `torch2fmodel#485` (`verify2fmodel#354`):
-/// - Witness A: single-observation and multi-frame non-dyadic constant modulation
+/// <https://github.com/turian/torch2fmodel/pull/485>.
+/// - Single-observation and multi-frame non-dyadic constant modulation
 ///   with subnormal weights (`m = [[25.6]]`, `w = [[3 * ulp(0.0)]]`), verifying
 ///   exact `fwd == c` and `grad_w == +0.0` while the unanchored formula overflows
 ///   to `-inf`.
-/// - Witness B: canceling opposing subnormal JVP (`m = [[0.0, 2.0]]`,
+/// - Canceling opposing subnormal JVP (`m = [[0.0, 2.0]]`,
 ///   `w = [[1e-320, 1e-320]]`, `dw = [[1.0, 1.0]]` and scaled / 3-frame variants),
 ///   verifying exact `+0.0` projected post-sum JVP while pre-sum rescaling produces
 ///   `(-inf) + (+inf) = NaN`.
-/// - Witness C: ordinary unequal-weight Hessian bitwise Schwarz symmetry
+/// - Ordinary unequal-weight Hessian bitwise Schwarz symmetry
 ///   (`m = w = [[1.0, 2.0]]` and `m = [[1.2, 3.4, 2.1]], w = [[0.8, 1.5, 2.3]]`)
 ///   against closed-form analytical entries with 1-ULP asymmetry rejection.
 fn run_weighted_mean_subnormal_controls() -> Result<usize, String> {
     let mut caught = 0usize;
     let ulp = f64::from_bits(1);
 
-    // Witness A (single-observation subnormal VJP zero derivative):
+    // Zero weight derivative for a single observation.
     // m = [[25.6]], w = [[3 * ulp(0.0)]].
     let m_a = vec![vec![25.6]];
     let w_a = vec![vec![3.0 * ulp]];
@@ -3920,8 +3936,9 @@ fn run_weighted_mean_subnormal_controls() -> Result<usize, String> {
         }
     }
 
-    // Multi-frame non-dyadic constant slices with unequal subnormal weights.
-    let constant_subnormal_cases: [(&str, Vec<f64>, Vec<f64>); 5] = [
+    // The equal-weight pair exposes a finite error even with two identical frames.
+    let constant_subnormal_cases: [(&str, Vec<f64>, Vec<f64>); 6] = [
+        ("equal-weight-pair", vec![25.6; 2], vec![3.0 * ulp; 2]),
         ("const-25.6-pair", vec![25.6, 25.6], vec![3.0 * ulp, 5.0 * ulp]),
         (
             "const-0.3-triple",
@@ -3949,12 +3966,23 @@ fn run_weighted_mean_subnormal_controls() -> Result<usize, String> {
         for (j, &g) in gw[0].iter().enumerate() {
             check_exact_pos_zero(&format!("{label}.grad_w[0][{j}]"), &F64Obs::from_f64(g))?;
         }
+        if *label == "equal-weight-pair" {
+            let (_, wrong) = weighted_mean_vjp_unanchored_buggy(&m_mat, &w_mat);
+            // The mean rounds up by 2^-48. Dividing its residual by 6 * 2^-1074
+            // gives -2^1023 * (4/3), rounded once to binary64.
+            let residual = -(4.0 / 3.0) * f64::from_bits(2046 << 52);
+            check_matrix_oracle(label, &encode_mat(&wrong), &[vec![residual; 2]], 0.0, false)?;
+            match check_matrix_oracle(label, &encode_mat(&wrong), &gw, 0.0, true) {
+                Err(reason) if reason.contains("expected exact +0.0") => caught += 1,
+                other => return Err(format!("equal-weight gradient control: {other:?}")),
+            }
+        }
         let (_jfwd, _jtot, _jdm, jdw) =
             weighted_mean_jvp_oracle(&m_mat, &w_mat, &[vec![0.0; n]], &[vec![1.0; n]]);
         check_exact_pos_zero(&format!("{label}.jvp_dw"), &F64Obs::from_f64(jdw))?;
     }
 
-    // Planted-mistake negative control A1: historical unanchored VJP formula overflows to -inf.
+    // With a single frame the historical unanchored VJP overflows to -inf.
     let (_bug_fwd_a, bug_gw_a) = weighted_mean_vjp_unanchored_buggy(&m_a, &w_a);
     let bug_gw_val = bug_gw_a[0][0];
     if !(bug_gw_val.is_infinite() && bug_gw_val.is_sign_negative()) {
@@ -3975,7 +4003,7 @@ fn run_weighted_mean_subnormal_controls() -> Result<usize, String> {
         }
     }
 
-    // Planted-mistake negative control A2: -0.0 or nonzero residual on grad_w is rejected.
+    // Reject negative zero and nonzero weight-gradient residuals.
     for (tag, bad) in [("neg-zero-grad-w", -0.0_f64), ("tiny-nonzero-grad-w", 1e-300_f64)] {
         match check_exact_pos_zero(tag, &F64Obs::from_f64(bad)) {
             Ok(()) => return Err(format!("planted control {tag} unexpectedly passed")),
@@ -3988,7 +4016,7 @@ fn run_weighted_mean_subnormal_controls() -> Result<usize, String> {
         }
     }
 
-    // Witness B (canceling opposing subnormal JVP):
+    // Canceling opposing subnormal terms in a JVP.
     // m = [[0.0, 2.0]], w = [[1e-320, 1e-320]], dw = [[1.0, 1.0]] plus scaled,
     // common-mode, and 3-frame non-proportional variants.
     let jvp_cases: [(&str, Vec<f64>, Vec<f64>, Vec<f64>, bool); 4] = [
@@ -4034,7 +4062,7 @@ fn run_weighted_mean_subnormal_controls() -> Result<usize, String> {
         check_exact_pos_zero(&format!("{label}.jvp_total"), &F64Obs::from_f64(total))?;
 
         if *expect_presum_nan {
-            // Planted-mistake negative control B: pre-sum rescaled JVP yields (+inf)+(-inf)=NaN.
+            // Rescaling before summation yields (+inf) + (-inf) = NaN.
             let buggy_jvp = weighted_mean_jvp_presum_rescaled_buggy(&m_mat, &w_mat, &dw_mat);
             if !buggy_jvp.is_nan() {
                 return Err(format!(
@@ -4060,8 +4088,8 @@ fn run_weighted_mean_subnormal_controls() -> Result<usize, String> {
         }
     }
 
-    // Witness C (bitwise Schwarz symmetry on ordinary unequal weights, #485 Round 2):
-    // C1: m = w = [[1.0, 2.0]] -> exact H_mw = [[2/9, -1/9], [-2/9, 1/9]],
+    // Check ordinary unequal weights from <https://github.com/turian/torch2fmodel/pull/485>.
+    // Two frames with m = w = [[1.0, 2.0]] give H_mw = [[2/9, -1/9], [-2/9, 1/9]],
     //                             exact H_ww = [[4/27, 1/27], [1/27, -2/27]].
     let m_c1 = vec![vec![1.0, 2.0]];
     let w_c1 = vec![vec![1.0, 2.0]];
@@ -4084,7 +4112,7 @@ fn run_weighted_mean_subnormal_controls() -> Result<usize, String> {
         }
     }
 
-    // C2: m = [[1.2, 3.4, 2.1]], w = [[0.8, 1.5, 2.3]].
+    // Three frames with m = [[1.2, 3.4, 2.1]], w = [[0.8, 1.5, 2.3]].
     let m_c2 = vec![vec![1.2, 3.4, 2.1]];
     let w_c2 = vec![vec![0.8, 1.5, 2.3]];
     let vm_c2 = vec![vec![0.3, -0.7, 0.5]];
@@ -4104,15 +4132,15 @@ fn run_weighted_mean_subnormal_controls() -> Result<usize, String> {
         )?;
     }
 
-    // Planted-mistake negative controls C1/C2: 1-ULP asymmetry breaks bitwise Schwarz symmetry.
+    // Move one mixed entry and one weight-only entry by a single ULP.
     let mut broken_c1 = hess_c1.clone();
     broken_c1[0][2] = f64::from_bits(broken_c1[0][2].to_bits() + 1);
     match verify_bitwise_hessian_symmetry("planted-1ulp-c1", &broken_c1) {
-        Ok(()) => return Err("planted 1-ULP Schwarz asymmetry on C1 unexpectedly passed".into()),
+        Ok(()) => return Err("planted 1-ULP mixed asymmetry unexpectedly passed".into()),
         Err(reason) if reason.contains("bitwise Schwarz symmetry violated") => caught += 1,
         Err(reason) => {
             return Err(format!(
-                "planted 1-ULP Schwarz asymmetry on C1 failed with unexpected reason: {reason}"
+                "planted 1-ULP mixed asymmetry failed with unexpected reason: {reason}"
             ));
         }
     }
@@ -4120,11 +4148,11 @@ fn run_weighted_mean_subnormal_controls() -> Result<usize, String> {
     let mut broken_c2 = hess_c2.clone();
     broken_c2[3][4] = f64::from_bits(broken_c2[3][4].to_bits() + 1);
     match verify_bitwise_hessian_symmetry("planted-1ulp-c2", &broken_c2) {
-        Ok(()) => return Err("planted 1-ULP Schwarz asymmetry on C2 unexpectedly passed".into()),
+        Ok(()) => return Err("planted 1-ULP weight asymmetry unexpectedly passed".into()),
         Err(reason) if reason.contains("bitwise Schwarz symmetry violated") => caught += 1,
         Err(reason) => {
             return Err(format!(
-                "planted 1-ULP Schwarz asymmetry on C2 failed with unexpected reason: {reason}"
+                "planted 1-ULP weight asymmetry failed with unexpected reason: {reason}"
             ));
         }
     }
@@ -4135,12 +4163,16 @@ fn run_weighted_mean_subnormal_controls() -> Result<usize, String> {
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
-        Some("inputs") => {
+        Some("inputs" | "weighted-inputs") => {
             if args.len() != 1 {
-                eprintln!("Usage: detection-autograd-claims inputs");
+                eprintln!("Usage: detection-autograd-claims {}", args[0]);
                 return ExitCode::FAILURE;
             }
-            let bytes = canonical_recipe_bytes();
+            let bytes = if args[0] == "weighted-inputs" {
+                weighted_derivatives::recipe()
+            } else {
+                canonical_recipe_bytes()
+            };
             let stdout = io::stdout();
             let mut lock = stdout.lock();
             if let Err(err) = io::Write::write_all(&mut lock, &bytes) {
@@ -4149,7 +4181,7 @@ fn main() -> ExitCode {
             }
             ExitCode::SUCCESS
         }
-        Some("check") => {
+        Some("check" | "weighted-check") => {
             let flags: Vec<&str> = args[1..].iter().map(String::as_str).collect();
             let opts = match parse_check_args(&flags) {
                 Ok(parsed) => parsed,
@@ -4165,7 +4197,12 @@ fn main() -> ExitCode {
                     return ExitCode::FAILURE;
                 }
             };
-            match run_check_with_options(&opts, &buf) {
+            let result = if args[0] == "weighted-check" {
+                weighted_derivatives::check(&opts, &buf)
+            } else {
+                run_check_with_options(&opts, &buf)
+            };
+            match result {
                 Ok(msg) => {
                     println!("{msg}");
                     ExitCode::SUCCESS
@@ -4196,7 +4233,7 @@ fn main() -> ExitCode {
         }
         _ => {
             eprintln!(
-                "Usage: detection-autograd-claims <inputs|check [--wheel <path>|--wheel-sha256 <hex>] [--observer <path>|--observer-sha256 <hex> --installation-sha256 <hex>] [--allow-candidate-pins]|--controls>"
+                "Usage: detection-autograd-claims <inputs|check [--wheel <path>|--wheel-sha256 <hex>] [--observer <path>|--observer-sha256 <hex> --installation-sha256 <hex>] [--allow-candidate-pins]|weighted-inputs|weighted-check --wheel <path> --observer <path>|--controls>"
             );
             ExitCode::FAILURE
         }
@@ -4308,6 +4345,6 @@ mod tests {
     fn weighted_mean_subnormal_zero_deriv_jvp_and_schwarz_controls() {
         let count = run_weighted_mean_subnormal_controls()
             .expect("weighted-mean subnormal VJP, canceling JVP, and Schwarz controls should pass");
-        assert_eq!(count, 8);
+        assert_eq!(count, 9);
     }
 }

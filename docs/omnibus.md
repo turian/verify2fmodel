@@ -325,6 +325,32 @@ before replaying the restored proofs on all six kernels. Across the core model (
 statements), `59` Comparator-frozen theorems are replayed across all six
 independent kernels.
 
+## Check weighted derivatives at subnormal weights
+
+In [the Lean model](../formal/lean/WeightedMean.lean) we define `weightGrad`
+by the closed form `(xᵢ − μ) / W` for total weight `W > 0`. We assume this
+expression gives the partial derivative of the mean with respect to `wᵢ`.
+Lean proves rational identities for this expression. We check the floating-point
+implementation separately.
+
+The [pinned workflow](../.github/workflows/pinned-claims.yml) first replays the
+published 0.9.4 wheel. We then reproduce the [development wheel from
+qualification](https://github.com/turian/torch2fmodel/actions/runs/50524438135)
+with the [weighted-mean fix](https://github.com/turian/torch2fmodel/pull/485).
+The version string is the same. We distinguish the two artifacts by SHA-256,
+pin the [observer](https://github.com/turian/torch2fmodel/pull/500) separately
+and check the installation in an isolated interpreter.
+
+We pass only the inputs from `detection-autograd-claims weighted-inputs`
+to the observer. [The Rust checker](../verification/weighted_derivatives.rs)
+requires exact positive zero for the weight gradients of constant slices and
+for the directional derivative when opposing terms cancel. With two copies of
+`25.6` and equal weights of `3 × 2⁻¹⁰⁷⁴`, the old formula produces two finite
+gradients near `−1.198 × 10³⁰⁸` instead. We also compare unequal-weight Hessians
+with their analytical entries and require bitwise symmetry. These development
+checks cannot certify a future published wheel. We must pin its new bytes
+before making a release claim.
+
 ## Checking dependencies
 
 We use uv 0.13.10 in CI and for the maintenance commands. For historical

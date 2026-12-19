@@ -8,6 +8,7 @@ on:
       - Cargo.lock
       - rust-toolchain.toml
       - verification/detection_and_autograd.rs
+      - verification/weighted_derivatives.rs
       - verification/metric_state.rs
       - verification/observation_input.rs
       - verification/waveform_gradient.rs
@@ -189,3 +190,44 @@ jobs:
           grep -F 'installation.py sha256 mismatch' metric-err.txt &&
           (! "$GITHUB_WORKSPACE/verifier/target/debug/waveform-gradient-claims" check --wheel wheel/torch2fmodel-0.9.4-py3-none-any.whl --observer tampered-helper/waveform_gradient.py < waveform-gradient-obs.json 2> waveform-err.txt) &&
           grep -F 'installation.py sha256 mismatch' waveform-err.txt
+      - name: Get the weighted-mean candidate used for qualification
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: turian/torch2fmodel
+          ref: 0d820c6c2084be42e36869e0f654bdd11589ef0c
+          path: weighted-product
+          persist-credentials: false
+      - name: Get the separately pinned first-order observer
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: turian/torch2fmodel
+          ref: d44b8c686d53fb2654c2122bed6b43bf0580b41f
+          path: weighted-observer
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /experiments/verification/autograd_edges.py
+            /experiments/verification/installation.py
+          persist-credentials: false
+      - name: Rebuild and verify the development wheel before installation
+        working-directory: weighted-product
+        run: >-
+          uv build --no-sources --no-create-gitignore --sdist --out-dir dist &&
+          uv build --no-sources --no-create-gitignore --wheel --out-dir dist dist/*.tar.gz &&
+          printf '%s\n'
+          'e8ead8c463b9357d0e18efb0abb847fcc230f6bcb6526660eee403bd5acf2525  dist/torch2fmodel-0.9.4-py3-none-any.whl'
+          '768f8f0bdc20ba6e54608f3dee8134b6ce5a22d864b8c303c85bb58fb1a919b5  ../weighted-observer/experiments/verification/autograd_edges.py'
+          'de559a0d4ebe18dd8a2679a06103b7219a89e2d330f520d08c79266810608b5b  ../weighted-observer/experiments/verification/installation.py' |
+          sha256sum --strict --check &&
+          uv pip install --python "$RUNNER_TEMP/env/bin/python" --no-deps --no-index --reinstall dist/torch2fmodel-0.9.4-py3-none-any.whl
+      - name: Replay weight gradients, opposing tangents and Hessian symmetry
+        working-directory: ${{ runner.temp }}
+        env:
+          TORCH2FMODEL_EXPECTED_VERSION: "0.9.4"
+        run: >-
+          set -o pipefail &&
+          wheel="$GITHUB_WORKSPACE/weighted-product/dist/torch2fmodel-0.9.4-py3-none-any.whl" &&
+          observer="$GITHUB_WORKSPACE/weighted-observer/experiments/verification/autograd_edges.py" &&
+          verifier="$GITHUB_WORKSPACE/verifier/target/debug/detection-autograd-claims" &&
+          "$verifier" weighted-inputs |
+          env/bin/python -I "$observer" --wheel "$wheel" |
+          "$verifier" weighted-check --wheel "$wheel" --observer "$observer"
