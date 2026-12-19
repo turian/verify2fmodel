@@ -1316,7 +1316,7 @@ mod tests {
         verifier_sha: &str,
         workers: usize,
         odaq_source: &str,
-        mcgill: &receipt::McgillProvenance<'_>,
+        mcgill: &receipt::McgillProvenance,
     ) -> serde_json::Value {
         let zero = json!({
             "avg_mod_diff_1b": 0.0,
@@ -2335,7 +2335,7 @@ mod tests {
             32,
             source::DEFAULT_HUB_REVISION,
             &receipt::McgillProvenance::Fresh {
-                answers_sha256: Some(&answer_sha),
+                answers_sha256: Some(answer_sha),
             },
         );
         let staged_json = staged.join("odaq.json");
