@@ -156,7 +156,7 @@ mod tests {
             observer_sha256: Some(OBSERVER.into()),
             installation_helper_sha256: Some(PINNED_INSTALLATION_HELPER_SHA256.into()),
         };
-        let verify = |input| {
+        let verify = |input: &ProvenanceInput| {
             verify_provenance(
                 PINNED_VERSION,
                 None,
