@@ -458,7 +458,6 @@ struct FileSpec {
     private_theorems: &'static [&'static str],
     inline_prints: &'static [&'static str],
     rename_probe: Option<&'static str>,
-    allowed_challenge_sorries: usize,
 }
 
 const STATEMENT_CHECKS_SPEC: FileSpec = FileSpec {
@@ -467,7 +466,6 @@ const STATEMENT_CHECKS_SPEC: FileSpec = FileSpec {
     private_theorems: STATEMENT_CHECKS_PRIVATE,
     inline_prints: STATEMENT_CHECKS_PUBLIC,
     rename_probe: Some("shortMcGillActive"),
-    allowed_challenge_sorries: 0,
 };
 
 const FILE_SPECS: [FileSpec; 19] = [
@@ -477,7 +475,6 @@ const FILE_SPECS: [FileSpec; 19] = [
         private_theorems: PCM_BOUNDS_PRIVATE,
         inline_prints: PCM_BOUNDS_PRINTS,
         rename_probe: Some("single201At1028"),
-        allowed_challenge_sorries: 0,
     },
     FileSpec {
         path: REVERSE_ENDPOINT,
@@ -485,7 +482,6 @@ const FILE_SPECS: [FileSpec; 19] = [
         private_theorems: REVERSE_ENDPOINT_PRIVATE,
         inline_prints: REVERSE_ENDPOINT_PUBLIC,
         rename_probe: Some("lastCursor"),
-        allowed_challenge_sorries: 0,
     },
     FileSpec {
         path: ENDPOINT_BRIDGE,
@@ -493,7 +489,6 @@ const FILE_SPECS: [FileSpec; 19] = [
         private_theorems: ENDPOINT_BRIDGE_PRIVATE,
         inline_prints: ENDPOINT_BRIDGE_PUBLIC,
         rename_probe: Some("bounds_snd_eq_upper_of_agree"),
-        allowed_challenge_sorries: 0,
     },
     FileSpec {
         path: PCM_SATURATION,
@@ -501,7 +496,6 @@ const FILE_SPECS: [FileSpec; 19] = [
         private_theorems: &[],
         inline_prints: PCM_SATURATION_PUBLIC,
         rename_probe: Some("wrapping_i16_abs_of_min_fails_activity"),
-        allowed_challenge_sorries: 0,
     },
     FileSpec {
         path: MCGILL_BLOCK,
@@ -509,7 +503,6 @@ const FILE_SPECS: [FileSpec; 19] = [
         private_theorems: MCGILL_BLOCK_PRIVATE,
         inline_prints: MCGILL_BLOCK_PUBLIC,
         rename_probe: Some("onset_delay_tight"),
-        allowed_challenge_sorries: 0,
     },
     FileSpec {
         path: MCGILL_WINNING,
@@ -517,7 +510,6 @@ const FILE_SPECS: [FileSpec; 19] = [
         private_theorems: MCGILL_WINNING_PRIVATE,
         inline_prints: MCGILL_WINNING_PUBLIC,
         rename_probe: Some("onset_of_winning"),
-        allowed_challenge_sorries: 0,
     },
     FileSpec {
         path: BAND_GEOMETRY,
@@ -525,7 +517,6 @@ const FILE_SPECS: [FileSpec; 19] = [
         private_theorems: &[],
         inline_prints: BAND_GEOMETRY_PUBLIC,
         rename_probe: Some("shared_edge"),
-        allowed_challenge_sorries: 0,
     },
     FileSpec {
         path: BOUNDS_SPEC,
@@ -533,7 +524,6 @@ const FILE_SPECS: [FileSpec; 19] = [
         private_theorems: &[],
         inline_prints: BOUNDS_SPEC_PUBLIC,
         rename_probe: Some("delayedRightChannel"),
-        allowed_challenge_sorries: 0,
     },
     FileSpec {
         path: WEIGHTED_MEAN,
@@ -541,7 +531,6 @@ const FILE_SPECS: [FileSpec; 19] = [
         private_theorems: WEIGHTED_MEAN_PRIVATE,
         inline_prints: WEIGHTED_MEAN_PUBLIC,
         rename_probe: Some("canceling_opposing_jvp_zero"),
-        allowed_challenge_sorries: 0,
     },
     FileSpec {
         path: METRIC_STATE,
@@ -549,7 +538,6 @@ const FILE_SPECS: [FileSpec; 19] = [
         private_theorems: &[],
         inline_prints: METRIC_STATE_PUBLIC,
         rename_probe: Some("metric_state_checked_addition_contract"),
-        allowed_challenge_sorries: 0,
     },
     FileSpec {
         path: MODEL,
@@ -557,7 +545,6 @@ const FILE_SPECS: [FileSpec; 19] = [
         private_theorems: &[],
         inline_prints: MODEL_PUBLIC,
         rename_probe: Some("polarity_invariant"),
-        allowed_challenge_sorries: 0,
     },
     STATEMENT_CHECKS_SPEC,
     FileSpec {
@@ -566,7 +553,6 @@ const FILE_SPECS: [FileSpec; 19] = [
         private_theorems: CHALLENGE_PRIVATE,
         inline_prints: &[],
         rename_probe: Some("delayedRightChannel"),
-        allowed_challenge_sorries: 0,
     },
     FileSpec {
         path: REPLAY,
@@ -574,7 +560,6 @@ const FILE_SPECS: [FileSpec; 19] = [
         private_theorems: &[],
         inline_prints: &[],
         rename_probe: None,
-        allowed_challenge_sorries: 0,
     },
     FileSpec {
         path: GATE_REFINEMENT,
@@ -582,7 +567,6 @@ const FILE_SPECS: [FileSpec; 19] = [
         private_theorems: &[],
         inline_prints: GATE_REFINEMENT_PRINTS,
         rename_probe: Some("five_sample_hit_refines"),
-        allowed_challenge_sorries: 0,
     },
     FileSpec {
         path: MAGNITUDE_REFINEMENT,
@@ -590,7 +574,6 @@ const FILE_SPECS: [FileSpec; 19] = [
         private_theorems: &[],
         inline_prints: &[],
         rename_probe: Some("pcm_magnitude_refines"),
-        allowed_challenge_sorries: 0,
     },
     FileSpec {
         path: EQUALITY_MUTANT,
@@ -598,7 +581,6 @@ const FILE_SPECS: [FileSpec; 19] = [
         private_theorems: &[],
         inline_prints: EQUALITY_MUTANT_PUBLIC,
         rename_probe: Some("independent_equality_miss"),
-        allowed_challenge_sorries: 0,
     },
     FileSpec {
         path: GATE_CHALLENGE,
@@ -606,8 +588,6 @@ const FILE_SPECS: [FileSpec; 19] = [
         private_theorems: &[],
         inline_prints: &[],
         rename_probe: Some("five_sample_hit_refines"),
-        // Comparator checks only the frozen challenge types; the two theorem stubs use `:= by sorry`.
-        allowed_challenge_sorries: 2,
     },
     FileSpec {
         path: GATE_RULES,
@@ -615,7 +595,6 @@ const FILE_SPECS: [FileSpec; 19] = [
         private_theorems: &[],
         inline_prints: &[],
         rename_probe: None,
-        allowed_challenge_sorries: 0,
     },
 ];
 
@@ -1108,39 +1087,159 @@ fn has_hash_eval(code: &str) -> bool {
     false
 }
 
-fn mask_challenge_sorries(code: &str, max_stubs: usize) -> String {
-    if max_stubs == 0 {
-        return code.to_owned();
-    }
-    let stub = ":= by sorry";
-    let replacement = ":= by      ";
-    let mut out = String::with_capacity(code.len());
-    let mut rest = code;
-    let mut masked = 0;
-    while masked < max_stubs {
-        let Some(idx) = rest.find(stub) else {
-            break;
-        };
-        let end = idx + stub.len();
-        let after = &rest[end..];
-        if !after.starts_with(word) {
-            out.push_str(&rest[..idx]);
-            out.push_str(replacement);
-            rest = after;
-            masked += 1;
-        } else {
-            out.push_str(&rest[..end]);
-            rest = after;
+const DECL_KEYWORDS: [&str; 17] = [
+    "theorem",
+    "def",
+    "lemma",
+    "example",
+    "abbrev",
+    "instance",
+    "structure",
+    "inductive",
+    "class",
+    "variable",
+    "universe",
+    "section",
+    "namespace",
+    "open",
+    "set_option",
+    "attribute",
+    "end",
+];
+
+fn last_decl_keyword(slice: &str) -> Option<(&'static str, usize)> {
+    let mut best: Option<(&'static str, usize)> = None;
+    for kw in DECL_KEYWORDS {
+        for (idx, _) in slice.match_indices(kw) {
+            if !slice[..idx].ends_with(word)
+                && !slice[idx + kw.len()..].starts_with(word)
+                && best.is_none_or(|(_, prev)| idx > prev)
+            {
+                best = Some((kw, idx));
+            }
         }
     }
-    out.push_str(rest);
-    out
+    best
 }
 
-fn escape_free_with_policy(name: &str, text: &str, allowed_challenge_sorries: usize) -> Audit<()> {
-    let raw_code = strip_noncode(text, false)?;
-    let code = mask_challenge_sorries(&raw_code, allowed_challenge_sorries);
+// We accept the narrow syntax used by the frozen challenges. The statement
+// may introduce simple, one-line let bindings. Every other assignment starts
+// a proof or an unsupported nested term, so it cannot precede the stub.
+fn is_challenge_statement(statement: &str) -> bool {
+    let mut close = Vec::new();
+    for line in statement.lines().map(str::trim) {
+        let expression = if let Some(binding) = line.strip_prefix("let ") {
+            let Some((local, value)) = binding.split_once(":=") else {
+                return false;
+            };
+            if !close.is_empty()
+                || local.trim().is_empty()
+                || !local.trim().chars().all(word)
+                || value.trim().is_empty()
+            {
+                return false;
+            }
+            value
+        } else {
+            line
+        };
+        if expression.contains(":=")
+            || expression
+                .split(|c| !word(c))
+                .any(|s| matches!(s, "let" | "have" | "by" | "where"))
+        {
+            return false;
+        }
+        for c in expression.chars() {
+            match c {
+                '(' => close.push(')'),
+                '[' => close.push(']'),
+                '{' => close.push('}'),
+                '⦃' => close.push('⦄'),
+                ')' | ']' | '}' | '⦄' if close.pop() != Some(c) => return false,
+                _ => {}
+            }
+        }
+    }
+    close.is_empty()
+}
+
+fn expected_challenge_theorems(name: &str) -> Option<&'static [&'static str]> {
+    if name == GATE_CHALLENGE {
+        Some(GATE_CHALLENGE_PUBLIC)
+    } else {
+        None
+    }
+}
+
+fn check_challenge_sorries(name: &str, code: &str, expected: &[&str]) -> Audit<()> {
+    let mut found_theorems = Vec::new();
+    for (i, _) in code.match_indices("sorry") {
+        let before = &code[..i];
+        let after = &code[i + "sorry".len()..];
+        if !before.ends_with(word) && !after.starts_with(word) {
+            let trimmed_before = before.trim_end();
+            let Some(before_by) = trimmed_before.strip_suffix("by") else {
+                return Err(format!("{name}: sorry outside challenge theorem stub"));
+            };
+            if before_by.ends_with(word) {
+                return Err(format!("{name}: sorry outside challenge theorem stub"));
+            }
+            let Some(before_assign) = before_by.trim_end().strip_suffix(":=") else {
+                return Err(format!("{name}: sorry outside challenge theorem stub"));
+            };
+            let Some((kw, kw_idx)) = last_decl_keyword(before_assign) else {
+                return Err(format!("{name}: sorry outside expected challenge theorem"));
+            };
+            if kw != "theorem" {
+                return Err(format!("{name}: sorry outside expected challenge theorem"));
+            }
+            let after_kw = &before_assign[kw_idx + kw.len()..];
+            let next = after.trim_start().split(|c| !word(c)).next().unwrap();
+            if !is_challenge_statement(after_kw)
+                || (!after.trim().is_empty() && !DECL_KEYWORDS.contains(&next))
+            {
+                return Err(format!("{name}: sorry outside challenge theorem stub"));
+            }
+            let thm_name = after_kw
+                .trim_start()
+                .split(|c| !name_char(c))
+                .next()
+                .unwrap();
+            found_theorems.push(thm_name);
+        }
+    }
+    if found_theorems.len() != expected.len() {
+        return Err(format!(
+            "{name}: expected {} challenge sorry stubs, found {}",
+            expected.len(),
+            found_theorems.len()
+        ));
+    }
+    let mut want: Vec<&str> = expected.iter().map(|s| short(s)).collect();
+    found_theorems.sort_unstable();
+    want.sort_unstable();
+    if found_theorems != want {
+        return Err(format!(
+            "{name}: sorry stubs do not match expected challenge theorems"
+        ));
+    }
+    Ok(())
+}
+
+fn escape_free_with_challenge_theorems(
+    name: &str,
+    text: &str,
+    challenge_theorems: Option<&[&str]>,
+) -> Audit<()> {
+    let code = strip_noncode(text, false)?;
     for escape in ESCAPES {
+        if escape == "sorry"
+            && let Some(expected) = challenge_theorems
+        {
+            check_challenge_sorries(name, &code, expected)?;
+            continue;
+        }
         if code.match_indices(escape).any(|(i, _)| {
             !code[..i].ends_with(word) && !code[i + escape.len()..].starts_with(word)
         }) {
@@ -1155,28 +1254,32 @@ fn escape_free_with_policy(name: &str, text: &str, allowed_challenge_sorries: us
 
 #[cfg(test)]
 fn escape_free(name: &str, text: &str) -> Audit<()> {
-    escape_free_with_policy(name, text, 0)
+    escape_free_with_challenge_theorems(name, text, None)
 }
 
 fn check_escapes(root: &Path) -> Audit<()> {
     for spec in FILE_SPECS {
         let name = spec.path;
-        let allowed_sorries = spec.allowed_challenge_sorries;
+        let challenge_theorems = expected_challenge_theorems(name);
         let source = read(&root.join(name))?;
-        escape_free_with_policy(name, &source, allowed_sorries)?;
+        escape_free_with_challenge_theorems(name, &source, challenge_theorems)?;
         for escape in ESCAPES {
             let altered = format!("{source}\n{escape}\n");
-            let reason = format!("{name}: uses {escape}");
+            let reason = if escape == "sorry" && challenge_theorems.is_some() {
+                format!("{name}: sorry outside challenge theorem stub")
+            } else {
+                format!("{name}: uses {escape}")
+            };
             require_rejection(
-                escape_free_with_policy(name, &altered, allowed_sorries),
+                escape_free_with_challenge_theorems(name, &altered, challenge_theorems),
                 &reason,
             )?;
         }
-        if allowed_sorries > 0 {
+        if challenge_theorems.is_some() {
             let extra_stub = format!("{source}\ntheorem extra_stub : True := by sorry\n");
             require_rejection(
-                escape_free_with_policy(name, &extra_stub, allowed_sorries),
-                &format!("{name}: uses sorry"),
+                escape_free_with_challenge_theorems(name, &extra_stub, challenge_theorems),
+                &format!("{name}: expected 2 challenge sorry stubs, found 3"),
             )?;
         }
         for altered in [
@@ -1185,24 +1288,24 @@ fn check_escapes(root: &Path) -> Audit<()> {
             format!("{source}\n#eval! 0\n"),
         ] {
             require_rejection(
-                escape_free_with_policy(name, &altered, allowed_sorries),
+                escape_free_with_challenge_theorems(name, &altered, challenge_theorems),
                 &format!("{name}: uses #eval"),
             )?;
         }
         let attr = format!("{source}\n@[init] def _attr_control : IO Unit := pure ()\n");
         require_rejection(
-            escape_free_with_policy(name, &attr, allowed_sorries),
+            escape_free_with_challenge_theorems(name, &attr, challenge_theorems),
             &format!("{name}: uses init"),
         )?;
         let ambiguous = format!("{source}\ndef _open := \"{{\"\ndef _close := \"}}\"\n");
         require_rejection(
-            escape_free_with_policy(name, &ambiguous, allowed_sorries),
+            escape_free_with_challenge_theorems(name, &ambiguous, challenge_theorems),
             AMBIGUOUS_STRING,
         )?;
         let masked = format!(
             "{source}\n-- partial\n/- opaque -/\ndef _masked := \"unsafe\"\n-- «autoImplicit»\n"
         );
-        escape_free_with_policy(name, &masked, allowed_sorries)?;
+        escape_free_with_challenge_theorems(name, &masked, challenge_theorems)?;
     }
     Ok(())
 }
@@ -1636,6 +1739,52 @@ fn main() -> std::process::ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_challenge_theorem_body_can_be_a_stub() {
+        let check = |source: &str| {
+            escape_free_with_challenge_theorems("challenge", source, Some(&["probe"]))
+        };
+        check("theorem probe : True := by sorry").unwrap();
+        check("theorem probe :\n  let p := True\n  p := by /- stub -/ sorry").unwrap();
+
+        // Each mutation keeps exactly one stub.
+        for command in [
+            "variable",
+            "universe",
+            "section",
+            "namespace",
+            "open",
+            "set_option",
+            "attribute",
+        ] {
+            let changed =
+                format!("theorem probe : True := trivial\n{command} (h : False := by sorry)");
+            require_rejection(
+                check(&changed),
+                "challenge: sorry outside expected challenge theorem",
+            )
+            .unwrap();
+        }
+        for changed in [
+            "theorem probe : True := let h : False := by sorry\n  False.elim h",
+            "theorem probe :\n  let p := by sorry\n  p := trivial",
+            "theorem probe (p : Prop := by sorry) : True := trivial",
+            "theorem probe : True := by\n  have h : False := by sorry\n  exact False.elim h",
+            "theorem probe : True := by sorry <;> trivial",
+        ] {
+            require_rejection(
+                check(changed),
+                "challenge: sorry outside challenge theorem stub",
+            )
+            .unwrap();
+        }
+        require_rejection(
+            check("theorem other : True := by sorry"),
+            "challenge: sorry stubs do not match expected challenge theorems",
+        )
+        .unwrap();
+    }
 
     #[test]
     fn audit_repository_policies_and_mutations() {

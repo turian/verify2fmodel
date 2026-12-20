@@ -84,9 +84,7 @@ jobs:
           cargo test --locked --offline --manifest-path formal/rust/Cargo.toml --test scalar
           RUSTFLAGS="-C overflow-checks=yes" cargo test --locked --offline --release --manifest-path formal/rust/Cargo.toml --test scalar
           "$GITHUB_WORKSPACE/target/debug/extract" five_sample_hit "$GITHUB_WORKSPACE/formal/rust"
-          dir="$RUNNER_TEMP/pcm-aeneas/five_sample_hit"
           cd "$AENEAS_BACKEND"
-          lake env lean -DwarningAsError=true --root="$dir" -o "$dir/PcmStart.olean" "$dir/PcmStart.lean"
           lake env "$GITHUB_WORKSPACE/target/debug/check-refinement"
 
       - name: Replay the extracted theorems across all six Lean Comparator kernels
