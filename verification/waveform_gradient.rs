@@ -23,6 +23,9 @@ pub const OBSERVATION_SCHEMA: &str = "waveform-gradient-observation-v1";
 pub const PINNED_VERSION: &str = "0.9.4";
 pub const PINNED_WHEEL_SHA256: &str =
     "f018d40a87f03df919d33bddb0cec54a3fdb2ea3399ac9ef06c9a7a0d6193d6c";
+const CURRENT_VERSION: &str = "0.9.5";
+const CURRENT_WHEEL_SHA256: &str =
+    "2989e0cf7995253ff23c9b40abcc4ab5854bfa5f2ab65affb3e8aefc470c93f2";
 pub const PINNED_OBSERVER_SHA256: &str =
     "e3e35da312c57ef199f7df114e928ef3b082dee308dab0e2dcc6c89dcb7d3b64";
 pub const PINNED_INSTALLATION_HELPER_SHA256: &str =
@@ -167,17 +170,19 @@ pub fn verify_provenance(
     }
 
     if pin_policy == PinPolicy::PinnedRelease {
-        if obs_version != PINNED_VERSION {
-            return Err(format!(
-                "torch2fmodel_version mismatch: expected pinned {PINNED_VERSION:?}, observed {obs_version:?}"
-            ));
-        }
+        let expected_wheel = match obs_version {
+            PINNED_VERSION => PINNED_WHEEL_SHA256,
+            CURRENT_VERSION => CURRENT_WHEEL_SHA256,
+            _ => return Err(format!(
+                "torch2fmodel_version mismatch: expected {PINNED_VERSION} or {CURRENT_VERSION}, observed {obs_version:?}"
+            )),
+        };
         let wheel = wheel_sha256
             .as_deref()
             .expect("require_cli guarantees Some(wheel_sha256)");
-        if wheel != PINNED_WHEEL_SHA256 {
+        if wheel != expected_wheel {
             return Err(format!(
-                "wheel_sha256 mismatch: expected pinned {PINNED_WHEEL_SHA256}, observed {wheel}"
+                "wheel_sha256 mismatch: expected pinned {expected_wheel}, observed {wheel}"
             ));
         }
         let observer = observer_sha256
@@ -859,7 +864,29 @@ impl WireObservation {
             surface_margins_min,
             branch: self.branch.clone(),
         };
-        obs.checked()
+        obs.validate()?;
+        // Synthetic functions used to test the generic numerical probe can
+        // implement other score laws. All product observations pass here.
+        let (raw, clipped, _, _) = score_from_features_and_partials(avg_mod_diff_1b, adb_b);
+        if !raw.is_finite() || raw_score.to_bits() != raw.to_bits() {
+            return Err(Error::RawScore);
+        }
+        if score.to_bits() != clipped.to_bits() {
+            return Err(Error::ClippedScore);
+        }
+        let regime = if raw < 0.0 {
+            ScoreClipRegime::BelowZero
+        } else if raw > 100.0 {
+            ScoreClipRegime::AboveHundred
+        } else if raw == 0.0 || raw == 100.0 {
+            ScoreClipRegime::AtBoundary
+        } else {
+            ScoreClipRegime::Interior
+        };
+        if obs.branch.score_clip_regime != regime {
+            return Err(Error::ClipRegime);
+        }
+        Ok(obs)
     }
 }
 
@@ -892,6 +919,15 @@ impl Observation {
         }
         self.branch.validate()?;
         Ok(())
+    }
+
+    fn same_fields(&self, other: &Self) -> bool {
+        self.score.to_bits() == other.score.to_bits()
+            && self.raw_score.to_bits() == other.raw_score.to_bits()
+            && self.avg_mod_diff_1b.to_bits() == other.avg_mod_diff_1b.to_bits()
+            && self.adb_b.to_bits() == other.adb_b.to_bits()
+            && self.margin.to_bits() == other.margin.to_bits()
+            && self.branch == other.branch
     }
 
     pub fn stable_with(&self, other: &Self) -> bool {
@@ -928,6 +964,9 @@ pub enum Error {
     InvalidInput(usize),
     InvalidDirection,
     InvalidScore,
+    RawScore,
+    ClippedScore,
+    ClipRegime,
     InvalidTrace,
     Stationary,
 }
@@ -1553,31 +1592,82 @@ pub struct Update {
     start_peak: f64,
     end_peak: f64,
     peak_step: f64,
+    predicted: ExactSum,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DecreaseError {
+    Protocol,
+    Step,
+    StartPeak,
+    EndPeak,
+    Estimate,
+    StartDigest,
+    UpdatedDigest,
+    UnchangedEstimate,
+    Observation(UpdateStage, Error),
+    Branch(UpdateStage),
+    NoUpdate,
+    NoDecrease,
+    Prediction,
 }
 
 impl Update {
-    pub fn decreased(&self) -> bool {
-        self.protocol == PROTOCOL_ID
-            && self.peak_step.is_finite()
-            && self.peak_step > 0.0
-            && self.peak_step <= 2.0
-            && (0.0..=1.0).contains(&self.start_peak)
-            && !self.start_peak.is_sign_negative()
-            && (0.0..=1.0).contains(&self.end_peak)
-            && !self.end_peak.is_sign_negative()
-            && !self.estimate.is_empty()
-            && valid_input(&self.estimate).is_ok()
-            && self.end_peak.to_bits() == peak_amplitude(&self.estimate).to_bits()
-            && is_lower_hex_sha256(&self.start_sha256)
-            && self.updated_sha256 == sample_digest(&self.estimate)
-            && self.start_sha256 != self.updated_sha256
-            && self.original.validate().is_ok()
-            && self.control.validate().is_ok()
-            && self.updated.validate().is_ok()
-            && self.original.stable_with(&self.control)
-            && self.original.stable_with(&self.updated)
-            && self.original.score.to_bits() == self.control.score.to_bits()
-            && self.original.score - self.updated.score > 8.0 * SCORE_EPS
+    fn check_decrease(&self) -> Result<(), DecreaseError> {
+        use DecreaseError as E;
+        if self.protocol != PROTOCOL_ID {
+            return Err(E::Protocol);
+        }
+        if !(0.0 < self.peak_step && self.peak_step <= 2.0) {
+            return Err(E::Step);
+        }
+        if !(0.0..=1.0).contains(&self.start_peak) || self.start_peak.is_sign_negative() {
+            return Err(E::StartPeak);
+        }
+        if self.estimate.is_empty() || valid_input(&self.estimate).is_err() {
+            return Err(E::Estimate);
+        }
+        if !(0.0..=1.0).contains(&self.end_peak)
+            || self.end_peak.is_sign_negative()
+            || self.end_peak.to_bits() != peak_amplitude(&self.estimate).to_bits()
+        {
+            return Err(E::EndPeak);
+        }
+        if !is_lower_hex_sha256(&self.start_sha256) {
+            return Err(E::StartDigest);
+        }
+        if self.updated_sha256 != sample_digest(&self.estimate) {
+            return Err(E::UpdatedDigest);
+        }
+        if self.start_sha256 == self.updated_sha256 {
+            return Err(E::UnchangedEstimate);
+        }
+        for (stage, row) in [
+            (UpdateStage::Original, &self.original),
+            (UpdateStage::NoUpdate, &self.control),
+            (UpdateStage::Updated, &self.updated),
+        ] {
+            row.validate().map_err(|err| E::Observation(stage, err))?;
+            if !self.original.stable_with(row) {
+                return Err(E::Branch(stage));
+            }
+        }
+        if !self.original.same_fields(&self.control) {
+            return Err(E::NoUpdate);
+        }
+        let delta = self.original.score - self.updated.score;
+        if delta <= 8.0 * SCORE_EPS {
+            return Err(E::NoDecrease);
+        }
+        // Use the actual rounded, box-projected displacement. Compare in
+        // score units before rounding the exact prediction for the report.
+        let budget = 8.0 * SCORE_EPS + 1e-4 * delta;
+        if !self.predicted.to_f64_scaled(0).is_some_and(|x| x > 0.0)
+            || within_budget(&self.predicted, 1.0, delta, budget) != Some(true)
+        {
+            return Err(E::Prediction);
+        }
+        Ok(())
     }
 }
 
@@ -1615,6 +1705,7 @@ pub fn descent(
         original: evaluate(x)?.checked()?,
         control: evaluate(x)?.checked()?,
         updated: evaluate(&estimate)?.checked()?,
+        predicted: exact_dot_diff(g, x, &estimate),
         start_sha256: sample_digest(x),
         updated_sha256: sample_digest(&estimate),
         start_peak: peak_amplitude(x),
@@ -1767,7 +1858,13 @@ pub fn score_from_features_and_partials(
 ) -> (f64, f64, f64, f64) {
     let m = -0.0282_f64 * avg_mod_diff_1b - 0.8628_f64;
     let denom = 1.0 + m * m;
-    let raw = 56.1345 / denom - 27.1451 * adb_b + 86.3515;
+    // On pinned CPU Torch the scalar / tensor operator rounds a
+    // reciprocal before multiplying. Direct division can differ by one ULP.
+    let raw = if denom.is_finite() {
+        56.1345 * denom.recip() - 27.1451 * adb_b + 86.3515
+    } else {
+        f64::NAN
+    };
     let clipped = raw.clamp(0.0, 100.0);
     let (w_mod, w_adb) = if raw > 0.0 && raw < 100.0 {
         (56.1345 * 0.0564 * m / (denom * denom), -27.1451)
@@ -1817,12 +1914,12 @@ pub fn verify_feature_decomposition(
     }
     let (expected_raw, expected_clipped, w_mod, w_adb) =
         score_from_features_and_partials(mod_obs, adb_obs);
-    if (raw_obs - expected_raw).abs() > 1e-11 * (1.0 + expected_raw.abs()) {
+    if raw_obs.to_bits() != expected_raw.to_bits() {
         return Err(format!(
             "raw_score mismatch against score_from_features oracle: observed={raw_obs}, expected={expected_raw}"
         ));
     }
-    if (clipped_obs - expected_clipped).abs() > 1e-11 * (1.0 + expected_clipped.abs()) {
+    if clipped_obs.to_bits() != expected_clipped.to_bits() {
         return Err(format!(
             "clipped_score mismatch against score_from_features oracle: observed={clipped_obs}, expected={expected_clipped}"
         ));
@@ -2125,13 +2222,16 @@ fn build_canonical_inputs() -> CanonicalInputs {
     }
 }
 
+#[path = "waveform_sweeps.rs"]
+mod waveform_sweeps;
+
 pub fn canonical_recipe_value() -> Value {
     let inp = build_canonical_inputs();
     let steps_bits: Vec<String> = STEPS.into_iter().map(encode_f64_bits_hex).collect();
     let mono_ref_hex = encode_f64le_hex(&inp.mono_ref);
     let mono_est_hex = encode_f64le_hex(&inp.mono_est);
 
-    json!({
+    let mut recipe = json!({
         "schema": RECIPE_SCHEMA,
         "cases": [
             {
@@ -2207,7 +2307,13 @@ pub fn canonical_recipe_value() -> Value {
                 "seeds": [[0], [1]],
             },
         ]
-    })
+    });
+    recipe["cases"].as_array_mut().unwrap().extend(
+        waveform_sweeps::cases(&inp)
+            .iter()
+            .map(|case| case.recipe()),
+    );
+    recipe
 }
 
 pub fn canonical_recipe_bytes() -> Vec<u8> {
@@ -2259,6 +2365,32 @@ fn format_probe_failure(id: &str, probe: &Probe) -> String {
     detail
 }
 
+fn check_original_fields(
+    decomp: &FeatureDecompositionObs,
+    original: &Observation,
+) -> Result<(), String> {
+    for (field, value, expected) in [
+        ("raw_score", &decomp.raw_score, original.raw_score),
+        ("clipped_score", &decomp.clipped_score, original.score),
+        (
+            "avg_mod_diff_1b",
+            &decomp.avg_mod_diff_1b,
+            original.avg_mod_diff_1b,
+        ),
+        ("adb_b", &decomp.adb_b, original.adb_b),
+    ] {
+        let actual = value.decode(field)?;
+        if actual.to_bits() != expected.to_bits() {
+            return Err(format!(
+                "decomposition {field} differs from sweep original: {:016x} vs {:016x}",
+                actual.to_bits(),
+                expected.to_bits()
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn check_directional_case(
     obs: &DirectionalSweepObs,
     reference: &[f64],
@@ -2267,6 +2399,9 @@ fn check_directional_case(
     require_signal: bool,
     expected_verdict: Verdict,
 ) -> Result<(Probe, Vec<f64>, Option<FeatureShareReport>), String> {
+    if obs.id != "mono-interior-sweep" && (obs.feature_decomposition.is_some() || obs.descent.is_some()) {
+        return Err(format!("{}: unexpected decomposition or descent", obs.id));
+    }
     let g = decode_f64le_hex(&obs.gradient_f64le_hex, estimate.len())
         .map_err(|err| format!("{}: gradient decode: {err}", obs.id))?;
     let sweep = RecordedSweep {
@@ -2300,6 +2435,7 @@ fn check_directional_case(
     }
 
     let share = if let Some(decomp) = &obs.feature_decomposition {
+        check_original_fields(decomp, &res.original).map_err(|e| format!("{}: {e}", obs.id))?;
         Some(
             verify_feature_decomposition(decomp, &g, direction)
                 .map_err(|err| format!("{}: {err}", obs.id))?,
@@ -2392,6 +2528,11 @@ fn check_isolation_case(
             "{}: expected output_shape {:?}, got {:?}",
             obs.id, expected_output_shape, obs.output_shape
         ));
+    }
+    // The shape already equals the verifier's small, fixed recipe shape.
+    let count = expected_output_shape.iter().product::<usize>();
+    if obs.scores.len() != count {
+        return Err(format!("{}: expected {count} scores, got {}", obs.id, obs.scores.len()));
     }
     if let Some(expected_af) = expected_active_frames
         && obs.active_frames != expected_af
@@ -2522,9 +2663,9 @@ pub fn check_observation_json(
         pin_policy,
     )?;
 
-    if obs.results.len() != 6 {
+    if obs.results.len() != 9 {
         return Err(format!(
-            "expected 6 observation cases, got {}",
+            "expected 9 observation cases, got {}",
             obs.results.len()
         ));
     }
@@ -2562,6 +2703,20 @@ pub fn check_observation_json(
             share.mod_l2, share.adb_l2
         ));
     }
+    if pin_policy == PinPolicy::PinnedRelease {
+        // Each share in the published table is rounded to two decimal
+        // percentage points. Guard the actual rounding intervals.
+        for (field, fraction, percent) in [
+            ("modulation L2", share.mod_l2_share, "99.71"),
+            ("ADB L2", share.adb_l2_share, "0.29"),
+            ("modulation directional", share.mod_directional_share, "99.22"),
+            ("ADB directional", share.adb_directional_share, "0.78"),
+        ] {
+            if format!("{:.2}", fraction * 100.0) != percent {
+                return Err(format!("{field} share: expected {percent}%, got {}", fraction * 100.0));
+            }
+        }
+    }
     let descent_obs = mono_sweep
         .descent
         .as_ref()
@@ -2574,10 +2729,14 @@ pub fn check_observation_json(
         descent_obs,
     )
     .map_err(|err| format!("mono-interior-sweep replay_descent failed: {err:?}"))?;
-    if !update.decreased() {
+    if !update.original.same_fields(&mono_probe.original) {
+        return Err("descent original does not match the sweep original".into());
+    }
+    if let Err(reason) = update.check_decrease() {
         let diff = update.original.branch.diff(&update.updated.branch);
+        let predicted = update.predicted.to_f64_scaled(0);
         return Err(format!(
-            "mono-interior-sweep single-step descent did not strictly decrease score on stable branch: orig={}, ctrl={}, upd={}, margins=({:.3e},{:.3e},{:.3e}), branch_changes={}, first_change={:?}",
+            "mono-interior-sweep single-step descent rejected ({reason:?}): orig={}, ctrl={}, upd={}, prediction={predicted:?}, margins=({:.3e},{:.3e},{:.3e}), branch_changes={}, first_change={:?}",
             update.original.score,
             update.control.score,
             update.updated.score,
@@ -2678,12 +2837,17 @@ pub fn check_observation_json(
         Some(&[26, 30]),
     )?;
 
+    for (input, case) in waveform_sweeps::cases(&inp).iter().zip(&obs.results[6..]) {
+        input.check(case)?;
+    }
+
     Ok(format!(
-        "PASS waveform-gradient-claims ({}, torch2fmodel {}, score={:.4}, descent_delta={:.4e}, AvgModDiff1B_L2_share={:.2}%, ADBB_L2_share={:.2}%, AvgModDiff1B_dir_share={:.2}%, ADBB_dir_share={:.2}%, decomp_residual_peak={:.2e}, ste_witness=MISMATCH, chunk_parity=[16,7,1], isolation=[mono 2x2, stereo lane-drop 26/30])",
+        "PASS waveform-gradient-claims ({}, torch2fmodel {}, score={:.4}, descent_delta={:.4e}, predicted_delta={:.4e}, AvgModDiff1B_L2_share={:.2}%, ADBB_L2_share={:.2}%, AvgModDiff1B_dir_share={:.2}%, ADBB_dir_share={:.2}%, decomp_residual_peak={:.2e}, ste_witness=MISMATCH, chunk_parity=[16,7,1], isolation=[mono 2x2, stereo staggered 26/30], stereo_pooling=AGREEMENT, clipped_ceiling=AGREEMENT, trunc_db[3014]=19->20)",
         PROTOCOL_ID,
         obs.torch2fmodel_version,
         mono_probe.original.score,
         update.original.score - update.updated.score,
+        update.predicted.to_f64_scaled(0).unwrap(),
         100.0 * share.mod_l2_share,
         100.0 * share.adb_l2_share,
         100.0 * share.mod_directional_share,
@@ -2732,11 +2896,16 @@ fn analytic_branch(channels: usize, frames: [usize; 2], chunk_frames: usize) -> 
 }
 
 fn analytic_wire_obs(score: f64, margin: f64, branch: Branch) -> WireObservation {
+    // Invert the affine ADB term and use the forward-rounded pair so the
+    // synthetic row obeys the same wire contract as a measured observation.
+    let base = score_from_features_and_partials(15.0, 0.0).0;
+    let adb = (base - score) / 27.1451;
+    let (raw, clipped, _, _) = score_from_features_and_partials(15.0, adb);
     WireObservation {
-        score: F64Obs::from_f64(score),
-        raw_score: F64Obs::from_f64(score),
+        score: F64Obs::from_f64(clipped),
+        raw_score: F64Obs::from_f64(raw),
         avg_mod_diff_1b: F64Obs::from_f64(15.0),
-        adb_b: F64Obs::from_f64(1.25),
+        adb_b: F64Obs::from_f64(adb),
         margin: F64Obs::from_f64(margin),
         surface_margins: SurfaceMargins::uniform(margin),
         branch,
@@ -3210,12 +3379,11 @@ pub fn run_planted_controls() -> Result<usize, String> {
     }
     caught += 1;
 
-    // Swapping minus/plus scores preserves curvature and SHA-256 digests but flips slope -> Mismatch.
+    // Swapping whole minus/plus observations preserves curvature and SHA-256 digests but flips slope -> Mismatch.
     let mut flipped_scores = sweep.clone();
     for pair in flipped_scores.rows[1..].chunks_exact_mut(2) {
-        let tmp = pair[0].observation.score.clone();
-        pair[0].observation.score = pair[1].observation.score.clone();
-        pair[1].observation.score = tmp;
+        let [minus, plus] = pair else { unreachable!() };
+        std::mem::swap(&mut minus.observation, &mut plus.observation);
     }
     if replay_probe(
         &ANALYTIC_REF,
@@ -3237,7 +3405,7 @@ pub fn run_planted_controls() -> Result<usize, String> {
     let d_obs = build_analytic_descent();
     let d_base = replay_descent(PROTOCOL_ID, &ANALYTIC_X, &ANALYTIC_G, DESCENT_STEP, &d_obs)
         .map_err(|e| format!("descent baseline: {e:?}"))?;
-    if !d_base.decreased()
+    if d_base.check_decrease().is_err()
         || d_base.start_peak != 0.5
         || d_base.end_peak >= d_base.start_peak
         || (d_base.peak_step - DESCENT_STEP).abs() > 1e-15
@@ -3264,7 +3432,7 @@ pub fn run_planted_controls() -> Result<usize, String> {
     }
     caught += 1;
 
-    // Reversed gradient -> ascent -> !decreased().
+    // Reversed gradient gives ascent.
     let ascent = descent(
         &ANALYTIC_X,
         &[-10.0, -20.0, -20.0],
@@ -3272,8 +3440,8 @@ pub fn run_planted_controls() -> Result<usize, String> {
         analytic_eval,
     )
     .map_err(|e| format!("ascent: {e:?}"))?;
-    if ascent.decreased() {
-        return Err("ascent step unexpectedly passed decreased()".into());
+    if ascent.check_decrease() != Err(DecreaseError::NoDecrease) {
+        return Err("ascent step missed the strict-decrease check".into());
     }
     caught += 1;
 
@@ -3285,42 +3453,43 @@ pub fn run_planted_controls() -> Result<usize, String> {
     }
     caught += 1;
 
-    // Non-deterministic no-update control -> !decreased().
-    let mut nondet = d_obs.clone();
-    nondet.rows[1].observation.score = F64Obs::from_f64(55.0 + SCORE_EPS);
-    if replay_descent(PROTOCOL_ID, &ANALYTIC_X, &ANALYTIC_G, DESCENT_STEP, &nondet)
-        .map_err(|e| format!("{e:?}"))?
-        .decreased()
-    {
-        return Err("non-deterministic no_update unexpectedly passed decreased()".into());
+    // Keep the planted rows internally calibrated so each mutation reaches
+    // the intended descent check. The last has a real decrease of the wrong size.
+    for (stage, score, reason) in [
+        (1, 55.0 + SCORE_EPS, DecreaseError::NoUpdate),
+        (2, 55.0 - 8.0 * SCORE_EPS, DecreaseError::NoDecrease),
+        (2, 55.0 - 1e-4, DecreaseError::Prediction),
+    ] {
+        let mut bad = d_obs.clone();
+        let row = &mut bad.rows[stage].observation;
+        *row = analytic_wire_obs(score, 0.25, row.branch.clone());
+        let update = replay_descent(PROTOCOL_ID, &ANALYTIC_X, &ANALYTIC_G, DESCENT_STEP, &bad)
+            .map_err(|e| format!("{e:?}"))?;
+        if reason == DecreaseError::NoDecrease
+            && update.original.score - update.updated.score != 8.0 * SCORE_EPS
+        {
+            return Err("descent control missed the exact decrease threshold".into());
+        }
+        if update.check_decrease() != Err(reason) {
+            return Err(format!(
+                "expected {reason:?}, got {:?}",
+                update.check_decrease()
+            ));
+        }
+        caught += 1;
     }
-    caught += 1;
-
-    // Stagnant update -> !decreased().
-    let mut stagnant = d_obs.clone();
-    stagnant.rows[2].observation.score = F64Obs::from_f64(55.0 - 8.0 * SCORE_EPS);
-    if replay_descent(PROTOCOL_ID, &ANALYTIC_X, &ANALYTIC_G, DESCENT_STEP, &stagnant)
-        .map_err(|e| format!("{e:?}"))?
-        .decreased()
-    {
-        return Err("stagnant update unexpectedly passed decreased()".into());
-    }
-    caught += 1;
-
-    // Branch change on updated -> !decreased().
-    let mut branch_flip_upd = d_obs.clone();
-    branch_flip_upd.rows[2].observation.branch.trunc_db[0] = 9;
-    if replay_descent(
+    let mut changed = d_obs.clone();
+    changed.rows[2].observation.branch.trunc_db[0] = 9;
+    let update = replay_descent(
         PROTOCOL_ID,
         &ANALYTIC_X,
         &ANALYTIC_G,
         DESCENT_STEP,
-        &branch_flip_upd,
+        &changed,
     )
-    .map_err(|e| format!("{e:?}"))?
-    .decreased()
-    {
-        return Err("branch flip on updated step unexpectedly passed decreased()".into());
+    .map_err(|e| format!("{e:?}"))?;
+    if update.check_decrease() != Err(DecreaseError::Branch(UpdateStage::Updated)) {
+        return Err("missed updated branch change".into());
     }
     caught += 1;
 
@@ -3420,7 +3589,7 @@ pub fn run_planted_controls() -> Result<usize, String> {
     )?;
 
     // Tamper grad_adb_b_sha256.
-    let mut bad_adb_hash = decomp;
+    let mut bad_adb_hash = decomp.clone();
     bad_adb_hash.grad_adb_b_sha256 = "0".repeat(64);
     expect_control_err(
         "decomp_adb_sha256_mismatch",
@@ -3450,6 +3619,12 @@ pub fn run_planted_controls() -> Result<usize, String> {
         return Err("verified provenance digests did not match pinned values".into());
     }
 
+    expect_control_err(
+        "crossed_version_and_wheel",
+        verify_provenance(CURRENT_VERSION, None, None, &good_prov, PinPolicy::PinnedRelease),
+        "wheel_sha256 mismatch",
+        &mut caught,
+    )?;
     expect_control_err(
         "prov_wrong_version",
         verify_provenance("0.9.3", None, None, &good_prov, PinPolicy::PinnedRelease),
@@ -3492,6 +3667,101 @@ pub fn run_planted_controls() -> Result<usize, String> {
         "self-reported JSON",
         &mut caught,
     )?;
+
+    // Compare against the original row independently of the calibration
+    // check. Even a one-ULP change in a field must be visible.
+    let original = sweep.rows[0]
+        .observation
+        .decode()
+        .map_err(|e| format!("{e:?}"))?;
+    let decomp = FeatureDecompositionObs {
+        raw_score: F64Obs::from_f64(original.raw_score),
+        clipped_score: F64Obs::from_f64(original.score),
+        avg_mod_diff_1b: F64Obs::from_f64(original.avg_mod_diff_1b),
+        adb_b: F64Obs::from_f64(original.adb_b),
+        ..decomp
+    };
+    check_original_fields(&decomp, &original)?;
+    for field in ["raw_score", "clipped_score", "avg_mod_diff_1b", "adb_b"] {
+        let mut bad = decomp.clone();
+        let target = match field {
+            "raw_score" => &mut bad.raw_score,
+            "clipped_score" => &mut bad.clipped_score,
+            "avg_mod_diff_1b" => &mut bad.avg_mod_diff_1b,
+            _ => &mut bad.adb_b,
+        };
+        *target = F64Obs::from_f64(target.decode(field)?.next_up());
+        expect_control_err(
+            field,
+            check_original_fields(&bad, &original),
+            &format!("{field} differs from sweep original"),
+            &mut caught,
+        )?;
+    }
+
+    for (reason, mutate) in [
+        (
+            Error::RawScore,
+            (|o: &mut WireObservation| {
+                o.raw_score = F64Obs::from_f64(o.raw_score.value.unwrap().next_up())
+            }) as fn(&mut WireObservation),
+        ),
+        (Error::RawScore, |o| {
+            o.avg_mod_diff_1b = F64Obs::from_f64(f64::MAX)
+        }),
+        (Error::ClippedScore, |o| {
+            o.score = F64Obs::from_f64(o.score.value.unwrap().next_up())
+        }),
+        (Error::ClipRegime, |o| {
+            o.branch.score_clip_regime = ScoreClipRegime::AtBoundary
+        }),
+    ] {
+        let mut bad = sweep.clone();
+        mutate(&mut bad.rows[3].observation);
+        let actual = replay_probe(
+            &ANALYTIC_REF,
+            &ANALYTIC_X,
+            &ANALYTIC_EARLY,
+            &ANALYTIC_G,
+            true,
+            &bad,
+        );
+        if actual.err() != Some(reason) {
+            return Err(format!("missed {reason:?} on perturbed row"));
+        }
+        caught += 1;
+    }
+
+    for count in [0, 2] {
+        let bad = IsolationVjpObs {
+            id: "isolation count".into(),
+            output_shape: vec![1],
+            scores: vec![F64Obs::from_f64(55.0); count],
+            active_frames: vec![1],
+            seeded_vjps: vec![],
+        };
+        expect_control_err(
+            "score inventory",
+            check_isolation_case(&bad, &[1], 1, 1, &[], Some(&[1])),
+            "expected 1 scores",
+            &mut caught,
+        )?;
+    }
+
+    // Include the two exact boundaries, where the regime is distinct
+    // from either strictly clipped case.
+    for (raw, regime) in [
+        (0.0, ScoreClipRegime::AtBoundary),
+        (100.0, ScoreClipRegime::AtBoundary),
+        (-10.0, ScoreClipRegime::BelowZero),
+        (110.0, ScoreClipRegime::AboveHundred),
+    ] {
+        let mut branch = analytic_branch(1, [0, 1], 16);
+        branch.score_clip_regime = regime;
+        let row = analytic_wire_obs(raw, 0.0, branch);
+        row.decode()
+            .map_err(|e| format!("clip boundary {raw}: {e:?}"))?;
+    }
 
     // 12. Strict deny_unknown_fields control on WireObservation JSON.
     let mut wire_json = serde_json::to_value(analytic_wire_obs(
@@ -3704,125 +3974,214 @@ pub fn run_planted_controls() -> Result<usize, String> {
     }
     caught += 1;
 
-    // 14. Post-construction Update::decreased() mutation revalidation controls.
+    // 14. Check the specific reason each post-construction mutation fails.
     let make_update = || -> Result<Update, String> {
         replay_descent(PROTOCOL_ID, &ANALYTIC_X, &ANALYTIC_G, DESCENT_STEP, &d_obs)
             .map_err(|e| format!("make_update: {e:?}"))
     };
-    if !make_update()?.decreased() {
-        return Err("fresh Update baseline failed decreased()".into());
-    }
-    let update_mutations: &[(&str, fn(&mut Update))] = &[
-        ("stale_protocol", |u| u.protocol = "directional-f64-v0"),
-        ("updated_score_neg_inf", |u| {
-            u.updated.score = f64::NEG_INFINITY;
+    make_update()?
+        .check_decrease()
+        .map_err(|e| format!("fresh Update: {e:?}"))?;
+    use DecreaseError as D;
+    use UpdateStage::{NoUpdate, Original, Updated};
+    let update_mutations: &[(&str, DecreaseError, fn(&mut Update))] = &[
+        ("stale_protocol", D::Protocol, |u| {
+            u.protocol = "directional-f64-v0"
         }),
-        ("updated_score_nan", |u| u.updated.score = f64::NAN),
-        ("updated_score_negative", |u| u.updated.score = -1.0),
-        ("updated_score_above_100", |u| u.updated.score = 100.5),
-        ("original_and_control_score_pos_inf", |u| {
-            u.original.score = f64::INFINITY;
-            u.control.score = f64::INFINITY;
+        (
+            "updated_score_neg_inf",
+            D::Observation(Updated, Error::InvalidScore),
+            |u| {
+                u.updated.score = f64::NEG_INFINITY;
+            },
+        ),
+        (
+            "updated_score_nan",
+            D::Observation(Updated, Error::InvalidScore),
+            |u| u.updated.score = f64::NAN,
+        ),
+        (
+            "updated_score_negative",
+            D::Observation(Updated, Error::InvalidScore),
+            |u| u.updated.score = -1.0,
+        ),
+        (
+            "updated_score_above_100",
+            D::Observation(Updated, Error::InvalidScore),
+            |u| u.updated.score = 100.5,
+        ),
+        (
+            "original_and_control_score_pos_inf",
+            D::Observation(Original, Error::InvalidScore),
+            |u| {
+                u.original.score = f64::INFINITY;
+                u.control.score = f64::INFINITY;
+            },
+        ),
+        (
+            "original_and_control_score_above_100",
+            D::Observation(Original, Error::InvalidScore),
+            |u| {
+                u.original.score = 105.0;
+                u.control.score = 105.0;
+            },
+        ),
+        (
+            "original_and_control_score_nan",
+            D::Observation(Original, Error::InvalidScore),
+            |u| {
+                u.original.score = f64::NAN;
+                u.control.score = f64::NAN;
+            },
+        ),
+        (
+            "updated_raw_score_nan",
+            D::Observation(Updated, Error::InvalidScore),
+            |u| u.updated.raw_score = f64::NAN,
+        ),
+        (
+            "updated_avg_mod_diff_inf",
+            D::Observation(Updated, Error::InvalidScore),
+            |u| {
+                u.updated.avg_mod_diff_1b = f64::INFINITY;
+            },
+        ),
+        (
+            "updated_adb_b_neg_inf",
+            D::Observation(Updated, Error::InvalidScore),
+            |u| {
+                u.updated.adb_b = f64::NEG_INFINITY;
+            },
+        ),
+        ("peak_step_pos_inf", D::Step, |u| {
+            u.peak_step = f64::INFINITY
         }),
-        ("original_and_control_score_above_100", |u| {
-            u.original.score = 105.0;
-            u.control.score = 105.0;
+        ("peak_step_nan", D::Step, |u| u.peak_step = f64::NAN),
+        ("peak_step_zero", D::Step, |u| u.peak_step = 0.0),
+        ("peak_step_negative", D::Step, |u| {
+            u.peak_step = -DESCENT_STEP
         }),
-        ("original_and_control_score_nan", |u| {
-            u.original.score = f64::NAN;
-            u.control.score = f64::NAN;
-        }),
-        ("updated_raw_score_nan", |u| u.updated.raw_score = f64::NAN),
-        ("updated_avg_mod_diff_inf", |u| {
-            u.updated.avg_mod_diff_1b = f64::INFINITY;
-        }),
-        ("updated_adb_b_neg_inf", |u| {
-            u.updated.adb_b = f64::NEG_INFINITY;
-        }),
-        ("peak_step_pos_inf", |u| u.peak_step = f64::INFINITY),
-        ("peak_step_nan", |u| u.peak_step = f64::NAN),
-        ("peak_step_zero", |u| u.peak_step = 0.0),
-        ("peak_step_negative", |u| u.peak_step = -DESCENT_STEP),
-        ("peak_step_above_bound", |u| u.peak_step = 2.5),
-        ("original_margin_pos_inf", |u| {
-            u.original.margin = f64::INFINITY;
-            u.original.surface_margins_min = f64::INFINITY;
-        }),
-        ("control_margin_pos_inf", |u| {
-            u.control.margin = f64::INFINITY;
-            u.control.surface_margins_min = f64::INFINITY;
-        }),
-        ("updated_margin_pos_inf", |u| {
-            u.updated.margin = f64::INFINITY;
-            u.updated.surface_margins_min = f64::INFINITY;
-        }),
-        ("original_margin_nan", |u| {
-            u.original.margin = f64::NAN;
-            u.original.surface_margins_min = f64::NAN;
-        }),
-        ("updated_margin_zero", |u| {
+        ("peak_step_above_bound", D::Step, |u| u.peak_step = 2.5),
+        (
+            "original_margin_pos_inf",
+            D::Observation(Original, Error::InvalidTrace),
+            |u| {
+                u.original.margin = f64::INFINITY;
+                u.original.surface_margins_min = f64::INFINITY;
+            },
+        ),
+        (
+            "control_margin_pos_inf",
+            D::Observation(NoUpdate, Error::InvalidTrace),
+            |u| {
+                u.control.margin = f64::INFINITY;
+                u.control.surface_margins_min = f64::INFINITY;
+            },
+        ),
+        (
+            "updated_margin_pos_inf",
+            D::Observation(Updated, Error::InvalidTrace),
+            |u| {
+                u.updated.margin = f64::INFINITY;
+                u.updated.surface_margins_min = f64::INFINITY;
+            },
+        ),
+        (
+            "original_margin_nan",
+            D::Observation(Original, Error::InvalidTrace),
+            |u| {
+                u.original.margin = f64::NAN;
+                u.original.surface_margins_min = f64::NAN;
+            },
+        ),
+        ("updated_margin_zero", D::Branch(Updated), |u| {
             u.updated.margin = 0.0;
             u.updated.surface_margins_min = 0.0;
         }),
-        ("updated_margin_negative", |u| {
-            u.updated.margin = -0.1;
-            u.updated.surface_margins_min = -0.1;
-        }),
-        ("updated_margin_mismatch_surface_min", |u| {
-            u.updated.surface_margins_min = u.updated.margin * 0.5;
-        }),
-        ("consistently_malformed_branch_trunc_db", |u| {
-            u.original.branch.trunc_db.pop();
-            u.control.branch.trunc_db.pop();
-            u.updated.branch.trunc_db.pop();
-        }),
-        ("consistently_invalid_ternary_branch", |u| {
-            u.original.branch.temporal_max.replace_range(0..1, "9");
-            u.control.branch.temporal_max.replace_range(0..1, "9");
-            u.updated.branch.temporal_max.replace_range(0..1, "9");
-        }),
-        ("consistently_unsorted_ste_indices", |u| {
-            u.original.branch.ste_clamped_indices = vec![3, 3];
-            u.control.branch.ste_clamped_indices = vec![3, 3];
-            u.updated.branch.ste_clamped_indices = vec![3, 3];
-        }),
-        ("start_peak_nan", |u| u.start_peak = f64::NAN),
-        ("start_peak_above_1", |u| u.start_peak = 1.5),
-        ("start_peak_neg_zero", |u| {
+        (
+            "updated_margin_negative",
+            D::Observation(Updated, Error::InvalidTrace),
+            |u| {
+                u.updated.margin = -0.1;
+                u.updated.surface_margins_min = -0.1;
+            },
+        ),
+        (
+            "updated_margin_mismatch_surface_min",
+            D::Observation(Updated, Error::InvalidTrace),
+            |u| {
+                u.updated.surface_margins_min = u.updated.margin * 0.5;
+            },
+        ),
+        (
+            "consistently_malformed_branch_trunc_db",
+            D::Observation(Original, Error::InvalidTrace),
+            |u| {
+                u.original.branch.trunc_db.pop();
+                u.control.branch.trunc_db.pop();
+                u.updated.branch.trunc_db.pop();
+            },
+        ),
+        (
+            "consistently_invalid_ternary_branch",
+            D::Observation(Original, Error::InvalidTrace),
+            |u| {
+                u.original.branch.temporal_max.replace_range(0..1, "9");
+                u.control.branch.temporal_max.replace_range(0..1, "9");
+                u.updated.branch.temporal_max.replace_range(0..1, "9");
+            },
+        ),
+        (
+            "consistently_unsorted_ste_indices",
+            D::Observation(Original, Error::InvalidTrace),
+            |u| {
+                u.original.branch.ste_clamped_indices = vec![3, 3];
+                u.control.branch.ste_clamped_indices = vec![3, 3];
+                u.updated.branch.ste_clamped_indices = vec![3, 3];
+            },
+        ),
+        ("start_peak_nan", D::StartPeak, |u| u.start_peak = f64::NAN),
+        ("start_peak_above_1", D::StartPeak, |u| u.start_peak = 1.5),
+        ("start_peak_neg_zero", D::StartPeak, |u| {
             u.start_peak = f64::from_bits(0x8000_0000_0000_0000);
         }),
-        ("end_peak_mismatch", |u| u.end_peak = 0.0),
-        ("end_peak_nan", |u| u.end_peak = f64::NAN),
-        ("estimate_sample_out_of_range", |u| {
+        ("end_peak_mismatch", D::EndPeak, |u| u.end_peak = 0.0),
+        ("end_peak_nan", D::EndPeak, |u| u.end_peak = f64::NAN),
+        ("estimate_sample_out_of_range", D::Estimate, |u| {
             u.estimate[0] = 2.0;
             u.updated_sha256 = sample_digest(&u.estimate);
         }),
-        ("nonpeak_nan", |u| {
+        ("nonpeak_nan", D::Estimate, |u| {
             u.estimate[1] = f64::NAN;
             // f64::max silently ignores the NaN. Make every other field valid.
             assert_eq!(peak_amplitude(&u.estimate).to_bits(), u.end_peak.to_bits());
             u.updated_sha256 = sample_digest(&u.estimate);
         }),
-        ("estimate_empty", |u| {
+        ("estimate_empty", D::Estimate, |u| {
             u.estimate.clear();
             u.end_peak = peak_amplitude(&u.estimate);
             u.updated_sha256 = sample_digest(&u.estimate);
         }),
-        ("start_sha256_equals_updated_sha256", |u| {
-            u.start_sha256 = u.updated_sha256.clone();
-        }),
-        ("start_sha256_invalid_hex", |u| {
+        (
+            "start_sha256_equals_updated_sha256",
+            D::UnchangedEstimate,
+            |u| {
+                u.start_sha256 = u.updated_sha256.clone();
+            },
+        ),
+        ("start_sha256_invalid_hex", D::StartDigest, |u| {
             u.start_sha256 = "Z".repeat(64);
         }),
-        ("updated_sha256_cleared", |u| u.updated_sha256.clear()),
+        ("updated_sha256_cleared", D::UpdatedDigest, |u| {
+            u.updated_sha256.clear()
+        }),
     ];
-    for &(label, mutate) in update_mutations {
+    for &(label, expected, mutate) in update_mutations {
         let mut mutated = make_update()?;
         mutate(&mut mutated);
-        if mutated.decreased() {
-            return Err(format!(
-                "Update::decreased() unexpectedly returned true after mutation {label:?}"
-            ));
+        let actual = mutated.check_decrease();
+        if actual != Err(expected) {
+            return Err(format!("{label}: expected {expected:?}, got {actual:?}"));
         }
         caught += 1;
     }
@@ -3854,9 +4213,21 @@ mod tests {
     }
 
     #[test]
+    fn cpu_stereo_score_rounds_the_reciprocal_before_multiplication() {
+        // torch2fmodel 0.9.5, stereo-pooling, offset +2^-19.
+        let modulation = f64::from_bits(0x3fda_2065_9b7f_a6ae);
+        let adb = f64::from_bits(0x4002_147e_dad3_70d0);
+        let observed = 0x404c_68b5_b50d_fdb6;
+        let (raw, _, _, _) = score_from_features_and_partials(modulation, adb);
+        assert_eq!(raw.to_bits(), observed);
+        let direct = verify2fmodel::april_2020_raw(modulation, adb).unwrap();
+        assert_eq!(direct.to_bits().abs_diff(observed), 1);
+    }
+
+    #[test]
     fn planted_controls_all_fail_verifier() {
         let count = run_planted_controls().expect("all planted controls should fail verifier");
-        assert_eq!(count, 106, "expected 106 planted controls, got {count}");
+        assert_eq!(count, 118, "expected 118 planted controls, got {count}");
     }
 
     #[test]

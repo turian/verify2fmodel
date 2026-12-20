@@ -12,6 +12,7 @@ on:
       - verification/metric_state.rs
       - verification/observation_input.rs
       - verification/waveform_gradient.rs
+      - verification/waveform_sweeps.rs
       - src/bin/waveform-gradient-claims.rs
   push:
     branches: [main]
@@ -225,3 +226,15 @@ jobs:
           "$verifier" weighted-inputs |
           env/bin/python -I "$observer" --wheel "$wheel" |
           "$verifier" weighted-check --wheel "$wheel" --observer "$observer"
+      - name: Replay waveform gradients against the published 0.9.5 wheel
+        working-directory: ${{ runner.temp }}
+        env:
+          TORCH2FMODEL_EXPECTED_VERSION: "0.9.5"
+        run: >-
+          set -o pipefail &&
+          wheel="wheel/torch2fmodel-0.9.5-py3-none-any.whl" &&
+          observer="$GITHUB_WORKSPACE/waveform-observer/experiments/verification/waveform_gradient.py" &&
+          verifier="$GITHUB_WORKSPACE/verifier/target/debug/waveform-gradient-claims" &&
+          "$verifier" inputs |
+          env/bin/python -I "$observer" --wheel "$wheel" |
+          "$verifier" check --wheel "$wheel" --observer "$observer"
