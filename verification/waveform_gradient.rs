@@ -4210,7 +4210,7 @@ mod tests {
     #[test]
     fn planted_controls_all_fail_verifier() {
         let count = run_planted_controls().expect("all planted controls should fail verifier");
-        assert_eq!(count, 106, "expected 106 planted controls, got {count}");
+        assert_eq!(count, 118, "expected 118 planted controls, got {count}");
     }
 
     #[test]
