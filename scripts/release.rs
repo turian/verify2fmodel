@@ -1423,8 +1423,13 @@ fn run_cuda_cli(args: &[String]) -> Option<ExitCode> {
     }
 }
 
+mod gpu_sweep;
+
 fn main() -> ExitCode {
     let args: Vec<_> = std::env::args().skip(1).collect();
+    if let Some(code) = gpu_sweep::cli(&args) {
+        return code;
+    }
     if let Some(code) = run_cuda_cli(&args) {
         return code;
     }

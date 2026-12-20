@@ -1,0 +1,210 @@
+//! Shared architecture coverage and byte identity. Model-specific observations
+//! go directly to the same Rust readers used by the release checks.
+use serde::Deserialize;
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::Read;
+use std::path::Path;
+use std::process::ExitCode;
+
+mod observations;
+use Problem::*;
+
+#[derive(Debug, PartialEq)]
+enum Problem {
+    Blocked(String),
+    Failed(String),
+}
+type Check<T> = Result<T, Problem>;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Policy {
+    schema: String,
+    cells: Vec<Cell>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Cell {
+    sku: String,
+    cc: String,
+    names: Vec<String>,
+    #[serde(default)]
+    substitutes: Vec<String>,
+    #[serde(default)]
+    advisory: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Index {
+    schema: String,
+    product: String,
+    wheel_sha256: String,
+    observer_commit: Option<String>,
+    files: BTreeMap<String, String>,
+}
+
+fn digest(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+fn pinned(path: &Path, pin: &str, limit: u64) -> Check<Vec<u8>> {
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .and_then(|f| f.take(limit + 1).read_to_end(&mut bytes))
+        .map_err(|_| Blocked(format!("unreadable {}", path.display())))?;
+    if bytes.is_empty() || bytes.len() as u64 > limit || digest(&bytes) != pin {
+        return Err(Blocked(format!(
+            "size or digest mismatch for {}",
+            path.display()
+        )));
+    }
+    Ok(bytes)
+}
+
+impl Index {
+    // Only the adapter supplies filenames, never the untrusted index.
+    fn attachment(&self, dir: &Path, name: &str) -> Check<Value> {
+        let hash = self
+            .files
+            .get(name)
+            .ok_or_else(|| Blocked(format!("missing {name}")))?;
+        let data = pinned(&dir.join(name), hash, 4 << 20)?;
+        observations::unique(&data).ok_or_else(|| Blocked(format!("invalid JSON in {name}")))
+    }
+}
+
+struct Coverage {
+    policy: Policy,
+    seen: BTreeSet<String>,
+    warnings: Vec<String>,
+}
+
+impl Coverage {
+    fn new() -> Self {
+        Self {
+            // JSON syntax is the portable subset of the shared YAML policy.
+            policy: serde_json::from_str(include_str!("gpu-matrix.yaml")).expect("checked matrix"),
+            seen: BTreeSet::new(),
+            warnings: Vec::new(),
+        }
+    }
+
+    fn record(&mut self, sku: &str, name: &str, cc: &str) -> Check<()> {
+        let cell = self
+            .policy
+            .cells
+            .iter()
+            .find(|c| c.sku == sku)
+            .ok_or_else(|| Blocked(format!("unknown requested cell {sku}")))?;
+        if self.seen.contains(sku) {
+            return Err(Blocked(format!("duplicate {sku}")));
+        }
+        if cell.cc != cc {
+            return Err(Failed(format!(
+                "{sku} expected CC {}, observed {cc}",
+                cell.cc
+            )));
+        }
+        if cell.substitutes.iter().any(|n| n == name) {
+            self.warnings.push(format!("{name} substituted for {sku}"));
+        } else if !cell.names.iter().any(|n| n == name) {
+            return Err(Failed(format!("unexpected device {name} for {sku}")));
+        }
+        self.seen.insert(sku.to_owned());
+        Ok(())
+    }
+
+    fn complete(&self) -> Check<()> {
+        let absent: Vec<_> = self
+            .policy
+            .cells
+            .iter()
+            .filter(|cell| !cell.advisory && !self.seen.contains(&cell.sku))
+            .map(|cell| cell.sku.as_str())
+            .collect();
+        if !absent.is_empty() {
+            return Err(Blocked(format!(
+                "missing GPU observations: {}",
+                absent.join(", ")
+            )));
+        }
+        Ok(())
+    }
+}
+
+fn verify(dir: &Path, index_hash: &str, wheel: &Path) -> Check<Coverage> {
+    let data = pinned(&dir.join("sweep.json"), index_hash, 32 << 10)?;
+    let index: Index = observations::unique(&data)
+        .and_then(|value| serde_json::from_value(value).ok())
+        .ok_or_else(|| Blocked("invalid sweep index".into()))?;
+    let mut coverage = Coverage::new();
+    if index.schema != coverage.policy.schema || index.product != observations::PRODUCT {
+        return Err(Blocked("wrong matrix version or product".into()));
+    }
+    pinned(wheel, &index.wheel_sha256, 32 << 20)?;
+    observations::replay(dir, &index, &mut coverage)?;
+    coverage.complete()?;
+    Ok(coverage)
+}
+
+fn run(args: &[String]) -> Check<()> {
+    let [dir, index_hash, wheel, rest @ ..] = args else {
+        return Err(Blocked(
+            "verify-gpu-sweep DIR INDEX_SHA256 WHEEL [--observations-only]".into(),
+        ));
+    };
+    let observations_only = match rest {
+        [] => false,
+        [option] if option == "--observations-only" => true,
+        _ => return Err(Blocked("unexpected GPU sweep arguments".into())),
+    };
+    let coverage = verify(Path::new(dir), index_hash, Path::new(wheel))?;
+    for warning in coverage.warnings {
+        eprintln!("WARN {warning}");
+    }
+    if !coverage.seen.contains("B300") {
+        eprintln!("WARN advisory B300 unmeasured");
+    }
+    eprintln!(
+        "Checked {} GPU observations against {}",
+        coverage.seen.len(),
+        coverage.policy.schema
+    );
+    if !observations_only {
+        // Neither product currently emits the remaining bound observations.
+        // A successful partial replay must never silently open the release gate.
+        return Err(Blocked(format!(
+            "{} Full sweep requires a bound run, capability scan, L40S ODAQ and sanitizer evidence, two L40S devices, old-runtime and driver-580 controls. Reuse unsupported.",
+            observations::LIMIT
+        )));
+    }
+    println!(
+        "Checked architecture observations only. {} Full release unverified.",
+        observations::LIMIT
+    );
+    Ok(())
+}
+
+pub(super) fn cli(args: &[String]) -> Option<ExitCode> {
+    if args.first()?.as_str() != "verify-gpu-sweep" {
+        return None;
+    }
+    Some(match run(&args[1..]) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(Failed(msg)) => {
+            eprintln!("FAIL {msg}");
+            ExitCode::FAILURE
+        }
+        Err(Blocked(msg)) => {
+            eprintln!("BLOCKED {msg}");
+            ExitCode::from(2)
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests;

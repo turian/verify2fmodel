@@ -1,0 +1,10 @@
+{
+  "schema": "gpu-architectures-v1",
+  "product": "torch2fmodel",
+  "wheel_sha256": "2989e0cf7995253ff23c9b40abcc4ab5854bfa5f2ab65affb3e8aefc470c93f2",
+  "observer_commit": null,
+  "files": {
+    "cuda.json": "e089b4897a0b6130990bf30c84f2c84523b699bc479ae28a6897f12922599856",
+    "qualification.json": "7214c4f91d668b472e4194f3cfabe990e9bacce124e07c304564c6818bb3f8a9"
+  }
+}

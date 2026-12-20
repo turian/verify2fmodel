@@ -6,6 +6,9 @@ We use a verifier checkout with `origin` pointing to `turian/verify2fmodel`,
 the [pinned Rust toolchain](../rust-toolchain.toml) and authenticated `gh`.
 We run each block separately on a worker and stop on a failed command.
 
+We check [GPU architecture coverage](gpu-sweep.md) separately from full
+qualification. A partial replay cannot authorize a release.
+
 ## Coordinate the pair
 
 We match the [Torch release](https://github.com/turian/torch2fmodel/blob/main/docs/release.md)
