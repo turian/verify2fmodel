@@ -363,13 +363,12 @@ expression gives the partial derivative of the mean with respect to `wᵢ`.
 Lean proves rational identities for this expression. We check the floating-point
 implementation separately.
 
-The [pinned workflow](../.github/workflows/pinned-claims.yml) first replays the
-published 0.9.4 wheel. We then reproduce the [development wheel from
-qualification](https://github.com/turian/torch2fmodel/actions/runs/50524438135)
+We use the [pinned workflow](../.github/workflows/pinned-claims.yml) to replay
+the original 0.9.4 checks before installing the [0.9.5 wheel](https://pypi.org/project/torch2fmodel/0.9.5/)
 with the [weighted-mean fix](https://github.com/turian/torch2fmodel/pull/485).
-The version string is the same. We distinguish the two artifacts by SHA-256,
-pin the [observer](https://github.com/turian/torch2fmodel/pull/500) separately
-and check the installation in an isolated interpreter.
+We check the wheel, the [observer](https://github.com/turian/torch2fmodel/commit/d44b8c686d53fb2654c2122bed6b43bf0580b41f)
+and its installation helper against separate SHA-256 digests. We run the
+observer in an isolated interpreter.
 
 We pass only the inputs from `detection-autograd-claims weighted-inputs`
 to the observer. [The Rust checker](../verification/weighted_derivatives.rs)
