@@ -152,3 +152,23 @@ archived hash. We change the raw score while leaving clipping unchanged,
 substitute the whole-file maximum and repeat a frame without changing the
 array length. We require each failure at its expected field and then replay
 the original. This checks compatibility on these cases only.
+
+## CUDA graph replay after table eviction
+
+We check [the two-GPU capture record](cuda_capture.json) with
+`cargo test --locked --bin multigpu-receipt-claims cuda_capture`. We extracted
+`cuda1_capturing_current0.process_cold` and `replay_after_eviction` from
+the capture cell of [the installed-wheel audit](https://modal.com/apps/turian/main/ap-pe8di8xhxvAnUjak1M9rfn)
+at [the recorded commit](https://github.com/turian/torch2fmodel/commit/6c508856b2d05f6c2c4ec97cf31256f84e05a08f).
+The wheel hash comes from the build on that worker. It identifies a
+development build, distinct from the published 0.9.5 archive.
+
+For [the storage lifetime issue](https://github.com/turian/torch2fmodel/issues/451),
+we require first-use refusals for seven table keys and a successful marker
+replay after those refusals. For both clearing the cache and evicting the
+oldest entry, we compute the remaining-band counts independently as 109
+down to 1. The graph that reads a borrowed address must expose our overwrite
+and recover after restoration. We reject a receipt that substitutes its
+overwritten result for the real lookup. We trust the recorded measurements
+and the worker's source identity. This offline test makes no claim about
+other GPU allocations or capture of an entire scoring call.

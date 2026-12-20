@@ -1103,3 +1103,6 @@ mod tests {
         assert!(count >= 22);
     }
 }
+
+#[cfg(test)]
+mod cuda_capture;
