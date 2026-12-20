@@ -14,7 +14,7 @@ Any implementation can submit its observations as JSONL to `portable-check`.
 The checker names the first differing field in each failing case and exits 0
 only when every requested case passes.
 
-[Use the verifier with Rust or Lean](#use-the-verifier) · [1.0 Technical report (draft, unpublished)](docs/report/report.md) ([HTML](docs/report/index.html)) · [Scientific findings & benchmarks](docs/scientific-findings.md) · [Reference bugs](docs/reference-bugs.md)
+[Use the verifier with Rust or Lean](#use-the-verifier) · [0.9.5 technical report (draft, unpublished)](docs/report/report.md) ([HTML](docs/report/index.html)) · [Scientific findings & benchmarks](docs/scientific-findings.md) · [Reference bugs](docs/reference-bugs.md)
 
 ## Background
 
@@ -470,7 +470,7 @@ SHA-256 on every read and cache downloads in `$XDG_CACHE_HOME/verify2fmodel`
 (default `~/.cache/verify2fmodel`). We keep the output local and
 respect each source’s terms.
 
-[1.0 Technical report (draft)](docs/report/report.md) · [Scientific findings](docs/scientific-findings.md) · [Research guide](docs/omnibus.md) · [Reference bugs](docs/reference-bugs.md) · [All issues](https://github.com/turian/verify2fmodel/issues) · [Product evidence record](https://github.com/turian/torch2fmodel/issues/141)
+[0.9.5 technical report (draft)](docs/report/report.md) · [Scientific findings](docs/scientific-findings.md) · [Research guide](docs/omnibus.md) · [Reference bugs](docs/reference-bugs.md) · [All issues](https://github.com/turian/verify2fmodel/issues) · [Product evidence record](https://github.com/turian/torch2fmodel/issues/141)
 
 ## Citation and license
 
