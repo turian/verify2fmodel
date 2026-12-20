@@ -3456,8 +3456,8 @@ pub fn run_planted_controls() -> Result<usize, String> {
     // Keep the planted rows internally calibrated so each mutation reaches
     // the intended descent check. The last has a real decrease of the wrong size.
     for (stage, score, reason) in [
-        (1, 55.0 + 1e-6, DecreaseError::NoUpdate),
-        (2, 55.0 - 4.0 * SCORE_EPS, DecreaseError::NoDecrease),
+        (1, 55.0 + SCORE_EPS, DecreaseError::NoUpdate),
+        (2, 55.0 - 8.0 * SCORE_EPS, DecreaseError::NoDecrease),
         (2, 55.0 - 1e-4, DecreaseError::Prediction),
     ] {
         let mut bad = d_obs.clone();
@@ -3465,6 +3465,11 @@ pub fn run_planted_controls() -> Result<usize, String> {
         *row = analytic_wire_obs(score, 0.25, row.branch.clone());
         let update = replay_descent(PROTOCOL_ID, &ANALYTIC_X, &ANALYTIC_G, DESCENT_STEP, &bad)
             .map_err(|e| format!("{e:?}"))?;
+        if reason == DecreaseError::NoDecrease
+            && update.original.score - update.updated.score != 8.0 * SCORE_EPS
+        {
+            return Err("descent control missed the exact decrease threshold".into());
+        }
         if update.check_decrease() != Err(reason) {
             return Err(format!(
                 "expected {reason:?}, got {:?}",
@@ -4205,6 +4210,18 @@ mod tests {
                 Err(Error::NonfiniteGradient(j)) if j == i
             ));
         }
+    }
+
+    #[test]
+    fn cpu_stereo_score_rounds_the_reciprocal_before_multiplication() {
+        // torch2fmodel 0.9.5, stereo-pooling, offset +2^-19.
+        let modulation = f64::from_bits(0x3fda_2065_9b7f_a6ae);
+        let adb = f64::from_bits(0x4002_147e_dad3_70d0);
+        let observed = 0x404c_68b5_b50d_fdb6;
+        let (raw, _, _, _) = score_from_features_and_partials(modulation, adb);
+        assert_eq!(raw.to_bits(), observed);
+        let direct = verify2fmodel::april_2020_raw(modulation, adb).unwrap();
+        assert_eq!(direct.to_bits().abs_diff(observed), 1);
     }
 
     #[test]

@@ -156,8 +156,8 @@ take `< 1 s`.
 cargo run --locked --bin waveform-gradient-claims -- --controls
 ```
 
-We repeat all nine cases and check both gradient shares rounded to the
-published precision on the pinned `torch2fmodel 0.9.4` and `0.9.5` wheels
+We replay the nine protocol cases and check all four rounded gradient shares
+(L2 and directional for each feature) on the pinned `torch2fmodel 0.9.4` and `0.9.5` wheels
 in [pinned-claims.yml](../.github/workflows/pinned-claims.yml). We bind
 each version to its own digest. For 0.9.5 the wheel SHA-256 is
 `2989e0cf7995253ff23c9b40abcc4ab5854bfa5f2ab65affb3e8aefc470c93f2`.
