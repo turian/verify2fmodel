@@ -1,9 +1,9 @@
 //! First-order derivatives and bitwise Schwarz checks for the fixed reducer.
-//! We keep the published wheel's original HVP recipe and pins independent.
+//! We keep the 0.9.4 Hessian-vector product recipe and pins independent.
 use super::*;
 
-// The development and released wheels both declare version 0.9.4.
-pub(super) const WHEEL: &str = "e8ead8c463b9357d0e18efb0abb847fcc230f6bcb6526660eee403bd5acf2525";
+pub(super) const VERSION: &str = "0.9.5";
+pub(super) const WHEEL: &str = "2989e0cf7995253ff23c9b40abcc4ab5854bfa5f2ab65affb3e8aefc470c93f2";
 pub(super) const OBSERVER: &str =
     "768f8f0bdc20ba6e54608f3dee8134b6ce5a22d864b8c303c85bb58fb1a919b5";
 const KIND: &str = "weighted_channel_mean_derivatives";
@@ -106,7 +106,7 @@ fn verify_row(row: &Derivatives, spec: &WeightedCaseSpec) -> Result<(), String> 
 
 pub(super) fn check(opts: &CheckCliOptions, buf: &str) -> Result<String, String> {
     if opts.pin_policy == PinPolicy::CandidateFormat {
-        return Err("weighted-check requires the pinned development wheel and observer".into());
+        return Err("weighted-check requires the pinned release wheel and observer".into());
     }
     let obs: AutogradEdgesObservation<Derivatives> =
         serde_json::from_str(buf).map_err(|e| format!("invalid derivative observation: {e}"))?;
@@ -124,7 +124,7 @@ pub(super) fn check(opts: &CheckCliOptions, buf: &str) -> Result<String, String>
         obs.wheel_sha256.as_deref(),
         obs.observer_sha256.as_deref(),
         &resolve_cli_provenance(opts)?,
-        PinPolicy::WeightedDevelopment,
+        PinPolicy::WeightedRelease,
     )?;
     let specs = weighted_case_specs();
     if obs.results.len() != specs.len() {
@@ -138,7 +138,7 @@ pub(super) fn check(opts: &CheckCliOptions, buf: &str) -> Result<String, String>
         verify_row(row, spec)?;
     }
     Ok(format!(
-        "PASS {} weighted derivative cases on pinned development wheel {WHEEL}, observer {OBSERVER}, installation {PINNED_INSTALLATION_HELPER_SHA256}, recipe {sha}, Python {}, torch {}",
+        "PASS {} weighted derivative cases on pinned release wheel {WHEEL}, observer {OBSERVER}, installation {PINNED_INSTALLATION_HELPER_SHA256}, recipe {sha}, Python {}, torch {}",
         specs.len(),
         obs.python,
         obs.torch
@@ -158,14 +158,22 @@ mod tests {
         };
         let verify = |input: &ProvenanceInput| {
             verify_provenance(
-                PINNED_VERSION,
+                VERSION,
                 None,
                 None,
                 input,
-                PinPolicy::WeightedDevelopment,
+                PinPolicy::WeightedRelease,
             )
         };
         verify(&cli).unwrap();
+        assert!(
+            verify_provenance(PINNED_VERSION, None, None, &cli, PinPolicy::WeightedRelease)
+                .unwrap_err()
+                .contains("torch2fmodel_version mismatch")
+        );
+        cli.wheel_sha256 =
+            Some("e8ead8c463b9357d0e18efb0abb847fcc230f6bcb6526660eee403bd5acf2525".into());
+        assert!(verify(&cli).unwrap_err().contains("wheel_sha256 mismatch"));
         cli.wheel_sha256 = Some(PINNED_WHEEL_SHA256.into());
         assert!(verify(&cli).unwrap_err().contains("wheel_sha256 mismatch"));
         cli.wheel_sha256 = Some(WHEEL.into());

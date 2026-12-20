@@ -48,7 +48,7 @@ const PINNED_INSTALLATION_HELPER_SHA256: &str =
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PinPolicy {
     PinnedRelease,
-    WeightedDevelopment,
+    WeightedRelease,
     CandidateFormat,
 }
 
@@ -158,16 +158,18 @@ fn verify_provenance(
     }
 
     if require_cli {
-        let (expected_wheel, expected_observer) = match pin_policy {
-            PinPolicy::WeightedDevelopment => {
-                (weighted_derivatives::WHEEL, weighted_derivatives::OBSERVER)
-            }
-            PinPolicy::PinnedRelease => (PINNED_WHEEL_SHA256, PINNED_OBSERVER_SHA256),
+        let (version, expected_wheel, expected_observer) = match pin_policy {
+            PinPolicy::WeightedRelease => (
+                weighted_derivatives::VERSION,
+                weighted_derivatives::WHEEL,
+                weighted_derivatives::OBSERVER,
+            ),
+            PinPolicy::PinnedRelease => (PINNED_VERSION, PINNED_WHEEL_SHA256, PINNED_OBSERVER_SHA256),
             PinPolicy::CandidateFormat => unreachable!(),
         };
-        if obs_version != PINNED_VERSION {
+        if obs_version != version {
             return Err(format!(
-                "torch2fmodel_version mismatch: expected pinned {PINNED_VERSION:?}, observed {obs_version:?}"
+                "torch2fmodel_version mismatch: expected pinned {version:?}, observed {obs_version:?}"
             ));
         }
         let wheel = wheel_sha256
