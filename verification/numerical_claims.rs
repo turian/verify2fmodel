@@ -1,4 +1,4 @@
-//! Executable witnesses for Verification.* in the Lean model.
+//! Executable witnesses for Verification and GradientBranch in the Lean model.
 //! Inputs are finite IEEE encodings, including both zeros.
 fn rank(word: u64, sign: u64) -> u64 {
     if word & sign == 0 {
@@ -116,4 +116,97 @@ fn frame_endpoints_and_maximum_first_displacement() {
     assert_eq!(upper / 1024 + 1 - (upper + 1) / 1024, 1);
     assert!(!(0..(1022 + 1) / 1024).contains(&0));
     assert!((0..(1023 + 1) / 1024).contains(&0));
+}
+
+#[test]
+fn sustained_pcm_has_three_signed_time_reversals() {
+    // Rebuild the degraded stereo fixture through its last complete frame.
+    // Check the exact samples before applying any window or transform.
+    for (stride, amplitude, expected) in [(37, 6000, &[18, 55][..]), (53, 4500, &[26][..])] {
+        let square =
+            |i: usize, width, scale: i32| if (i / width) % 2 == 0 { -scale } else { scale };
+        let mut pcm: Vec<_> = (0..65536)
+            .map(|i| match i {
+                0..1024 if stride == 37 => square(i, 7, 22000),
+                0..1504 => 0,
+                _ => square(i, stride, amplitude),
+            })
+            .collect();
+        let reversed = |samples: &[i32], frame: usize| {
+            let n = frame * 1024;
+            (0..2048).all(|j| samples[n + j] == -samples[n + 1023 - j])
+        };
+        let matches: Vec<_> = (1..63).filter(|&n| reversed(&pcm, n)).collect();
+        assert_eq!(matches, expected);
+        for &n in expected {
+            pcm[n * 1024 + 1536] += 1;
+            assert!(!reversed(&pcm, n));
+        }
+    }
+}
+
+#[test]
+fn polarized_spectral_power_preserves_a_strict_difference() {
+    // Exact bin components in units of 2^-27. The difference of powers
+    // is one unit of 2^-54, below half a ULP at the common power.
+    let unit = 1_i64 << 27;
+    let (ar, ai, br, bi) = (unit + 1, 0, unit, 1 << 14);
+    let exact = (ar * ar + ai * ai) - (br * br + bi * bi);
+    assert_eq!(exact, 1);
+    let [ar, ai, br, bi] = [ar, ai, br, bi].map(|v| v as f64 / unit as f64);
+    let delta = (ar + br) * (ar - br) + (ai + bi) * (ai - bi);
+    assert_eq!(delta, exact as f64 * 2.0_f64.powi(-54));
+    // Subtracting the two independently rounded powers reports a tie.
+    assert_eq!((ar * ar + ai * ai) - (br * br + bi * bi), 0.0);
+}
+
+#[test]
+fn a_750_hz_tone_repeats_until_the_padded_frame() {
+    // At 48 kHz the period is 64 samples, so each hop contains 16 periods.
+    // As in the prediction, halve the rounded PCM16 value.
+    let frame = |n: usize| {
+        std::array::from_fn::<_, 2048, _>(|k| {
+            let i = 1024 * n + k;
+            if i >= 32768 {
+                return 0.0;
+            }
+            let angle = std::f64::consts::TAU * 750.0 * (i as f64 / 48000.0);
+            (0.3 * angle.sin() * 32768.0).round() * 0.5
+        })
+    };
+    let first = frame(0);
+    for n in 1..=30 {
+        assert!(frame(n) == first, "unexpected change at frame {n}");
+    }
+    assert!(frame(31) != first);
+}
+
+#[test]
+fn constant_excitation_can_hide_a_strict_envelope_gap() {
+    // For repeated unit excitation from the zero state, the exact gap
+    // after n frames is -4^-n. The filtered value first rounds to one at 27.
+    let (mut filtered, mut previous, mut gap) = (0.0, 0.0, 0.0);
+    for n in 1..=27 {
+        let current = 1.0;
+        filtered = 0.25 * filtered + 0.75 * current;
+        gap = 0.25 * (gap - (current - previous));
+        assert_eq!(gap, -2.0_f64.powi(-2 * n));
+        assert_eq!(filtered == current, n == 27);
+        previous = current;
+    }
+    assert!(gap < 0.0);
+    assert_eq!(filtered - previous, 0.0);
+}
+
+#[test]
+fn a_larger_average_lowers_modulation_at_fixed_positive_change() {
+    // The exact order follows from equal positive numerators and a strictly
+    // larger test denominator. Rounded patterns alone lose that distinction.
+    let (k, change) = (0.3_f64, 0.5);
+    let (a, b) = (k, k.next_up());
+    let pattern = |avg| change / (1.0 + avg / k);
+    let reference = pattern(a);
+    assert_eq!(pattern(b) - reference, 0.0);
+    let delta = -k * change * (b - a) / ((k + a) * (k + b));
+    assert_eq!((reference + delta) - reference, -2.0_f64.powi(-55));
 }

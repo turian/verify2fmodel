@@ -91,7 +91,10 @@
     "Verification.rounding_bin",
     "Verification.window_endpoints",
     "SpectralPower.polarity_invariant",
-    "ScoreDistance.symmetric_quadratic_form"
+    "ScoreDistance.symmetric_quadratic_form",
+    "GradientBranch.spectral_power",
+    "GradientBranch.temporal_gap",
+    "GradientBranch.modulation_difference"
   ],
   "permitted_axioms": [
     "propext",
