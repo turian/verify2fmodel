@@ -3464,6 +3464,48 @@ mod tests {
     use super::*;
 
     #[test]
+    fn metric_mean_includes_the_tolerance_boundary_and_scales_by_the_mean() {
+        let observed = |x| Some(F64Obs::from_f64(x));
+        // At zero the tolerance is absolute. Test equality and the next binary64 value.
+        check_compute("zero", &observed(1e-13), 0.0, 1).unwrap();
+        assert!(check_compute("zero", &observed(1e-13_f64.next_up()), 0.0, 1).is_err());
+
+        // At a mean of four the allowed absolute error is 4e-13.
+        check_compute("scaled", &observed(4.0 + 2e-13), 8.0, 2).unwrap();
+        assert!(check_compute("scaled", &observed(4.0 + 5e-13), 8.0, 2).is_err());
+        assert!(check_compute("sum instead of mean", &observed(8.0), 8.0, 2).is_err());
+    }
+
+    #[test]
+    fn snapshot_checks_sum_count_updates_and_cache_independently() {
+        let mut snap = FullStateSnapshot {
+            sum_score_dtype: "torch.float64".into(),
+            total_dtype: "torch.int64".into(),
+            sum_score: F64Obs::from_f64(4.0),
+            total: 2,
+            update_count: 1,
+            cached_compute: Some(F64Obs::from_f64(2.0)),
+        };
+        let check = |s: &FullStateSnapshot| {
+            check_full_state_snapshot(s, 4.0, 2, 1, Some(2.0), "snapshot")
+        };
+        check(&snap).unwrap();
+        snap.update_count = 2;
+        assert!(check(&snap).is_err());
+        snap.update_count = 1;
+        snap.cached_compute = Some(F64Obs::from_f64(2.0_f64.next_up()));
+        assert!(check(&snap).is_err());
+        snap.cached_compute = None;
+        snap.total = 0;
+        assert!(check_full_state_snapshot(&snap, 4.0, 0, 1, None, "empty").is_err());
+        snap.sum_score = F64Obs::from_f64(0.0);
+        check_full_state_snapshot(&snap, 0.0, 0, 1, None, "empty").unwrap();
+        // Reject invalid state even if the expected bits happen to agree.
+        snap.sum_score = F64Obs::from_f64(-0.0);
+        assert!(check_full_state_snapshot(&snap, -0.0, 0, 1, None, "empty").is_err());
+    }
+
+    #[test]
     fn metric_mean_rejects_negative_zero_even_within_tolerance() {
         let observed = |bits| Some(F64Obs::from_f64(f64::from_bits(bits)));
         check_compute("mean", &observed(0), 0.0, 1).unwrap();
