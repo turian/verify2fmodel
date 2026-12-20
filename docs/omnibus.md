@@ -8,6 +8,22 @@ the [product release tracker](https://github.com/turian/torch2fmodel/issues/138)
 Our [release runbook](release.md) links the product’s exact-artifact gates and qualifies citable verifier snapshots.
 See [where implementations disagree](comparison.md), [reference bugs, findings, and issues](reference-bugs.md), and [which evidence we can share](provenance.md).
 
+## Check documentation links
+
+We run [the shared link checker](../action.yml) in the existing boundary job.
+`make verify` reads its result at the checked commit. We check every tracked
+Markdown file on Linux with pinned lychee, including unchanged and hidden
+documents. For GitHub links into the four companion repositories, we batch
+requests for the published files at the named revisions. We check the
+headings in those files even when the local drafts differ.
+
+To check other websites we dispatch **Replay the pinned boundary model**
+on `main` and set `external_page` to a page number starting at 1. The job
+reports the page count. Each page covers up to 32 distinct URLs in sorted
+order. We use 0 for routine runs to avoid repeatedly contacting every site.
+We report skipped pages, inaccessible targets and transient failures as
+`UNMEASURED`. Missing files and headings fail the check.
+
 ## Try a window submission
 
 We save these three lines as `results.jsonl` and run `portable-check --results results.jsonl`.

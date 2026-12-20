@@ -4,6 +4,11 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      external_page:
+        description: External links page to check on main (32 per page, 0 for local and companion links only)
+        type: number
+        default: 0
 permissions:
   contents: read
 jobs:
@@ -20,6 +25,8 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Check all tracked Markdown links
+        uses: ./
       - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
         with:
           version: "0.13.10"
