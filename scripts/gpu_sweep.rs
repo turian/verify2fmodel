@@ -8,6 +8,7 @@ use std::io::Read;
 use std::path::Path;
 use std::process::ExitCode;
 
+mod capabilities;
 mod observations;
 use Problem::*;
 
@@ -136,7 +137,16 @@ impl Coverage {
     }
 }
 
-fn verify(dir: &Path, index_hash: &str, wheel: &Path) -> Check<Coverage> {
+fn scan(wheel: &[u8]) -> Check<()> {
+    capabilities::check(wheel).map_err(|msg| Blocked(msg.into()))?;
+    println!(
+        "Checked static GPU capabilities for {}. Runtime unverified.",
+        observations::PRODUCT
+    );
+    Ok(())
+}
+
+fn verify(dir: &Path, index_hash: &str, wheel: &Path, observations_only: bool) -> Check<Coverage> {
     let data = pinned(&dir.join("sweep.json"), index_hash, 32 << 10)?;
     let index: Index = observations::unique(&data)
         .and_then(|value| serde_json::from_value(value).ok())
@@ -145,9 +155,12 @@ fn verify(dir: &Path, index_hash: &str, wheel: &Path) -> Check<Coverage> {
     if index.schema != coverage.policy.schema || index.product != observations::PRODUCT {
         return Err(Blocked("wrong matrix version or product".into()));
     }
-    pinned(wheel, &index.wheel_sha256, 32 << 20)?;
+    let wheel = pinned(wheel, &index.wheel_sha256, 32 << 20)?;
     observations::replay(dir, &index, &mut coverage)?;
     coverage.complete()?;
+    if !observations_only {
+        scan(&wheel)?;
+    }
     Ok(coverage)
 }
 
@@ -162,7 +175,12 @@ fn run(args: &[String]) -> Check<()> {
         [option] if option == "--observations-only" => true,
         _ => return Err(Blocked("unexpected GPU sweep arguments".into())),
     };
-    let coverage = verify(Path::new(dir), index_hash, Path::new(wheel))?;
+    let coverage = verify(
+        Path::new(dir),
+        index_hash,
+        Path::new(wheel),
+        observations_only,
+    )?;
     for warning in coverage.warnings {
         eprintln!("WARN {warning}");
     }
@@ -178,7 +196,7 @@ fn run(args: &[String]) -> Check<()> {
         // Neither product currently emits the remaining bound observations.
         // A successful partial replay must never silently open the release gate.
         return Err(Blocked(format!(
-            "{} Full sweep requires a bound run, capability scan, L40S ODAQ and sanitizer evidence, two L40S devices, old-runtime and driver-580 controls. Reuse unsupported.",
+            "{} Full sweep requires a bound run, L40S ODAQ and sanitizer evidence, two L40S devices, old-runtime and driver-580 controls. Reuse unsupported.",
             observations::LIMIT
         )));
     }
@@ -190,10 +208,15 @@ fn run(args: &[String]) -> Check<()> {
 }
 
 pub(super) fn cli(args: &[String]) -> Option<ExitCode> {
-    if args.first()?.as_str() != "verify-gpu-sweep" {
-        return None;
-    }
-    Some(match run(&args[1..]) {
+    let result = match args.first()?.as_str() {
+        "verify-gpu-sweep" => run(&args[1..]),
+        "verify-gpu-wheel" => match &args[1..] {
+            [wheel, hash] => pinned(Path::new(wheel), hash, 32 << 20).and_then(|data| scan(&data)),
+            _ => Err(Blocked("verify-gpu-wheel WHEEL WHEEL_SHA256".into())),
+        },
+        _ => return None,
+    };
+    Some(match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(Failed(msg)) => {
             eprintln!("FAIL {msg}");

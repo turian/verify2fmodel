@@ -6,6 +6,24 @@ coverage. We require the recorded name and compute capability and replay the
 product's existing checks on the actual observations. The architecture
 comparison is one part of the [release matrix](https://github.com/turian/verify2fmodel/issues/239).
 
+## What does the wheel declare?
+
+For new candidates we check the static inventory against a separately
+reviewed digest. We read the same bytes as the full sweep.
+
+```sh
+cargo run --locked --bin release -- verify-gpu-wheel "$WHEEL" "$WHEEL_SHA256"
+```
+
+We require the exact module list, empty typing marker, metadata filenames
+and the canonical `torch2fmodel/gpu-capabilities.json` document.
+The [source scan](../scripts/gpu_sweep/capabilities.rs) checks
+the base tier and rejects any CUDA kernel definition.
+We reject extra files and recognized kernel or loader markers in other
+modules. This lexical check can miss dynamically constructed code. It
+cannot establish what PyTorch loads at runtime or replace package integrity
+checks. A successful standalone scan establishes only the static inventory.
+
 ## Replay a historical example
 
 We use an isolated directory on a build worker and set `WHEEL` to the
@@ -41,7 +59,7 @@ record. A sidecar supplied by the worker cannot authenticate its own run.
 We check the exact wheel and attachment bytes against that index, reject
 duplicate keys and accept only the product-specific files above. The
 index establishes byte identity relative to the supplied pin. It cannot
-authenticate a worker, inspect wheel contents or prove execution.
+authenticate a worker or prove execution.
 
 The shared policy requires seven distinct architectures. It allows the
 listed A100 and H100 substitutions with warnings. A missing advisory B300
@@ -53,8 +71,8 @@ submitted B300 observation.
 - Appending `--observations-only` limits the check to the evidence above.
   Only this scoped check can exit 0. We never use it to authorize publication.
 - Full verification remains **BLOCKED** even after a successful partial
-  replay. We still need the shared run receipt, wheel capability and kernel
-  inventory checks, the L40S ODAQ and sanitizer results, dual-L40S
+  replay. We scan the pinned wheel after complete architecture coverage.
+  We still need the shared run receipt, L40S ODAQ and sanitizer results, dual-L40S
   isolation, the old-runtime job and the driver-580 controls. We accept
   no reuse claim. A PyPI reinstall and periodic monitoring remain separate.
 

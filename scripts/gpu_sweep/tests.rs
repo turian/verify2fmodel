@@ -70,6 +70,27 @@ impl Drop for Bundle {
 }
 
 #[test]
+fn scan_requires_the_reviewed_bytes_and_the_expected_inventory() {
+    let bundle = Bundle::new();
+    let wheel = bundle.dir.join("wheel");
+    let bytes = capabilities::fixture(|_| {});
+    fs::write(&wheel, &bytes).unwrap();
+    let mut args = vec![
+        "verify-gpu-wheel".into(),
+        wheel.to_str().unwrap().into(),
+        digest(&bytes),
+    ];
+    assert_eq!(cli(&args), Some(ExitCode::SUCCESS));
+    let changed = capabilities::fixture(|files| {
+        files.insert("extra.so".into(), "extension".into());
+    });
+    fs::write(wheel, &changed).unwrap();
+    assert_eq!(cli(&args), Some(ExitCode::from(2)));
+    args[2] = digest(&changed);
+    assert_eq!(cli(&args), Some(ExitCode::from(2)));
+}
+
+#[test]
 fn edited_index_wheel_and_raw_bytes_block_independently() {
     let mut bundle = Bundle::new();
     bundle.add("cell.json", br#"{"score":1}"#);
