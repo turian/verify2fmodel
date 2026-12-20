@@ -127,8 +127,9 @@ cancels in the centered slope. We inspect both reported changes separately.
 In the [sustained stereo study](https://github.com/turian/torch2fmodel/issues/250#issuecomment-7890562127)
 and [750 Hz study](https://github.com/turian/torch2fmodel/issues/335#issuecomment-7890562193),
 small changes in intermediate values affect the gradients. We ask which
-comparisons are exact ties in a mathematical model. Our
-[Rust tests](../verification/numerical_claims.rs) use the input recipes and
+comparisons are exact ties in a mathematical model. We check three
+identities used by the [experimental derivative probe](https://github.com/turian/torch2fmodel/blob/0360728437ae1adf2643cdc0000360edd6381553/experiments/batch/paired-differences.md).
+Our [Rust tests](../verification/numerical_claims.rs) use the input recipes and
 three separate synthetic examples. We prove the corresponding algebra over
 rational numbers in [`GradientBranch`](../formal/lean/Model.lean).
 

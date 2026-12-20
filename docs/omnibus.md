@@ -158,9 +158,9 @@ permits only `propext`, `Quot.sound` and `Classical.choice`.
 
 Each run tests whether the check can fail.
 [`check_statement.rs`](../scripts/check_statement.rs) replays the original
-proofs across all six kernels and then injects twenty-one provable weakenings and
+proofs across all six kernels and then injects twenty-two provable weakenings and
 one undeclared axiom. Comparator must reject each with the exact expected error.
-The script then replays the restored proofs across all six kernels. The twenty-one
+The script then replays the restored proofs across all six kernels. The twenty-two
 weakening controls are listed below.
 
 - `a = b` added to `fiveMagnitudeSum_le` (`PcmBounds`).
@@ -174,6 +174,7 @@ weakening controls are listed below.
 - `pre ≠ []` added to `laterBlocksPreserveStart` (`BoundsSpec`).
 - `d = c` added to `canceling_opposing_jvp_zero` (`WeightedMean`).
 - `cur = inc` added to `metric_state_checked_addition_contract` (`MetricState`).
+- `counts.length = 1` added to `metric_rank_prefix_bound` (`MetricState`).
 - `re = im` added to `polarity_invariant` (`SpectralPower`).
 - `frame_displacement` restricted to equal onsets, `detection_margin` to zero
   error, `ulp_order` to a nonnegative first encoding, `accumulator_range` to
@@ -194,8 +195,8 @@ required all six outcomes twice and rejected the undeclared axiom.
 Alongside Comparator, [`scripts/check_axioms.rs`](../scripts/check_axioms.rs)
 ([verify2fmodel#331](https://github.com/turian/verify2fmodel/pull/331),
 [verify2fmodel#338](https://github.com/turian/verify2fmodel/pull/338)) runs a
-full-name JSON axiom audit (`-Dpp.fullNames=true`, `229` reports covering `97`
-`Model`, `92` `Challenge`, and `40` `StatementChecks` declarations). It scans all
+full-name JSON axiom audit (`-Dpp.fullNames=true`, `231` reports covering `98`
+`Model`, `93` `Challenge`, and `40` `StatementChecks` declarations). It scans all
 `19` Lean files (recursively covering `formal/lean/` and `formal/aeneas/`, plus
 `Challenge.lean` and `formal/replay/Replay.lean`) with a comment-, string-, and
 guillemet-aware `41`-form escape scanner. It also rejects duplicate keys in
@@ -355,8 +356,8 @@ six kernels, it verifies that Comparator rejects each planted change below.
   in `fiveSampleHit`).
 - A planted fourth axiom (`axiom fourth : False` in `MagnitudeRefinement.lean`).
 
-Across the core model (`92` statements) and the extracted gate (`2`
-statements), `94` Comparator-frozen theorems are replayed across all six
+Across the core model (`93` statements) and the extracted gate (`2`
+statements), `95` Comparator-frozen theorems are replayed across all six
 independent kernels.
 
 ## Check weighted derivatives at subnormal weights

@@ -252,6 +252,7 @@ const METRIC_STATE_PUBLIC: &[&str] = &[
     "MetricState.checked_int64_add_precondition",
     "MetricState.metric_state_consistency_preserved",
     "MetricState.metric_state_checked_addition_contract",
+    "MetricState.metric_rank_prefix_bound",
 ];
 
 const STATEMENT_CHECKS_PUBLIC: &[&str] = &[
@@ -370,6 +371,7 @@ const CHALLENGE_THEOREMS: &[&str] = &[
     "MetricState.checked_int64_add_precondition",
     "MetricState.metric_state_consistency_preserved",
     "MetricState.metric_state_checked_addition_contract",
+    "MetricState.metric_rank_prefix_bound",
     "Verification.retained_frames",
     "Verification.frame_displacement",
     "Verification.detection_margin",
