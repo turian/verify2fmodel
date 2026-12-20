@@ -356,7 +356,11 @@ fn capture(cmd: &mut Command, path: &Path) -> Result<(ExitStatus, String)> {
 
 fn lean() -> Command {
     let mut cmd = Command::new("lean");
-    cmd.arg("-DwarningAsError=true");
+    cmd.args([
+        "-DwarningAsError=true",
+        "-DautoImplicit=false",
+        "-DrelaxedAutoImplicit=false",
+    ]);
     cmd
 }
 
@@ -448,7 +452,20 @@ fn check_refinement() -> Result<()> {
     let original = temp.join("pcm-aeneas").join(ENTRY);
     let work = temp.join(format!("pcm-refinement-{}", std::process::id()));
     fs::create_dir(&work)?;
+    // Lean would silently add a parameter for B under its default options.
+    // Run the guard through the same command as the extracted modules.
+    fs::write(
+        work.join("ImplicitControl.lean"),
+        "import Std\n\
+         /-- `autoImplicit` option is set to -/\n\
+         #guard_msgs (error, substring := true) in\n\
+         example (f : Nat → Nat) (_ : f B = 0) : True := trivial\n",
+    )?;
+    compile(&mut lean(), &work, &work, "ImplicitControl")?;
+    println!("Lean rejected the auto-bound name in the extraction control.");
+
     compile(&mut lean(), &formal.join("lean"), &work, "PcmBounds")?;
+    compile(&mut lean(), &original, &original, "PcmStart")?;
     if fs::metadata(original.join("PcmStart.olean"))?.len() == 0 {
         return Err("empty original PcmStart.olean".into());
     }
