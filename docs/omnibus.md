@@ -217,12 +217,15 @@ The `Audited` line in the [boundary job](../.github/workflows/boundaries.yml)
 gives the total for that revision and separate counts for `Model`, `Challenge`
 and `StatementChecks`. This inventory includes the private-helper examples
 outside Comparator. The same line reports how many source files and escape
-forms we check. We scan `formal/lean/` and `formal/aeneas/` recursively, plus
-`Challenge.lean` and `formal/replay/Replay.lean`. The scanner accounts for
-comments, strings and guillemets. The audit also rejects duplicate keys in
-`comparator.json`, enforces an exhaustive recursive file and theorem inventory,
-and verifies definitional `propOf ... := rfl` bindings in
-[`StatementChecks.lean`](../formal/lean/StatementChecks.lean).
+forms we check. We compare every Lean source path in the repository with
+the files we audit. We skip Git metadata and the build directories listed
+in [`.gitignore`](../.gitignore). We reject symbolic links outside those
+directories except the two root instruction links to `AGENTS.md`.
+
+The scanner accounts for comments, strings and guillemets. We reject duplicate
+keys and unknown top-level keys in [`comparator.json`](../comparator.json).
+We also check the theorem inventory and verify the `propOf ... := rfl`
+bindings in [`StatementChecks.lean`](../formal/lean/StatementChecks.lean).
 
 ### Where does the final active window end?
 

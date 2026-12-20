@@ -30,28 +30,8 @@ const GATE_RULES: &str = "formal/aeneas/GateRules.lean";
 const ALLOWED: [&str; 3] = ["propext", "Classical.choice", "Quot.sound"];
 const CONFIGS: [&str; 1] = ["comparator.json"];
 
-const FORMAL_LEAN_FILES: [&str; 12] = [
-    "BandGeometry.lean",
-    "BoundsSpec.lean",
-    "EndpointBridge.lean",
-    "McGillBlock.lean",
-    "McGillWinning.lean",
-    "MetricState.lean",
-    "Model.lean",
-    "PcmBounds.lean",
-    "PcmSaturation.lean",
-    "ReverseEndpoint.lean",
-    "StatementChecks.lean",
-    "WeightedMean.lean",
-];
-
-const FORMAL_AENEAS_FILES: [&str; 5] = [
-    "EqualityMutant.lean",
-    "GateChallenge.lean",
-    "GateRefinement.lean",
-    "GateRules.lean",
-    "MagnitudeRefinement.lean",
-];
+// Only Git metadata and the exact build directories in .gitignore are out of scope.
+const SKIP_DIRS: [&str; 4] = [".git", ".lake", "target", "formal/rust/target"];
 
 // Keep every theorem inventory independent of both source declarations and comparator.json.
 const PCM_BOUNDS_PUBLIC: &[&str] = &[
@@ -687,6 +667,13 @@ fn members(valid_json: &str) -> usize {
     count
 }
 
+const ALLOWED_CONFIG_KEYS: [&str; 4] = [
+    "challenge_module",
+    "solution_module",
+    "theorem_names",
+    "permitted_axioms",
+];
+const UNKNOWN_KEY_ERROR: &str = "unexpected top-level Comparator key";
 const POLICY_ERROR: &str = "expected exactly the three standard axioms";
 const CONFIG_ERROR: &str = "expected distinct modules and nonempty theorem list";
 
@@ -694,6 +681,15 @@ fn check_config(name: &str, raw: &str) -> Audit<Value> {
     let config: Value = serde_json::from_str(raw).map_err(|e| format!("{name}: {e}"))?;
     if members(raw) != members(&config.to_string()) {
         return Err(format!("{name}: duplicate Comparator key"));
+    }
+    let Some(obj) = config.as_object() else {
+        return Err(format!("{name}: {CONFIG_ERROR}"));
+    };
+    if let Some(unknown) = obj
+        .keys()
+        .find(|key| !ALLOWED_CONFIG_KEYS.contains(&key.as_str()))
+    {
+        return Err(format!("{name}: {UNKNOWN_KEY_ERROR}: {unknown}"));
     }
     if !config["permitted_axioms"].as_array().is_some_and(|names| {
         names.len() == ALLOWED.len()
@@ -769,8 +765,13 @@ fn config_controls(name: &str, raw: &str, mut config: Value) -> Audit<()> {
         check_config(name, &duplicate),
         &format!("{name}: duplicate Comparator key"),
     )?;
+    let unknown_key = raw.replacen('{', r#"{"extra_key":true,"#, 1);
+    require_rejection(
+        check_config(name, &unknown_key),
+        &format!("{name}: {UNKNOWN_KEY_ERROR}: extra_key"),
+    )?;
     check_config(name, raw)?;
-    println!("{name}: rejected 6 policy changes and rechecked the original");
+    println!("{name}: rejected 7 policy and schema changes and rechecked the original");
     Ok(())
 }
 
@@ -793,15 +794,27 @@ fn collect_lean_files(base: &Path, dir: &Path, found: &mut BTreeSet<String>) -> 
     for entry in fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))? {
         let path = entry.map_err(|e| format!("{}: {e}", dir.display()))?.path();
         let meta = fs::symlink_metadata(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let rel = path
+            .strip_prefix(base)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
         if meta.file_type().is_symlink() {
+            // The two tracked instruction aliases must point directly at AGENTS.md.
+            if (rel == Path::new("CLAUDE.md") || rel == Path::new(".cursorrules"))
+                && fs::read_link(&path).is_ok_and(|p| p == Path::new("AGENTS.md"))
+            {
+                continue;
+            }
             return Err(format!("unexpected symlink in Lean tree: {}", path.display()));
         }
         if meta.is_dir() {
-            collect_lean_files(base, &path, found)?;
-        } else if path.extension().and_then(|ext| ext.to_str()) == Some("lean") {
-            let rel = path
-                .strip_prefix(base)
-                .map_err(|e| format!("{}: {e}", path.display()))?;
+            if !SKIP_DIRS.iter().any(|skip| rel == Path::new(skip)) {
+                collect_lean_files(base, &path, found)?;
+            }
+        } else if path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("lean"))
+        {
             let parts = rel
                 .components()
                 .map(|c| {
@@ -816,22 +829,15 @@ fn collect_lean_files(base: &Path, dir: &Path, found: &mut BTreeSet<String>) -> 
     Ok(())
 }
 
-fn check_lean_dir_inventory(root: &Path, rel_dir: &str, expected_files: &[&str]) -> Audit<()> {
-    let dir = root.join(rel_dir);
+fn check_lean_files(root: &Path) -> Audit<()> {
     let mut found = BTreeSet::new();
-    collect_lean_files(&dir, &dir, &mut found)?;
-    let expected: BTreeSet<String> = expected_files.iter().map(|&s| s.to_owned()).collect();
+    collect_lean_files(root, root, &mut found)?;
+    let expected: BTreeSet<_> = FILE_SPECS.iter().map(|spec| spec.path.to_owned()).collect();
     if found != expected {
         return Err(format!(
-            "review changed {rel_dir} file inventory: expected {expected:?}, found {found:?}"
+            "review changed Lean file inventory: expected {expected:?}, found {found:?}"
         ));
     }
-    Ok(())
-}
-
-fn check_formal_lean_files(root: &Path) -> Audit<()> {
-    check_lean_dir_inventory(root, "formal/lean", &FORMAL_LEAN_FILES)?;
-    check_lean_dir_inventory(root, "formal/aeneas", &FORMAL_AENEAS_FILES)?;
     Ok(())
 }
 
@@ -1655,7 +1661,7 @@ impl Drop for TempDir {
 fn audit() -> Audit<()> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     check_configs(None)?;
-    check_formal_lean_files(root)?;
+    check_lean_files(root)?;
     check_inventory(root)?;
     check_escapes(root)?;
 
@@ -1809,14 +1815,17 @@ mod tests {
                      "theorem_names":["FirstSlice.PcmBounds.fiveMagnitudeSum_le"],
                      "permitted_axioms":["Quot.sound","propext","Classical.choice"],
                      "extra":[{"k":"a\":b\u003a"}]}"#;
-        check_config("test", raw).unwrap();
+        require_rejection(
+            check_config("test", raw),
+            "test: unexpected top-level Comparator key: extra",
+        )
+        .unwrap();
         let repeated = raw.replace(r#""k":"#, r#""\u006b":0,"k":"#);
         require_rejection(
             check_config("test", &repeated),
             "test: duplicate Comparator key",
         )
         .unwrap();
-        assert!(check_config("test", &raw.replace("\"propext\"", "false")).is_err());
     }
 
     #[test]
@@ -1828,6 +1837,11 @@ mod tests {
             "permitted_axioms": ["propext", "Quot.sound", "Classical.choice"]
         });
         check_config("test", &base.to_string()).unwrap();
+        require_rejection(
+            check_config("test", &base.to_string().replace("\"propext\"", "false")),
+            &format!("test: {POLICY_ERROR}"),
+        )
+        .unwrap();
         for (field, bad) in [
             ("theorem_names", json!([])),
             ("theorem_names", json!([""])),
@@ -1848,49 +1862,79 @@ mod tests {
         }
     }
 
-    #[test]
-    fn reject_unlisted_formal_lean_and_aeneas_files_recursively() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-        check_formal_lean_files(root).unwrap();
-
+    fn lean_tree() -> TempDir {
         let scratch = TempDir::new().unwrap();
-        let lean_dir = scratch.0.join("formal/lean");
-        let aeneas_dir = scratch.0.join("formal/aeneas");
-        fs::create_dir_all(&lean_dir).unwrap();
-        fs::create_dir_all(&aeneas_dir).unwrap();
-        for file in FORMAL_LEAN_FILES {
-            fs::write(lean_dir.join(file), "-- placeholder\n").unwrap();
+        for spec in FILE_SPECS {
+            let path = scratch.0.join(spec.path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, "-- placeholder\n").unwrap();
         }
-        for file in FORMAL_AENEAS_FILES {
-            fs::write(aeneas_dir.join(file), "-- placeholder\n").unwrap();
+        check_lean_files(&scratch.0).unwrap();
+        scratch
+    }
+
+    #[test]
+    fn audit_lean_files_throughout_the_repository() {
+        check_lean_files(Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap();
+        let scratch = lean_tree();
+        for dir in [".git", ".lake", "target", "formal/rust/target"] {
+            let dir = scratch.0.join(dir).join("nested");
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("Generated.lean"), "").unwrap();
         }
-        check_formal_lean_files(&scratch.0).unwrap();
+        check_lean_files(&scratch.0).unwrap();
 
-        let top_sneaky = lean_dir.join("Sneaky.lean");
-        fs::write(&top_sneaky, "theorem extra : True := trivial\n").unwrap();
-        assert!(check_formal_lean_files(&scratch.0).is_err());
-        fs::remove_file(&top_sneaky).unwrap();
-        check_formal_lean_files(&scratch.0).unwrap();
+        for rel in [
+            "Sneaky.lean",
+            "formal/lean/Sneaky.lean",
+            "formal/lean/nested/Sneaky.lean",
+            "formal/aeneas/Sneaky.lean",
+            "formal/aeneas/nested/Sneaky.lean",
+            "formal/replay/Sneaky.lean",
+            "docs/nested/Sneaky.LEAN",
+            "other/target/Sneaky.lean",
+            "other/.lake/Sneaky.lean",
+        ] {
+            let path = scratch.0.join(rel);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, "theorem extra : True := trivial\n").unwrap();
+            let err = check_lean_files(&scratch.0).unwrap_err();
+            assert!(err.contains(rel), "{err}");
+            fs::remove_file(path).unwrap();
+            check_lean_files(&scratch.0).unwrap();
+        }
+        fs::remove_file(scratch.0.join(REPLAY)).unwrap();
+        assert!(check_lean_files(&scratch.0).unwrap_err().contains(REPLAY));
+    }
 
-        let nested_dir = lean_dir.join("nested");
-        fs::create_dir_all(&nested_dir).unwrap();
-        fs::write(nested_dir.join("Sneaky.lean"), "theorem extra : True := trivial\n").unwrap();
-        assert!(check_formal_lean_files(&scratch.0).is_err());
-        fs::remove_dir_all(&nested_dir).unwrap();
-        check_formal_lean_files(&scratch.0).unwrap();
+    #[cfg(unix)]
+    #[test]
+    fn reject_file_and_directory_symlinks_without_following_them() {
+        use std::os::unix::fs::symlink;
 
-        let aeneas_sneaky = aeneas_dir.join("Sneaky.lean");
-        fs::write(&aeneas_sneaky, "theorem extra : True := trivial\n").unwrap();
-        assert!(check_formal_lean_files(&scratch.0).is_err());
-        fs::remove_file(&aeneas_sneaky).unwrap();
-        check_formal_lean_files(&scratch.0).unwrap();
-
-        let aeneas_nested = aeneas_dir.join("nested");
-        fs::create_dir_all(&aeneas_nested).unwrap();
-        fs::write(aeneas_nested.join("Sneaky.lean"), "theorem extra : True := trivial\n").unwrap();
-        assert!(check_formal_lean_files(&scratch.0).is_err());
-        fs::remove_dir_all(&aeneas_nested).unwrap();
-        check_formal_lean_files(&scratch.0).unwrap();
+        let scratch = lean_tree();
+        fs::write(scratch.0.join("AGENTS.md"), "").unwrap();
+        for alias in ["CLAUDE.md", ".cursorrules"] {
+            symlink("AGENTS.md", scratch.0.join(alias)).unwrap();
+        }
+        check_lean_files(&scratch.0).unwrap();
+        fs::remove_file(scratch.0.join("CLAUDE.md")).unwrap();
+        for (link, target) in [
+            ("CLAUDE.md", CHALLENGE),
+            ("formal/lean/Link.lean", "Model.lean"),
+            ("new-source-dir", "formal/lean"),
+            ("target", "formal/lean"),
+        ] {
+            let path = scratch.0.join(link);
+            symlink(target, &path).unwrap();
+            require_rejection(
+                check_lean_files(&scratch.0),
+                &format!("unexpected symlink in Lean tree: {}", path.display()),
+            )
+            .unwrap();
+            fs::remove_file(path).unwrap();
+            check_lean_files(&scratch.0).unwrap();
+        }
     }
 
     #[test]
