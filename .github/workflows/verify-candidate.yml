@@ -29,6 +29,8 @@ on:
       - verification/fixtures.rs
       - verification/check.rs
       - verification/compare.rs
+      - verification/detection_and_autograd.rs
+      - verification/metric_state.rs
       - rust-toolchain.toml
       - formal/inputs.sha256
       - formal/rust/src/lib.rs
@@ -215,3 +217,54 @@ jobs:
           observer_control::installed_candidate --nocapture |
           tee "$RUNNER_TEMP/odaq-control.log" &&
           grep -Fq 'Synthetic stereo exact replay and 14 controls passed.' "$RUNNER_TEMP/odaq-control.log"
+      - name: Get the independent autograd and metric observers with their CPU lock
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: turian/torch2fmodel
+          ref: d44b8c686d53fb2654c2122bed6b43bf0580b41f
+          path: claim-observers
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /PACKAGE.md
+            /pyproject.toml
+            /uv.lock
+            /experiments/verification/autograd_edges.py
+            /experiments/verification/metric_state_v2.py
+            /experiments/verification/installation.py
+          persist-credentials: false
+      - name: Check observer hashes and prepare the locked runtime
+        working-directory: claim-observers
+        env:
+          UV_PROJECT_ENVIRONMENT: ${{ runner.temp }}/claims-env
+        run: >-
+          printf '%s\n'
+          '768f8f0bdc20ba6e54608f3dee8134b6ce5a22d864b8c303c85bb58fb1a919b5  experiments/verification/autograd_edges.py'
+          '94140023b8ce4adb265b550069f57cd836a1c2f12e51772b90cfbdd5cb50a1f0  experiments/verification/metric_state_v2.py'
+          'de559a0d4ebe18dd8a2679a06103b7219a89e2d330f520d08c79266810608b5b  experiments/verification/installation.py' |
+          sha256sum --strict --check &&
+          uv sync --locked --extra metrics --no-default-groups --no-install-project --python 3.12.12
+      - name: Fetch the published positive control only for verifier CI
+        if: github.repository == 'turian/verify2fmodel'
+        working-directory: ${{ runner.temp }}/replay
+        run: curl --proto '=https' --proto-redir '=https' -fsS --retry 2 -O https://files.pythonhosted.org/packages/0b/d7/13d546ce3222774e76d851c98813d6fc00e31fa0552c8e4913b095d33175/torch2fmodel-0.9.5-py3-none-any.whl
+      - name: Replay autograd and metric state on the exact installed candidate or verifier control
+        working-directory: ${{ runner.temp }}/replay
+        shell: bash
+        env:
+          WHEEL_SHA: ${{ github.repository == 'turian/verify2fmodel' && '2989e0cf7995253ff23c9b40abcc4ab5854bfa5f2ab65affb3e8aefc470c93f2' || inputs.wheel_sha256 }}
+          TORCH2FMODEL_EXPECTED_VERSION: '0.9.5'
+        run: >-
+          set -o pipefail &&
+          wheel="torch2fmodel-$TORCH2FMODEL_EXPECTED_VERSION-py3-none-any.whl" &&
+          [[ "$WHEEL_SHA" =~ ^[0-9a-f]{64}$ ]] &&
+          echo "$WHEEL_SHA  $wheel" | sha256sum --strict --check &&
+          python="$RUNNER_TEMP/claims-env/bin/python" &&
+          uv pip install --python "$python" --no-deps --no-index --reinstall "$wheel" &&
+          obs="$GITHUB_WORKSPACE/claim-observers/experiments/verification" &&
+          bin="$GITHUB_WORKSPACE/verifier/target/debug" &&
+          "$bin/detection-autograd-claims" inputs |
+          "$python" -IB "$obs/autograd_edges.py" --wheel "$wheel" |
+          "$bin/detection-autograd-claims" check --allow-candidate-pins --wheel "$wheel" --observer "$obs/autograd_edges.py" &&
+          "$bin/metric-state-claims" inputs --contract v2 |
+          "$python" -IB "$obs/metric_state_v2.py" --wheel "$wheel" |
+          "$bin/metric-state-claims" check --allow-candidate-pins --wheel "$wheel" --observer "$obs/metric_state_v2.py"

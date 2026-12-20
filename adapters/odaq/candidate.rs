@@ -1030,6 +1030,17 @@ pub(crate) mod tests {
             err.contains("missing actions/checkout step with path: observers"),
             "{err}"
         );
+
+        let valid = missing_observers.replace("path: other", "path: observers");
+        verify_observers_checkout_pin("synthetic", &valid, PINNED_OBSERVER_SHA).unwrap();
+        let wrong_repository = valid.replace(REPOSITORY, "other/torch2fmodel");
+        let err = verify_observers_checkout_pin("synthetic", &wrong_repository, PINNED_OBSERVER_SHA)
+            .unwrap_err();
+        assert!(err.contains("observers checkout repository"), "{err}");
+        let duplicate = format!("{valid}{}", valid.split_once("steps:\n").unwrap().1);
+        let err = verify_observers_checkout_pin("synthetic", &duplicate, PINNED_OBSERVER_SHA)
+            .unwrap_err();
+        assert!(err.contains("expected exactly one path: observers checkout step, found 2"), "{err}");
     }
 
     #[test]

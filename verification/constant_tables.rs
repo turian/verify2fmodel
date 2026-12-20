@@ -40,6 +40,7 @@
 //!   negative controls
 //!   (<https://github.com/turian/verify2fmodel/issues/294#issuecomment-7837554029>).
 
+mod l4_replay;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -1847,6 +1848,9 @@ fn verify_observation_against_specs(
                 obs.wheel_sha256
             ));
         }
+        if obs.torch != "2.14.1+cu130" {
+            return Err(format!("recorded torch version mismatch: {}", obs.torch));
+        }
     }
 
     // Enforce explicit CUDA vs CPU-only mode so incomplete CUDA coverage never passes silently.
@@ -1860,6 +1864,16 @@ fn verify_observation_against_specs(
                 return Err(
                     "incomplete CUDA coverage: missing cuda_device (use --cpu-only explicitly for CPU-only verification)".into(),
                 );
+            }
+            // This archive identifies the same run as the multi-GPU replay.
+            // It did not record a driver, observer or independent image field.
+            let device = concat!(
+                "NVIDIA L4 (L4:2, GPU-90b199ae-471c-60bc-62ed-3ca5ef5fc160 & ",
+                "GPU-255db8f9-9c4b-799a-9d8c-3432e4db4ef2, ",
+                "ap-zA422btUkRlu6MZzcmyiLv / sb-iTKIlJLENiWa17bFc60Dod)"
+            );
+            if pin_policy == PinPolicy::PinnedRelease && obs.cuda_device.as_deref() != Some(device) {
+                return Err("recorded L4:2 device or run identity mismatch".into());
             }
         }
         ParityMode::CpuOnly => {
@@ -2040,6 +2054,7 @@ fn perturb_one_ulp_digest(values: &[f64], index: usize) -> (String, String) {
 }
 
 fn run_planted_controls() -> Result<usize, String> {
+    l4_replay::verify()?;
     let specs = pinned_table_specs();
     // 1. Independent Rust mathematical recomputation must pass.
     let _report = verify_independent_rust_tables(&specs)?;
@@ -2393,11 +2408,12 @@ fn run_check_cli(args: &[&str], stdin_json: &str) -> Result<String, String> {
     let pin_note = if pin_policy == PinPolicy::CandidateFormat {
         "; candidate pins (unpinned wheel/commit)"
     } else {
-        "; pinned release 0.9.3"
+        "; pinned release 0.9.3, driver and observer provenance unavailable"
     };
+    let label = if pin_policy == PinPolicy::CandidateFormat { "UNPINNED" } else { "PASS" };
     if mode == ParityMode::CpuOnly {
         Ok(format!(
-            "PASS constant-table-claims verified {} tables (CPU-ONLY; CUDA parity NOT MEASURED{pin_note}; recipe {}, torch2fmodel {}, torch {})",
+            "{label} constant-table-claims verified {} tables (CPU-ONLY; CUDA parity NOT MEASURED{pin_note}; recipe {}, torch2fmodel {}, torch {})",
             obs.tables.len(),
             sha,
             obs.torch2fmodel_version,
@@ -2405,7 +2421,7 @@ fn run_check_cli(args: &[&str], stdin_json: &str) -> Result<String, String> {
         ))
     } else {
         Ok(format!(
-            "PASS constant-table-claims verified {} tables at 0 ULP CPU-vs-CUDA (recipe {}{pin_note}, torch2fmodel {}, torch {}, cuda {})",
+            "{label} constant-table-claims verified {} tables at 0 ULP CPU-vs-CUDA (recipe {}{pin_note}, torch2fmodel {}, torch {}, cuda {})",
             obs.tables.len(),
             sha,
             obs.torch2fmodel_version,
@@ -2510,9 +2526,26 @@ mod tests {
     }
 
     #[test]
+    fn reject_substituted_table_environment_and_run() {
+        let receipt = std::str::from_utf8(EMBEDDED_RECEIPT_BYTES).unwrap();
+        for (original, changed, expected) in [
+            ("2.14.1+cu130", "2.14.1+cu126", "torch version mismatch"),
+            ("NVIDIA L4", "NVIDIA L40S", "device or run identity mismatch"),
+            ("L4:2", "L4:1", "device or run identity mismatch"),
+            ("GPU-90b1", "GPU-00b1", "device or run identity mismatch"),
+            ("GPU-255d", "GPU-355d", "device or run identity mismatch"),
+            ("ap-zA42", "ap-0000", "device or run identity mismatch"),
+            ("sb-iTKI", "sb-0000", "device or run identity mismatch"),
+        ] {
+            let reason = run_check_cli(&[], &receipt.replace(original, changed)).unwrap_err();
+            assert!(reason.contains(expected), "{reason}");
+        }
+    }
+
+    #[test]
     fn planted_controls_including_non_circularity_all_fail_verifier() {
         let count = run_planted_controls().expect("planted controls must pass");
-        assert!(count >= 63);
+        assert_eq!(count, 63);
     }
 
     #[test]

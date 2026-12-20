@@ -14,6 +14,7 @@
 //! lane 1), shape or dtype drift, ambient device mutation, duplicate/missing
 //! GPU UUID, mixed-device CUDA op launch, or warm CUDA graph capture failure.
 
+mod l4_replay;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
@@ -367,16 +368,29 @@ fn verify_receipt(r: &MultiGpuReceipt) -> Result<(), String> {
             r.pins.torch2fmodel_commit
         ));
     }
-    if r.pins.modal_app_id.trim().is_empty() || r.pins.modal_sandbox_id.trim().is_empty() {
-        return Err("missing Modal app_id or sandbox_id in receipt pins".into());
-    }
-    if !r.pins.container_image.contains("@sha256:") {
-        return Err("container_image must be digest-pinned".into());
+    // These are the recorded run's identities. A second L4 pair is a distinct
+    // measurement even when its outputs are bitwise identical.
+    let pins = &r.pins;
+    for (field, recorded, expected) in [
+        ("torch2fmodel_version", &pins.torch2fmodel_version, "0.9.3"),
+        ("torch", &pins.torch, "2.14.1+cu130"),
+        ("cuda", &pins.cuda, "13.0"),
+        ("python", &pins.python, "3.12.3"),
+        ("torchmetrics", &pins.torchmetrics, "1.9.0"),
+        ("gpu_spec", &pins.gpu_spec, "L4:2"),
+        ("modal_app_id", &pins.modal_app_id, "ap-zA422btUkRlu6MZzcmyiLv"),
+        ("modal_sandbox_id", &pins.modal_sandbox_id, "sb-iTKIlJLENiWa17bFc60Dod"),
+        ("container_image", &pins.container_image,
+         "pytorch/pytorch@sha256:3c0b174a1339193a5bcc4b37d737c9f5ca3c4782a2293d3888e4271367eddf44"),
+    ] {
+        if recorded != expected {
+            return Err(format!("{field} mismatch: expected {expected}, got {recorded}"));
+        }
     }
 
-    if r.gpus.len() < 2 {
+    if r.gpus.len() != 2 {
         return Err(format!(
-            "multi-GPU receipt requires >= 2 GPUs, observed {}",
+            "multi-GPU receipt requires exactly 2 GPUs, observed {}",
             r.gpus.len()
         ));
     }
@@ -400,8 +414,18 @@ fn verify_receipt(r: &MultiGpuReceipt) -> Result<(), String> {
                 gpu.uuid
             ));
         }
-        if gpu.name.trim().is_empty() || gpu.total_memory_bytes == 0 {
-            return Err(format!("gpu[{expected_idx}] missing hardware metadata"));
+        if gpu.name != "NVIDIA L4" || gpu.compute_capability != "8.9"
+            || gpu.total_memory_bytes != 23_712_694_272 || gpu.multi_processor_count != 58
+        {
+            return Err(format!("gpu[{expected_idx}] hardware metadata mismatch"));
+        }
+    }
+    for (i, id) in [
+        "GPU-90b199ae-471c-60bc-62ed-3ca5ef5fc160",
+        "GPU-255db8f9-9c4b-799a-9d8c-3432e4db4ef2",
+    ].iter().enumerate() {
+        if r.gpus[i].uuid != *id {
+            return Err(format!("gpu[{i}] UUID mismatch"));
         }
     }
 
@@ -727,6 +751,7 @@ fn load_pinned_receipt() -> Result<MultiGpuReceipt, String> {
 }
 
 fn run_planted_controls() -> Result<usize, String> {
+    l4_replay::verify()?;
     let baseline = load_pinned_receipt()?;
     verify_receipt(&baseline)?;
 
@@ -885,7 +910,7 @@ fn run_planted_controls() -> Result<usize, String> {
             Box::new(|r| {
                 r.gpus.pop();
             }),
-            "requires >= 2 GPUs",
+            "requires exactly 2 GPUs",
         ),
         (
             "missing-hvp-phase-in-score-batch",
@@ -1025,7 +1050,7 @@ fn main() -> ExitCode {
             match verify_receipt(&receipt) {
                 Ok(()) => {
                     println!(
-                        "PASS multigpu-receipt-claims verified {} ({}, torch {}, {})",
+                        "PASS historical multigpu-receipt-claims verified {} ({}, torch {}, {}), driver and observer provenance unavailable",
                         path,
                         receipt.pins.torch2fmodel_version,
                         receipt.pins.torch,
@@ -1098,8 +1123,36 @@ mod tests {
     }
 
     #[test]
+    fn archived_environment_and_device_pins_are_exact() {
+        let original = load_pinned_receipt().unwrap();
+        let reject = |mutate: fn(&mut MultiGpuReceipt), expected: &str| {
+            let mut row = original.clone();
+            mutate(&mut row);
+            let why = verify_receipt(&row).unwrap_err();
+            assert!(why.contains(expected), "{why}");
+        };
+        reject(|r| r.pins.torch2fmodel_commit = "0".repeat(40), "torch2fmodel_commit mismatch");
+        reject(|r| r.pins.torch2fmodel_version.push('0'), "torch2fmodel_version mismatch");
+        reject(|r| r.pins.torch.push('0'), "torch mismatch");
+        reject(|r| r.pins.cuda.push('0'), "cuda mismatch");
+        reject(|r| r.pins.python.push('0'), "python mismatch");
+        reject(|r| r.pins.torchmetrics.push('0'), "torchmetrics mismatch");
+        reject(|r| r.pins.gpu_spec = "L4:3".into(), "gpu_spec mismatch");
+        reject(|r| r.pins.modal_app_id.push('x'), "modal_app_id mismatch");
+        reject(|r| r.pins.modal_sandbox_id.push('x'), "modal_sandbox_id mismatch");
+        reject(|r| r.pins.container_image.truncate(24), "container_image mismatch");
+        reject(|r| r.pins.container_image = format!("pytorch/pytorch@sha256:{}", "0".repeat(64)), "container_image mismatch");
+        reject(|r| r.gpus.push(r.gpus[0].clone()), "exactly 2 GPUs");
+        reject(|r| r.gpus[1].name = "NVIDIA A10G".into(), "hardware metadata mismatch");
+        reject(|r| r.gpus[0].compute_capability = "8.0".into(), "hardware metadata mismatch");
+        reject(|r| r.gpus[1].total_memory_bytes -= 1, "hardware metadata mismatch");
+        reject(|r| r.gpus[0].multi_processor_count += 1, "hardware metadata mismatch");
+        reject(|r| r.gpus[0].uuid.replace_range(4..5, "a"), "UUID mismatch");
+    }
+
+    #[test]
     fn planted_controls_all_fail_verifier() {
         let count = run_planted_controls().expect("planted controls must pass");
-        assert!(count >= 22);
+        assert_eq!(count, 22);
     }
 }
