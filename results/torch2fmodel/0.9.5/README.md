@@ -14,6 +14,8 @@ The [independent replay](independent.json) used a [separate observer](https://gi
 
 We compared [210 trials](odaq.json) across 22 references and 121,191 retained frames. On a 32-vCPU Debian 13 worker we ran all 194 distinct pairs through McGill PQevalAudio Basic v1r0 with GNU Octave 9.4.0. We reused no answers. The comparison took 40 min 21 s, including 6 min 22 s for CPU scoring and 32 min 44 s for McGill.
 
+We reused the [verified input stage](https://github.com/turian/verify2fmodel/blob/d88ce5b60887bd612db66b2e46b6a0ee1f0255a8/adapters/odaq/odaq_release.rs#L1059-L1075). The receipt identifies those inputs by the manifest digest and leaves the dataset and revision fields as `unknown` because this run fetched no dataset. The [driver](https://github.com/turian/torch2fmodel/blob/f22e46423100923636dc121b35275674caaffcab/experiments/verification/odaq.py#L134-L138) reads the FFmpeg version from that manifest and the Octave version from the running worker. FFmpeg 6.1.1 identifies the earlier decoding step.
+
 Scalar and batch CPU scores agreed exactly. The largest absolute differences from McGill were below 2.85 × 10⁻¹⁴ for AvgModDiff1B, 4.45 × 10⁻¹⁶ for ADBB and 2.14 × 10⁻¹⁴ points for raw and clipped scores. We used no listener ratings. This comparison measures agreement with the reference implementation.
 
 ## Where did CUDA disagree?

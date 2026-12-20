@@ -10,7 +10,9 @@ suite, so they need no new CI workflow.
 
 [pins.json](pins.json) pins the McGill Basic v1r0 tarball digest
 (`3ea1d0d6edc72ca5a13566369e011c35a485c81d72b0d4812e6025252a175b7a`), GNU Octave
-`8.4.0`, and `ffmpeg 6.1.1-3ubuntu5`.
+`9.4.0` and FFmpeg `7.1.6` on Debian 13. In the [runtime replay](https://github.com/turian/verify2fmodel/issues/259#issuecomment-7880797652)
+we reproduced the binary64 results for both unequal lengths and both
+equal-length controls. Disabling data bounds reproduced the same error.
 [characterization-summary.json](characterization-summary.json) is keyed by the
 exact SHA-256 of `pins.json`, and [claims.rs](claims.rs) binds it directly to
 two release-path sources.
@@ -19,7 +21,13 @@ two release-path sources.
   `PINNED_MCGILL_SHA256` in [adapters/odaq/receipt.rs](../odaq/receipt.rs) and
   `PINNED_MCGILL` in [adapters/odaq/replay.rs](../odaq/replay.rs), and
 - the newest committed release record under
-  `results/torch2fmodel/*/odaq.json` (`0.9.4` today).
+  `results/torch2fmodel/*/odaq.json` ([0.9.5](../../results/torch2fmodel/0.9.5/odaq.json)).
+
+In the version 2 summary we distinguish the current `runtime_replay_url`
+and `pins_sha256` from the [original measurements](https://github.com/turian/verify2fmodel/blob/d88ce5b60887bd612db66b2e46b6a0ee1f0255a8/adapters/mcgill/characterization-summary.json)
+under `lanes`. We preserve their [Octave 8.4.0 environment](https://github.com/turian/verify2fmodel/blob/d88ce5b60887bd612db66b2e46b6a0ee1f0255a8/adapters/mcgill/pins.json)
+in `historical_lanes_pins_sha256`. The [ODAQ comparison](../../results/torch2fmodel/0.9.5/README.md)
+used Octave 9.4.0 on the worker and files previously decoded with FFmpeg 6.1.1.
 
 The gate reads neither `.github/workflows/odaq.yml`, which is scheduled for
 retirement in [verify2fmodel#233](https://github.com/turian/verify2fmodel/issues/233),

@@ -1723,6 +1723,12 @@ mod tests {
                 (234, 37)
             }
             "0.9.5" => {
+                // The worker reports its Octave version and the staged decoder banner.
+                assert_eq!(study["runtime"]["octave"], "GNU Octave, version 9.4.0");
+                assert_eq!(
+                    study["runtime"]["ffmpeg"],
+                    "ffmpeg version 6.1.1-3ubuntu5 Copyright (c) 2000-2023 the FFmpeg developers"
+                );
                 assert_eq!(
                     manifest["evidence_sha256"],
                     "cf74a6e6c8ab7b72d6bcbfbdc7eda9a00c6862883be072f7b6989e24840569dd"

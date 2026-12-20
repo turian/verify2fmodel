@@ -1,9 +1,11 @@
 {
-  "schema": "mcgill-characterization-summary-v1",
-  "pins_sha256": "93b85898707213fc263bd739faa3bb61511847e7f5a314a9b786677d2c4db8e5",
+  "schema": "mcgill-characterization-summary-v2",
+  "pins_sha256": "d19d29e4e0a84da6641161e19adde7b9cf4dca1edb9c76e310193e1d0c0f4926",
+  "runtime_replay_url": "https://github.com/turian/verify2fmodel/issues/259#issuecomment-7880797652",
+  "historical_lanes_pins_sha256": "93b85898707213fc263bd739faa3bb61511847e7f5a314a9b786677d2c4db8e5",
   "mcgill_archive_sha256": "3ea1d0d6edc72ca5a13566369e011c35a485c81d72b0d4812e6025252a175b7a",
-  "octave_banner": "GNU Octave, version 8.4.0",
-  "ffmpeg_banner": "ffmpeg version 6.1.1-3ubuntu5 Copyright (c) 2000-2023 the FFmpeg developers",
+  "octave_banner": "GNU Octave, version 9.4.0",
+  "ffmpeg_banner": "ffmpeg version 7.1.6-0+deb13u1 Copyright (c) 2000-2026 the FFmpeg developers",
   "source_issue": "https://github.com/turian/verify2fmodel/issues/246",
   "persistent_lane_issue": "https://github.com/turian/torch2fmodel/issues/409",
   "lanes": {
