@@ -354,6 +354,10 @@ following directories and files.
   and `observers/` ([wheel observer](https://github.com/turian/torch2fmodel/tree/1be924f9123d69a8c0b8a310e7c750f53eb7ef38)).
   We retain Git metadata and use sparse checkouts of
   `/.gitignore` and `/experiments/` so the transfer contains no symlinks.
+  The transfer copies files and omits empty directories. If a detached
+  checkout has no loose references, we run `git branch qualification HEAD`
+  in that checkout before staging it. This keeps `.git/refs` in the transfer.
+  We check the transferred commit and require a clean working tree.
 - For 0.9.5 we copy `pyproject.toml` and `uv.lock` from the candidate
   commit into `candidate-runtime/`. Relative to the
   [0.9.4 control](https://github.com/turian/torch2fmodel/tree/0d820c6c2084be42e36869e0f654bdd11589ef0c),
