@@ -66,7 +66,7 @@ fn pinned(path: &Path, pin: &str, limit: u64) -> Check<Vec<u8>> {
 }
 
 impl Index {
-    // Only the adapter supplies filenames, never the untrusted index.
+    // The adapter permits only fixed filenames or names from the checked matrix.
     fn attachment(&self, dir: &Path, name: &str) -> Check<Value> {
         let hash = self
             .files

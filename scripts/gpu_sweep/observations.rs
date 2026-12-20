@@ -52,14 +52,19 @@ mod tests {
         let mut bundle = Bundle::new();
         bundle.add("cuda.json", gpu);
         bundle.add("qualification.json", manifest);
-        bundle.index.wheel_sha256 =
-            "2989e0cf7995253ff23c9b40abcc4ab5854bfa5f2ab65affb3e8aefc470c93f2".into();
+        bundle.use_documented_index();
         let mut coverage = Coverage::new();
         assert_eq!(
             replay(&bundle.dir, &bundle.index, &mut coverage),
             Err(Failed("8/8 CUDA configurations failed".into()))
         );
         assert!(coverage.complete().is_ok());
+        bundle.add("unexpected.json", b"{}");
+        assert!(matches!(
+            replay(&bundle.dir, &bundle.index, &mut Coverage::new()),
+            Err(Blocked(_))
+        ));
+        bundle.index.files.remove("unexpected.json");
         bundle.index.observer_commit = Some("a".repeat(40));
         assert!(matches!(
             replay(&bundle.dir, &bundle.index, &mut Coverage::new()),

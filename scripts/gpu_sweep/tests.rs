@@ -35,6 +35,17 @@ impl Bundle {
         self.index.files.insert(name.into(), digest(data));
     }
 
+    pub(super) fn use_documented_index(&mut self) {
+        let bytes = include_bytes!("../../verification/gpu-sweep-example.json");
+        let guide = include_str!("../../docs/gpu-sweep.md");
+        assert!(guide.contains(digest(bytes).as_str()));
+        let index: Index = serde_json::from_value(observations::unique(bytes).unwrap()).unwrap();
+        assert_eq!(index.schema, self.index.schema);
+        assert_eq!(index.product, self.index.product);
+        assert_eq!(index.files, self.index.files);
+        self.index = index;
+    }
+
     pub(super) fn args(&self) -> Vec<String> {
         let data = serde_json::to_vec(&serde_json::json!({
             "schema":self.index.schema, "product": self.index.product,
