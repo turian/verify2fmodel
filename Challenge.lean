@@ -1977,3 +1977,29 @@ theorem symmetric_quadratic_form (d01 d02 d12 : Int) :
   omega
 
 end ScoreDistance
+
+namespace GradientBranch
+
+theorem spectral_power (ar ai br bi u v : Rat) (unit : u*u + v*v = 1) :
+    (ar + br)*(ar - br) + (ai + bi)*(ai - bi) =
+      (ar*ar + ai*ai) - (br*br + bi*bi) ∧
+    (u*ar + v*ai)*(u*ar + v*ai) + (v*ar - u*ai)*(v*ar - u*ai) =
+      ar*ar + ai*ai := by
+  have unitScaled := congrArg (fun z => z*(ar*ar + ai*ai)) unit
+  grind
+
+theorem temporal_gap (r f previous current : Rat) (pos : 0 < r) :
+    r*f + (1-r)*current - current = r*((f-previous) - (current-previous)) ∧
+    (f < previous → current = previous → r*f + (1-r)*current < current) := by
+  have mono := fun (less : f < previous) => Rat.mul_lt_mul_of_pos_left less pos
+  grind
+
+theorem modulation_difference (k c d x y : Rat) (hx : 0 < x) (hy : 0 < y) :
+    (k*d/y - k*c/x)*(x*y) = k*((d-c)*x - c*(y-x)) := by
+  have ref := congrArg (fun z => z*y)
+    (show k*c/x*x = k*c from Rat.div_mul_cancel (Rat.ne_of_gt hx))
+  have test := congrArg (fun z => z*x)
+    (show k*d/y*y = k*d from Rat.div_mul_cancel (Rat.ne_of_gt hy))
+  grind
+
+end GradientBranch

@@ -129,7 +129,8 @@ statements against separately written statements in
   count-addition preconditions and zero-count state-consistency invariants for
   [torch2fmodel#478](https://github.com/turian/torch2fmodel/issues/478) /
   [verify2fmodel#353](https://github.com/turian/verify2fmodel/issues/353).
-- The [numerical contracts](numerical-contracts.md).
+- The [numerical contracts](numerical-contracts.md), including
+  [rounded ties in waveform derivatives](numerical-contracts.md#rounded-ties-in-waveform-derivatives).
 - [Two algebraic identities](../formal/lean/Model.lean). Under the real sign
   laws, reversing the signs of both spectral components preserves squared
   magnitude. For symmetric zero-diagonal distances in common integer units, the
@@ -157,9 +158,9 @@ permits only `propext`, `Quot.sound` and `Classical.choice`.
 
 Each run tests whether the check can fail.
 [`check_statement.rs`](../scripts/check_statement.rs) replays the original
-proofs across all six kernels and then injects eighteen provable weakenings and
+proofs across all six kernels and then injects twenty-one provable weakenings and
 one undeclared axiom. Comparator must reject each with the exact expected error.
-The script then replays the restored proofs across all six kernels. The eighteen
+The script then replays the restored proofs across all six kernels. The twenty-one
 weakening controls are listed below.
 
 - `a = b` added to `fiveMagnitudeSum_le` (`PcmBounds`).
@@ -178,6 +179,9 @@ weakening controls are listed below.
   error, `ulp_order` to a nonnegative first encoding, `accumulator_range` to
   squares and `score_bounds` to the unit argument (`Verification`).
 - `d01 = d12` added to `ScoreDistance.symmetric_quadratic_form`.
+- In `GradientBranch` we restrict `spectral_power` to a real first bin,
+  `temporal_gap` to unchanged excitation and `modulation_difference` to
+  equal change values.
 
 The extra-axiom control replaces the proof of the one-sample bound
 `pcm16MagnitudeBound` with an undeclared axiom. In the initial
@@ -190,8 +194,8 @@ required all six outcomes twice and rejected the undeclared axiom.
 Alongside Comparator, [`scripts/check_axioms.rs`](../scripts/check_axioms.rs)
 ([verify2fmodel#331](https://github.com/turian/verify2fmodel/pull/331),
 [verify2fmodel#338](https://github.com/turian/verify2fmodel/pull/338)) runs a
-full-name JSON axiom audit (`-Dpp.fullNames=true`, `223` reports covering `94`
-`Model`, `89` `Challenge`, and `40` `StatementChecks` declarations). It scans all
+full-name JSON axiom audit (`-Dpp.fullNames=true`, `229` reports covering `97`
+`Model`, `92` `Challenge`, and `40` `StatementChecks` declarations). It scans all
 `19` Lean files (recursively covering `formal/lean/` and `formal/aeneas/`, plus
 `Challenge.lean` and `formal/replay/Replay.lean`) with a comment-, string-, and
 guillemet-aware `41`-form escape scanner. It also rejects duplicate keys in
@@ -351,8 +355,8 @@ six kernels, it verifies that Comparator rejects each planted change below.
   in `fiveSampleHit`).
 - A planted fourth axiom (`axiom fourth : False` in `MagnitudeRefinement.lean`).
 
-Across the core model (`57` statements) and the extracted gate (`2`
-statements), `59` Comparator-frozen theorems are replayed across all six
+Across the core model (`92` statements) and the extracted gate (`2`
+statements), `94` Comparator-frozen theorems are replayed across all six
 independent kernels.
 
 ## Check weighted derivatives at subnormal weights

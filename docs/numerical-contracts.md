@@ -121,3 +121,42 @@ projection overflows. A missing diagnostic still prevents agreement.
 The centered projection cannot detect identical offsets in both one-sided
 predictions. In the `sep_agree` control both carry an offset of −1 that
 cancels in the centered slope. We inspect both reported changes separately.
+
+## Rounded ties in waveform derivatives
+
+In the [sustained stereo study](https://github.com/turian/torch2fmodel/issues/250#issuecomment-7890562127)
+and [750 Hz study](https://github.com/turian/torch2fmodel/issues/335#issuecomment-7890562193),
+small changes in intermediate values affect the gradients. We ask which
+comparisons are exact ties in a mathematical model. Our
+[Rust tests](../verification/numerical_claims.rs) use the input recipes and
+three separate synthetic examples. We prove the corresponding algebra over
+rational numbers in [`GradientBranch`](../formal/lean/Model.lean).
+
+- In the [degraded stereo fixture](https://github.com/turian/torch2fmodel/blob/6830614105cc1230b4f368b114d4532ec558499a/experiments/first-slice/temporal/fixture.py)
+  we find exactly three complete frames that equal the negated time reversal
+  of the preceding frame. They occur at left frames 18 and 55 and right
+  frame 26, counting from zero. Changing one sample by one PCM unit breaks
+  each equality. For a symmetric Hann window and an exact Fourier transform
+  of a real signal, reversing time conjugates a bin and multiplies it by a
+  unit phase. A sign change can be absorbed into the phase. We assume this
+  transform law and prove the squared magnitude unchanged under that map.
+- For bins (1 + 2⁻²⁷, 0) and (1, 2⁻¹³) the rounded powers are equal.
+  Multiplying each component sum by its difference and adding recovers the
+  exact power difference 2⁻⁵⁴. Integer arithmetic supplies the expected value.
+- At 48 kHz the 750 Hz tone repeats every 64 samples. We check all 31 complete
+  2048-sample frames and the distinct zero-padded frame. With constant
+  excitation and positive retention, a strictly negative gap between
+  filtered and current excitation stays negative. For unit excitation from
+  zero and retention ¼, the exact gap after 27 updates is −2⁻⁵⁴. Comparing
+  the filtered value with one gives a tie. Updating the gap retains its sign.
+- For modulation *kC/(k+A)* we multiply the difference by both positive
+  denominators. The result is `k × (ΔC × (k + A_ref) − C_ref × ΔA)`,
+  where each change is test minus reference. At fixed change *C* = ½,
+  increasing the average *A* by one binary64 step above *k* = 0.3 strictly
+  lowers modulation. Dividing the two patterns separately gives equal
+  values. Applying the correction to the reference gives a difference of
+  −2⁻⁵⁵ after rounding.
+
+These examples establish neither a general error bound for rearranged
+expressions nor a unique derivative at an absolute-value kink. We do not
+model FFT rounding or certify an end-to-end gradient on either device.

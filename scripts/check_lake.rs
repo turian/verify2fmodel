@@ -68,6 +68,9 @@ import Model
 #check @Verification.window_endpoints
 #check @SpectralPower.polarity_invariant
 #check @ScoreDistance.symmetric_quadratic_form
+#check @GradientBranch.spectral_power
+#check @GradientBranch.temporal_gap
+#check @GradientBranch.modulation_difference
 #check @MetricState.checked_int64_add_precondition
 #check @MetricState.metric_state_checked_addition_contract
 

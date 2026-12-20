@@ -409,3 +409,47 @@ theorem symmetric_quadratic_form (d01 d02 d12 : Int) :
 #print axioms symmetric_quadratic_form
 
 end ScoreDistance
+
+namespace GradientBranch
+
+/-- The spectral difference identity and invariance under conjugation
+followed by a unit rotation. The sign of the rotation may be flipped to
+include a polarity reversal. No floating-point FFT is assumed exact. -/
+theorem spectral_power (ar ai br bi u v : Rat) (unit : u*u + v*v = 1) :
+    (ar + br)*(ar - br) + (ai + bi)*(ai - bi) =
+      (ar*ar + ai*ai) - (br*br + bi*bi) ∧
+    (u*ar + v*ai)*(u*ar + v*ai) + (v*ar - u*ai)*(v*ar - u*ai) =
+      ar*ar + ai*ai := by
+  constructor
+  · grind
+  · calc
+      _ = (u*u + v*v)*(ar*ar + ai*ai) := by grind
+      _ = _ := by rw [unit, Rat.one_mul]
+
+/-- The gap between filtered and current excitation depends on the
+previous gap and the change in excitation. Positive retention preserves
+a strictly negative gap across a repeated excitation. -/
+theorem temporal_gap (r f previous current : Rat) (pos : 0 < r) :
+    r*f + (1-r)*current - current = r*((f-previous) - (current-previous)) ∧
+    (f < previous → current = previous → r*f + (1-r)*current < current) := by
+  constructor
+  · grind
+  · intro lt same
+    have strict := Rat.mul_lt_mul_of_pos_left lt pos
+    grind
+
+/-- Modulation is k*C/(k+A) with k = 3/10 in the scorer. We use the
+positive denominators x = k+A_ref and y = k+A_test, so ΔA = y-x. -/
+theorem modulation_difference (k c d x y : Rat) (hx : 0 < x) (hy : 0 < y) :
+    (k*d/y - k*c/x)*(x*y) = k*((d-c)*x - c*(y-x)) := by
+  calc
+    _ = (k*d/y*y)*x - (k*c/x*x)*y := by grind
+    _ = _ := by
+      rw [Rat.div_mul_cancel (Rat.ne_of_gt hy), Rat.div_mul_cancel (Rat.ne_of_gt hx)]
+      grind
+
+#print axioms spectral_power
+#print axioms temporal_gap
+#print axioms modulation_difference
+
+end GradientBranch

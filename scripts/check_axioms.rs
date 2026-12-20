@@ -244,6 +244,9 @@ const MODEL_PUBLIC: &[&str] = &[
     "Verification.window_endpoints",
     "SpectralPower.polarity_invariant",
     "ScoreDistance.symmetric_quadratic_form",
+    "GradientBranch.spectral_power",
+    "GradientBranch.temporal_gap",
+    "GradientBranch.modulation_difference",
 ];
 const METRIC_STATE_PUBLIC: &[&str] = &[
     "MetricState.checked_int64_add_precondition",
@@ -386,6 +389,9 @@ const CHALLENGE_THEOREMS: &[&str] = &[
     "Verification.window_endpoints",
     "SpectralPower.polarity_invariant",
     "ScoreDistance.symmetric_quadratic_form",
+    "GradientBranch.spectral_power",
+    "GradientBranch.temporal_gap",
+    "GradientBranch.modulation_difference",
 ];
 
 const CHALLENGE_PRIVATE: &[&str] = &[
