@@ -9,7 +9,7 @@ representations outside the arithmetic proofs.
 
 ## Forward score limits for 1.x
 
-We check the [torch2fmodel contract](https://github.com/turian/torch2fmodel/blob/main/COMPATIBILITY.md)
+We check the [torch2fmodel contract](https://github.com/turian/torch2fmodel/blob/2c4e9a1ecf5352f378223ea4f9bbc333f62b4cc1/COMPATIBILITY.md)
 against McGill Basic v1r0 with the April 2020 AudioLabs calibration. For
 aligned 48 kHz PCM16 comparisons we use matching channel order and frame
 selection. We check the installed CPU and CUDA paths separately. We count
@@ -22,7 +22,8 @@ a missing observation as unmeasured.
 | Published [SASSEC table](comparison.md#what-the-182-comparisons-measure) | At most `0.0005` points for each of 168 interior scores and exactly 100 for all 14 identity pairs |
 
 The [ODAQ comparator](../adapters/odaq/checks.rs) checks individual rows.
-Its [boundary tests](../adapters/odaq/checks_tests.rs) exercise equality
+We require the same clipping branch and check the calibration to `1e-12` points.
+The [boundary tests](../adapters/odaq/checks_tests.rs) exercise equality
 at both feature limits, the next representable value, recalibration and
 clipping. We keep the raw score because clipping can hide a discrepancy.
 We report zero retained frames separately. Under the historical rule the
@@ -32,8 +33,10 @@ A discrete mismatch still fails the corresponding trace check. We record
 the first differing decision and measure how far it propagates through the
 features and scores. We report [directional and samplewise gradient results](waveform-gradient.md)
 separately. On [0.9.5](../results/torch2fmodel/0.9.5/README.md) both
-fixed-branch finite differences passed on all eight GPU models, yet the
-sustained samplewise gradient failed on every one.
+fixed-branch finite differences passed on all eight GPU models, including
+the advisory B300. All eight failed the sustained samplewise gradient
+comparison. In frozen cases A, B and C the signed decibel decision first
+differed at frame 85, band 101.
 
 ## Frames
 
