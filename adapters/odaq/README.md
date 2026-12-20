@@ -301,7 +301,9 @@ asserted overrides. `--candidate-dir DIR` verifies either an unpacked
 wheel, and `evidence.json` whenever declared) or a legacy `identity.json`
 directory. We use the [same archive checks](../release/bundle.rs) in both
 layouts, including wheel RECORD hashes, distribution metadata and agreement
-on the metrics extra. Only a private legacy rehearsal can omit the sdist.
+on the metrics extra. We check the Python 3.15 dependency split and the
+[GPU capability inventory](../../docs/gpu-sweep.md) and require identical
+package files in both archives. Only a private legacy rehearsal can omit the sdist.
 When CPU evidence accompanies the archives we validate the
 [recorded observations](../release/cpu_evidence.rs). We still need an
 independent record of the archive hashes to identify the approved build.

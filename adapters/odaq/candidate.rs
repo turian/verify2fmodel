@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 // The reviewed verifier pins the candidate release version and observer revisions.
-pub const CANDIDATE_VERSION: &str = "0.9.5";
+pub const CANDIDATE_VERSION: &str = "0.9.6";
 pub const PINNED_OBSERVER_SHA: &str = "1be924f9123d69a8c0b8a310e7c750f53eb7ef38";
 // This driver imports the scorer from torch2fmodel.score. The older 0.9.0
 // checkout calls a package-root alias absent from newer wheels.
@@ -608,6 +608,8 @@ pub(crate) mod tests {
             ("PKG-INFO", "expected torch2fmodel"),
             ("pyproject.toml", "wrong sdist project"),
             ("wheel metrics", "sdist and wheel metrics extra disagree"),
+            ("wheel missing manifest", "incomplete GPU wheel inventory"),
+            ("sdist manifest", "sdist and wheel differ"),
         ] {
             let dir = TempDir::new("rebound");
             write_dist_with_change(&dir.0, CANDIDATE_VERSION, "public", true, changed);
@@ -687,10 +689,10 @@ pub(crate) mod tests {
             ("qualification.json", "missing candidate metadata"),
             ("checksums.sha256", "missing candidate checksums.sha256"),
             (
-                "torch2fmodel-0.9.5-py3-none-any.whl",
+                "torch2fmodel-0.9.6-py3-none-any.whl",
                 "missing candidate wheel",
             ),
-            ("torch2fmodel-0.9.5.tar.gz", "missing candidate sdist"),
+            ("torch2fmodel-0.9.6.tar.gz", "missing candidate sdist"),
         ] {
             let dir = TempDir::new("missing");
             write_qualified_dist(&dir.0, CANDIDATE_VERSION, "public", false);
@@ -854,6 +856,15 @@ pub(crate) mod tests {
             bundle_src.contains(&expected),
             "CANDIDATE_VERSION ({CANDIDATE_VERSION}) out of sync with adapters/release/bundle.rs"
         );
+        let synthetic = include_str!("../../.github/workflows/verify-candidate.yml");
+        let odaq = include_str!("../../.github/workflows/odaq.yml");
+        let caller_pin = |control: &str| {
+            format!("TORCH2FMODEL_EXPECTED_VERSION: ${{{{ github.repository == 'turian/torch2fmodel' && '{CANDIDATE_VERSION}' || '{control}' }}}}")
+        };
+        for workflow in [synthetic, odaq] {
+            assert_eq!(workflow.matches(&caller_pin("0.9.0")).count(), 1);
+        }
+        assert_eq!(synthetic.matches(&caller_pin("0.9.5")).count(), 1);
     }
 
     #[test]
@@ -1051,7 +1062,7 @@ pub(crate) mod tests {
             CANDIDATE_VERSION
         );
         for wrong in [
-            "0.9.0", "0.9.1", "0.9.2", "0.9.3", "0.9.4", "0.9.6", "0.9.5rc1", "", "0.9.5 ",
+            "0.9.0", "0.9.1", "0.9.2", "0.9.3", "0.9.4", "0.9.5", "0.9.7", "0.9.6rc1", "", "0.9.6 ",
         ] {
             assert_eq!(
                 expected_version_from_env(Some(wrong))

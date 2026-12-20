@@ -6,7 +6,9 @@ use std::io::{Cursor, Read};
 use zip::ZipArchive;
 
 const PACKAGE: &str = "torch2fmodel";
-const MODULES: &[&str] = &[
+// The product candidate advances before the verifier package version.
+pub(crate) const VERSION: &str = "0.9.6";
+pub(crate) const MODULES: &[&str] = &[
     "__init__.py",
     "_basic_bands.py",
     "batch.py",
@@ -30,7 +32,7 @@ pub(crate) const MANIFEST: &str = concat!(
 );
 
 fn inventory() -> BTreeSet<String> {
-    let info = format!("{PACKAGE}-{}.dist-info", env!("CARGO_PKG_VERSION"));
+    let info = format!("{PACKAGE}-{VERSION}.dist-info");
     let mut names = BTreeSet::new();
     for name in MODULES.iter().copied().chain(["py.typed", FILE]) {
         names.insert(format!("{PACKAGE}/{name}"));
@@ -79,7 +81,7 @@ pub(crate) fn check(bytes: &[u8]) -> Result<(), &'static str> {
     }
     let mut required = inventory();
     let prefix = format!("{PACKAGE}/");
-    let info = format!("{PACKAGE}-{}.dist-info/", env!("CARGO_PKG_VERSION"));
+    let info = format!("{PACKAGE}-{VERSION}.dist-info/");
     for i in 0..wheel.len() {
         let mut file = wheel.by_index(i).map_err(|_| invalid)?;
         let path = file.name().map_err(|_| invalid)?.into_owned();

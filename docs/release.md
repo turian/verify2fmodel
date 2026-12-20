@@ -116,7 +116,7 @@ and check the sdist digest. Public qualification also requires the
 The [original 0.9.0 replay](https://github.com/turian/verify2fmodel/tree/ad8246a21c2c8f405012b760e1a99446313bfd60)
 predates the release tag.
 
-Before running a new release qualification (for example `0.9.5`), we land the
+Before running a new release qualification (for example `0.9.6`), we land the
 cross-repo prerequisites in three steps, strictly in order.
 
 1. **Observer compatibility in torch2fmodel.** We confirm that the pinned
@@ -136,9 +136,10 @@ cross-repo prerequisites in three steps, strictly in order.
    omit the old top-level alias. We check both the old and new drivers
    with [a synthetic build](../adapters/odaq/observer_control.rs).
    We reproduce both pinned 0.9.4 archive digests and reject the pair as
-   0.9.5. In a temporary copy we change the version and build backend,
-   verify both runtime files against their independent pins and build a
-   0.9.5 test pair. We replay synthetic inputs through both drivers. This
+   0.9.6. We export the [reviewed package snapshot](https://github.com/turian/torch2fmodel/tree/f07d7ecf8633effd5c0cda6433f0d732b6ab8e1d)
+   with the split Torch requirements and GPU manifest. We change only the
+   project version, check both runtime file hashes and build a 0.9.6 test
+   pair. We replay synthetic inputs through both drivers. This
    checks the handoff and the imports. It cannot qualify release files.
 2. **Candidate pin in verify2fmodel.** We update `CANDIDATE` in
    [bundle.rs](../adapters/release/bundle.rs) and `CANDIDATE_VERSION` in
@@ -146,7 +147,9 @@ cross-repo prerequisites in three steps, strictly in order.
    `TORCH2FMODEL_EXPECTED_VERSION` for `turian/torch2fmodel` callers in both
    [verify-candidate.yml](../.github/workflows/verify-candidate.yml) and
    [odaq.yml](../.github/workflows/odaq.yml), keeping `0.9.0` for verify2fmodel’s
-   own CI controls. If step 1 updated the observers, we pin the `observers`
+   historical controls and `0.9.5` for its published autograd and metric control.
+   We also update the [GPU wheel version](../scripts/gpu_sweep/capabilities.rs)
+   and review the CPU layout. If step 1 updated the observers, we pin the `observers`
    checkout in both workflows to that reviewed torch2fmodel commit. We merge that
    reviewed PR to verify2fmodel `main` before bumping `Cargo.toml`,
    `lakefile.toml`, or `CITATION.cff`.
@@ -184,13 +187,13 @@ entries with data descriptors, qualification fails closed with
 
 We also validate distribution dependency metadata in [bundle.rs](../adapters/release/bundle.rs)
 for both wheel `METADATA` and sdist `PKG-INFO`, `pyproject.toml`, and `pyproject.toml.orig`.
-We accept two shapes and require the wheel and sdist to agree. The published
-`0.9.x` shape requires Torch only (`Requires-Dist: torch...` with no
-`Provides-Extra`). The optional `metrics` extra pairs `Provides-Extra: metrics`
-with `Requires-Dist: torchmetrics... ; extra == 'metrics'` or `"metrics"`.
-We fail closed on unconditional `torchmetrics` requirements,
-unknown extras, missing or orphan `Provides-Extra` declarations, unexpected dependencies,
-or mismatched environment markers.
+For [0.9.6](https://github.com/turian/verify2fmodel/issues/410) we require
+Python 3.11 or later, Torch 2.8 or later below Python 3.15 and Torch 2.15 or
+later from Python 3.15. Only the `metrics` extra adds `torchmetrics>=1.7`.
+We require both `python_full_version` markers. We run the
+[base GPU scan](gpu-sweep.md) on the candidate and compare every package
+member with its source archive copy, including `gpu-capabilities.json`.
+We keep the earlier dependency checks for the published controls.
 
 For [timing](https://github.com/turian/torch2fmodel/issues/244), reserve an approved dedicated
 worker, record the workload, wheel hash, hardware, software and batch/chunk sizes, then confirm teardown.
@@ -396,11 +399,9 @@ following directories and files.
   checkout has no loose references, we run `git branch qualification HEAD`
   in that checkout before staging it. This keeps `.git/refs` in the transfer.
   We check the transferred commit and require a clean working tree.
-- For 0.9.5 we copy `pyproject.toml` and `uv.lock` from the candidate
-  commit into `candidate-runtime/`. Relative to the
-  [0.9.4 control](https://github.com/turian/torch2fmodel/tree/0d820c6c2084be42e36869e0f654bdd11589ef0c),
-  only the project version and the build backend (`uv_build==0.13.10`)
-  changed. We obtain the CPython 3.13 Linux x86_64 CPU wheel from this lock
+- For 0.9.6 we copy `pyproject.toml` and `uv.lock` from the candidate
+  commit into `candidate-runtime/`. Their digests bind the split requirements
+  and the 0.9.6 version. We obtain the CPython 3.13 Linux x86_64 CPU wheel from this lock
   and verify its SHA-256 against `TORCH_SHA256` in the
   [runner](../adapters/odaq/odaq_release.rs). Its 191,815,667 bytes exceed
   the 128 MiB per-file transfer limit. We run
@@ -417,7 +418,7 @@ separate from a successful staging check.
 ### Hosted workflow
 
 We keep the hosted `odaq.yml` workflow for manual and research runs. Its
-`CANDIDATE_VERSION` is pinned to `0.9.5`. On Actions we save the run ID and
+`CANDIDATE_VERSION` is pinned to `0.9.6`. On Actions we save the run ID and
 attempt and export aggregates only.
 
 ```sh

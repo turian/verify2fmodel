@@ -8,6 +8,7 @@ const SOURCE: &str = "0d820c6c2084be42e36869e0f654bdd11589ef0c";
 const WHEEL: &str = "e8ead8c463b9357d0e18efb0abb847fcc230f6bcb6526660eee403bd5acf2525";
 const SDIST: &str = "9f31437d279961f733bdc5b0c52b5987a4081d6b5897f62b1dac3927a507f7c8";
 const OLD_DRIVER: &str = "491f4d35d0210c5cdd0daead2003980547bd8a46";
+const SNAPSHOT: &str = "f07d7ecf8633effd5c0cda6433f0d732b6ab8e1d";
 
 fn build(source: &Path, dist: &Path) -> Result<()> {
     let built = Command::new("uv")
@@ -25,15 +26,17 @@ fn build(source: &Path, dist: &Path) -> Result<()> {
 }
 
 #[test]
-#[ignore = "run explicitly in the installed archive job with four pinned checkouts"]
+#[ignore = "run explicitly in the installed archive job with five pinned checkouts"]
 fn installed_candidate() -> Result<()> {
     let root = PathBuf::from(env::var_os("GITHUB_WORKSPACE").ok_or("missing workspace")?);
     let source = root.join("odaq-control");
+    let snapshot = root.join("odaq-snapshot");
     let driver = root.join("odaq-driver");
     let observers = root.join("observers");
     let old = root.join("product");
     for (checkout, pin) in [
         (&source, SOURCE),
+        (&snapshot, SNAPSHOT),
         (&driver, candidate::PINNED_HISTORICAL_PRODUCT_SHA),
         (&observers, candidate::PINNED_OBSERVER_SHA),
         (&old, OLD_DRIVER),
@@ -66,12 +69,12 @@ fn installed_candidate() -> Result<()> {
     let wrong = candidate::load_candidate_dir(&historical, version).unwrap_err();
     assert_eq!(wrong.to_string(), "unexpected candidate archive");
 
-    // Export a private copy. Only the version and build backend change.
-    // The two independently pinned runtime digests constrain those edits.
+    // Export the reviewed package with the new dependency markers and GPU data.
+    // Only the version changes in this private copy.
     let runtime = input.0.join("candidate-runtime");
     fs::create_dir(&runtime)?;
     let export = Command::new("git")
-        .current_dir(&source)
+        .current_dir(&snapshot)
         .args(["checkout-index", "--all"])
         .arg(format!("--prefix={}/", runtime.display()))
         .status()?;
@@ -80,9 +83,7 @@ fn installed_candidate() -> Result<()> {
         let path = runtime.join(file);
         let original = fs::read_to_string(&path)?;
         assert_ne!(candidate::sha256_hex(original.as_bytes()), digest);
-        let updated = original
-            .replace("uv_build==0.13.8", "uv_build==0.13.10")
-            .replace("version = \"0.9.4\"", &format!("version = \"{version}\""));
+        let updated = original.replace("version = \"0.9.5\"", &format!("version = \"{version}\""));
         assert_eq!(candidate::sha256_hex(updated.as_bytes()), digest, "{file}");
         fs::write(path, updated)?;
     }

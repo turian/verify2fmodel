@@ -39,12 +39,12 @@ const PINNED_COLLECTION_SHA256: &str =
     "6fe39832b43b94cf38b684eff626a6ca160ee06c7a556dcda8b301aed2a690a6";
 const PINNED_MCGILL_SHA256: &str = receipt::PINNED_MCGILL_SHA256;
 // Linux x86_64 CPython 3.13 on the Debian octave worker. These are the
-// torch2fmodel 0.9.5 runtime inputs checked by observer_control.
+// torch2fmodel 0.9.6 runtime inputs checked by observer_control.
 const TORCH_WHEEL: &str = "torch-2.13.0+cpu-cp313-cp313-manylinux_2_28_x86_64.whl";
 const TORCH_SHA256: &str = "3fbf9c9d1f3c10c2d59d04aca426dee9ccc6ceb32d255c61e93acc3b4f75fae6";
 const TORCH_BYTES: u64 = 191_815_667;
-const LOCK_SHA256: &str = "f224c9f7165542476bfb488e40ae8cf994f629591e6ded8ce3861eae4f57c5b9";
-const PROJECT_SHA256: &str = "dc9f6f7e2812c3e0dee42030607a8a635d0ac1873ab998818e4b3ccbad22f7e0";
+const LOCK_SHA256: &str = "15b0d9e0d84d55f9f9dd701fcdb2fe96fe5f66b5dc2db7100441fb5c52d63d01";
+const PROJECT_SHA256: &str = "e560acba902e955133cb694e99681578997ebb1f8957a251b9839ab7ed4bd198";
 const THREADS: [&str; 3] = ["OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"];
 const STRIPPED_ENV: [&str; 8] = [
     "GITHUB_ACTIONS",
