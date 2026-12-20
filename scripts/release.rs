@@ -794,6 +794,40 @@ fn validate_gradient_component(
     Ok(())
 }
 
+// The worker also reports two absolute peaks and the pair at maximum tolerance
+// excess. The release receipt stores only the pair at maximum absolute error.
+fn worker_adbb(mut value: Value) -> Result<Value, String> {
+    let label = "log gradients.ADBB";
+    let obj = value.as_object_mut().ok_or("ADBB: expected an object")?;
+    if ["peak_scalar", "peak_batch", "worst"]
+        .iter()
+        .any(|key| obj.contains_key(*key))
+    {
+        let worst = obj.remove("worst").ok_or("ADBB: missing worst")?;
+        let pair = worst
+            .as_array()
+            .filter(|v| v.len() == 2)
+            .ok_or("ADBB: expected two values in worst")?;
+        for (i, key) in ["scalar", "batch"].iter().enumerate() {
+            let peak = obj
+                .remove(&format!("peak_{key}"))
+                .and_then(|v| v.as_f64())
+                .filter(|x| x.is_finite() && !x.is_sign_negative())
+                .ok_or_else(|| format!("ADBB: invalid or missing peak_{key}"))?;
+            for sample in [obj.get(*key), pair.get(i)] {
+                if !sample
+                    .and_then(Value::as_f64)
+                    .is_some_and(|x| x.abs() <= peak)
+                {
+                    return Err(format!("ADBB: invalid {key} sample or peak"));
+                }
+            }
+        }
+    }
+    validate_gradient_component(label, &value, false)?;
+    Ok(value)
+}
+
 fn validate_bilateral_finite_differences(value: &Value) -> Result<(), String> {
     const KEYS: [&str; 6] = [
         "fixture",
@@ -1097,9 +1131,9 @@ fn extract_cuda_structured_evidence(log: &str) -> Result<CudaStructuredEvidence,
                 obj.get("gradients").and_then(Value::as_object),
             ) && let Some(adbb) = gradients.get("ADBB")
             {
-                validate_gradient_component("log gradients.ADBB", adbb, false)?;
+                let adbb = worker_adbb(adbb.clone())?;
                 let key = (fixture.to_owned(), active);
-                if adbb_by_fixture.insert(key.clone(), adbb.clone()).is_some() {
+                if adbb_by_fixture.insert(key.clone(), adbb).is_some() {
                     return Err(format!(
                         "line {}: duplicate gradient report for fixture {:?} active {}",
                         line_no + 1,
@@ -2315,6 +2349,35 @@ mod tests {
             check(&options, |_, _| Ok(r#"{"id":7,"id":7}"#.into())),
             Err("JSONDecodeError")
         );
+    }
+
+    #[test]
+    fn worker_gradient_diagnostics_are_checked_before_projection() {
+        let mut row = json!({
+            "failed": 0, "max_abs": 2.608265907502207e-20, "index": [0, 2881],
+            "scalar": 9.517423539959957e-9, "batch": 9.51742353998604e-9,
+            "peak_scalar": 1.3758702965200657e-7, "peak_batch": 1.3758702965200657e-7,
+            "worst": [0.0, 0.0]
+        });
+        let compact = worker_adbb(row.clone()).unwrap();
+        assert_eq!(compact.as_object().unwrap().len(), 5);
+        assert_eq!(worker_adbb(compact.clone()).unwrap(), compact);
+        assert!(validate_gradient_component("receipt", &row, true).is_err());
+        for key in ["peak_scalar", "peak_batch", "worst", "index"] {
+            let mut missing = row.clone();
+            missing.as_object_mut().unwrap().remove(key);
+            assert!(worker_adbb(missing).is_err(), "{key}");
+        }
+        for bad in [json!([0]), json!([0, "x"]), json!([0, -1]), json!([0, 0, 0])] {
+            let mut malformed = row.clone();
+            malformed["worst"] = bad;
+            assert!(worker_adbb(malformed).is_err());
+        }
+        let mut extra = row.clone();
+        extra["other"] = json!(0);
+        assert!(worker_adbb(extra).is_err());
+        row["peak_scalar"] = json!(0);
+        assert!(worker_adbb(row).is_err());
     }
 
     #[test]

@@ -192,6 +192,23 @@ or mismatched environment markers.
 For [timing](https://github.com/turian/torch2fmodel/issues/244), reserve an approved dedicated
 worker, record the workload, wheel hash, hardware, software and batch/chunk sizes, then confirm teardown.
 
+## Check the CUDA worker logs
+
+We keep each [worker log](https://github.com/turian/torch2fmodel/blob/2c4e9a1ecf5352f378223ea4f9bbc333f62b4cc1/experiments/cuda/modal_wheel.py) with its run metadata. We compare its SHA-256 with the recorded digest before applying it to that device's entry. We use a new output file for each entry.
+
+```sh
+printf '%s  %s\n' "$log_sha256" "$log" | sha256sum --check --strict
+cargo run --locked --bin release -- --cuda-apply "$entry" "$log" > "$updated_entry"
+```
+
+The [gradient probe](https://github.com/turian/torch2fmodel/blob/2c4e9a1ecf5352f378223ea4f9bbc333f62b4cc1/experiments/batch/probe_gradients.py#L39-L48) reports two different pairs of samples. We store the pair with the largest absolute error in the ADBB receipt. The pair with the largest excess over tolerance stays in the log, along with the two absolute peaks. When the log contains these diagnostics we require all three and check that the peaks bound the reported samples.
+
+After combining the entries we check the full record. We report the observed gradient and frozen-case failures separately. This command checks the evidence format.
+
+```sh
+cargo run --locked --bin release -- --cuda-check "$receipt_dir/cuda.json" --require-structured
+```
+
 ## Reproduce the development-wheel research study
 
 To read an existing study, substitute its saved SHA, run and attempt in this
