@@ -191,6 +191,40 @@ We compile pinned McGill C `AFsp-v9r0` (`5e9c257e301b34e1fef3130046dcf9df100ac2d
 - **Unequal-length policy (`MEASURED`):** Unlike McGill MATLAB `PQevalAudio.m:140` (which prints `"using the minimum"` while using `WAV(1).Nframe`), `AFsp-v9r0` prints `PQevalAudio - Different numbers of samples, using maximum` and scores `(4096, 8192)` at `bounds = [0, 4099]`, `ADBB = 3.33526`, `ODG = -0.736`, `(2048, 4)` at `bounds = [0, 2047]`, `ADBB = 3.33148`, `ODG = -1.353`, and `(4, 2048)` at `bounds = [0, 7]`, `ADBB = 3.4584`, `ODG = -3.911`.
 - **Upstream `PQmovEHS.c:101` FPE trap (`MEASURED` trap; `INFERRED` `FE_DIVBYZERO` cause · upstream-only, not applicable to `torch2fmodel`):** Four asymmetric-silence pairs—`unequal_mono_8192_4096`, `full_scale_sine_vs_silence_8192`, `silence_vs_full_scale_square_4096`, and `impulse_min_2048_vs_0_4096`—trap `SIGFPE` (`AddressSanitizer: FPE`) at **`MOV/PQmovEHS.c:101`** inside `PQmovEHS` (`MEASURED`; `INFERRED` from `PQmovEHS.m` and the symbolized trap site to be `FE_DIVBYZERO` from `log(0)` in `libm` when the test frame is silent or division by zero when the reference frame is silent). Under default masked IEEE-754 FPE (`ASan + UBSan` without FPE preload), all `4` cases exit `0` with zero ASan or UBSan faults (`unequal_mono_8192_4096`: `bounds = [0, 8191]`, `ADBB = 3.36091`, `ODG = -1.173`; `full_scale_sine_vs_silence_8192`: `bounds = [0, 8191]`, `ADBB = 3.27022`, `ODG = -1.013`; `silence_vs_full_scale_square_4096`: `bounds = [0, 0]`, `ADBB = 4.02733`, `ODG = -3.911`; `impulse_min_2048_vs_0_4096`: `bounds = [2044, 2052]`, `ADBB = 3.39276`, `ODG = -1.022`). Because `torch2fmodel` computes only the 2f-model features (`ADBB` and `AvgModDiff1B`) and does not implement `EHS`, this FPE trap has no counterpart in `torch2fmodel`.
 
+### What changes when we include silence?
+
+**MEASURED** · We tested [quiet references](https://github.com/turian/torch2fmodel/issues/528)
+and [full-clip scoring](https://github.com/turian/torch2fmodel/issues/529) on
+eight one-second mono PCM16 pairs at 48 kHz. In [our replay](https://modal.com/apps/turian/main/ap-KEiduBwRdMwFiSAxQMmTPT)
+we used GNU Octave 9.4.0, single-thread FFTW and the v1r0 archive pinned above.
+We made two changes in a separate copy of `PQevalAudio.m`. We set
+`PQopt.DataBounds = 0` and corrected `Starts(1)` to `StartS(1)` on line 148.
+The modified driver has SHA-256
+`bb41aad811eff5cbcbd72b9812a30c0b9e2f6ee0b080f81a8e08c729fb3cbf53`.
+This is our implementation of the [Torcoli et al. frame choice](https://arxiv.org/pdf/2107.10151#page=2).
+We kept the April 2020 mapping fixed. We observed the retained column count,
+recomputed both features from the stored precursors and checked their printed
+values against the driver's summary.
+
+| Change | Historical frames | Historical score | Full clip, 46 frames |
+| --- | ---: | ---: | ---: |
+| Silence compared with itself | 0 | 100 | 100 |
+| Add a 1 kHz square wave to silence | 0 | 100 | 11.4843 |
+| Reverse that pair | 46 | 25.3517 | 25.3517 |
+| Active identity | 46 | 100 | 100 |
+| Interference before onset | 23 | 100 | 25.7384 |
+| Interference after offset | 24 | 100 | 0 |
+| Add one PCM count to silence | 0 | 100 | 100 |
+| Interference on an active signal | 46 | 42.4572 | 42.4572 |
+
+We preserve the historical schedule in the default Torch calls. We check
+the opt-in schedule independently with [the Rust fixtures](../verification/full_clip.rs)
+and [the paired replay](https://github.com/turian/verify2fmodel/issues/412).
+In [the Lean model](../formal/lean/Model.lean), `full_clip_schedule` shows
+that for at least 1,024 samples, every physical index lies in a scheduled
+window. It does not establish a nonzero window weight or score change.
+The listening accuracy of these scores for isolated subbands remains unmeasured.
+
 ## Model properties and practitioner guardrails (not upstream bugs)
 
 Kastner & Herre ([WASPAA 2019](https://doi.org/10.1109/WASPAA.2019.8937179)) define a directional 0–100 subjective perceptual quality estimator and do not claim it is a mathematical distance. We separate genuine premetric/edge-case hazards from expected PEAQ psychoacoustic properties. Downstream engineers then get clear guardrails, and intentional auditory modeling is not misclassified as an upstream bug (`MEASURED`, [README findings](../README.md#mathematical-expectations)).

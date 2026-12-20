@@ -50,6 +50,7 @@ import Model
 #check @WeightedMean.constant_weightGrad_zero
 #check @WeightedMean.canceling_opposing_jvp_zero
 #check @Verification.retained_frames
+#check @Verification.full_clip_schedule
 #check @Verification.frame_displacement
 #check @Verification.detection_margin
 #check @Verification.ulp_order

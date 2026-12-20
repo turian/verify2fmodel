@@ -3,6 +3,9 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::io::{self, Write};
 
+#[path = "../../verification/full_clip.rs"]
+mod full_clip;
+
 #[derive(Serialize)]
 struct Pair<'a> {
     reference: &'a [i16],
@@ -264,9 +267,11 @@ fn run_stream(
     out: &mut impl Write,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let inputs = match mode {
+        Some("full-clip-inputs") => return full_clip::run(true, lines, out),
+        Some("full-clip-check") => return full_clip::run(false, lines, out),
         Some("inputs") => true,
         Some("check") => false,
-        _ => return Err("expected inputs or check".into()),
+        _ => return Err("expected inputs, check, full-clip-inputs or full-clip-check".into()),
     };
     for study in studies() {
         let name = study.name;
