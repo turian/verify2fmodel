@@ -145,6 +145,8 @@ statements against separately written statements in
   count-addition preconditions and zero-count state-consistency invariants for
   [torch2fmodel#478](https://github.com/turian/torch2fmodel/issues/478) /
   [verify2fmodel#353](https://github.com/turian/verify2fmodel/issues/353).
+  For nonnegative counts across ranks, we also prove that every prefix sum
+  fits in `int64` exactly when the total does.
 - The [numerical contracts](numerical-contracts.md), including
   [rounded ties in waveform derivatives](numerical-contracts.md#rounded-ties-in-waveform-derivatives).
 - [Two algebraic identities](../formal/lean/Model.lean). Under the real sign
@@ -172,12 +174,11 @@ and writes `COMPARATOR_BWRAP` to `GITHUB_ENV` for subsequent steps.
 We run `lake check` and `lake comparator --paranoid`. The [configuration](../comparator.json)
 permits only `propext`, `Quot.sound` and `Classical.choice`.
 
-Each run tests whether the check can fail.
-[`check_statement.rs`](../scripts/check_statement.rs) replays the original
-proofs across all six kernels and then injects twenty-two provable weakenings and
-one undeclared axiom. Comparator must reject each with the exact expected error.
-The script then replays the restored proofs across all six kernels. The twenty-two
-weakening controls are listed below.
+We use [the statement checker](../scripts/check_statement.rs) to replay the
+original proofs across all six kernels. We then introduce provable weakenings
+and an undeclared axiom one at a time. Comparator must reject each change with
+the expected error. The checker replays the restored proofs across all six
+kernels and reports how many of the following weakenings it rejected.
 
 - `a = b` added to `fiveMagnitudeSum_le` (`PcmBounds`).
 - `r ≠ []` added to `bounds_exchange` (`PcmBounds`).
@@ -208,14 +209,17 @@ accepted the original and restored proofs. A
 [separate control run](https://github.com/turian/verify2fmodel/actions/runs/49538025204/job/152519421359)
 required all six outcomes twice and rejected the undeclared axiom.
 
-Alongside Comparator, [`scripts/check_axioms.rs`](../scripts/check_axioms.rs)
+We audit the JSON axiom reports with full names (`-Dpp.fullNames=true`) in
+[`check_axioms.rs`](../scripts/check_axioms.rs)
 ([verify2fmodel#331](https://github.com/turian/verify2fmodel/pull/331),
-[verify2fmodel#338](https://github.com/turian/verify2fmodel/pull/338)) runs a
-full-name JSON axiom audit (`-Dpp.fullNames=true`, `231` reports covering `98`
-`Model`, `93` `Challenge`, and `40` `StatementChecks` declarations). It scans all
-`19` Lean files (recursively covering `formal/lean/` and `formal/aeneas/`, plus
-`Challenge.lean` and `formal/replay/Replay.lean`) with a comment-, string-, and
-guillemet-aware `41`-form escape scanner. It also rejects duplicate keys in
+[verify2fmodel#338](https://github.com/turian/verify2fmodel/pull/338)).
+The `Audited` line in the [boundary job](../.github/workflows/boundaries.yml)
+gives the total for that revision and separate counts for `Model`, `Challenge`
+and `StatementChecks`. This inventory includes the private-helper examples
+outside Comparator. The same line reports how many source files and escape
+forms we check. We scan `formal/lean/` and `formal/aeneas/` recursively, plus
+`Challenge.lean` and `formal/replay/Replay.lean`. The scanner accounts for
+comments, strings and guillemets. The audit also rejects duplicate keys in
 `comparator.json`, enforces an exhaustive recursive file and theorem inventory,
 and verifies definitional `propOf ... := rfl` bindings in
 [`StatementChecks.lean`](../formal/lean/StatementChecks.lean).
@@ -358,10 +362,10 @@ The replay is configured by [`formal/aeneas/GateRules.lean`](../formal/aeneas/Ga
 [`formal/aeneas/compare_gate.rs`](../formal/aeneas/compare_gate.rs), and
 [`formal/aeneas/check-refinement.rs`](../formal/aeneas/check-refinement.rs).
 
-The extraction check pins the frozen `PcmStart.lean` SHA-256 digest, and
-[`formal/inputs.sha256`](../formal/inputs.sha256) pins `GateChallenge.lean` and
+The extraction check pins the SHA-256 digest of the frozen `PcmStart.lean`.
+Our [input manifest](../formal/inputs.sha256) pins `GateChallenge.lean` and
 `GateRules.lean`. The check runs nine Comparator policy/schema controls, which
-reject unknown top-level keys, duplicate keys, disallowed axioms and module
+reject unknown top-level keys, duplicate keys, altered axiom lists and module
 drift. It runs exact-order six-kernel receipt controls, with damaged-log and
 adjacent-swap negative controls. Before replaying the restored proofs on all
 six kernels, it verifies that Comparator rejects each planted change below.
@@ -372,9 +376,17 @@ six kernels, it verifies that Comparator rejects each planted change below.
   in `fiveSampleHit`).
 - A planted fourth axiom (`axiom fourth : False` in `MagnitudeRefinement.lean`).
 
-Across the core model (`93` statements) and the extracted gate (`2`
-statements), `95` Comparator-frozen theorems are replayed across all six
-independent kernels.
+We replay every statement in the [core model](../comparator.json) and
+[extracted gate](../formal/aeneas/comparator.json) manifests across all six
+kernels. To count the statements in a checkout, we run this command from the
+repository root.
+
+```sh
+jq -s 'map(.theorem_names | length) | {model: .[0], gate: .[1], total: add}' comparator.json formal/aeneas/comparator.json
+```
+
+The [0.9.5 report](report/report.md) records the counts at
+[the release revision](https://github.com/turian/verify2fmodel/commit/f3e4de396cd88525443e5cf7c74b261e68f9ad85).
 
 ## Check weighted derivatives at subnormal weights
 
