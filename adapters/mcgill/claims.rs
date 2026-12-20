@@ -9,7 +9,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 const PINS_SCHEMA: &str = "mcgill-reference-pins-v1";
-const SUMMARY_SCHEMA: &str = "mcgill-characterization-summary-v1";
+const SUMMARY_SCHEMA: &str = "mcgill-characterization-summary-v2";
 
 /// Exact binary64 representation of `-2^-52` (`-2.220446049250313e-16_f64`),
 /// which is `1 ULP` above `1.0` reflected via `1.0 - (1.0 + 2^-52)` (the
@@ -101,6 +101,8 @@ struct CharacterizationSummary {
     ffmpeg_banner: String,
     source_issue: String,
     persistent_lane_issue: String,
+    historical_lanes_pins_sha256: String,
+    runtime_replay_url: String,
     lanes: McGillLanes,
 }
 
@@ -721,6 +723,14 @@ fn check_pin_summary(
         );
     }
 
+    // Retain the environment of the original measurements separately from
+    // the replay that qualifies the current reference tools.
+    if summary.historical_lanes_pins_sha256
+        != "93b85898707213fc263bd739faa3bb61511847e7f5a314a9b786677d2c4db8e5"
+        || !is_github_issue_comment_url(&summary.runtime_replay_url, "turian/verify2fmodel", 259)
+    {
+        return Err("invalid McGill measurement provenance");
+    }
     let worker = &summary.lanes.persistent_octave_worker;
     if worker.status != "passed"
         || !worker.short_clip_speedup.is_finite()
@@ -2926,6 +2936,16 @@ mod tests {
                 "mirror_total_rejected",
                 "bidirectional torch2fmodel mirror lane did not pass",
                 Box::new(|s| s["lanes"]["bidirectional_torch_mirror"]["total_rejected_cases"] = json!(79)),
+            ),
+            (
+                "historical_pins_replaced_with_current",
+                "invalid McGill measurement provenance",
+                Box::new(|s| s["historical_lanes_pins_sha256"] = s["pins_sha256"].clone()),
+            ),
+            (
+                "runtime_replay_missing",
+                "invalid McGill measurement provenance",
+                Box::new(|s| s["runtime_replay_url"] = json!("")),
             ),
             // Linked issue URLs
             (

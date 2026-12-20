@@ -8,11 +8,11 @@
     "function_count": 66
   },
   "runtime": {
-    "os": "ubuntu:24.04",
-    "octave_package": "octave 8.4.0-1build5",
-    "octave_banner": "GNU Octave, version 8.4.0",
-    "ffmpeg_package": "7:6.1.1-3ubuntu5",
-    "ffmpeg_banner": "ffmpeg version 6.1.1-3ubuntu5 Copyright (c) 2000-2023 the FFmpeg developers",
-    "octave_interval_package": "octave-interval 3.2.1-6"
+    "os": "debian:13-slim",
+    "octave_package": "octave 9.4.0-1",
+    "octave_banner": "GNU Octave, version 9.4.0",
+    "ffmpeg_package": "7:7.1.6-0+deb13u1",
+    "ffmpeg_banner": "ffmpeg version 7.1.6-0+deb13u1 Copyright (c) 2000-2026 the FFmpeg developers",
+    "octave_interval_package": "octave-interval 3.2.1-6+b3"
   }
 }
