@@ -1,0 +1,88 @@
+{
+  "pins": {
+    "torch2fmodel_commit": "2c4e9a1ecf5352f378223ea4f9bbc333f62b4cc1",
+    "wheel": "torch2fmodel-0.9.5-py3-none-any.whl",
+    "wheel_sha256": "2989e0cf7995253ff23c9b40abcc4ab5854bfa5f2ab65affb3e8aefc470c93f2",
+    "app_id": "ap-D4SqEdFtWbsmuvu9DlqcP8",
+    "sandbox_id": "sb-977HcSd6ppAIS7Mx0VipKT",
+    "gpu_spec": "L4:2",
+    "container_image": "pytorch/pytorch@sha256:3c0b174a1339193a5bcc4b37d737c9f5ca3c4782a2293d3888e4271367eddf44",
+    "python": "3.12.3",
+    "torchmetrics": "1.9.0",
+    "nccl": "2.30.7",
+    "observers": {
+      "tools/multigpu_audit.py": "6ac8eab1795ec5ea111daf2ab139c009ac1cdd099a9c90a05c521f6e8d39d9a9",
+      "tests/test_cuda_metric.py": "d0be097a2312b2d2a05c92b76fb8ecf414398603fda2a6dfbd550682f8b5102f"
+    },
+    "controller_sha256": "89123afafacc9676db05a8f2cbd83e95e4480afb16918c3fb84f7b46e3ae3cb0",
+    "combined_log_sha256": "03b410d55da697d0618ec8a6f056dc146268e2d8b5774d482a678cf659855d52",
+    "preflight": {
+      "cuda": "13.0",
+      "cuda_visible_devices": null,
+      "device_count": 2,
+      "devices": [
+        {
+          "cc": "8.9",
+          "index": 0,
+          "name": "NVIDIA L4",
+          "total_memory_mib": 22614,
+          "uuid": "17d99ea3-87c6-3fd8-55cc-b2bca6986899"
+        },
+        {
+          "cc": "8.9",
+          "index": 1,
+          "name": "NVIDIA L4",
+          "total_memory_mib": 22614,
+          "uuid": "deca57ae-4db2-6d5c-7677-12a47a9b3b1c"
+        }
+      ],
+      "driver": "620.70.10",
+      "torch": "2.14.1+cu130"
+    }
+  },
+  "constants": [
+    "torch2fmodel._basic_bands.BANDS_HZ",
+    "torch2fmodel.batch._noise_weight",
+    "torch2fmodel.excitation._basic_upper_base",
+    "torch2fmodel.excitation._excitation_constants.band_bins",
+    "torch2fmodel.excitation._excitation_constants.band_weights",
+    "torch2fmodel.excitation._excitation_constants.center",
+    "torch2fmodel.excitation._excitation_constants.gain",
+    "torch2fmodel.excitation._excitation_constants.internal_noise",
+    "torch2fmodel.excitation._excitation_constants.normalization",
+    "torch2fmodel.excitation._spread_lower.lower_sum",
+    "torch2fmodel.excitation._spread_lower.lower_transfer",
+    "torch2fmodel.metric.TwoFModel.sum_score",
+    "torch2fmodel.metric.TwoFModel.total",
+    "torch2fmodel.power._calibrated_window",
+    "torch2fmodel.power._calibration_gain",
+    "torch2fmodel.reducers.MODULATION_DELAY_FRAMES",
+    "torch2fmodel.reducers._LN10",
+    "torch2fmodel.reducers._MIN_NORMAL",
+    "torch2fmodel.reducers._SUBNORMAL_GUARD",
+    "torch2fmodel.temporal._basic_retention_030",
+    "torch2fmodel.temporal._basic_retention_050",
+    "torch2fmodel.temporal.retention_030",
+    "torch2fmodel.temporal.retention_050"
+  ],
+  "comparisons": [
+    {
+      "source": "cpu",
+      "target": "cuda:0",
+      "count": 23,
+      "mismatches": {}
+    },
+    {
+      "source": "cpu",
+      "target": "cuda:1",
+      "count": 23,
+      "mismatches": {}
+    },
+    {
+      "source": "cuda:0",
+      "target": "cuda:1",
+      "count": 23,
+      "mismatches": {}
+    }
+  ]
+}

@@ -391,7 +391,7 @@ impl Inventory {
         {
             return Err(format!("expected a pinned action, found {reference}").into());
         }
-        if let Some(previous) = self.actions.insert(repo.into(), sha.into())
+        if let Some(previous) = self.actions.insert(repo.to_ascii_lowercase(), sha.into())
             && previous != sha
         {
             return Err(format!("conflicting pins for {repo}: {previous} and {sha}").into());
@@ -655,12 +655,17 @@ fn command(cmd: &mut Command) -> Result<String> {
     Ok(String::from_utf8(output.stdout)?)
 }
 
+fn repository_git(root: &Path) -> Command {
+    let mut git = Command::new("git");
+    git.current_dir(root)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE");
+    git
+}
+
 fn inventory_at(root: &Path, expected_uv: Option<&str>) -> Result<Inventory> {
-    let files = command(
-        Command::new("git")
-            .current_dir(root)
-            .args(["ls-files", "-z"]),
-    )?;
+    let files = command(repository_git(root).args(["ls-files", "-z"]))?;
     let tracked: BTreeSet<_> = files.split_terminator('\0').map(Path::new).collect();
     let mut inv = Inventory::default();
     inv.cover("github-actions", "/");
@@ -1482,6 +1487,27 @@ mod tests {
         );
         Inventory::default().workflow(&axis_excluded).unwrap();
 
+        let mut pins = Inventory::default();
+        pins.workflow(&axis_covered).unwrap();
+        let other = axis_excluded.replace(SHA, &"f".repeat(40));
+        let err = pins.workflow(&other).unwrap_err().to_string();
+        assert!(err.contains("conflicting pins for astral-sh/setup-uv"), "{err}");
+
+        let exclude_all = axis_excluded.replace(
+            &format!("        include:\n          - os: ubuntu-latest\n            uv_checksum: '{UV_CHECKSUM_A}'"),
+            "          - os: ubuntu-latest",
+        );
+        for (bad, expected) in [
+            (axis_excluded.replace("- os: macos-latest", "- {}"), "matrix.exclude"),
+            (axis_excluded.replace("exclude:\n          - os: macos-latest", "exclude: []"), "matrix.uv_checksum"),
+            (axis_excluded.replace("- os: macos-latest", "- os: windows-latest"), "matrix.uv_checksum"),
+            (axis_excluded.replace("os: [ubuntu-latest, macos-latest]", "os: [ubuntu-latest, macos-latest, windows-latest]"), "matrix.uv_checksum"),
+            (exclude_all, "empty strategy matrix for setup-uv checksum"),
+        ] {
+            let err = Inventory::default().workflow(&bad).unwrap_err().to_string();
+            assert!(err.contains(expected), "{err}");
+        }
+
         // Invalid checksum in matrix.include fails even if overridden later.
         let bad_include_override = format!(
             r#"jobs:
@@ -1557,8 +1583,7 @@ mod tests {
 
         let dir = TempDir::new("repo");
         assert!(
-            Command::new("git")
-                .current_dir(&dir.0)
+            repository_git(&dir.0)
                 .args(["init", "-q"])
                 .status()
                 .unwrap()
@@ -1569,8 +1594,7 @@ mod tests {
         fs::write(dir.0.join(".github/dependabot.yml"), dependabot).unwrap();
         fs::write(dir.0.join(".github/workflows/ci.yml"), &valid_wf).unwrap();
         assert!(
-            Command::new("git")
-                .current_dir(&dir.0)
+            repository_git(&dir.0)
                 .args(["add", "."])
                 .status()
                 .unwrap()
@@ -1597,8 +1621,7 @@ mod tests {
         )
         .unwrap();
         assert!(
-            Command::new("git")
-                .current_dir(&dir.0)
+            repository_git(&dir.0)
                 .args(["add", ".github/actions/setup/action.yml"])
                 .status()
                 .unwrap()

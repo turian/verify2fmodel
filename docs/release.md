@@ -203,11 +203,46 @@ cargo run --locked --bin release -- --cuda-apply "$entry" "$log" > "$updated_ent
 
 The [gradient probe](https://github.com/turian/torch2fmodel/blob/2c4e9a1ecf5352f378223ea4f9bbc333f62b4cc1/experiments/batch/probe_gradients.py#L39-L48) reports two different pairs of samples. We store the pair with the largest absolute error in the ADBB receipt. The pair with the largest excess over tolerance stays in the log, along with the two absolute peaks. When the log contains these diagnostics we require all three and check that the peaks bound the reported samples.
 
-After combining the entries we check the full record. We report the observed gradient and frozen-case failures separately. This command checks the evidence format.
+We keep `qualification.json` from the independently verified distribution beside
+`cuda.json`. We run the same check as the [tag workflow](../.github/workflows/check-release.yml)
+after combining the entries. For 1.0.0 we require the structured fields on
+every worker, including the A100-40GB summary. We bind the source and wheel to
+the manifest and check eight distinct device configurations, the two-L4 smoke
+test, SASSEC score budgets, six native traces, the frozen mismatch coordinates
+and each sustained and asymmetric gradient trial. We must review any change in
+hardware, environment or observed failure pattern before updating these checks.
 
 ```sh
 cargo run --locked --bin release -- --cuda-check "$receipt_dir/cuda.json" --require-structured
 ```
+
+The command audits evidence and reports the failure count. For example,
+the [0.9.5 archive](../results/torch2fmodel/0.9.5/cuda.json) records **eight
+failed configurations**. Where a consumer requires full CUDA parity, we add
+`--require-passing`. That command exits unsuccessfully on the archive. A
+valid archive alone cannot establish training suitability. The
+[T4 worker excerpt](../verification/cuda-t4-aggregates-0.9.5.txt) contains
+nine public aggregate lines from the original log. We use it to reproduce
+the archived ADBB, bilateral and frozen-case summaries. Its digest differs
+from the complete worker log.
+
+The [0.9.3 constant](../verification/constant-tables-receipt-0.9.3.json) and
+[multi-GPU](../verification/multigpu-receipt-0.9.3.json) archives lack driver and
+observer hashes. We check their recorded fields and retain that limitation.
+In a [separate two-L4 run](../verification/l4-replay-0.9.5.json) we checked the
+installed 0.9.5 wheel with the
+[preflight](https://github.com/turian/torch2fmodel/blob/2c4e9a1ecf5352f378223ea4f9bbc333f62b4cc1/tools/multigpu_audit.py) and
+[device comparison](https://github.com/turian/torch2fmodel/blob/2c4e9a1ecf5352f378223ea4f9bbc333f62b4cc1/tests/test_cuda_metric.py)
+from that revision. We observed zero bitwise differences for each of 23
+constants across CPU and each GPU and between the GPUs. This comparison
+measures device agreement. The independent Rust calculation still covers
+the original 16 tables.
+
+The [candidate workflow](../.github/workflows/verify-candidate.yml) rechecks
+the approved wheel digest before installing into a separate locked CPU runtime.
+It replays detection, autograd and metric state with independent observer pins.
+Verifier CI uses the published 0.9.5 wheel as the positive control. We update
+the candidate version when preparing the paired release.
 
 ## Reproduce the development-wheel research study
 

@@ -9,6 +9,8 @@ use std::process::{Command, ExitCode, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
+mod cuda_matrix;
+
 const REPO: &str = "turian/verify2fmodel";
 const PASS: u8 = 0;
 const FAIL: u8 = 1;
@@ -875,7 +877,9 @@ fn validate_bilateral_finite_differences(value: &Value) -> Result<(), String> {
             .ok_or_else(|| {
                 format!("bilateral_finite_differences.steps[{i}].h: expected positive finite number")
             })?;
-        let _ = h;
+        if steps[..i].iter().any(|previous| previous["h"].as_f64() == Some(h)) {
+            return Err(format!("bilateral_finite_differences.steps[{i}]: duplicate step size"));
+        }
         let centered = s["centered"]
             .as_f64()
             .filter(|v| v.is_finite())
@@ -906,8 +910,10 @@ fn validate_bilateral_finite_differences(value: &Value) -> Result<(), String> {
     }
     let observed_max_rel_err = obj["max_rel_err"]
         .as_f64()
-        .filter(|v| v.is_finite() && !v.is_sign_negative() && *v <= BILATERAL_REL_TOL)
-        .ok_or("bilateral_finite_differences.max_rel_err: expected finite value within tolerance")?;
+        // We already checked each fixed step against max(abs_tol, rel_tol * scale).
+        // The relative error alone can reach one near a zero derivative.
+        .filter(|v| v.is_finite() && !v.is_sign_negative())
+        .ok_or("bilateral_finite_differences.max_rel_err: expected finite non-negative value")?;
     if (observed_max_rel_err - expected_max_rel_err).abs() > 1.0e-12 {
         return Err(format!(
             "bilateral_finite_differences.max_rel_err: observed {observed_max_rel_err:e}, expected {expected_max_rel_err:e}"
@@ -1264,6 +1270,11 @@ fn extract_cuda_structured_evidence(log: &str) -> Result<CudaStructuredEvidence,
     if adbb_by_fixture.is_empty() {
         return Err("CUDA log missing structured gradients.ADBB records".into());
     }
+    if adbb_by_fixture.len() != 3 || ![("sustained", 0), ("asymmetric", 0), ("asymmetric", 1)]
+        .iter().all(|&(name, lane)| adbb_by_fixture.contains_key(&(name.to_owned(), lane)))
+    {
+        return Err("CUDA log requires sustained and both asymmetric gradient records".into());
+    }
     let bilateral_finite_differences =
         bilateral.ok_or("CUDA log missing sustained bilateral_steps record")?;
     if cases_passed.len() + cases_failed.len() != FROZEN_CHALLENGE_CASES.len() {
@@ -1295,6 +1306,10 @@ fn apply_cuda_structured_evidence(
         .get_mut("gradients")
         .and_then(Value::as_array_mut)
         .ok_or("CUDA entry missing gradients array")?;
+    let mut seen = BTreeSet::new();
+    if grads.len() != evidence.adbb_by_fixture.len() {
+        return Err("CUDA entry and log cover different gradient records".into());
+    }
     for (i, grad) in grads.iter_mut().enumerate() {
         let g = grad
             .as_object_mut()
@@ -1308,6 +1323,9 @@ fn apply_cuda_structured_evidence(
             .get("active")
             .and_then(Value::as_u64)
             .ok_or_else(|| format!("gradients[{i}]: missing active index"))?;
+        if !seen.insert((fixture.clone(), active)) {
+            return Err(format!("gradients[{i}]: duplicate fixture and active index"));
+        }
         let adbb = evidence
             .adbb_by_fixture
             .get(&(fixture.clone(), active))
@@ -1322,6 +1340,28 @@ fn apply_cuda_structured_evidence(
     );
     obj.insert("frozen_challenge".into(), evidence.frozen_challenge.clone());
     Ok(())
+}
+
+fn apply_worker_log(entry: &mut Value, log: &str) -> Result<(), String> {
+    use sha2::{Digest, Sha256};
+    if entry["stdout_stderr_sha256"] != format!("{:x}", Sha256::digest(log.as_bytes())) {
+        return Err("worker log SHA-256 mismatch".into());
+    }
+    let evidence = extract_cuda_structured_evidence(log)?;
+    apply_cuda_structured_evidence(entry, &evidence)?;
+    validate_cuda_entry_structured_fields(entry, true)
+}
+
+fn check_cuda_files(path: &str, require_passing: bool) -> Result<String, String> {
+    let manifest = std::path::Path::new(path).with_file_name("qualification.json");
+    let read = |file: &str| json(&evidence_file(file, false)?).map_err(|e| format!("parse {file}: {e}"));
+    let gpu = read(path)?;
+    let manifest = read(manifest.to_str().ok_or("invalid manifest path")?)?;
+    let failed = cuda_matrix::check(&gpu, &manifest)?;
+    if require_passing && failed != 0 {
+        return Err(format!("{failed}/8 CUDA configurations failed"));
+    }
+    Ok(format!("Structured CUDA evidence checked, {failed}/8 failed: {path}"))
 }
 
 fn run_cuda_cli(args: &[String]) -> Option<ExitCode> {
@@ -1355,9 +1395,7 @@ fn run_cuda_cli(args: &[String]) -> Option<ExitCode> {
             json(&entry_text)
                 .map_err(|e| format!("parse {entry_path}: {e}"))
                 .and_then(|mut entry| {
-                    let ev = extract_cuda_structured_evidence(&log_text)?;
-                    apply_cuda_structured_evidence(&mut entry, &ev)?;
-                    validate_cuda_entry_structured_fields(&entry, true)?;
+                    apply_worker_log(&mut entry, &log_text)?;
                     serde_json::to_string_pretty(&entry)
                         .map_err(|e| format!("serialize updated CUDA entry: {e}"))
                 })
@@ -1366,14 +1404,11 @@ fn run_cuda_cli(args: &[String]) -> Option<ExitCode> {
             .map_err(|e| format!("read {cuda_path}: {e}"))
             .and_then(|text| json(&text).map_err(|e| format!("parse {cuda_path}: {e}")))
             .and_then(|gpu| validate_cuda_receipt(&gpu, false))
-            .map(|()| format!("PASS cuda receipt schema valid (backward-compatible): {cuda_path}")),
-        ["--cuda-check", cuda_path, "--require-structured"] => evidence_file(cuda_path, false)
-            .map_err(|e| format!("read {cuda_path}: {e}"))
-            .and_then(|text| json(&text).map_err(|e| format!("parse {cuda_path}: {e}")))
-            .and_then(|gpu| validate_cuda_receipt(&gpu, true))
-            .map(|()| format!("PASS cuda receipt schema valid (strict structured): {cuda_path}")),
+            .map(|()| format!("CUDA schema only, no qualification verdict: {cuda_path}")),
+        ["--cuda-check", path, "--require-structured"] => check_cuda_files(path, false),
+        ["--cuda-check", path, "--require-structured", "--require-passing"] => check_cuda_files(path, true),
         _ => Err(
-            "usage: release --cuda-extract <LOG> | --cuda-apply <ENTRY_JSON> <LOG> | --cuda-check <CUDA_JSON> [--require-structured]".into(),
+            "usage: release --cuda-extract <LOG> | --cuda-apply <ENTRY_JSON> <LOG> | --cuda-check <CUDA_JSON> [--require-structured [--require-passing]]".into(),
         ),
     };
     match result {
@@ -1767,7 +1802,7 @@ mod tests {
                     digest("matrix.json"),
                     "47a2a38bf477ba96e9168faff750c5a4d7cd437e938611d0d96835a9cd6e5b42"
                 );
-                validate_cuda_receipt(&gpu, true).unwrap();
+                assert_eq!(cuda_matrix::check(&gpu, &manifest).unwrap(), 8);
                 let sweep = rows(&gpu, "modal_sweep").unwrap();
                 assert_eq!(sweep.len(), 8);
                 for entry in sweep {
@@ -2449,6 +2484,49 @@ mod tests {
         assert!(worker_adbb(extra).is_err());
         row["peak_scalar"] = json!(0);
         assert!(worker_adbb(row).is_err());
+    }
+
+    #[test]
+    fn t4_worker_aggregates_bind_the_log_and_reproduce_archived_fields() {
+        // These nine aggregate lines come from the T4 worker at lines 20, 22,
+        // 24, 25, 41, 45, 49, 52 and 56. Only the excerpt has this digest.
+        let log = include_str!("../verification/cuda-t4-aggregates-0.9.5.txt");
+        let gpu = json(include_str!("../results/torch2fmodel/0.9.5/cuda.json")).unwrap();
+        let expected = &gpu["modal_sweep"][0];
+        let mut entry = expected.clone();
+        assert!(apply_worker_log(&mut entry, log).unwrap_err().contains("SHA-256"));
+        entry["stdout_stderr_sha256"] = json!("c289e90d158e4f4b8ca502dbc3b450e87e280c77130c81088fb7736bcb86674f");
+        entry.as_object_mut().unwrap().remove("bilateral_finite_differences");
+        entry.as_object_mut().unwrap().remove("frozen_challenge");
+        for g in entry["gradients"].as_array_mut().unwrap() {
+            g.as_object_mut().unwrap().remove("adbb");
+        }
+        apply_worker_log(&mut entry, log).unwrap();
+        for field in ["gradients", "bilateral_finite_differences", "frozen_challenge"] {
+            assert_eq!(entry[field], expected[field], "{field}");
+        }
+        let wrapped = log.replace("frame 85 ", "frame 85\n  ");
+        let evidence = extract_cuda_structured_evidence(&wrapped).unwrap();
+        assert_eq!(evidence.frozen_challenge, expected["frozen_challenge"]);
+        let malformed = format!("{{not-json}}\n{log}");
+        let reason = extract_cuda_structured_evidence(&malformed).err().unwrap();
+        assert!(reason.contains("line 1: invalid JSON object"), "{reason}");
+        entry["gradients"][2] = entry["gradients"][1].clone();
+        assert!(apply_worker_log(&mut entry, log).unwrap_err().contains("duplicate fixture"));
+    }
+
+    #[test]
+    fn absolute_tolerance_covers_near_zero_but_needs_distinct_fixed_steps() {
+        let mut row = json!({
+            "fixture":"sustained", "autograd":0, "fixed_steps":2, "status":"PASS", "max_rel_err":1,
+            "steps":[{"h":1e-5,"centered":1e-8,"fixed":true},{"h":1e-6,"centered":-1e-9,"fixed":true}]
+        });
+        validate_bilateral_finite_differences(&row).unwrap();
+        row["steps"][1]["h"] = json!(1e-5);
+        assert!(validate_bilateral_finite_differences(&row).unwrap_err().contains("duplicate step"));
+        row["steps"][1]["h"] = json!(1e-6);
+        row["steps"][1]["centered"] = json!(1.01e-8);
+        assert!(validate_bilateral_finite_differences(&row).unwrap_err().contains("disagrees"));
     }
 
     #[test]

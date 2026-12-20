@@ -11,6 +11,8 @@ help:
 	@echo "make verify-extraction reads the separate hosted proof when extraction inputs change."
 	@echo "make odaq-release runs full 210-trial ODAQ candidate qualification on an approved Linux worker and writes odaq.json + odaq.sha256."
 	@echo "The receipt reader requires rustc and bakery. Deployment is unavailable."
+	@echo "On a qualification worker, release --cuda-apply ENTRY LOG binds the worker digest."
+	@echo "Use release --cuda-check CUDA_JSON --require-structured to audit the matrix. Add --require-passing to reject failures."
 
 test verify verify-extraction: target/suite
 	@target/suite "$@"

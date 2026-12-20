@@ -47,6 +47,8 @@ jobs:
         run: target/debug/citation --check --tag "$TAG"
       - name: Require the paired qualification manifest
         run: cd "results/torch2fmodel/${TAG#v}" && sha256sum --strict --check record.sha256
+      - name: Check the structured CUDA sweep and report failed configurations
+        run: target/debug/release --cuda-check "results/torch2fmodel/${TAG#v}/cuda.json" --require-structured
       - name: Confirm the matching scorer tag exists
         run: git ls-remote --exit-code https://github.com/turian/torch2fmodel.git "refs/tags/$TAG"
       - name: Read the completed suite on this revision
