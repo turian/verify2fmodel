@@ -813,7 +813,7 @@ footer.report-footer {
         <li>With the runtime configuration fixed, Class A engineering guards leave scores unchanged for valid inputs. For example, we observed McGill’s modulation state decay into binary64 subnormals. In a separate test with <code>torch2fmodel</code>, flushing subnormals to zero changed <code>AvgModDiff1B</code>, <code>ADBB</code>, <code>2f</code>, VJP and HVP by <code>0 ULP</code>. Class B and C specification and calibration changes do move scores, so we keep them out of the default profile.</li>
         <li>The <code>69</code> deterministic psychoacoustic probes expose four blind spots, including a silent reference that scores <code>100.0</code>. Torcoli et al. (2021) boundary variants shift rank correlation <code>|&rho;|</code> by at most <code>0.0207</code> across five open human listening corpora (<code>1,608</code> trials). Causal NISQA VoIP lag alignment closes <code>96.9%</code> of the <code>NISQA_TEST_P501</code> gap to <code>torchzimtohrli</code>.</li>
         <li><code>torch2fmodel</code> runs <code>103&times;&ndash;116&times;</code> faster than persistent McGill Octave on one CPU thread and <code>~5,300&times;</code> faster batched on an NVIDIA L4 GPU. Section 6 maps the full GPU/CPU speed and memory frontier.</li>
-        <li>We check <strong>89 model statements and two extracted Rust gate refinements</strong> against separately frozen statements on six kernels. The full-name axiom audit covers 223 reports. We test 18 model weakenings and two gate weakenings.</li>
+        <li>In 0.9.5 we check <strong>89 model statements and two extracted Rust gate refinements</strong> against separately frozen statements on six kernels. The full-name axiom audit covers 223 reports. We test 18 model weakenings and two gate weakenings.</li>
       </ol>
 
       <p>Numerical agreement with McGill establishes nothing about unseen listener preference or perceptual-loss training effectiveness. Section 5 measures agreement with listeners on specific corpora, and training utility remains <span class="badge badge-unmeasured">UNMEASURED</span> (Section 8).</p>
@@ -838,7 +838,7 @@ footer.report-footer {
         </div>
         <div class="kpi-card">
           <div class="kpi-value">91 frozen &middot; 6 kernels</div>
-          <div class="kpi-label">89 model statements and 2 extracted Rust gate proofs · 223 axiom reports <span class="badge badge-observed">OBSERVED</span></div>
+          <div class="kpi-label">0.9.5 · 89 model statements and 2 extracted Rust gate proofs · 223 axiom reports <span class="badge badge-observed">OBSERVED</span></div>
         </div>
       </div>
 
@@ -866,7 +866,7 @@ footer.report-footer {
           <tbody>
             <tr>
               <td><strong><code>0.9.5</code> PyTorch API &amp; runtime hardening</strong></td>
-              <td><code>torch2fmodel</code> unifies positional scoring strictly on <code>(preds, target)</code> (<code>higher_is_better=True</code>), exposes keyword-only <code>two_f_model_details(*, reference, degraded)</code> with <code>active_frames</code> and <code>has_active_reference</code>, describes a future API and tolerance policy, widens installation floors to <code>Python &gt;=3.11</code>, <code>torch&gt;=2.8</code>, and optional <code>torchmetrics&gt;=1.7</code> (<a href="https://github.com/turian/torch2fmodel/pull/460">#460</a>), and cuts warm import latency <strong><code>139.2&times;&ndash;147.5&times;</code></strong> via lazy <code>@torch.compiler.disable</code> (<code>852.31 ms &rarr; 5.78 ms</code> on <code>2.13.0+cpu</code>; <code>956.51 ms &rarr; 6.87 ms</code> on <code>2.15.0+cpu</code>, <a href="https://github.com/turian/torch2fmodel/pull/458">#458</a>).</td>
+              <td><code>torch2fmodel</code> takes positional inputs in the order <code>(preds, target)</code> (<code>higher_is_better=True</code>). Its keyword-only helper <code>two_f_model_details(*, reference, degraded)</code> reports <code>active_frames</code> and <code>has_active_reference</code>. Version 0.9.5 keeps the 0.9.4 requirements of <code>Python &gt;=3.11</code>, <code>torch&gt;=2.8</code>, and optional <code>torchmetrics&gt;=1.7</code> (<a href="https://github.com/turian/torch2fmodel/pull/460">#460</a>). Before 0.9.4, we measured a warm import speedup of <strong><code>139.2&times;&ndash;147.5&times;</code></strong> via lazy <code>@torch.compiler.disable</code> (<code>852.31 ms &rarr; 5.78 ms</code> on <code>2.13.0+cpu</code>; <code>956.51 ms &rarr; 6.87 ms</code> on <code>2.15.0+cpu</code>, <a href="https://github.com/turian/torch2fmodel/pull/458">#458</a>).</td>
               <td><span class="badge badge-measured">MEASURED</span> <span class="badge badge-observed">OBSERVED</span></td>
               <td><a href="https://github.com/turian/torch2fmodel/blob/v0.9.5/COMPATIBILITY.md"><code>COMPATIBILITY.md</code></a>, <a href="https://github.com/turian/torch2fmodel/pull/458"><code>torch2fmodel#458</code></a>, <a href="https://github.com/turian/torch2fmodel/pull/460"><code>torch2fmodel#460</code></a></td>
             </tr>
@@ -896,7 +896,7 @@ footer.report-footer {
             </tr>
             <tr>
               <td><strong>Independent formal verification</strong></td>
-              <td>We check <strong>89 model statements and two extracted Rust gate refinements</strong> against separately frozen statements on six kernels. The full-name axiom audit covers 223 reports. We test 18 model weakenings and two gate weakenings.</td>
+              <td>In 0.9.5 we check <strong>89 model statements and two extracted Rust gate refinements</strong> against separately frozen statements on six kernels. The full-name axiom audit covers 223 reports. We test 18 model weakenings and two gate weakenings.</td>
               <td><span class="badge badge-observed">OBSERVED</span></td>
               <td><a href="https://github.com/turian/verify2fmodel/blob/f3e4de396cd88525443e5cf7c74b261e68f9ad85/comparator.json">Comparator targets</a> · <a href="https://github.com/turian/verify2fmodel/blob/f3e4de396cd88525443e5cf7c74b261e68f9ad85/formal/aeneas/comparator.json">Extracted gate</a></td>
             </tr>
@@ -1006,9 +1006,9 @@ footer.report-footer {
               <td>Full-reference perceptual quality score in <code>[0, 100]</code> (<code>higher_is_better=True</code>). Strictly <code>(preds, target)</code> positional order; requires Python <code>int</code> <code>fs=48_000</code> (rejects floats, bools, and NumPy ints with <code>TypeError</code>).</td>
             </tr>
             <tr>
-              <td><code>two_f_model_details(*, reference, degraded, fs=48_000, channel_dim=None, chunk_frames=16)</code></td>
+              <td><code>two_f_model_details(*, reference, degraded, fs=48_000, channel_dim=None, chunk_frames=16, return_coverage=False)</code></td>
               <td>Function</td>
-              <td>Strictly keyword-only diagnostic helper returning <code>TwoFModelDetails</code>; rejects positional arguments with <code>TypeError</code> so asymmetric inputs cannot be swapped.</td>
+              <td>This keyword-only helper returns <code>TwoFModelDetails</code> by default or <code>(details, coverage)</code> with <code>return_coverage=True</code>. It rejects positional arguments with <code>TypeError</code> so asymmetric inputs cannot be swapped.</td>
             </tr>
             <tr>
               <td><code>TwoFModelDetails</code></td>
@@ -1673,7 +1673,7 @@ footer.report-footer {
     <section class="report-section" id="sec-7" data-section>
       <h2>7. Independent Formal &amp; Executable Verification Architecture (<code>verify2fmodel@f3e4de3</code>)</h2>
 
-      <p>The Lean proofs cover the discrete rules that decide which samples the model scores and how FFT bins map to critical bands, and six independent kernels replay all <code>91</code> frozen statements. Floating-point arithmetic, CUDA kernels, autograd and listening utility stay outside the proofs, and we examine them empirically in Sections 4–6. Section 7.2 describes what the proofs assume. Every verifier tool, test, and adapter in <code>verify2fmodel</code> is written strictly in <strong>Rust</strong> (<code>1.100.1</code>) and <strong>Lean 4</strong> (<code>4.36.0</code>, <code>Std</code> only, zero external Lake packages in core models). Independent expectations stay outside the installed PyTorch wheel (<span class="badge badge-observed">OBSERVED</span>).</p>
+      <p>The Lean proofs cover the discrete rules that decide which samples the model scores and how FFT bins map to critical bands, and six independent kernels replay all <code>91</code> statements frozen for 0.9.5. Floating-point arithmetic, CUDA kernels, autograd and listening utility stay outside the proofs, and we examine them empirically in Sections 4–6. Section 7.2 describes what the proofs assume. Every verifier tool, test, and adapter in <code>verify2fmodel</code> is written strictly in <strong>Rust</strong> (<code>1.100.1</code>) and <strong>Lean 4</strong> (<code>4.36.0</code>, <code>Std</code> only, zero external Lake packages in core models). Independent expectations stay outside the installed PyTorch wheel (<span class="badge badge-observed">OBSERVED</span>).</p>
 
       <h3>7.1 Formal verification inventory pinned to <code>verify2fmodel@f3e4de3</code> (<span class="badge badge-observed">OBSERVED</span>)</h3>
       <div class="table-wrap">
