@@ -42,6 +42,14 @@ their respective verifier commits
 [0.9.3](https://github.com/turian/verify2fmodel/tree/9fcf88afb2f29c078e3ee48acfb4229c23eed460)
 and [0.9.4](https://github.com/turian/verify2fmodel/tree/7203f19ed245f73e13342d222744a7abdb26c145)).
 
+For [development builds with separate Torch floors](https://github.com/turian/torch2fmodel/pull/515)
+we check the wheel, `PKG-INFO` and both source project files together.
+We require `torch>=2.8` below Python 3.15 and `torch>=2.15` from 3.15 onward.
+Both conditions use `python_full_version`. The metrics extra requires
+`torchmetrics>=1.7`. A missing condition or a mixture of this profile and
+the historical single requirement fails. A private replay identifies its
+own archive hashes and leaves the published qualification unchanged.
+
 The product pins [our workflow](../../.github/workflows/verify-candidate.yml)
 to a commit and supplies `qualified-dist` in the same manual run.
 We [check](bundle.rs) the run, attempt, source, artifact ID, ZIP digest,

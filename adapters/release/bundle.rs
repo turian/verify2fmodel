@@ -33,6 +33,25 @@ pub(crate) const CANDIDATE: Release = Release("0.9.5");
 pub(crate) const CONTROL: Release = Release("0.9.0");
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Dependencies {
+    Base,
+    Metrics,
+    SplitTorch,
+}
+
+// Compare the reviewed producer spellings, without evaluating markers on the
+// verifier host. Both METADATA and PKG-INFO add a space before the semicolon.
+const EARLIER: &str = "torch>=2.8; python_full_version < '3.15'";
+const MODERN: &str = "torch>=2.15; python_full_version >= '3.15'";
+
+fn marked_torch(dependency: &str) -> Option<usize> {
+    let (spec, marker) = dependency.split_once(';')?;
+    [EARLIER, MODERN]
+        .iter()
+        .position(|expected| expected.split_once(';') == Some((spec.trim_end_matches(' '), marker)))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ExtraMarker {
     None,
     Metrics,
@@ -126,7 +145,7 @@ impl Release {
         format!("{}.dist-info", self.base())
     }
 
-    fn metadata_metrics(self, bytes: &[u8]) -> Result<bool> {
+    fn metadata_dependencies(self, bytes: &[u8]) -> Result<Dependencies> {
         // Only the header block identifies the distribution. The Markdown
         // description may itself contain lines beginning with Name, Version,
         // Provides-Extra or Requires-Dist.
@@ -135,6 +154,8 @@ impl Release {
         let mut has_metrics_extra = false;
         let mut has_torch = false;
         let mut has_metrics_dep = false;
+        let mut floors = [false; 2];
+        let mut split_metrics = false;
         let mut current: Option<(&str, String)> = None;
         let mut commit = |header: Option<(&str, String)>| -> Result<()> {
             if let Some((key, value)) = header {
@@ -163,6 +184,14 @@ impl Release {
                     has_metrics_extra = true;
                 }
                 if key.eq_ignore_ascii_case("Requires-Dist") {
+                    if self == CANDIDATE
+                        && let Some(index) = marked_torch(trimmed)
+                    {
+                        if std::mem::replace(&mut floors[index], true) {
+                            return Err("duplicate marked Torch requirement".into());
+                        }
+                        return Ok(());
+                    }
                     match parse_requires_dist(trimmed) {
                         Some(("torch", ExtraMarker::None)) => {
                             if has_torch {
@@ -177,6 +206,7 @@ impl Release {
                                 );
                             }
                             has_metrics_dep = true;
+                            split_metrics = trimmed == "torchmetrics>=1.7 ; extra == 'metrics'";
                         }
                         Some((pkg, ExtraMarker::None))
                             if pkg.eq_ignore_ascii_case("torchmetrics") =>
@@ -221,6 +251,12 @@ impl Release {
             )
             .into());
         }
+        if floors != [false; 2] {
+            if has_torch || floors != [true; 2] || !has_metrics_extra || !split_metrics {
+                return Err("incomplete or mixed Python 3.15 Torch requirements".into());
+            }
+            return Ok(Dependencies::SplitTorch);
+        }
         if !has_torch {
             return Err("missing metadata Requires-Dist for torch".into());
         }
@@ -232,14 +268,18 @@ impl Release {
             }
             .into());
         }
-        Ok(has_metrics_extra)
+        Ok(if has_metrics_extra {
+            Dependencies::Metrics
+        } else {
+            Dependencies::Base
+        })
     }
 
     pub(crate) fn check_wheel(self, path: &Path, data: &[u8]) -> Result<()> {
-        self.check_wheel_metrics(path, data).map(|_| ())
+        self.check_wheel_dependencies(path, data).map(|_| ())
     }
 
-    fn check_wheel_metrics(self, path: &Path, data: &[u8]) -> Result<bool> {
+    fn check_wheel_dependencies(self, path: &Path, data: &[u8]) -> Result<Dependencies> {
         if path.file_name().and_then(|n| n.to_str()) != Some(self.wheel().as_str()) {
             return Err(format!(
                 "expected wheel {}, observed {}",
@@ -270,7 +310,7 @@ impl Release {
         }
         let metadata_path = format!("{info}METADATA");
         let record_path = format!("{info}RECORD");
-        let has_metrics = self.metadata_metrics(&read_member(&mut zip, &metadata_path)?)?;
+        let dependencies = self.metadata_dependencies(&read_member(&mut zip, &metadata_path)?)?;
         let record = read_member(&mut zip, &record_path)?;
         let mut recorded = BTreeSet::new();
         for row in std::str::from_utf8(&record)?.lines() {
@@ -301,7 +341,7 @@ impl Release {
         if recorded != members {
             return Err("wheel RECORD does not cover all archive members".into());
         }
-        Ok(has_metrics)
+        Ok(dependencies)
     }
 }
 
@@ -900,7 +940,7 @@ fn tar_bounded(data: &[u8], args: &[&str], limit: u64) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn check_sdist_project(project: &toml::Value, path: &str) -> Result<bool> {
+fn check_sdist_project(project: &toml::Value, path: &str) -> Result<Dependencies> {
     if project.get("name").and_then(toml::Value::as_str) != Some("torch2fmodel")
         || project.get("version").and_then(toml::Value::as_str) != Some(CANDIDATE.0)
     {
@@ -921,15 +961,23 @@ fn check_sdist_project(project: &toml::Value, path: &str) -> Result<bool> {
         .get("dependencies")
         .and_then(toml::Value::as_array)
         .ok_or_else(|| format!("missing sdist dependencies in {path}"))?;
-    let [dep] = deps.as_slice() else {
-        return Err(format!("unexpected sdist dependencies in {path}").into());
+    let split = match deps.as_slice() {
+        [dep] => {
+            let dep = dep
+                .as_str()
+                .ok_or_else(|| format!("invalid sdist dependency in {path}"))?;
+            if !matches!(parse_requires_dist(dep), Some(("torch", ExtraMarker::None))) {
+                return Err(format!("unexpected sdist dependency {dep:?} in {path}").into());
+            }
+            false
+        }
+        [earlier, modern]
+            if earlier.as_str() == Some(EARLIER) && modern.as_str() == Some(MODERN) =>
+        {
+            true
+        }
+        _ => return Err(format!("unexpected sdist dependencies in {path}").into()),
     };
-    let dep = dep
-        .as_str()
-        .ok_or_else(|| format!("invalid sdist dependency in {path}"))?;
-    if !matches!(parse_requires_dist(dep), Some(("torch", ExtraMarker::None))) {
-        return Err(format!("unexpected sdist dependency {dep:?} in {path}").into());
-    }
     let has_metrics = match project.get("optional-dependencies") {
         None => false,
         Some(value) => {
@@ -954,7 +1002,8 @@ fn check_sdist_project(project: &toml::Value, path: &str) -> Result<bool> {
                 if !matches!(
                     parse_requires_dist(extra_dep),
                     Some(("torchmetrics", ExtraMarker::None))
-                ) {
+                ) || (split && extra_dep != "torchmetrics>=1.7")
+                {
                     return Err(format!(
                         "unexpected sdist metrics dependency {extra_dep:?} in {path}"
                     )
@@ -964,10 +1013,15 @@ fn check_sdist_project(project: &toml::Value, path: &str) -> Result<bool> {
             }
         }
     };
-    Ok(has_metrics)
+    match (split, has_metrics) {
+        (true, false) => Err(format!("missing sdist metrics extra in {path}").into()),
+        (true, true) => Ok(Dependencies::SplitTorch),
+        (false, true) => Ok(Dependencies::Metrics),
+        (false, false) => Ok(Dependencies::Base),
+    }
 }
 
-fn check_sdist(data: &[u8]) -> Result<bool> {
+fn check_sdist(data: &[u8]) -> Result<Dependencies> {
     let base = CANDIDATE.base();
     let root = format!("{base}/");
     let listing = tar(data, &["-tzf", "-"])?;
@@ -993,7 +1047,7 @@ fn check_sdist(data: &[u8]) -> Result<bool> {
     }) {
         return Err(format!("expected sdist root {root}").into());
     }
-    let mut has_metrics: Option<bool> = None;
+    let mut dependencies = None;
     for file in ["PKG-INFO", "pyproject.toml", "pyproject.toml.orig"] {
         let path = format!("{root}{file}");
         let mut matches = names
@@ -1007,30 +1061,33 @@ fn check_sdist(data: &[u8]) -> Result<bool> {
             return Err(format!("expected one sdist {path}").into());
         }
         let bytes = tar(data, &["-xOzf", "-", &path])?;
-        let file_metrics = if file == "PKG-INFO" {
-            CANDIDATE.metadata_metrics(&bytes)?
+        let observed = if file == "PKG-INFO" {
+            CANDIDATE.metadata_dependencies(&bytes)?
         } else {
             let config: toml::Value = toml::from_str(std::str::from_utf8(&bytes)?)?;
             let project = config.get("project").ok_or("missing sdist project")?;
             check_sdist_project(project, &path)?
         };
-        if let Some(expected) = has_metrics
-            && expected != file_metrics
+        if let Some(expected) = dependencies
+            && expected != observed
         {
-            return Err(format!("inconsistent sdist metrics extra in {path}").into());
+            return Err(format!(
+                "inconsistent sdist metrics extra or Torch requirements in {path}"
+            )
+            .into());
         }
-        has_metrics = Some(file_metrics);
+        dependencies = Some(observed);
     }
-    Ok(has_metrics.unwrap_or(false))
+    dependencies.ok_or_else(|| "missing sdist dependencies".into())
 }
 
 /// Apply the same release policy on hosted and offline candidate bytes.
 pub(crate) fn check_archives(wheel: &Path, bytes: &[u8], source: Option<&[u8]>) -> Result<()> {
-    let wheel_metrics = CANDIDATE.check_wheel_metrics(wheel, bytes)?;
+    let dependencies = CANDIDATE.check_wheel_dependencies(wheel, bytes)?;
     if let Some(source) = source
-        && check_sdist(source)? != wheel_metrics
+        && check_sdist(source)? != dependencies
     {
-        return Err("sdist and wheel metrics extra disagree".into());
+        return Err("sdist and wheel metrics extra disagree or Torch requirements differ".into());
     }
     Ok(())
 }
@@ -1655,15 +1712,15 @@ pub(crate) mod tests {
     #[test]
     fn metadata_has_one_name_and_version_in_headers() {
         let valid = "Name: torch2fmodel\r\nVersion: 0.9.5\r\nRequires-Dist: torch>=2.13\r\n";
-        assert!(
-            !CANDIDATE
-                .metadata_metrics(
+        assert_eq!(
+            CANDIDATE
+                .metadata_dependencies(
                     format!(
                         "{valid}\r\nVersion: 0.9.4\r\nVersion: 0.9.3\r\nVersion: 0.9.2\r\nVersion: 0.9.1\r\nVersion: 0.9.0\r\nProvides-Extra: dev\r\nRequires-Dist: torchmetrics>=1.9\r\n"
                     )
                     .as_bytes(),
                 )
-                .unwrap()
+                .unwrap(), Dependencies::Base
         );
         for invalid in [
             format!("vErSiOn: 0.9.4\n{valid}"),
@@ -1680,7 +1737,7 @@ pub(crate) mod tests {
             valid.replace("0.9.5", "0.9.0"),
             valid.replace("Version", "\nVersion"),
         ] {
-            assert!(CANDIDATE.metadata_metrics(invalid.as_bytes()).is_err());
+            assert!(CANDIDATE.metadata_dependencies(invalid.as_bytes()).is_err());
         }
     }
 
@@ -1697,30 +1754,48 @@ pub(crate) mod tests {
             "\n",
             "Requires-Dist: torchmetrics>=1.9\n",
         );
-        assert!(!CONTROL.metadata_metrics(published_090.as_bytes())?);
+        assert_eq!(
+            CONTROL.metadata_dependencies(published_090.as_bytes())?,
+            Dependencies::Base
+        );
         let whl_090 = wheel_with_metadata(CONTROL, published_090.as_bytes())?;
-        assert!(!CONTROL.check_wheel_metrics(Path::new(&CONTROL.wheel()), &whl_090)?);
+        assert_eq!(
+            CONTROL.check_wheel_dependencies(Path::new(&CONTROL.wheel()), &whl_090)?,
+            Dependencies::Base
+        );
         rejected(
-            CANDIDATE.metadata_metrics(published_090.as_bytes()),
+            CANDIDATE.metadata_dependencies(published_090.as_bytes()),
             "expected torch2fmodel 0.9.5",
         );
 
         for version in ["0.9.1", "0.9.2", "0.9.3", "0.9.4"] {
             let release = Release(version);
             let published = published_090.replace("Version: 0.9.0", &format!("Version: {version}"));
-            assert!(!release.metadata_metrics(published.as_bytes())?);
+            assert_eq!(
+                release.metadata_dependencies(published.as_bytes())?,
+                Dependencies::Base
+            );
             let whl = wheel_with_metadata(release, published.as_bytes())?;
-            assert!(!release.check_wheel_metrics(Path::new(&release.wheel()), &whl)?);
+            assert_eq!(
+                release.check_wheel_dependencies(Path::new(&release.wheel()), &whl)?,
+                Dependencies::Base
+            );
             rejected(
-                CANDIDATE.metadata_metrics(published.as_bytes()),
+                CANDIDATE.metadata_dependencies(published.as_bytes()),
                 "expected torch2fmodel 0.9.5",
             );
         }
 
         let candidate_095 = published_090.replace("Version: 0.9.0", "Version: 0.9.5");
-        assert!(!CANDIDATE.metadata_metrics(candidate_095.as_bytes())?);
+        assert_eq!(
+            CANDIDATE.metadata_dependencies(candidate_095.as_bytes())?,
+            Dependencies::Base
+        );
         let whl_095 = wheel_with_metadata(CANDIDATE, candidate_095.as_bytes())?;
-        assert!(!CANDIDATE.check_wheel_metrics(Path::new(WHEEL), &whl_095)?);
+        assert_eq!(
+            CANDIDATE.check_wheel_dependencies(Path::new(WHEEL), &whl_095)?,
+            Dependencies::Base
+        );
 
         // Optional metrics extra in uv_build and PEP 508 variants (single or double quotes).
         for meta in [
@@ -1755,9 +1830,16 @@ pub(crate) mod tests {
                 "Requires-Dist: torchmetrics (>=1.9);extra=='metrics'\n",
             ),
         ] {
-            assert!(CANDIDATE.metadata_metrics(meta.as_bytes())?, "{meta}");
+            assert_eq!(
+                CANDIDATE.metadata_dependencies(meta.as_bytes())?,
+                Dependencies::Metrics,
+                "{meta}"
+            );
             let whl = wheel_with_metadata(CANDIDATE, meta.as_bytes())?;
-            assert!(CANDIDATE.check_wheel_metrics(Path::new(WHEEL), &whl)?);
+            assert_eq!(
+                CANDIDATE.check_wheel_dependencies(Path::new(WHEEL), &whl)?,
+                Dependencies::Metrics
+            );
         }
         Ok(())
     }
@@ -1920,11 +2002,88 @@ pub(crate) mod tests {
         ];
         for &(extra_headers, diagnostic) in cases {
             let raw = format!("{base}{extra_headers}");
-            rejected(CANDIDATE.metadata_metrics(raw.as_bytes()), diagnostic);
+            rejected(CANDIDATE.metadata_dependencies(raw.as_bytes()), diagnostic);
             let whl = wheel_with_metadata(CANDIDATE, raw.as_bytes())?;
             rejected(CANDIDATE.check_wheel(Path::new(WHEEL), &whl), diagnostic);
         }
         Ok(())
+    }
+
+    fn sdist_with(pkg: &[u8], toml: &[u8], orig: &[u8]) -> Result<Vec<u8>> {
+        ustar_gzip(&[
+            ("torch2fmodel-0.9.5/", b'5', "", b""),
+            ("torch2fmodel-0.9.5/PKG-INFO", b'0', "", pkg),
+            ("torch2fmodel-0.9.5/pyproject.toml", b'0', "", toml),
+            ("torch2fmodel-0.9.5/pyproject.toml.orig", b'0', "", orig),
+        ])
+    }
+
+    #[test]
+    fn split_torch_floors_agree_in_both_archives() -> Result<()> {
+        let metadata = concat!(
+            "Name: torch2fmodel\nVersion: 0.9.5\nProvides-Extra: metrics\n",
+            "Requires-Dist: torch>=2.8 ; python_full_version < '3.15'\n",
+            "Requires-Dist: torch>=2.15 ; python_full_version >= '3.15'\n",
+            "Requires-Dist: torchmetrics>=1.7 ; extra == 'metrics'\n",
+        );
+        let toml = r#"[project]
+name = "torch2fmodel"
+version = "0.9.5"
+dependencies = ["torch>=2.8; python_full_version < '3.15'", "torch>=2.15; python_full_version >= '3.15'"]
+[project.optional-dependencies]
+metrics = ["torchmetrics>=1.7"]
+"#;
+        let wheel = wheel_with_metadata(CANDIDATE, metadata.as_bytes())?;
+        let source = sdist_with(metadata.as_bytes(), toml.as_bytes(), toml.as_bytes())?;
+        let verify = |data: &[u8]| check_archives(Path::new(WHEEL), data, Some(&source));
+        verify(&wheel)?;
+        for bad in [
+            metadata.replace("2.15", "2.14"),
+            metadata.replace(" < ", " <= "),
+            metadata.replace(" >= ", " > "),
+            metadata.replace("python_full_version", "python_version"),
+            metadata.replace(
+                "torch>=2.15 ; python_full_version >= '3.15'",
+                "torch>=2.8 ; python_full_version < '3.15'",
+            ),
+            metadata.replace(
+                "Requires-Dist: torch>=2.8 ; python_full_version < '3.15'\n",
+                "",
+            ),
+            metadata.replace("torchmetrics>=1.7", "torchmetrics>=1.6"),
+            format!("{metadata}Requires-Dist: torch>=2.8\n"),
+        ] {
+            assert!(verify(&wheel_with_metadata(CANDIDATE, bad.as_bytes())?).is_err());
+        }
+        let old = metadata.replace("Version: 0.9.5", "Version: 0.9.0");
+        rejected(
+            CONTROL.metadata_dependencies(old.as_bytes()),
+            "unexpected metadata Requires-Dist",
+        );
+        let legacy = metadata
+            .lines()
+            .filter(|l| !l.contains("python_full_version"))
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\nRequires-Dist: torch>=2.8\n";
+        rejected(
+            verify(&wheel_with_metadata(CANDIDATE, legacy.as_bytes())?),
+            "Torch requirements differ",
+        );
+        let bad = toml.replace("2.15", "2.14");
+        let legacy_toml = toml.replace(
+            r#"["torch>=2.8; python_full_version < '3.15'", "torch>=2.15; python_full_version >= '3.15'"]"#,
+            r#"["torch>=2.8"]"#,
+        );
+        for (pkg, config, orig) in [
+            (legacy.as_str(), toml, toml),
+            (metadata, &legacy_toml, toml),
+            (metadata, toml, &bad),
+        ] {
+            let mutated = sdist_with(pkg.as_bytes(), config.as_bytes(), orig.as_bytes())?;
+            assert!(check_archives(Path::new(WHEEL), &wheel, Some(&mutated)).is_err());
+        }
+        verify(&wheel)
     }
 
     #[test]
@@ -1981,20 +2140,14 @@ pub(crate) mod tests {
             "metrics=['torchmetrics>=1.9']\n",
         )
         .as_bytes();
-        let sdist_with = |pkg: &[u8], toml: &[u8], orig: &[u8]| -> Result<Vec<u8>> {
-            ustar_gzip(&[
-                ("torch2fmodel-0.9.5/", b'5', "", b""),
-                ("torch2fmodel-0.9.5/PKG-INFO", b'0', "", pkg),
-                ("torch2fmodel-0.9.5/pyproject.toml", b'0', "", toml),
-                ("torch2fmodel-0.9.5/pyproject.toml.orig", b'0', "", orig),
-            ])
-        };
-        assert!(!check_sdist(&sdist_with(pkg_base, toml_base, toml_base)?)?);
-        assert!(check_sdist(&sdist_with(
-            pkg_metrics,
-            toml_metrics,
-            toml_metrics
-        )?)?);
+        assert_eq!(
+            check_sdist(&sdist_with(pkg_base, toml_base, toml_base)?)?,
+            Dependencies::Base
+        );
+        assert_eq!(
+            check_sdist(&sdist_with(pkg_metrics, toml_metrics, toml_metrics)?)?,
+            Dependencies::Metrics
+        );
 
         for (pkg, toml, orig, diagnostic) in [
             (
@@ -2361,28 +2514,31 @@ pub(crate) mod tests {
             "Name: body-name\r\n",
             "Requires-Dist: torchmetrics>=1.9\r\n",
         );
-        assert!(CANDIDATE.metadata_metrics(folded.as_bytes()).unwrap());
+        assert_eq!(
+            CANDIDATE.metadata_dependencies(folded.as_bytes()).unwrap(),
+            Dependencies::Metrics
+        );
 
         rejected(
-            CANDIDATE.metadata_metrics(
+            CANDIDATE.metadata_dependencies(
                 b" Name: torch2fmodel\nVersion: 0.9.5\nRequires-Dist: torch>=2.13\n",
             ),
             "invalid metadata header",
         );
         rejected(
-            CANDIDATE.metadata_metrics(
+            CANDIDATE.metadata_dependencies(
                 b"Name: torch2fmodel\n spoofed\nVersion: 0.9.5\nRequires-Dist: torch>=2.13\n",
             ),
             "expected torch2fmodel 0.9.5",
         );
         rejected(
-            CANDIDATE.metadata_metrics(
+            CANDIDATE.metadata_dependencies(
                 b"Name: torch2fmodel\nVersion: 0.9.5\nProvides-Extra: metrics\n spoofed\nRequires-Dist: torch>=2.13\nRequires-Dist: torchmetrics>=1.9 ; extra == 'metrics'\n",
             ),
             "unexpected metadata Provides-Extra",
         );
         rejected(
-            CANDIDATE.metadata_metrics(
+            CANDIDATE.metadata_dependencies(
                 b"Name: torch2fmodel\nVersion: 0.9.5\nRequires-Dist: torch>=2.13\n spoofed\n",
             ),
             "unexpected metadata Requires-Dist",
@@ -3158,23 +3314,23 @@ pub(crate) mod tests {
             assert_eq!(parse_requirement_spec(bad_spec), None, "{bad_spec}");
         }
         // Non-Dynamic header whose value equals "Requires-Dist" is allowed.
-        assert!(!CANDIDATE.metadata_metrics(
+        assert_eq!(CANDIDATE.metadata_dependencies(
             b"Name: torch2fmodel\nVersion: 0.9.5\nSummary: Requires-Dist\nRequires-Dist: torch>=2.13\n",
-        )?);
+        )?, Dependencies::Base);
         rejected(
-            CANDIDATE.metadata_metrics(
+            CANDIDATE.metadata_dependencies(
                 b"Name: torch2fmodel\nVersion: 0.9.5\nDynamic: Provides-Extra\nRequires-Dist: torch>=2.13\n",
             ),
             "unexpected dynamic metadata",
         );
         rejected(
-            CANDIDATE.metadata_metrics(
+            CANDIDATE.metadata_dependencies(
                 b"Name: torch2fmodel\nVersion: 0.9.5\nDynamic: Requires-Dist\nRequires-Dist: torch>=2.13\n",
             ),
             "unexpected dynamic metadata",
         );
         rejected(
-            CANDIDATE.metadata_metrics(b"Na me: torch2fmodel\nVersion: 0.9.5\n"),
+            CANDIDATE.metadata_dependencies(b"Na me: torch2fmodel\nVersion: 0.9.5\n"),
             "invalid metadata header",
         );
 
