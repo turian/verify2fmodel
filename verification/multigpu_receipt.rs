@@ -1156,3 +1156,6 @@ mod tests {
         assert_eq!(count, 22);
     }
 }
+
+#[cfg(test)]
+mod cuda_capture;
