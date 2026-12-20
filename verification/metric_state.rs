@@ -3457,6 +3457,9 @@ fn main() -> ExitCode {
 }
 
 #[cfg(test)]
+mod rank_reduction;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
