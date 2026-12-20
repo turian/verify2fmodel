@@ -124,7 +124,7 @@ fn controls(work: &Path) -> Result<()> {
         return Err("restored fixture failed".into());
     }
     println!(
-        "Verified missing file, renamed duplicate heading, missing companion anchor and restoration"
+        "Verified missing file, renamed duplicate heading, missing local README anchor and restoration"
     );
     Ok(())
 }
@@ -137,6 +137,7 @@ struct Published {
 
 fn destination(url: &str) -> Option<Published> {
     let (base, fragment) = url.split_once('#').unwrap_or((url, ""));
+    let base = base.split_once('?').map_or(base, |(path, _)| path);
     let mut parts = base
         .strip_prefix("https://github.com/turian/")?
         .splitn(4, '/');
@@ -174,7 +175,15 @@ fn lines_ok(fragment: &str, text: &str) -> bool {
 
 // Ask only for content needed for fragment checks. An inaccessible API is
 // unmeasured. A missing object in an accessible public repository is broken.
-fn published(work: &Path, targets: BTreeMap<Published, Vec<String>>) -> Result<bool> {
+fn published(work: &Path, mut targets: BTreeMap<Published, Vec<String>>) -> Result<bool> {
+    // Resolve the same public README as a real repository link would. Pin the
+    // source so that subsequent heading edits cannot change either control.
+    const README: &str = "https://github.com/turian/torch2fmodel/blob/2c4e9a1ecf5352f378223ea4f9bbc333f62b4cc1/README.md";
+    let control = destination(README).ok_or("cannot resolve companion README")?;
+    targets
+        .entry(control.clone())
+        .or_default()
+        .push(format!("positive control {README}#install"));
     let mut valid = true;
     let mut headings = Vec::new();
     let mut sources = Vec::new();
@@ -257,6 +266,16 @@ fn published(work: &Path, targets: BTreeMap<Published, Vec<String>>) -> Result<b
             };
             let filename = format!("doc-{batch}-{i}.md");
             fs::write(snapshot.join(&filename), text)?;
+            if *target == control {
+                let probe = format!("[missing](<{filename}#missing-heading-control>)");
+                fs::write(snapshot.join("probe.md"), probe)?;
+                let report = lychee(work, &snapshot, &["probe.md".into()], false)?;
+                let errors = rows(&report, "error_map")?;
+                if errors.lines().count() != 1 || !errors.contains("Cannot find fragment") {
+                    return Err("missing heading in published README went undetected".into());
+                }
+                println!("Published control rejected a missing companion README heading");
+            }
             for link in links {
                 let Some((_, slug)) = link
                     .split_once(" https://")
@@ -352,6 +371,10 @@ fn check(work: &Path) -> Result<bool> {
     }
     let root = env::current_dir()?;
     let report = lychee(work, &root, &inputs, false)?;
+    let unknown = jq(&report, ".unknown + .unsupported")?;
+    if unknown.trim() != "0" {
+        eprintln!("UNMEASURED {} unsupported or unknown links", unknown.trim());
+    }
     let errors = rows(&report, "error_map")?;
     let mut valid = errors.is_empty() && jq(&report, ".errors")?.trim() == "0";
     for row in errors.lines() {
@@ -371,7 +394,10 @@ fn check(work: &Path) -> Result<bool> {
         }
         let url = cols[2];
         let label = format!("{}:{} {url}", cols[0], cols[1]);
-        if let Some(target) = destination(url) {
+        if url.starts_with("file:") {
+            eprintln!("BROKEN {label} excluded local link");
+            valid = false;
+        } else if let Some(target) = destination(url) {
             targets.entry(target).or_default().push(label);
         } else if url.starts_with("https://") || url.starts_with("http://") {
             web.entry(url.to_string()).or_insert(label);
