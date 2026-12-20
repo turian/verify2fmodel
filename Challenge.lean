@@ -1562,6 +1562,17 @@ def int64Max : Nat := 9223372036854775807
 def stateConsistent (sumScaled total : Nat) : Prop :=
   total = 0 → sumScaled = 0
 
+-- Every rank contributes a nonnegative count. A prefix may include every rank.
+theorem metric_rank_prefix_bound (counts : List Nat) :
+    (∀ front back : List Nat, counts = front ++ back → front.sum ≤ int64Max) ↔
+      counts.sum ≤ int64Max := by
+  constructor
+  · intro h
+    exact h counts [] (List.append_nil counts).symm
+  · intro h front back heq
+    rw [heq, List.sum_append] at h
+    exact Nat.le_trans (Nat.le_add_right front.sum back.sum) h
+
 theorem checked_int64_add_precondition (cur inc : Nat)
     (hcur : cur ≤ int64Max) (hinc : inc ≤ int64Max) :
     (cur + inc ≤ int64Max ↔ cur ≤ int64Max - inc) ∧
