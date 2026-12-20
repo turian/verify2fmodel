@@ -268,6 +268,11 @@ fn weaker_polarity(source: &str) -> Result<String> {
     replace_once(source, operands, "(re im : R) (_equal : re = im) :")
 }
 
+fn weaker_rank_bound(source: &str) -> Result<String> {
+    let theorem = "\ntheorem metric_rank_prefix_bound (counts : List Nat)";
+    replace_once(source, theorem, &format!("{theorem} (_single_rank : counts.length = 1)"))
+}
+
 fn weaker_metric_state(source: &str) -> Result<String> {
     let theorem = "\ntheorem metric_state_checked_addition_contract (cur inc s1 t1 s2 t2 : Nat)";
     replace_once(source, theorem, &format!("{theorem} (_same_inc : cur = inc)"))
@@ -345,7 +350,7 @@ fn check(work: &Path) -> Result {
         let elapsed = started.elapsed().as_secs();
         let _ = writeln!(
             io::stderr(),
-            "Lean {done}/21 complete | {phase} | elapsed {elapsed}s | ETA {eta}"
+            "Lean {done}/22 complete | {phase} | elapsed {elapsed}s | ETA {eta}"
         );
     };
     progress(0, "original statements", "unavailable");
@@ -355,7 +360,7 @@ fn check(work: &Path) -> Result {
     let kernels = replay_start.elapsed();
 
     let repeat = started.elapsed().as_secs();
-    let eta = format!("~{repeat}s plus build and nineteen rejections");
+    let eta = format!("~{repeat}s plus build and twenty rejections");
     progress(1, "weaker magnitude bound", &eta);
     fs::write(work.join(PCM), weaker_pcm(&pcm)?)?;
     run(Command::new("lake").current_dir(work).arg("check"))?;
@@ -367,14 +372,14 @@ fn check(work: &Path) -> Result {
     let rejection = rejection_start.elapsed();
 
     let remaining = |n: u32| format!("~{}s plus build", (kernels + rejection * n).as_secs());
-    progress(2, "extra axiom", &remaining(18));
+    progress(2, "extra axiom", &remaining(19));
     fs::write(work.join(PCM), extra_axiom(&pcm)?)?;
     reject(
         work,
         "Illegal axiom detected: 'FirstSlice.PcmBounds.pcm16MagnitudeBound'",
     )?;
 
-    progress(3, "weaker bounds exchange", &remaining(17));
+    progress(3, "weaker bounds exchange", &remaining(18));
     fs::write(work.join(PCM), weaker_bounds_exchange(&pcm)?)?;
     run(Command::new("lake")
         .current_dir(work)
@@ -385,7 +390,7 @@ fn check(work: &Path) -> Result {
     )?;
     fs::write(work.join(PCM), pcm)?;
 
-    progress(4, "weaker reverse endpoint", &remaining(16));
+    progress(4, "weaker reverse endpoint", &remaining(17));
     fs::write(work.join(REVERSE), weaker_reverse(&reverse)?)?;
     run(Command::new("lake")
         .current_dir(work)
@@ -396,7 +401,7 @@ fn check(work: &Path) -> Result {
     )?;
     fs::write(work.join(REVERSE), reverse)?;
 
-    progress(5, "weaker endpoint bridge", &remaining(15));
+    progress(5, "weaker endpoint bridge", &remaining(16));
     fs::write(work.join(BRIDGE), weaker_bridge(&bridge)?)?;
     run(Command::new("lake")
         .current_dir(work)
@@ -407,7 +412,7 @@ fn check(work: &Path) -> Result {
     )?;
     fs::write(work.join(BRIDGE), bridge)?;
 
-    progress(6, "weaker saturation wrapping", &remaining(14));
+    progress(6, "weaker saturation wrapping", &remaining(15));
     fs::write(work.join(SATURATION), weaker_saturation(&saturation)?)?;
     run(Command::new("lake")
         .current_dir(work)
@@ -418,7 +423,7 @@ fn check(work: &Path) -> Result {
     )?;
     fs::write(work.join(SATURATION), saturation)?;
 
-    progress(7, "weaker McGill block delay", &remaining(13));
+    progress(7, "weaker McGill block delay", &remaining(14));
     let (changed, caller) = delay_mutation(&mcgill_block, &model)?;
     fs::write(work.join(MCGILL_BLOCK), changed)?;
     fs::write(work.join(MODEL), caller)?;
@@ -432,7 +437,7 @@ fn check(work: &Path) -> Result {
     fs::write(work.join(MCGILL_BLOCK), mcgill_block)?;
     fs::write(work.join(MODEL), &model)?;
 
-    progress(8, "weaker McGill winning block", &remaining(12));
+    progress(8, "weaker McGill winning block", &remaining(13));
     fs::write(
         work.join(MCGILL_WINNING),
         weaker_mcgill_winning(&mcgill_winning)?,
@@ -446,7 +451,7 @@ fn check(work: &Path) -> Result {
     )?;
     fs::write(work.join(MCGILL_WINNING), mcgill_winning)?;
 
-    progress(9, "weaker critical-band shared edge", &remaining(11));
+    progress(9, "weaker critical-band shared edge", &remaining(12));
     fs::write(
         work.join(BAND_GEOMETRY),
         weaker_band_geometry(&band_geometry)?,
@@ -460,7 +465,7 @@ fn check(work: &Path) -> Result {
     )?;
     fs::write(work.join(BAND_GEOMETRY), band_geometry)?;
 
-    progress(10, "weaker block-list start preservation", &remaining(10));
+    progress(10, "weaker block-list start preservation", &remaining(11));
     fs::write(work.join(BOUNDS_SPEC), weaker_bounds_spec(&bounds_spec)?)?;
     run(Command::new("lake")
         .current_dir(work)
@@ -471,7 +476,7 @@ fn check(work: &Path) -> Result {
     )?;
     fs::write(work.join(BOUNDS_SPEC), bounds_spec)?;
 
-    progress(11, "weaker canceling opposing JVP", &remaining(9));
+    progress(11, "weaker canceling opposing JVP", &remaining(10));
     fs::write(
         work.join(WEIGHTED_MEAN),
         weaker_weighted_mean(&weighted_mean)?,
@@ -485,7 +490,7 @@ fn check(work: &Path) -> Result {
     )?;
     fs::write(work.join(WEIGHTED_MEAN), weighted_mean)?;
 
-    progress(12, "weaker checked int64 addition contract", &remaining(8));
+    progress(12, "weaker checked int64 addition contract", &remaining(9));
     fs::write(
         work.join(METRIC_STATE),
         weaker_metric_state(&metric_state)?,
@@ -497,9 +502,19 @@ fn check(work: &Path) -> Result {
         work,
         "Challenge and solution theorem statement do not match: 'MetricState.metric_state_checked_addition_contract'",
     )?;
+
+    progress(13, "weaker rank count bound", &remaining(8));
+    fs::write(work.join(METRIC_STATE), weaker_rank_bound(&metric_state)?)?;
+    run(Command::new("lake")
+        .current_dir(work)
+        .args(["build", "Model"]))?;
+    reject(
+        work,
+        "Challenge and solution theorem statement do not match: 'MetricState.metric_rank_prefix_bound'",
+    )?;
     fs::write(work.join(METRIC_STATE), metric_state)?;
 
-    progress(13, "weaker spectral polarity invariance", &remaining(7));
+    progress(14, "weaker spectral polarity invariance", &remaining(7));
     fs::write(work.join(MODEL), weaker_polarity(&model)?)?;
     run(Command::new("lake")
         .current_dir(work)
@@ -510,7 +525,7 @@ fn check(work: &Path) -> Result {
     )?;
     for (i, (name, anchor, restriction)) in NUMERICAL_CONTROLS.into_iter().enumerate() {
         let changed = replace_once(&model, anchor, &format!("{anchor}{restriction}"))?;
-        progress(14 + i, &format!("weaker {name}"), &remaining(6 - i as u32));
+        progress(15 + i, &format!("weaker {name}"), &remaining(6 - i as u32));
         fs::write(work.join(MODEL), changed)?;
         run(Command::new("lake")
             .current_dir(work)
@@ -523,11 +538,11 @@ fn check(work: &Path) -> Result {
     fs::write(work.join(MODEL), model)?;
 
     let eta = format!("~{}s", kernels.as_secs());
-    progress(20, "restored statements", &eta);
+    progress(21, "restored statements", &eta);
     replay(work, "restored")?;
-    progress(21, "verified", "0s");
+    progress(22, "verified", "0s");
     println!(
-        "We rejected eighteen weaker statements and the unapproved axiom, then rechecked the originals."
+        "We rejected nineteen weaker statements and the unapproved axiom, then rechecked the originals."
     );
     Ok(())
 }
@@ -598,6 +613,12 @@ fn independent_mutations() {
             .unwrap()
             .replace(" (_same : d = c)", ""),
         weighted_mean
+    );
+    assert_eq!(
+        weaker_rank_bound(metric_state)
+            .unwrap()
+            .replace(" (_single_rank : counts.length = 1)", ""),
+        metric_state
     );
     assert_eq!(
         weaker_metric_state(metric_state)
