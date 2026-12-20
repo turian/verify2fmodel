@@ -6,7 +6,7 @@ forward graph remains fixed. We also measure cross-example and cross-channel gra
 isolation across `chunk_frames` boundaries, verify a single SHA-256-bound projected
 descent step, and quantify the share of `∂(two_f_model)/∂preds` contributed by
 `AvgModDiff1B` versus `ADBB`. On the interior smooth mono case with the pinned
-`torch2fmodel 0.9.4` wheel, `AvgModDiff1B` contributes `99.71%` of that gradient
+`torch2fmodel 0.9.4` and `0.9.5` wheels, `AvgModDiff1B` contributes `99.71%` of that gradient
 by L2 share and `ADBB` `0.29%`. Numerical derivative agreement establishes no claim
 about listener preference or training effectiveness.
 
@@ -22,6 +22,16 @@ with single-threaded deterministic execution and autocast disabled. The verifier
 generates every waveform, direction, and dyadic step size, passes raw little-endian
 binary64 inputs to the observer, and recomputes all SHA-256 digests, chords, budgets,
 branch diffs, feature shares, and verdicts independently in Rust.
+
+Every sweep, descent and chunk-parity row must reproduce the raw score from
+the two features, the clipped score from the raw score, and the exact regime
+(below zero, above 100, at either boundary or in the interior). We model the
+pinned CPU operation order, including rounding the reciprocal before multiplying
+by 56.1345. Direct division differed by one ULP on some stereo rows in the
+[live CPU probe](https://modal.com/apps/turian/main/ap-oOuGeZ07cJ2tK0fY2Am3ty).
+We compare all four decomposition scalars with the original sweep row by
+binary64 bits. Each isolation result must contain exactly one score for
+each element of its prescribed output shape.
 
 For a unit-infinity-norm direction *d* and exact dyadic steps *h* = 2⁻¹⁹, 2⁻²⁰, 2⁻²¹
 and 2⁻²², we form *x±* = binary64(*x* ± *h d*) and compute the following quantities.
@@ -82,6 +92,25 @@ When any branch entry differs between the unperturbed input and a perturbation,
 `changed_entries = 0` and `first_change = null`. Negative zero (`-0.0`) or nonfinite
 margins are rejected as `InvalidTrace`.
 
+## Live branch checks
+
+We generate three additional [directional sweeps](../verification/waveform_sweeps.rs)
+on 28 × 1024 samples per channel. Indices start at zero.
+
+- In stereo, two independent sign sequences have reference magnitudes 0.2
+  and estimate magnitudes 0.18 and 0.23. We perturb both channels. The right
+  channel wins every probability comparison. The left wins seven of 3052
+  step comparisons. We require a nonzero gradient on each channel and
+  directional agreement with stable winners.
+- At 0.99 gain on the first sign sequence, an impulse changes the raw score.
+  All nine scores remain clipped at 100 and the whole gradient must be zero.
+- On the original mono estimate scaled by ¼ we perturb just the final 1024
+  samples. The positive 2⁻¹⁹ and 2⁻²⁰ steps change the integer dB value
+  at frame 27, band 71 from 19 to 20. Other decisions also change.
+  We require this particular jump and stable branches on both finer steps.
+  We classify the sweep as `BRANCH_UNSTABLE` and make no claim of an
+  isolated causal effect on the score.
+
 ## Feature-gradient share and bounded descent
 
 On the interior smooth mono case, the verifier independently computes the closed-form
@@ -105,8 +134,14 @@ the following.
 - Non-empty `[-1, 1]` `estimate` bounds.
 - `start_sha256` format and distinctness from `sample_digest(estimate)`.
 - All three observation branch fingerprints, margins, and `[0, 100]` score bounds.
-- A bit-identical `no_update` score and unchanged branches.
-- A strict decrease exceeding `8 * SCORE_EPS` inside `Update::decreased`.
+- The original sweep and descent rows agree, and the no-update row repeats
+  the score, features, margin and branch exactly.
+- The score decrease Δ exceeds `8 * SCORE_EPS`. We compare Δ to
+  *g* · (*x* − *x*_updated) with exact split-product accumulation on the
+  actual rounded displacement. The allowed difference in score units is
+  8 ε_S + 10⁻⁴ Δ. This is a local tolerance for this step and signal.
+  On the [0.9.5 CPU probe](https://modal.com/apps/turian/main/ap-oOuGeZ07cJ2tK0fY2Am3ty)
+  we measured 0.0002886883 versus a first-order prediction of 0.0002887017.
 
 `two_f_model` is a higher-is-better quality score on `[0, 100]`, so this `−g` step
 intentionally lowers quality (`descent_delta = 2.8869e-4` on the pinned `0.9.4`
@@ -121,8 +156,12 @@ take `< 1 s`.
 cargo run --locked --bin waveform-gradient-claims -- --controls
 ```
 
-We run the live CPU replay against the pinned `torch2fmodel 0.9.4` wheel and
-pinned observer in `pinned-claims.yml`.
+We repeat all nine cases and check both gradient shares rounded to the
+published precision on the pinned `torch2fmodel 0.9.4` and `0.9.5` wheels
+in [pinned-claims.yml](../.github/workflows/pinned-claims.yml). We bind
+each version to its own digest. For 0.9.5 the wheel SHA-256 is
+`2989e0cf7995253ff23c9b40abcc4ab5854bfa5f2ab65affb3e8aefc470c93f2`.
+Both runs use the same observer.
 
 ```sh
 waveform-gradient-claims inputs |
