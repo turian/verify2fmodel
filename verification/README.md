@@ -14,6 +14,27 @@ We pin the fixture manifest with the checker revision. The v1 format is
 unchanged. A submission covering only the earlier two calibration cases
 or five historical cases is incomplete for that stage with this manifest.
 
+## Compare the historical and full-clip schedules
+
+We build `score-laws` on a worker and use the paired
+[torch2fmodel observer](https://github.com/turian/torch2fmodel/issues/529)
+from a separately pinned checkout with an isolated installation of the
+candidate wheel. We set `TORCH2FMODEL_EXPECTED_VERSION=0.9.6`.
+With `verifier` pointing to the binary, `observer` to
+`experiments/verification/score_laws.py` and `wheel` to the installed
+archive, we enable pipeline failure propagation and run the following for
+each device (`cpu` or `cuda`).
+
+```sh
+"$verifier" full-clip-inputs | python -IB "$observer" "$wheel" "$device" | "$verifier" full-clip-check
+```
+
+We check the [two McGill runs](../docs/reference-bugs.md#what-changes-when-we-include-silence)
+in order, including the input hashes, retained counts, profile name, both
+features and both scores. We reject an unchanged zero-frame ceiling even
+if we replace its count with the expected 46. We leave the earlier
+`inputs` and `check` modes available for wheels without full-clip scoring.
+
 ## Replay on a worker
 
 We use the [pinned Rust compiler](../rust-toolchain.toml).

@@ -206,6 +206,7 @@ const WEIGHTED_MEAN_PRIVATE: &[&str] = &[
 
 const MODEL_PUBLIC: &[&str] = &[
     "Verification.retained_frames",
+    "Verification.full_clip_schedule",
     "Verification.frame_displacement",
     "Verification.detection_margin",
     "Verification.ulp_order",
@@ -353,6 +354,7 @@ const CHALLENGE_THEOREMS: &[&str] = &[
     "MetricState.metric_state_checked_addition_contract",
     "MetricState.metric_rank_prefix_bound",
     "Verification.retained_frames",
+    "Verification.full_clip_schedule",
     "Verification.frame_displacement",
     "Verification.detection_margin",
     "Verification.ulp_order",

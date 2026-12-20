@@ -1652,6 +1652,19 @@ theorem retained_frames (l u k : Nat) (_valid : l ≤ u) :
   · rintro small ⟨j, lo, hi⟩
     omega
 
+/-- With no activity trimming, every physical sample lies in a scheduled
+    window when the clip spans at least one hop. This says nothing about gain. -/
+theorem full_clip_schedule (samples frame : Nat) (enough : 1024 ≤ samples) :
+    (frame < samples / 1024 ↔ halfEnd frame < samples) ∧
+    0 < samples / 1024 ∧
+    ∀ i, i < samples → ∃ j, j < samples / 1024 ∧ 1024 * j ≤ i ∧ i < 1024 * j + 2048 := by
+  unfold halfEnd
+  refine ⟨by omega, by omega, ?_⟩
+  intro i hi
+  by_cases h : i / 1024 < samples / 1024
+  · exact ⟨i / 1024, h, by omega, by omega⟩
+  · exact ⟨samples / 1024 - 1, by omega, by omega, by omega⟩
+
 theorem frame_displacement (left right : Option Nat) (hist paper upper : Nat)
     (h : McGillBlock.onset left right = some hist)
     (p : McGillBlock.paperOnset left right = some paper) (_valid : hist ≤ upper) :

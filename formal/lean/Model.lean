@@ -34,6 +34,17 @@ theorem retained_frames (l u k : Nat) (_valid : l ≤ u) :
       omega
   exact ⟨by omega, by omega, empty, by omega⟩
 
+theorem full_clip_schedule (samples frame : Nat) (enough : 1024 ≤ samples) :
+    (frame < samples / 1024 ↔ halfEnd frame < samples) ∧
+    0 < samples / 1024 ∧
+    ∀ i, i < samples → ∃ j, j < samples / 1024 ∧ 1024 * j ≤ i ∧ i < 1024 * j + 2048 := by
+  unfold halfEnd
+  refine ⟨by omega, by omega, ?_⟩
+  intro i hi
+  -- The last partial hop lies in the second half of the preceding window.
+  refine ⟨min (i / 1024) (samples / 1024 - 1), ?_⟩
+  omega
+
 theorem frame_displacement (left right : Option Nat) (hist paper upper : Nat)
     (h : McGillBlock.onset left right = some hist)
     (p : McGillBlock.paperOnset left right = some paper) (_valid : hist ≤ upper) :
@@ -357,6 +368,7 @@ theorem window_endpoints {R : Type} (zero one scale : R) (mul sub : R → R → 
   rcases endpt with rfl | rfl <;> simp [cosZero, cancel, right, left]
 
 #print axioms retained_frames
+#print axioms full_clip_schedule
 #print axioms frame_displacement
 #print axioms detection_margin
 #print axioms ulp_order
