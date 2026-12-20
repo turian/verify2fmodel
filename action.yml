@@ -1,0 +1,20 @@
+name: Check tracked Markdown and companion links
+description: Check links using pinned lychee and published GitHub objects
+runs:
+  using: composite
+  steps:
+    - name: Check documentation and distinguish unavailable destinations
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        EXTERNAL_PAGE: ${{ github.event.inputs.external_page }}
+      run: |
+        set -euo pipefail
+        work=$(mktemp -d)
+        trap 'rm -rf "$work"' EXIT
+        curl --proto '=https' --proto-redir '=https' -fsSL --max-time 45 --retry 1 -o "$work/lychee.tar.gz" https://github.com/lycheeverse/lychee/releases/download/lychee-v0.24.2/lychee-x86_64-unknown-linux-musl.tar.gz
+        echo "73657a111819a30c47c08352896796f23d64e4eb2b3ed39b6d32149241566fc5  $work/lychee.tar.gz" | sha256sum -c -
+        tar -xzf "$work/lychee.tar.gz" -C "$work" --strip-components=1 lychee-x86_64-unknown-linux-musl/lychee
+        rustup toolchain install 1.100.1 --profile minimal --no-self-update
+        rustc +1.100.1 --edition=2024 "$GITHUB_ACTION_PATH/scripts/markdown_links.rs" -o "$work/check"
+        timeout 240 "$work/check" "$work"

@@ -96,6 +96,7 @@ fn required(workflow: &str) -> (&'static str, &'static [&'static str]) {
             "boundaries",
             &[
                 "Check the software citation and update policy",
+                "Check all tracked Markdown links",
                 "Check the read-only release evidence reader",
                 "Check the source context and repository export",
                 "Check detection and clipping margins in six pinned traces",
