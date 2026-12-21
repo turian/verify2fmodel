@@ -76,7 +76,7 @@ fn forward(entry: &Value) -> Result<(), String> {
     Ok(())
 }
 
-fn gradients(entry: &Value, failed: bool) -> Result<(), String> {
+fn gradients(entry: &Value, failed: bool, version: &str) -> Result<(), String> {
     let rows = entry["gradients"]
         .as_array()
         .filter(|g| g.len() == 3)
@@ -112,9 +112,16 @@ fn gradients(entry: &Value, failed: bool) -> Result<(), String> {
             }
         }
         if failure {
-            let (count, coordinate, maximum, changes) = match entry["sku"].as_str() {
-                Some("A10" | "A100-40GB" | "L40S") => (46720, 55682, 2.6247223192914363e-6, 376),
-                _ => (41954, 55962, 2.213158261231997e-6, 338),
+            // These are recorded failures. The observed counts vary between releases.
+            let sku = entry["sku"].as_str();
+            let larger = match version {
+                "0.9.6" => matches!(sku, Some("A100-40GB" | "L40S" | "RTX-PRO-6000")),
+                _ => matches!(sku, Some("A10" | "A100-40GB" | "L40S")),
+            };
+            let (count, coordinate, maximum, changes) = if larger {
+                (46720, 55682, 2.6247223192914363e-6, 376)
+            } else {
+                (41954, 55962, 2.213158261231997e-6, 338)
             };
             if raw["failed"] != count
                 || raw["index"] != json!([0, coordinate])
@@ -139,18 +146,30 @@ pub fn check(gpu: &Value, manifest: &Value) -> Result<usize, String> {
     let wheel = format!("torch2fmodel-{version}-py3-none-any.whl");
     let digest = &manifest["artifacts"][&wheel]["sha256"];
     let source = &manifest["source_sha"];
-    let archived = version == "0.9.5";
+    let archives = [
+        (
+            "0.9.5",
+            "2c4e9a1ecf5352f378223ea4f9bbc333f62b4cc1",
+            "2989e0cf7995253ff23c9b40abcc4ab5854bfa5f2ab65affb3e8aefc470c93f2",
+        ),
+        (
+            "0.9.6",
+            "4dd804dd2b6ff36ed18f032e4fe5b8afd9873e18",
+            "7fea34e7aa0f0e4c7074a2c9ff05ed06b271ae646525ae1cc4cdcc6f9e5ac12f",
+        ),
+    ];
+    let archived = archives.iter().any(|&(v, commit, sha)| {
+        version == v && source == commit && digest == sha
+    });
+    let fresh = version == "1.0.0"
+        && archives
+            .iter()
+            .all(|&(_, commit, sha)| source != commit && digest != sha);
     if manifest["repository"] != "turian/torch2fmodel"
         || manifest["distribution"] != "torch2fmodel"
         || !hex(source, 40)
         || !hex(digest, 64)
-        || (!archived && version != "1.0.0")
-        || (!archived
-            && (digest == "2989e0cf7995253ff23c9b40abcc4ab5854bfa5f2ab65affb3e8aefc470c93f2"
-                || source == "2c4e9a1ecf5352f378223ea4f9bbc333f62b4cc1"))
-        || (archived
-            && (source != "2c4e9a1ecf5352f378223ea4f9bbc333f62b4cc1"
-                || digest != "2989e0cf7995253ff23c9b40abcc4ab5854bfa5f2ab65affb3e8aefc470c93f2"))
+        || !(archived || fresh)
     {
         return Err("invalid CUDA qualification manifest".into());
     }
@@ -162,6 +181,10 @@ pub fn check(gpu: &Value, manifest: &Value) -> Result<usize, String> {
     let mut logs = BTreeSet::new();
     let mut failures = 0;
     for (sku, name, cc, bytes, sm, image) in DEVICES {
+        let (name, sm) = match (version, sku) {
+            ("0.9.6", "A10") => ("NVIDIA A10", 72),
+            _ => (name, sm),
+        };
         let entry = sweep
             .iter()
             .find(|e| e["sku"] == sku)
@@ -230,10 +253,14 @@ pub fn check(gpu: &Value, manifest: &Value) -> Result<usize, String> {
         {
             return Err(format!("{sku} inconsistent CUDA verdict"));
         }
-        gradients(entry, failed)?;
+        gradients(entry, failed, version)?;
     }
     let smoke = &gpu["multi_gpu_smoke"];
-    if smoke["sku"] != "L4:2"
+    let (sku, model, memory) = match version {
+        "0.9.6" => ("L40S:2", "NVIDIA L40S", 47719186432_u64),
+        _ => ("L4:2", "NVIDIA L4", 23712694272_u64),
+    };
+    if smoke["sku"] != sku
         || smoke["verdict"] != "PASS"
         || smoke["exit_status"] != 0
         || smoke["device_count"] != 2
@@ -248,7 +275,7 @@ pub fn check(gpu: &Value, manifest: &Value) -> Result<usize, String> {
         || smoke["python"] != "3.12.3"
         || smoke["devices"]
             != json!([0, 1].map(|index| json!({
-                "index":index,"name":"NVIDIA L4","cc":"8.9","bytes":23712694272_u64
+                "index":index,"name":model,"cc":"8.9","bytes":memory
             })))
         || smoke["checks"]
             != json!({"passing_tests":16,"skipped":0,"suite":"tests/test_cuda_multigpu.py","torchmetrics":"1.9.0"})
@@ -256,6 +283,37 @@ pub fn check(gpu: &Value, manifest: &Value) -> Result<usize, String> {
         return Err("invalid two-device smoke receipt".into());
     }
     Ok(failures)
+}
+
+#[test]
+fn the_new_archive_keeps_its_own_devices_and_cannot_pass_cuda() {
+    let path = "results/torch2fmodel/0.9.6/cuda.json";
+    assert!(super::check_cuda_files(path, true)
+        .unwrap_err()
+        .contains("8/8 CUDA configurations failed"));
+    let mut gpu = super::json(include_str!("../results/torch2fmodel/0.9.6/cuda.json")).unwrap();
+    let manifest = super::json(include_str!(
+        "../results/torch2fmodel/0.9.6/qualification.json"
+    ))
+    .unwrap();
+    assert_eq!(check(&gpu, &manifest).unwrap(), 8);
+    let mut relabeled = manifest.clone();
+    relabeled["version"] = json!("1.0.0");
+    relabeled["artifacts"]["torch2fmodel-1.0.0-py3-none-any.whl"] =
+        manifest["artifacts"]["torch2fmodel-0.9.6-py3-none-any.whl"].clone();
+    assert!(check(&gpu, &relabeled).unwrap_err().contains("manifest"));
+
+    let mut altered = gpu.clone();
+    altered["modal_sweep"][1]["gradients"][0]["raw"]["failed"] = json!(46720);
+    assert!(check(&altered, &manifest)
+        .unwrap_err()
+        .contains("failure witness changed"));
+
+    let runtime = &mut gpu["modal_sweep"][1]["runtime"];
+    assert_eq!(runtime["gpu"], "NVIDIA A10");
+    runtime["gpu"] = json!("NVIDIA A10G");
+    runtime["sm_count"] = json!(80);
+    assert!(check(&gpu, &manifest).unwrap_err().contains("identity mismatch"));
 }
 
 #[test]

@@ -1512,6 +1512,7 @@ mod tests {
         check_candidate("0.9.3");
         check_candidate("0.9.4");
         check_candidate("0.9.5");
+        check_candidate("0.9.6");
     }
 
     fn check_candidate(version: &str) {
@@ -1524,7 +1525,8 @@ mod tests {
                 .map(|b| format!("{b:02x}"))
                 .collect::<String>()
         };
-        let names: &[&str] = if matches!(version, "0.9.2" | "0.9.3" | "0.9.4" | "0.9.5") {
+        let separate_odaq = !matches!(version, "0.9.0" | "0.9.1");
+        let names: &[&str] = if separate_odaq {
             &[
                 "checksums.sha256",
                 "cuda.json",
@@ -1762,7 +1764,7 @@ mod tests {
                 assert_eq!(gpu["multi_gpu_smoke"]["wheel_sha256"], hashes[wheel]);
                 (234, 37)
             }
-            "0.9.5" => {
+            "0.9.5" | "0.9.6" => {
                 // The worker reports its Octave version and the staged decoder banner.
                 assert_eq!(study["runtime"]["octave"], "GNU Octave, version 9.4.0");
                 assert_eq!(
@@ -1770,43 +1772,59 @@ mod tests {
                     "ffmpeg version 6.1.1-3ubuntu5 Copyright (c) 2000-2023 the FFmpeg developers"
                 );
                 assert_eq!(
-                    manifest["evidence_sha256"],
-                    "cf74a6e6c8ab7b72d6bcbfbdc7eda9a00c6862883be072f7b6989e24840569dd"
-                );
-                assert_eq!(
-                    digest("independent.json"),
-                    "02d81a0e190f4b9b73c60e6ebad8724734e7a16065b060d3f5836b09fc1cc63d"
-                );
-                assert_eq!(
-                    digest("odaq.json"),
-                    "bdfeae9c0ed6bb8bb229b353b72a16cb0217124ca7c67d7ae03c5b66cee2f0ab"
-                );
-                assert_eq!(
                     read("odaq.sha256"),
                     format!("{}  odaq.json\n", digest("odaq.json")).as_bytes()
-                );
-                assert_eq!(
-                    manifest["verifier"]["revision"],
-                    "d88ce5b60887bd612db66b2e46b6a0ee1f0255a8"
                 );
                 assert_eq!(replay["schema_version"], 2);
                 assert_eq!(
                     replay["observer_sha"],
                     "1be924f9123d69a8c0b8a310e7c750f53eb7ef38"
                 );
-                assert_eq!(
-                    replay["gate_sha256"],
-                    "9bbda9fb480bdd005a867540f0320c666da5749e402a5ddc53c59d11b268ba3d"
-                );
                 assert_eq!(gpu["runtime"]["commit"], manifest["source_sha"]);
-                assert_eq!(
-                    digest("cuda.json"),
-                    "e089b4897a0b6130990bf30c84f2c84523b699bc479ae28a6897f12922599856"
-                );
-                assert_eq!(
-                    digest("matrix.json"),
-                    "47a2a38bf477ba96e9168faff750c5a4d7cd437e938611d0d96835a9cd6e5b42"
-                );
+                if version == "0.9.6" {
+                    // The byte-exact record above covers all eight attachments.
+                    assert_eq!(
+                        digest("record.sha256"),
+                        "d70ff617dfc75540fcad2f56f5f791fecd1696033686f3d962d3c35e544e8f02"
+                    );
+                    assert_eq!(
+                        manifest["verifier"]["revision"],
+                        "b94d743c3895a2790ea007cdc9e10a8bfbc13f9b"
+                    );
+                    assert_eq!(
+                        replay["gate_sha256"],
+                        "bb9e1d2a9af1c9e07426e2194a3a10f9f12dc0be6b037e009f00cbdca268541d"
+                    );
+                } else {
+                    assert_eq!(
+                        manifest["evidence_sha256"],
+                        "cf74a6e6c8ab7b72d6bcbfbdc7eda9a00c6862883be072f7b6989e24840569dd"
+                    );
+                    assert_eq!(
+                        digest("independent.json"),
+                        "02d81a0e190f4b9b73c60e6ebad8724734e7a16065b060d3f5836b09fc1cc63d"
+                    );
+                    assert_eq!(
+                        digest("odaq.json"),
+                        "bdfeae9c0ed6bb8bb229b353b72a16cb0217124ca7c67d7ae03c5b66cee2f0ab"
+                    );
+                    assert_eq!(
+                        manifest["verifier"]["revision"],
+                        "d88ce5b60887bd612db66b2e46b6a0ee1f0255a8"
+                    );
+                    assert_eq!(
+                        replay["gate_sha256"],
+                        "9bbda9fb480bdd005a867540f0320c666da5749e402a5ddc53c59d11b268ba3d"
+                    );
+                    assert_eq!(
+                        digest("cuda.json"),
+                        "e089b4897a0b6130990bf30c84f2c84523b699bc479ae28a6897f12922599856"
+                    );
+                    assert_eq!(
+                        digest("matrix.json"),
+                        "47a2a38bf477ba96e9168faff750c5a4d7cd437e938611d0d96835a9cd6e5b42"
+                    );
+                }
                 assert_eq!(cuda_matrix::check(&gpu, &manifest).unwrap(), 8);
                 let sweep = rows(&gpu, "modal_sweep").unwrap();
                 assert_eq!(sweep.len(), 8);
@@ -1824,7 +1842,11 @@ mod tests {
                 }
                 assert_eq!(gpu["multi_gpu_smoke"]["verdict"], "PASS");
                 assert_eq!(gpu["multi_gpu_smoke"]["wheel_sha256"], hashes[wheel]);
-                (317, 35)
+                if version == "0.9.6" {
+                    (335, 41)
+                } else {
+                    (317, 35)
+                }
             }
             _ => panic!("unexpected candidate version {version}"),
         };
@@ -1876,6 +1898,13 @@ mod tests {
                 assert_eq!(row["total_tests"], 282);
                 assert_eq!(row["skipped"], expected_skipped);
                 assert_eq!(row["expected_failures"], 3);
+            } else if version == "0.9.6" {
+                let newest = py == "3.15.0";
+                assert_eq!(row["tests"], if newest { 335 } else { 336 });
+                assert_eq!(row["total_tests"], 382);
+                assert_eq!(row["skipped"], if newest { 44 } else { 43 });
+                assert_eq!(row["base_skipped"], if newest { 94 } else { 93 });
+                assert_eq!(row["expected_failures"], 3);
             } else if version == "0.9.5" {
                 let newest = py == "3.15.0";
                 assert_eq!(row["tests"], if newest { 317 } else { 321 });
@@ -1891,23 +1920,27 @@ mod tests {
             assert_eq!(row["checkout_rejected_and_restored"], true);
         }
         environments.sort_unstable();
-        assert_eq!(
-            environments,
-            [
-                ("3.11.14", "2.13.0+cpu"),
-                ("3.12.12", "2.13.0+cpu"),
-                ("3.13.18", "2.15.0+cpu"),
-                ("3.13.9", "2.13.0+cpu"),
-                ("3.14.0", "2.13.0+cpu"),
-                ("3.15.0", "2.13.0+cpu"),
-            ]
-        );
-        assert_eq!(jobs.len(), 6);
+        let mut expected = vec![
+            ("3.11.14", "2.13.0+cpu"),
+            ("3.12.12", "2.13.0+cpu"),
+            ("3.13.18", "2.15.0+cpu"),
+            ("3.13.9", "2.13.0+cpu"),
+            ("3.14.0", "2.13.0+cpu"),
+        ];
+        if version == "0.9.6" {
+            expected.push(("3.13.18", "2.14.1+cpu"));
+            expected.push(("3.15.0", "2.15.0+cpu"));
+        } else {
+            expected.push(("3.15.0", "2.13.0+cpu"));
+        }
+        expected.sort_unstable();
+        assert_eq!(environments, expected);
+        assert_eq!(jobs.len(), expected.len());
 
         assert_eq!(replay["profile"], "mcgill-v1r0-basic");
         assert_eq!(study["profile"], "mcgill-v1r0-basic");
         // ODAQ records the historical product checkout. The workflow pins the observer.
-        let historical = if version == "0.9.5" {
+        let historical = if matches!(version, "0.9.5" | "0.9.6") {
             "f22e46423100923636dc121b35275674caaffcab"
         } else {
             "491f4d35d0210c5cdd0daead2003980547bd8a46"
@@ -1917,7 +1950,7 @@ mod tests {
         maxima("CPU", &study["maximum_absolute_error_between_cpu_modes"]).unwrap();
         maxima("McGill", &study["maximum_absolute_error_from_original"]).unwrap();
         let mut identity = replay["candidate"].clone();
-        let include_odaq = !matches!(version, "0.9.2" | "0.9.3" | "0.9.4" | "0.9.5");
+        let include_odaq = !separate_odaq;
         assert_eq!(
             identity.as_object_mut().unwrap().remove("include_odaq"),
             Some(json!(include_odaq))
@@ -1930,7 +1963,7 @@ mod tests {
         for key in ["run_id", "run_attempt"] {
             assert_eq!(identity[key], manifest[key].to_string());
         }
-        if matches!(version, "0.9.2" | "0.9.3" | "0.9.4" | "0.9.5") {
+        if separate_odaq {
             assert_eq!(study["schema_version"], 2);
             assert_eq!(study["verdict"], "PASS");
             assert_eq!(study["verifier_sha"], manifest["verifier"]["revision"]);

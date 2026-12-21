@@ -42,7 +42,7 @@ An incomplete submission exits 2.
 We replay older submissions with their original checker and recipes. The
 [v0.9.0 fixtures](https://github.com/turian/verify2fmodel/blob/v0.9.0/verification/fixtures.json)
 contain 2 calibration, 2 window and 5 historical boundary cases.
-The [v0.9.1 through v0.9.5 fixtures](../verification/fixtures.json) require 8, 2 and 15
+The [v0.9.1 through v0.9.6 fixtures](../verification/fixtures.json) require 8, 2 and 15
 respectively under the same v1 format. Each requested stage needs all its rows.
 Separately, the [original wheel receipt](../results/torch2fmodel/0.9.0/independent.json)
 uses schema 1 for one stereo pair. The [schema 2 replay](../adapters/release/README.md#compare-portable-results-from-the-installed-wheel)
@@ -439,9 +439,9 @@ separate checks.
 
 ## Software citation
 
-For the current released suite we use the [v0.9.5 citation](https://github.com/turian/verify2fmodel/blob/v0.9.5/CITATION.cff)
-and [evidence](https://github.com/turian/verify2fmodel/tree/v0.9.5/results/torch2fmodel/0.9.5)
-(earlier release records remain under `results/torch2fmodel/0.9.0`–`0.9.4`).
+For the current released suite we use the [v0.9.6 citation](../CITATION.cff)
+and [evidence](../results/torch2fmodel/0.9.6/README.md)
+(earlier release records remain under `results/torch2fmodel/0.9.0`–`0.9.5`).
 We match the suite version in `CITATION.cff`, Cargo and Lake.
 The extracted Rust example has its own version.
 Run `make update-citation` to refresh the citation and `make cite` to print
