@@ -133,7 +133,7 @@ For nine samples, the McGill helper recorded inclusive bounds `[4, 8]`.
 Reflecting the forward rule gives `[4, 4]`. Both retain zero frames, so we
 compare the upper sample directly. The [post-merge run](https://github.com/turian/verify2fmodel/actions/runs/49541470646/job/152531497259)
 at [`dd16a0c`](https://github.com/turian/verify2fmodel/commit/dd16a0cd87759bd3c31034a2a7d5f907393aae28)
-also rejected the exclusive end 9. The [complete-window theorem](../formal/lean/ReverseEndpoint.lean#L105-L114)
+also rejected the exclusive end 9. The [complete-window theorem](../formal/lean/ReverseEndpoint.lean#L105-L120)
 `reverse_correct_any_length` covers every length. It gives the greatest
 qualifying complete window end, or no hit when none qualifies. For lengths
 1–4 it always gives no hit. McGill can use a partial window there.

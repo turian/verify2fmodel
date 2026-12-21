@@ -33,7 +33,7 @@ export TORCH2FMODEL_EXPECTED_VERSION=0.9.6
 ## Compare the historical and full-clip schedules
 
 This research comparison requires an **unreleased prototype**. Both wheels
-reported 0.9.6. The public wheel lacks `torch2fmodel.experimental`, and its
+reported 0.9.6, so we distinguish them by SHA-256. The public wheel lacks `torch2fmodel.experimental`, and its
 observer emits only the historical row for each `full-clip-inputs` pair. The [original measurement](https://github.com/turian/verify2fmodel/issues/412#issuecomment-7896312895)
 records the prototype wheel SHA-256 as
 `59a148e7826edf33dee0bb5c1252458e9f4249a97bb2cd740fbebe4bca832e37`.
