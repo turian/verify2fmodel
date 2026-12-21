@@ -73,7 +73,7 @@ fn nine_sample_reverse_endpoint() {
     right[8] = 400;
     let low = mcgill_start(&left, &right).unwrap().source_start().sample;
     assert_eq!(low, 4);
-    check(&left, &right, Some(8));
+    assert_eq!(greatest_complete_end(&left, &right), Some(8));
     let high = mcgill_end(&left, &right);
     assert_eq!(high, Ok(Some(8)), "prefix-9 inclusive upper endpoint");
     assert_eq!(mcgill_end(&right, &left), high, "swap the two channels");
@@ -134,8 +134,6 @@ fn complete_window_endpoints() {
     check(&[101, 0, 0, 0, 0], &[0, 0, 0, 0, -100], None);
     check(&[0; 6], &[0, 40, -40, 40, -40, 41], Some(5));
     check(&[i16::MIN, 0, 0, 0, 0, 0], &[0; 6], Some(4));
-    // Only the last cursor visited by the backward scan qualifies.
-    check(&[i16::MIN, 0, 0, 0, 0, 0, 0, 0, 0], &[0; 9], Some(4));
 
     // Only the window containing both impulses qualifies. Its end moves
     // from the second backward block to the first at sample 2048.

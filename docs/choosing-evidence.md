@@ -8,8 +8,8 @@ the original problem does that solve?
 
 | Question | Evidence we would seek |
 | --- | --- |
-| Can a partial last hop escape every scheduled window? | [Prove coverage for every length of at least 1,024 samples](../formal/lean/Model.lean#L37-L46). Check shorter inputs separately. |
-| Does a covered sample contribute? | Determine its weight in every retained window. [A Hann endpoint can have zero weight](../formal/lean/Model.lean#L360-L368). Test the actual read plan, padding and window with an impulse and a nearby interior control. |
+| Can a partial last hop escape every scheduled window? | [Prove coverage for every length of at least 1,024 samples](https://github.com/turian/verify2fmodel/blob/v0.9.6/formal/lean/Model.lean#L37-L46). We check shorter inputs separately. |
+| Does a covered sample contribute? | Determine its weight in every retained window. [A Hann endpoint can have zero weight](https://github.com/turian/verify2fmodel/blob/v0.9.6/formal/lean/Model.lean#L360-L368). Test the actual read plan, padding and window with an impulse and a nearby interior control. |
 | Does the contribution change a score? | Replay [the two schedules](../verification/README.md#compare-the-historical-and-full-clip-schedules). Inspect the retained frames, both features and the raw score before clipping. |
 | Does a changed score better predict perception? | Compare predictions against held-out listening judgments for the intended task. Agreement with McGill establishes compatibility on the tested cases. |
 
@@ -26,7 +26,7 @@ already covers that input.
 For [the extracted gate](../formal/aeneas/GateRefinement.lean), five signed
 samples are inputs. We can prove the threshold decision across the whole
 domain and break the proof by accepting equality. A scanner that skips the
-last window still passes this gate proof. Test the scanner with exactly one
+last window still passes this gate proof. We test the scanner with exactly one
 hit at its last cursor, and check the retained indices in the installed scorer.
 
 ## Decide whether to keep a proof
@@ -41,4 +41,5 @@ We keep short lemmas that support a larger result, establish a sharp bound,
 or connect the mathematics to code. Before retiring a proof, we check its
 callers, downstream imports, independent statement checks and negative
 controls. We preserve useful examples in executable tests and say exactly
-which guarantee we are giving up. A count of theorems cannot measure that loss.
+which guarantee we are giving up. We rerun the planted errors and check
+that each one still fails at the intended assertion. A count of theorems cannot measure that loss.
