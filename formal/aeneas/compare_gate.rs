@@ -52,7 +52,7 @@ fn register_modules_in(dir: &Path) -> Result {
     if lean_path.is_file() {
         let mut file = fs::read_to_string(&lean_path)?.replace("@[default_target]", "");
         file.push('\n');
-        for module in MODULES {
+        for module in MODULES.into_iter().chain(crate::scanner::MODULES.iter().copied()) {
             if module == "GateRefinement" {
                 file.push_str("@[default_target] ");
             }
@@ -71,7 +71,7 @@ fn register_modules_in(dir: &Path) -> Result {
                 file.push('\n');
             }
         }
-        for module in MODULES {
+        for module in MODULES.into_iter().chain(crate::scanner::MODULES.iter().copied()) {
             file.push_str(&format!("\n[[lean_lib]]\nname = \"{module}\"\n"));
         }
         fs::write(toml_path, file)?;
@@ -80,7 +80,7 @@ fn register_modules_in(dir: &Path) -> Result {
 }
 
 // Merge both streams before tee, and check both processes even for expected failures.
-fn comparator(log: &Path, args: &[&str], expected: i32) -> Result<String> {
+pub(crate) fn comparator(log: &Path, args: &[&str], expected: i32) -> Result<String> {
     let (reader, writer) = io::pipe()?;
     let mut lake = Command::new("lake")
         .arg("comparator")
@@ -316,7 +316,7 @@ mod tests {
         let lean_out = fs::read_to_string(lean_dir.join("lakefile.lean")).unwrap();
         assert!(!lean_out.contains("@[default_target] lean_lib Aeneas"));
         assert!(lean_out.contains("@[default_target] lean_lib GateRefinement\n"));
-        for module in MODULES {
+        for module in MODULES.into_iter().chain(crate::scanner::MODULES.iter().copied()) {
             assert!(lean_out.contains(&format!("lean_lib {module}\n")));
         }
         fs::remove_dir_all(lean_dir).unwrap();
@@ -331,7 +331,7 @@ mod tests {
         let toml_out = fs::read_to_string(toml_dir.join("lakefile.toml")).unwrap();
         assert!(toml_out.starts_with("defaultTargets = [\"GateRefinement\"]\n"));
         assert!(!toml_out.contains("defaultTargets = [\"Aeneas\"]"));
-        for module in MODULES {
+        for module in MODULES.into_iter().chain(crate::scanner::MODULES.iter().copied()) {
             assert!(toml_out.contains(&format!("name = \"{module}\"\n")));
         }
         fs::remove_dir_all(toml_dir).unwrap();
