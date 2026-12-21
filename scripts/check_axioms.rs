@@ -455,7 +455,7 @@ const STATEMENT_CHECKS_SPEC: FileSpec = FileSpec {
     rename_probe: Some("shortMcGillActive"),
 };
 
-const FILE_SPECS: [FileSpec; 38] = [
+const FILE_SPECS: [FileSpec; 39] = [
     FileSpec {
         path: PCM_BOUNDS,
         public_theorems: PCM_BOUNDS_PUBLIC,
@@ -708,6 +708,13 @@ const FILE_SPECS: [FileSpec; 38] = [
         private_theorems: &[],
         inline_prints: &["full_window_hit_refines"],
         rename_probe: Some("full_window_hit_refines"),
+    },
+    FileSpec {
+        path: "formal/scanner/ScannerRules.lean",
+        public_theorems: &[],
+        private_theorems: &[],
+        inline_prints: &[],
+        rename_probe: None,
     },
     FileSpec {
         path: "formal/scanner/WindowSpec.lean",

@@ -7,7 +7,7 @@ pub const MODULES: &[&str] = &[
     "McGillBlock", "McGillWinning", "Window", "WindowSpec", "Boundary", "Frame",
     "Complete", "Public", "PaperBounds", "PaperPublic", "UpperEndpoint",
     "Representation", "ReversePublic", "End", "PublicationClaim",
-    "ChannelSpec", "Channel", "ShortTail", "Outer", "PublicHistorical", "HistoricalClaim",
+    "ChannelSpec", "Channel", "ShortTail", "Outer", "ScannerRules", "PublicHistorical", "HistoricalClaim",
 ];
 
 struct Profile {

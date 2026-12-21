@@ -1,25 +1,8 @@
 import GateRules
+import ScannerRules
 import PcmStart
 
--- Independent block selection from global first hits, frozen with the claim.
-namespace McGillBlock
-def block (start : Nat) : Nat := start / 2044
-
-def combine (f : Nat → Nat → Nat) (a b : Option Nat) : Option Nat :=
-  Option.casesOn a b (fun x => Option.casesOn b (some x) (fun y => some (f x y)))
-
-def fromBoth (left right : Nat) : Nat :=
-  if block left = block right then max left right else min left right
-
-def onset : Option Nat → Option Nat → Option Nat := combine fromBoth
-def paperOnset : Option Nat → Option Nat → Option Nat := combine min
-
-def First (p : Nat → Prop) (o : Option Nat) : Prop :=
-  Option.casesOn o (∀ j, ¬ p j) (fun i => p i ∧ ∀ j, p j → i ≤ j)
-
-end McGillBlock
-
-open Aeneas Aeneas.Std
+open Aeneas Aeneas.Std Result
 
 namespace FirstSlice.Window
 
@@ -31,8 +14,6 @@ def hits (ch : Slice I16) (i : Nat) : Bool :=
   else false
 
 end FirstSlice.Window
-
-open Aeneas.Std Result
 
 namespace FirstSlice.Historical
 /-- Candidates are absolute starts of five samples wholly within [start, stop). -/
