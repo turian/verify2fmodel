@@ -94,3 +94,8 @@ jobs:
         run: |
           set -euo pipefail
           "$GITHUB_WORKSPACE/target/debug/check-refinement" --compare
+
+      - name: Replay the publication endpoints and historical forward scan
+        env:
+          CARGO_NET_OFFLINE: "true"
+        run: "$GITHUB_WORKSPACE/target/debug/check-refinement --scan"

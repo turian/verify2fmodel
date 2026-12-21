@@ -455,7 +455,7 @@ const STATEMENT_CHECKS_SPEC: FileSpec = FileSpec {
     rename_probe: Some("shortMcGillActive"),
 };
 
-const FILE_SPECS: [FileSpec; 19] = [
+const FILE_SPECS: [FileSpec; 39] = [
     FileSpec {
         path: PCM_BOUNDS,
         public_theorems: PCM_BOUNDS_PUBLIC,
@@ -578,6 +578,146 @@ const FILE_SPECS: [FileSpec; 19] = [
     },
     FileSpec {
         path: GATE_RULES,
+        public_theorems: &[],
+        private_theorems: &[],
+        inline_prints: &[],
+        rename_probe: None,
+    },
+    FileSpec {
+        path: "formal/scanner/Boundary.lean",
+        public_theorems: &["unequal_lengths", "short_tail_body", "scan_to"],
+        private_theorems: &[],
+        inline_prints: &[],
+        rename_probe: Some("unequal_lengths"),
+    },
+    FileSpec {
+        path: "formal/scanner/Channel.lean",
+        public_theorems: &["complete_channel_first"],
+        private_theorems: &[],
+        inline_prints: &["complete_channel_first"],
+        rename_probe: Some("complete_channel_first"),
+    },
+    FileSpec {
+        path: "formal/scanner/ChannelSpec.lean",
+        public_theorems: &[],
+        private_theorems: &[],
+        inline_prints: &[],
+        rename_probe: None,
+    },
+    FileSpec {
+        path: "formal/scanner/Complete.lean",
+        public_theorems: &["complete_body"],
+        private_theorems: &["frameAction_spec"],
+        inline_prints: &["complete_body"],
+        rename_probe: Some("complete_body"),
+    },
+    FileSpec {
+        path: "formal/scanner/End.lean",
+        public_theorems: &["public_end_agrees"],
+        private_theorems: &[],
+        inline_prints: &["public_end_agrees"],
+        rename_probe: Some("public_end_agrees"),
+    },
+    FileSpec {
+        path: "formal/scanner/Frame.lean",
+        public_theorems: &["earliest_covers", "earliest_le_of_covers"],
+        private_theorems: &[],
+        inline_prints: &[],
+        rename_probe: Some("earliest_covers"),
+    },
+    FileSpec {
+        path: "formal/scanner/HistoricalClaim.lean",
+        public_theorems: &["public_refines"],
+        private_theorems: &[],
+        inline_prints: &[],
+        rename_probe: Some("public_refines"),
+    },
+    FileSpec {
+        path: "formal/scanner/Outer.lean",
+        public_theorems: &["public_blocks"],
+        private_theorems: &["choose_spec", "block_end", "later_none", "extend_quiet"],
+        inline_prints: &["public_blocks"],
+        rename_probe: Some("public_blocks"),
+    },
+    FileSpec {
+        path: "formal/scanner/PaperBounds.lean",
+        public_theorems: &[],
+        private_theorems: &[],
+        inline_prints: &[],
+        rename_probe: None,
+    },
+    FileSpec {
+        path: "formal/scanner/PaperPublic.lean",
+        public_theorems: &["public_agrees"],
+        private_theorems: &["head_filter", "lower_eq_head"],
+        inline_prints: &["public_agrees"],
+        rename_probe: Some("public_agrees"),
+    },
+    FileSpec {
+        path: "formal/scanner/Public.lean",
+        public_theorems: &["public_first", "public_none", "public_aligned"],
+        private_theorems: &["lenValue", "aligned_length", "public_of_loop", "skip_miss"],
+        inline_prints: &["public_aligned", "public_first", "public_none"],
+        rename_probe: Some("public_first"),
+    },
+    FileSpec {
+        path: "formal/scanner/PublicHistorical.lean",
+        public_theorems: &["public_onset", "public_refines"],
+        private_theorems: &["channel_gate", "local_first"],
+        inline_prints: &["public_refines", "public_onset"],
+        rename_probe: Some("public_onset"),
+    },
+    FileSpec {
+        path: "formal/scanner/PublicationClaim.lean",
+        public_theorems: &["public_agrees", "public_end_agrees"],
+        private_theorems: &[],
+        inline_prints: &[],
+        rename_probe: Some("public_agrees"),
+    },
+    FileSpec {
+        path: "formal/scanner/Representation.lean",
+        public_theorems: &["decode_encode", "magnitude_encode", "reference_length", "window_agrees", "mem_starts_iff"],
+        private_theorems: &["take_five"],
+        inline_prints: &[],
+        rename_probe: Some("decode_encode"),
+    },
+    FileSpec {
+        path: "formal/scanner/ReversePublic.lean",
+        public_theorems: &["reverseSlice_val", "reverseSlice_len", "reverse_public_agrees"],
+        private_theorems: &["fiveSampleHit_reverse", "mirror_channel", "mirror_stereo", "qualifies_iff_stereo"],
+        inline_prints: &["reverse_public_agrees"],
+        rename_probe: Some("reverseSlice_val"),
+    },
+    FileSpec {
+        path: "formal/scanner/ShortTail.lean",
+        public_theorems: &["covered_short_none"],
+        private_theorems: &["tailSum_mono", "budget_of_miss"],
+        inline_prints: &["covered_short_none"],
+        rename_probe: Some("covered_short_none"),
+    },
+    FileSpec {
+        path: "formal/scanner/UpperEndpoint.lean",
+        public_theorems: &["high_iff_greatest", "absent_iff_no_window"],
+        private_theorems: &["backward_eq_last", "backward_some_iff", "high_eq_last"],
+        inline_prints: &["high_iff_greatest", "absent_iff_no_window"],
+        rename_probe: Some("high_iff_greatest"),
+    },
+    FileSpec {
+        path: "formal/scanner/Window.lean",
+        public_theorems: &["full_window_hit_refines"],
+        private_theorems: &[],
+        inline_prints: &["full_window_hit_refines"],
+        rename_probe: Some("full_window_hit_refines"),
+    },
+    FileSpec {
+        path: "formal/scanner/ScannerRules.lean",
+        public_theorems: &[],
+        private_theorems: &[],
+        inline_prints: &[],
+        rename_probe: None,
+    },
+    FileSpec {
+        path: "formal/scanner/WindowSpec.lean",
         public_theorems: &[],
         private_theorems: &[],
         inline_prints: &[],
@@ -1180,6 +1320,8 @@ fn is_challenge_statement(statement: &str) -> bool {
 fn expected_challenge_theorems(name: &str) -> Option<&'static [&'static str]> {
     if name == GATE_CHALLENGE {
         Some(GATE_CHALLENGE_PUBLIC)
+    } else if matches!(name, "formal/scanner/PublicationClaim.lean" | "formal/scanner/HistoricalClaim.lean") {
+        FILE_SPECS.iter().find(|spec| spec.path == name).map(|spec| spec.public_theorems)
     } else {
         None
     }
@@ -1288,11 +1430,11 @@ fn check_escapes(root: &Path) -> Audit<()> {
                 &reason,
             )?;
         }
-        if challenge_theorems.is_some() {
+        if let Some(expected) = challenge_theorems {
             let extra_stub = format!("{source}\ntheorem extra_stub : True := by sorry\n");
             require_rejection(
                 escape_free_with_challenge_theorems(name, &extra_stub, challenge_theorems),
-                &format!("{name}: expected 2 challenge sorry stubs, found 3"),
+                &format!("{name}: expected {} challenge sorry stubs, found {}", expected.len(), expected.len() + 1),
             )?;
         }
         for altered in [

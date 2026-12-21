@@ -253,7 +253,7 @@ that overlaps the active interval. Clause 4 leaves the end-padding policy for
 finite files underspecified. Our Rust scanner in
 [`formal/rust/src/lib.rs`](formal/rust/src/lib.rs#L67-L70) allows right padding
 for all frame starts before EOF. We [prove the extracted five-sample gate](formal/aeneas/GateRefinement.lean)
-for one complete PCM16 window on one channel. We [test the scanner and frame selection](formal/rust/tests/differential.rs)
+for one complete PCM16 window on one channel. We [check the extracted scanners](docs/scanner.md) and [test the scanner and frame selection](formal/rust/tests/differential.rs)
 separately. For a signal with late activity, both the
 complete-frame and right-padded zero-origin grids selected frames 6–12.
 [McGill, audioeval-rs and PyEvalAudio retained 7–11, and Seabass retained 7–10](https://github.com/turian/torch2fmodel/tree/main/experiments/upstream-paper#results-on-four-pinned-implementations).

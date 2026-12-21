@@ -2,6 +2,7 @@
 //! Keep extract beside this binary.
 mod compare_gate;
 mod controls;
+mod scanner;
 
 use std::collections::BTreeMap;
 use std::env;
@@ -564,7 +565,8 @@ fn main() -> Result<()> {
     match args.as_slice() {
         [] => check_refinement(),
         [flag] if flag == "--compare" => compare_gate::compare(),
-        _ => Err("usage: check-refinement [--compare]".into()),
+        [flag] if flag == "--scan" => scanner::check(),
+        _ => Err("usage: check-refinement [--compare|--scan]".into()),
     }
 }
 

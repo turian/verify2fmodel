@@ -1,0 +1,42 @@
+# Which Rust scan does the proof cover?
+
+We regenerate two translations from [the verifier source](../formal/rust/src/lib.rs).
+[The replay](../formal/aeneas/scanner.rs) follows the gate checks in
+[the extraction workflow](../.github/workflows/extraction.yml). We adapted the
+[archived proofs](https://github.com/turian/torch2fmodel/tree/95d8be291ab04e21fb3537c4ced9b7a5f407d3e1/experiments/first-slice/aeneas)
+and [publication definitions](https://github.com/turian/torch2fmodel/tree/95d8be291ab04e21fb3537c4ced9b7a5f407d3e1/research/publications-only)
+to the current gate, PCM magnitude and McGill block definitions. We omit
+the archived fixed-hop examples and unrelated helpers.
+
+* [Publication claim](../formal/scanner/PublicationClaim.lean).
+  For aligned signed PCM16 slices, the [onset](../formal/scanner/PaperPublic.lean)
+  and [inclusive end](../formal/scanner/End.lean) correspond to the first and last
+  complete five-sample hits. Comparator checks the onset frame
+  formula `i / 1024 - 1` with saturating subtraction. We check coverage and
+  minimality when we build [Frame.lean](../formal/scanner/Frame.lean).
+  Those two lemmas are outside the independent Comparator targets.
+  The high endpoint assumes the caller reverses both channels. The proof relates
+  planar signed inputs to an offset-binary stereo list. It includes silence
+  and files shorter than five samples.
+* [Historical claim](../formal/scanner/HistoricalClaim.lean).
+  For aligned channels of at least five samples, the [forward scan](../formal/scanner/PublicHistorical.lean)
+  selects the later available channel start in the first active block and reports
+  both channel starts. The onset can lag the earliest channel by up to 2,043
+  samples. A hit at zero is distinct from absence in this Rust result.
+
+We freeze the statements and definitions separately from the solutions.
+The challenge files contain statement stubs for Comparator only.
+We require all six kernel receipts, accept a provable narrowing to identical
+channels against its matching challenge and require the original challenge
+to reject it. We omit each scan’s last cursor, change overlap rounding and choose
+the earlier channel in separate Rust mutations. We require the
+[native observations](../formal/scanner/cursors.rs) to change, regenerate
+the translation and check the affected proof fails. We restore the source,
+compare the translation byte for byte and repeat the kernel replay.
+The gate already checks equality at 200 counts.
+
+We trust the pinned translation and primitive semantics. Rust tests cover
+mismatched channels, historical short inputs and the tight delay witness.
+The historical upper endpoint, final retained indices, installed PyTorch
+code, signal processing and listener preference are outside these theorems.
+See [the scanner investigation](https://github.com/turian/verify2fmodel/issues/423).
