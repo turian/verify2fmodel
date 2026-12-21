@@ -16,9 +16,11 @@ or five historical cases is incomplete for that stage with this manifest.
 
 ## Replay the released scorer
 
-We build `score-laws` on a worker and install the
+On a worker we run `cargo build --locked --bin score-laws` and install the
 [0.9.6 wheel](https://github.com/turian/torch2fmodel/releases/tag/v0.9.6)
-in an isolated environment. We point `verifier` at the binary, `wheel` at
+in an isolated environment. The wheel SHA-256 is
+`7fea34e7aa0f0e4c7074a2c9ff05ed06b271ae646525ae1cc4cdcc6f9e5ac12f`.
+We point `verifier` at the binary, `wheel` at
 that archive and `observer` at [the tagged observer](https://github.com/turian/torch2fmodel/blob/v0.9.6/experiments/verification/score_laws.py)
 in a separate checkout. The historical observer runs on CPU.
 
@@ -43,6 +45,8 @@ together in a separate environment. We record the new wheel digest, point
 (`cpu` or `cuda`) with the same version and pipeline settings.
 
 ```sh
+set -o pipefail
+export TORCH2FMODEL_EXPECTED_VERSION=0.9.6
 "$verifier" full-clip-inputs | python -IB "$observer" "$wheel" "$device" | "$verifier" full-clip-check
 ```
 

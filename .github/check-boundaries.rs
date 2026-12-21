@@ -52,6 +52,7 @@ const SUITES: [(&str, &[&str]); 5] = [
         &[
             "nine_sample_reverse_endpoint",
             "complete_window_endpoints",
+            "publications_end_from_reversed_short_and_mismatched",
             "short_and_mismatched_inputs",
         ],
     ),
