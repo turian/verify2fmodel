@@ -37,3 +37,9 @@ updates:
       cargo-updates:
         applies-to: version-updates
         patterns: ["*"]
+  - package-ecosystem: "cargo"
+    directory: "/weekly"
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 14

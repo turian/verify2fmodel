@@ -1,6 +1,8 @@
 name: Replay pinned McGill C AFsp-v9r0 under ASan, UBSan, and FPE traps
 
 on:
+  schedule:
+    - cron: '37 4 * * 0'
   workflow_dispatch:
   pull_request:
     paths: &inputs
