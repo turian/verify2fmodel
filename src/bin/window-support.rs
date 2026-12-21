@@ -81,9 +81,8 @@ fn check(case: &Case, obs: &Observation) -> Result<(usize, usize)> {
     if obs.pcm != [digest(&case.reference), digest(&case.test)] {
         return Err("input digest".into());
     }
-    if obs.reads.len() != 2 * case.stop || obs.calls.len() != obs.reads.len() {
-        return Err("missing or extra read or transform".into());
-    }
+    if obs.reads.len() != 2 * case.stop { return Err("read count".into()); }
+    if obs.calls.len() != obs.reads.len() { return Err("transform count".into()); }
     let n = case.test.len();
     let mut all = vec![false; n];
     let mut retained = vec![false; n];
@@ -139,20 +138,23 @@ fn controls(case: &Case, obs: &mut Observation) -> Result<()> {
     let dropped_hop = check(case, obs);
     obs.calls.extend(calls);
     obs.reads.extend(reads);
-    if dropped_hop.is_ok() { return Err("accepted a dropped hop".into()); }
+    if dropped_hop.unwrap_err() != "read count" { return Err("accepted a dropped hop".into()); }
     let last = obs.calls.pop().ok_or("missing positive control")?;
     let missing = check(case, obs);
     obs.calls.push(last);
-    if missing.is_ok() { return Err("accepted missing transform".into()); }
+    if missing.unwrap_err() != "transform count" { return Err("accepted missing transform".into()); }
     for (k, offset, wrong) in [(1, 0, 1.0), (1, 2047, 1.0), (1, 1024, 0.0), (3, 1023, 0.0)] {
         let saved = obs.calls[k].weighted[0][0][offset];
         obs.calls[k].weighted[0][0][offset] = wrong;
         let verdict = check(case, obs);
         obs.calls[k].weighted[0][0][offset] = saved;
-        if verdict.is_ok() { return Err(format!("accepted wrong coefficient {k}/{offset}")); }
+        let location = format!("test frame {} offset {offset}:", k / 2);
+        if !verdict.unwrap_err().starts_with(&location) {
+            return Err(format!("unexpected rejection for {k}/{offset}"));
+        }
     }
     check(case, obs)?;
-    println!("Rejected missing transform, changed endpoints, lost overlap and lost final sample, then restored");
+    println!("Rejected dropped hop, missing transform, changed endpoints, lost overlap and lost final sample, then restored");
     Ok(())
 }
 
@@ -175,6 +177,7 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let saved: serde_json::Value = serde_json::from_str(include_str!("../../verification/frame_edges.json"))?;
     let mut base = None;
     let mut counts = [0usize; 5];
+    let mut smallest = [f64::INFINITY; 3];
     for c in &cases {
         let mut row: Observation = serde_json::from_str(&lines.next().ok_or("missing observation")??)?;
         let (all, stored) = check(c, &row).map_err(|e| format!("{}: {e}", c.label))?;
@@ -185,6 +188,15 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
             let (features, scores) = base.ok_or("missing silence baseline")?;
             let changed = [true, all > 0, features != row.features, scores[0] != row.scores[0],
                            scores[1] != row.scores[1]];
+            let deltas = [
+                (features[0][0] - row.features[0][0]).abs().max((features[0][1] - row.features[0][1]).abs()),
+                (scores[0] - row.scores[0]).abs(),
+                (scores[1] - row.scores[1]).abs(),
+            ];
+            for (minimum, delta) in smallest.iter_mut().zip(deltas) {
+                if delta > 0.0 { *minimum = (*minimum).min(delta); }
+            }
+            if all > 0 && !changed[2] { println!("Weighted without feature change: {}", c.label); }
             if all == 0 && changed[2..].contains(&true) { return Err(format!("{} bypassed window", c.label).into()); }
             for (count, yes) in counts.iter_mut().zip(changed) { *count += usize::from(yes); }
         } else {
@@ -201,6 +213,7 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         }
     }
     if lines.next().is_some() || !child.wait()?.success() { return Err("extra row or worker failure".into()); }
+    println!("Smallest nonzero absolute differences (max feature, raw, clipped): {smallest:?}");
     println!("{} cases. Pulses, weighted, features changed, raw changed, clipped changed: {counts:?}", cases.len());
     Ok(())
 }
