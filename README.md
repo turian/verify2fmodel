@@ -16,6 +16,8 @@ only when every requested case passes.
 
 [Use the verifier with Rust or Lean](#use-the-verifier) · [0.9.5 technical report (draft, unpublished)](docs/report/report.md) ([HTML](docs/report/index.html)) · [Scientific findings & benchmarks](docs/scientific-findings.md) · [Reference bugs](docs/reference-bugs.md)
 
+[How we choose between proofs, executable tests and listening studies](docs/choosing-evidence.md)
+
 ## Background
 
 The [2f-model](https://www.audiolabs-erlangen.de/resources/2019-WASPAA-SEBASS)
@@ -248,9 +250,11 @@ score difference on this signal.
 We [read the specification](https://github.com/turian/torch2fmodel/blob/main/research/publications-only/spec.md#reference-samples-and-frame-coordinates)
 (clause 3) as retaining every candidate frame on the chosen zero-origin grid
 that overlaps the active interval. Clause 4 leaves the end-padding policy for
-finite files underspecified. Our verified Rust scanner in
+finite files underspecified. Our Rust scanner in
 [`formal/rust/src/lib.rs`](formal/rust/src/lib.rs#L67-L70) allows right padding
-for all frame starts before EOF. For a signal with late activity, both the
+for all frame starts before EOF. We [prove the extracted five-sample gate](formal/aeneas/GateRefinement.lean)
+for one complete PCM16 window on one channel. We [test the scanner and frame selection](formal/rust/tests/differential.rs)
+separately. For a signal with late activity, both the
 complete-frame and right-padded zero-origin grids selected frames 6–12.
 [McGill, audioeval-rs and PyEvalAudio retained 7–11, and Seabass retained 7–10](https://github.com/turian/torch2fmodel/tree/main/experiments/upstream-paper#results-on-four-pinned-implementations).
 All seven frames fit physically inside the recording, which rules out end
