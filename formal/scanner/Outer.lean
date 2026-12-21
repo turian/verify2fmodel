@@ -25,6 +25,19 @@ def BlockReport (l r : Slice I16) : pcm_start.McGillStart → Prop
     FirstIn r b.val (min (b.val + 2048) l.val.length) ar ∧
     Later al ar = some s.sample.val ∧ s.frame.val = s.sample.val / 1024
 
+-- Keep the two McGillStart matches together as in the frozen challenge.
+def Observed : pcm_start.McGillStart → Option Nat
+  | .ZeroSentinel => none
+  | .Hit s _ _ _ => some s.sample.val
+
+-- Keep the intermediate result match out of public_refines' module so Lean
+-- generates the same matcher name for the public statement on both sides.
+def OnsetReport (l r : Slice I16) (expected : Option Nat)
+    (out : core.result.Result pcm_start.McGillStart pcm_start.LengthMismatch) : Prop :=
+  match out with
+  | .Err _ => False
+  | .Ok x => BlockReport l r x ∧ Observed x = expected
+
 private def choose (al ar : Option Usize) : Result (Option Usize) :=
   match al with
   | none => match ar with | none => ok none | some _ => ok ar

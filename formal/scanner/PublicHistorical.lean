@@ -47,19 +47,14 @@ private theorem local_first (ch : Slice I16) (b : Usize) (a : Option Usize)
     have low := ((sameBlock j).mpr ⟨hj.1, hj.2.1⟩).1
     exact Bool.noConfusion ((prior j low before).symm.trans hj.2.2)
 
-def Observed : pcm_start.McGillStart → Option Nat
-  | .ZeroSentinel => none
-  | .Hit s _ _ _ => some s.sample.val
-
 /-- For equal-length decoded channels with at least five samples, the historical
 Rust result matches the independent selection from the channels' first complete
 qualifying windows. The output tag distinguishes a hit at zero from absence. -/
 theorem public_onset (l r : Slice I16) (aligned : l.len = r.len) (long : 5 ≤ l.val.length)
     (firstL firstR : Option Nat)
     (fl : McGillBlock.First (Qualifies l) firstL) (fr : McGillBlock.First (Qualifies r) firstR) :
-    pcm_start.mcgill_start l r ⦃ out => match out with
-      | .Err _ => False
-      | .Ok x => BlockReport l r x ∧ Observed x = McGillBlock.onset firstL firstR ⦄ := by
+    pcm_start.mcgill_start l r ⦃ out => OnsetReport l r (McGillBlock.onset firstL firstR) out ⦄ := by
+  unfold OnsetReport
   have equal : r.val.length = l.val.length := (congrArg (fun k : Usize => k.val) aligned).symm
   apply WP.spec_mono (public_blocks l r aligned (channel_gate l long) (channel_gate r (by omega)))
   intro out report
@@ -110,6 +105,7 @@ theorem public_refines (l r : Slice I16) (aligned : l.len = r.len) (long : 5 ≤
   obtain ⟨b, hb⟩ := McGillBlock.first_exists (Qualifies r)
   apply WP.spec_mono (public_onset l r aligned long a b ha hb)
   intro out h
+  unfold OnsetReport at h
   cases out with
   | Err _ => exact h.elim
   | Ok x =>

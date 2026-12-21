@@ -11,7 +11,10 @@ the archived fixed-hop examples and unrelated helpers.
 * [Publication claim](../formal/scanner/PublicationClaim.lean).
   For aligned signed PCM16 slices, the [onset](../formal/scanner/PaperPublic.lean)
   and [inclusive end](../formal/scanner/End.lean) correspond to the first and last
-  complete five-sample hits. The onset frame is the earliest overlapping hop.
+  complete five-sample hits. Comparator checks the onset frame
+  formula `i / 1024 - 1` with saturating subtraction. We check coverage and
+  minimality when we build [Frame.lean](../formal/scanner/Frame.lean).
+  Those two lemmas are outside the independent Comparator targets.
   The high endpoint assumes the caller reverses both channels. The proof relates
   planar signed inputs to an offset-binary stereo list. It includes silence
   and files shorter than five samples.
@@ -25,7 +28,7 @@ We freeze the statements and definitions separately from the solutions.
 The challenge files contain statement stubs for Comparator only.
 We require all six kernel receipts, accept a provable narrowing to identical
 channels against its matching challenge and require the original challenge
-to reject it. We omit the last cursor, change overlap rounding and choose
+to reject it. We omit each scan’s last cursor, change overlap rounding and choose
 the earlier channel in separate Rust mutations. We require the
 [native observations](../formal/scanner/cursors.rs) to change, regenerate
 the translation and check the affected proof fails. We restore the source,

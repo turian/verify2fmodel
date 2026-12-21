@@ -12,6 +12,7 @@ pub const MODULES: &[&str] = &[
 
 struct Profile {
     entry: &'static str,
+    digest: &'static str,
     claim: &'static str,
     solution: &'static str,
     targets: &'static [&'static str],
@@ -23,6 +24,7 @@ struct Profile {
 
 const PAPER: Profile = Profile {
     entry: "publications_end_from_reversed",
+    digest: "e3bf833fae96370e2813702585948d450e203835f634bcfb818e5575802761ce",
     claim: "PublicationClaim",
     solution: "End",
     targets: &["FirstSlice.PaperRepresentation.public_agrees",
@@ -33,6 +35,7 @@ const PAPER: Profile = Profile {
 };
 const HISTORICAL: Profile = Profile {
     entry: "mcgill_start",
+    digest: "a0015d56b4c91f6596c1ef2dc58bf64b890071e3ae2747aecb7172a1c2613730",
     claim: "HistoricalClaim",
     solution: "PublicHistorical",
     targets: &["FirstSlice.Historical.public_refines"],
@@ -69,7 +72,7 @@ fn native(work: &Path, expected: &str) -> Result<()> {
     if !output.status.success() || answer.trim() != expected {
         return Err(format!("expected {expected}, got {answer} {}", String::from_utf8_lossy(&output.stderr)).into());
     }
-    println!("Last start, historical block winner and overlapping frame: {expected}");
+    println!("Last start, historical block winner, overlapping frame and right hit: {expected}");
     Ok(())
 }
 
@@ -92,6 +95,9 @@ fn profile(work: &Path, p: &Profile) -> Result<()> {
     let source = work.join("rust/src/lib.rs");
     let original = fs::read_to_string(&source)?;
     let baseline = extract(work, p.entry)?;
+    if hash(Path::new("PcmStart.lean"))? != p.digest {
+        return Err(format!("unexpected translation of {}", p.entry).into());
+    }
     accept(work, &format!("{}-original", p.claim))?;
 
     let solution = format!("{}.lean", p.module);
@@ -112,10 +118,13 @@ fn profile(work: &Path, p: &Profile) -> Result<()> {
     fs::write(&solution, &proof)?;
 
     let changes: &[(&str, &str, &str, &str)] = match p.entry {
-        "mcgill_start" => &[("if l > r", "if l < r", "Some(1) 0 0", "Outer")],
+        "mcgill_start" => &[
+            ("if l > r", "if l < r", "Some(1) 0 0 Some(1)", "Outer"),
+            ("while end - i >= WINDOW", "while end - i > WINDOW", "Some(1) 0 0 None", "Channel"),
+        ],
         _ => &[
-            ("while left.len() - i >= WINDOW", "while left.len() - i > WINDOW", "None 1 0", "Complete"),
-            ("else { hop - 1 }", "else { hop }", "Some(1) 1 1", "Complete"),
+            ("while left.len() - i >= WINDOW", "while left.len() - i > WINDOW", "None 1 0 Some(1)", "Complete"),
+            ("else { hop - 1 }", "else { hop }", "Some(1) 1 1 Some(1)", "Complete"),
         ],
     };
     for &(old, new, answer, module) in changes {
@@ -133,7 +142,7 @@ fn profile(work: &Path, p: &Profile) -> Result<()> {
         }
         println!("The changed Rust branch {new} failed in {module} with witness {answer}");
         fs::write(&source, &original)?;
-        native(work, "Some(1) 1 0")?;
+        native(work, "Some(1) 1 0 Some(1)")?;
         if extract(work, p.entry)? != baseline {
             return Err("restoration changed the generated module".into());
         }
@@ -164,7 +173,7 @@ pub fn check() -> Result<()> {
         fs::copy(root.join("rust").join(name), rust.join(name))?;
     }
     fs::copy(root.join("scanner/cursors.rs"), rust.join("examples/cursors.rs"))?;
-    native(&work, "Some(1) 1 0")?;
+    native(&work, "Some(1) 1 0 Some(1)")?;
     profile(&work, &PAPER)?;
     profile(&work, &HISTORICAL)?;
     run(Command::new("sha256sum").arg("--check").arg(temp.join("backend.sha256")))
