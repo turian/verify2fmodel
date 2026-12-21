@@ -15,7 +15,12 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # Keep the weekly event out of the release evidence selected by workflow ID.
+  extraction:
+    uses: ./.github/workflows/extraction.yml
+
   generate:
+    name: Property and differential checks
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -32,11 +37,12 @@ jobs:
         run: |
           cargo install cargo-fuzz --locked --version 0.13.2
           rustup toolchain install nightly-2026-11-25 --profile minimal
-          cargo +nightly-2026-11-25 fuzz run --fuzz-dir weekly differential -- -runs=100000 -max_len=48 -seed=$((GITHUB_RUN_ID % 2147483647 + 1)) -print_final_stats=1 > "$RUNNER_TEMP/differential.log" 2>&1
+          cargo +nightly-2026-11-25 fuzz run --fuzz-dir weekly differential -- -runs=100000 -max_len=48 -seed=$((GITHUB_RUN_ID % 2147483647 + 1)) -print_final_stats=1 > "$RUNNER_TEMP/differential.log" 2>&1 || { echo "::error::Differential run failed. Replay this revision with the same run ID on a private worker."; exit 1; }
           grep -E '^stat::number_of_executed_units:[[:space:]]+100000$' "$RUNNER_TEMP/differential.log"
           git diff --exit-code -- weekly/Cargo.lock
 
   bounded:
+    name: Kani decision check
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -46,12 +52,13 @@ jobs:
       - name: Check the production decision with Kani and CBMC
         run: |
           cargo install --locked kani-verifier --version 0.68.0
-          curl -fsSL --retry 2 https://github.com/model-checking/kani/releases/download/kani-0.68.0/kani-0.68.0-x86_64-unknown-linux-gnu.tar.gz -o "$RUNNER_TEMP/kani.tar.gz"
+          curl --proto '=https' --proto-redir '=https' -fsSL --retry 2 https://github.com/model-checking/kani/releases/download/kani-0.68.0/kani-0.68.0-x86_64-unknown-linux-gnu.tar.gz -o "$RUNNER_TEMP/kani.tar.gz"
           echo "32e2b484d73ede0bbf64a2cf0879c4259422497d8aec4ee67d448de9ae7843d3  $RUNNER_TEMP/kani.tar.gz" | sha256sum -c -
           cargo kani setup --use-local-bundle "$RUNNER_TEMP/kani.tar.gz"
           kani weekly/bounds.rs --harness decision
 
   mutations:
+    name: Mutation audit with nextest
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -61,9 +68,9 @@ jobs:
       - name: Verify and stage the pinned tools
         working-directory: ${{ runner.temp }}
         run: |
-          curl -fsSL --retry 2 https://github.com/sourcefrog/cargo-mutants/releases/download/v27.1.0/cargo-mutants-x86_64-unknown-linux-gnu.tar.gz -o mutants.tgz
+          curl --proto '=https' --proto-redir '=https' -fsSL --retry 2 https://github.com/sourcefrog/cargo-mutants/releases/download/v27.1.0/cargo-mutants-x86_64-unknown-linux-gnu.tar.gz -o mutants.tgz
           echo "dfe6dc37d0342c891d2829b5a695aa57c2d0edecef7e7d0399a30cc6e206411e  mutants.tgz" | sha256sum -c -
-          curl -fsSL --retry 2 https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.154/cargo-nextest-0.9.154-x86_64-unknown-linux-gnu.tar.gz -o nextest.tgz
+          curl --proto '=https' --proto-redir '=https' -fsSL --retry 2 https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.154/cargo-nextest-0.9.154-x86_64-unknown-linux-gnu.tar.gz -o nextest.tgz
           echo "4168dffaa1d41dd9490c7027e4f59fe654d0a139cebcc96bf418d42c7c4b0e31  nextest.tgz" | sha256sum -c -
           tar xzf mutants.tgz cargo-mutants
           tar xzf nextest.tgz cargo-nextest
@@ -78,6 +85,7 @@ jobs:
           if [ "$status" -eq 2 ] && jq -e '.missed > 0' mutants.out/outcomes.json; then echo "::warning::Review surviving mutations in this job"; else exit "$status"; fi
 
   sensitivity:
+    name: Verrou rounding sensitivity
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -89,7 +97,7 @@ jobs:
       - name: Build the pinned Verrou source
         working-directory: ${{ runner.temp }}
         run: |
-          curl -fsSL --retry 2 https://github.com/edf-hpc/verrou/releases/download/v2.7.0/valgrind-3.26.0_verrou-2.7.0.tar.gz -o verrou.tgz
+          curl --proto '=https' --proto-redir '=https' -fsSL --retry 2 https://github.com/edf-hpc/verrou/releases/download/v2.7.0/valgrind-3.26.0_verrou-2.7.0.tar.gz -o verrou.tgz
           echo "e5e9d8b24d324515417c2c134ae76d5dd566835219d64af0fa66f652c1d66af7  verrou.tgz" | sha256sum -c -
           mkdir source
           tar -xzf verrou.tgz --strip-components=1 -C source
@@ -106,4 +114,5 @@ jobs:
           cmp native nearest
           ./verrou/bin/valgrind --tool=verrou --rounding-mode=random --vr-seed=303 ./calibration > perturbed
           test "$(wc -l < perturbed)" -eq 5
+          if cmp -s native perturbed; then echo "::error::Perturbation control was ineffective"; exit 1; fi
           paste native perturbed

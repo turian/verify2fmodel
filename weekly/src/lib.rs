@@ -8,7 +8,7 @@ pub fn check(input: [i16; 5], offset: u16) {
     let sum: u64 = input.iter().map(|&x| u64::from(x.unsigned_abs())).sum();
     let [a, b, c, d, e] = input;
     assert_eq!(model::five_sample_hit(a, b, c, d, e), sum > 200);
-    // Include both sides of the 2048-sample block boundary.
+    // Include both sides of the 2048-sample frame boundary.
     let mut channel = vec![0; usize::from(offset % 4098)];
     channel.extend(input);
     let other = vec![0; channel.len()];
@@ -22,7 +22,9 @@ pub fn check(input: [i16; 5], offset: u16) {
         assert_eq!(hit.map(|h| (h.sample, h.frame)), first.map(|k| (k, (k / 1024).saturating_sub(1))));
     }
     channel.reverse();
-    assert_eq!(model::publications_end_from_reversed(&channel, &other).unwrap(), end);
+    for (l, r) in [(&channel, &other), (&other, &channel)] {
+        assert_eq!(model::publications_end_from_reversed(l, r).unwrap(), end);
+    }
 }
 
 #[cfg(test)]
@@ -32,9 +34,10 @@ mod tests {
     use proptest::array::uniform5;
 
     #[test]
-    fn rejects_wrong_priority_or_threshold() {
+    fn distinguishes_an_inclusive_threshold() {
         check([-40; 5], 2044);
-        assert!(!model::five_sample_hit(-40, -40, -40, -40, -40));
+        let inclusive = [-40_i16; 5].iter().map(|x| x.unsigned_abs()).sum::<u16>() >= 200;
+        assert_ne!(model::five_sample_hit(-40, -40, -40, -40, -40), inclusive);
         check([0, 0, 0, 0, 201], 2048);
         check([i16::MIN; 5], 4096);
     }
