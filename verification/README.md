@@ -14,16 +14,33 @@ We pin the fixture manifest with the checker revision. The v1 format is
 unchanged. A submission covering only the earlier two calibration cases
 or five historical cases is incomplete for that stage with this manifest.
 
+## Replay the released scorer
+
+We build `score-laws` on a worker and install the
+[0.9.6 wheel](https://github.com/turian/torch2fmodel/releases/tag/v0.9.6)
+in an isolated environment. We point `verifier` at the binary, `wheel` at
+that archive and `observer` at [the tagged observer](https://github.com/turian/torch2fmodel/blob/v0.9.6/experiments/verification/score_laws.py)
+in a separate checkout. The historical observer runs on CPU.
+
+```sh
+set -o pipefail
+export TORCH2FMODEL_EXPECTED_VERSION=0.9.6
+"$verifier" inputs | python -IB "$observer" "$wheel" | "$verifier" check
+```
+
 ## Compare the historical and full-clip schedules
 
-We build `score-laws` on a worker and use the paired
-[torch2fmodel observer](https://github.com/turian/torch2fmodel/issues/529)
-from a separately pinned checkout with an isolated installation of the
-candidate wheel. We set `TORCH2FMODEL_EXPECTED_VERSION=0.9.6`.
-With `verifier` pointing to the binary, `observer` to
-`experiments/verification/score_laws.py` and `wheel` to the installed
-archive, we enable pipeline failure propagation and run the following for
-each device (`cpu` or `cuda`).
+This research comparison requires an **unreleased prototype**. Both wheels
+reported 0.9.6. The public wheel lacks `torch2fmodel.experimental`, and its
+observer emits one historical row. The [original measurement](https://github.com/turian/verify2fmodel/issues/412#issuecomment-7896312895)
+records the prototype wheel SHA-256 as
+`59a148e7826edf33dee0bb5c1252458e9f4249a97bb2cd740fbebe4bca832e37`.
+
+For a new comparison we use the [prototype source](https://github.com/turian/torch2fmodel/tree/1308af7cd1cd0a7480cff69e4ccb654d7b380506)
+and [two-schedule observer](https://github.com/turian/torch2fmodel/blob/1308af7cd1cd0a7480cff69e4ccb654d7b380506/experiments/verification/score_laws.py)
+together in a separate environment. We record the new wheel digest, point
+`wheel` and `observer` at those artifacts and run once per `device`
+(`cpu` or `cuda`) with the same version and pipeline settings.
 
 ```sh
 "$verifier" full-clip-inputs | python -IB "$observer" "$wheel" "$device" | "$verifier" full-clip-check
@@ -32,8 +49,7 @@ each device (`cpu` or `cuda`).
 We check the [two McGill runs](../docs/reference-bugs.md#what-changes-when-we-include-silence)
 in order, including the input hashes, retained counts, profile name, both
 features and both scores. We reject an unchanged zero-frame ceiling even
-if we replace its count with the expected 46. We leave the earlier
-`inputs` and `check` modes available for wheels without full-clip scoring.
+if we replace its count with the expected 46.
 
 ## Replay on a worker
 

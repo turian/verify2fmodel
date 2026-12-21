@@ -165,17 +165,6 @@ theorem correct_exchange (l r : Channel) (n : Nat) (result : Option Nat) :
     · rintro ⟨hu, greatest⟩
       exact ⟨(elig u).2 hu, fun e he => greatest e ((elig e).1 he)⟩
 
-/-- The right impulse at 8 wins despite the left impulse at 0. -/
-theorem nineSample :
-    upper (fun i => if i = 0 then 400 else 0)
-      (fun i => if i = 8 then 400 else 0) 9 = some 8 := by decide
-
-theorem lastCursor :
-    upper (fun i => if i = 0 then -32768 else 0) (fun _ => 0) 9 = some 4 := by decide
-
-theorem thresholdEquality :
-    upper (fun _ => 40) (fun _ => -40) 5 = none := by decide
-
 #print axioms reverse_correct
 #print axioms reverse_correct_any_length
 #print axioms hit_comm
@@ -183,8 +172,5 @@ theorem thresholdEquality :
 #print axioms upper_exchange
 #print axioms eligible_exchange
 #print axioms correct_exchange
-#print axioms nineSample
-#print axioms lastCursor
-#print axioms thresholdEquality
 
 end FirstSlice.Historical

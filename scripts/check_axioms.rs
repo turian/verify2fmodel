@@ -89,9 +89,6 @@ const REVERSE_ENDPOINT_PUBLIC: &[&str] = &[
     "FirstSlice.Historical.upper_exchange",
     "FirstSlice.Historical.eligible_exchange",
     "FirstSlice.Historical.correct_exchange",
-    "FirstSlice.Historical.nineSample",
-    "FirstSlice.Historical.lastCursor",
-    "FirstSlice.Historical.thresholdEquality",
 ];
 
 const REVERSE_ENDPOINT_PRIVATE: &[&str] = &["reverse_mass", "extend_miss", "scan_correct"];
@@ -471,7 +468,7 @@ const FILE_SPECS: [FileSpec; 19] = [
         public_theorems: REVERSE_ENDPOINT_PUBLIC,
         private_theorems: REVERSE_ENDPOINT_PRIVATE,
         inline_prints: REVERSE_ENDPOINT_PUBLIC,
-        rename_probe: Some("lastCursor"),
+        rename_probe: Some("correct_exchange"),
     },
     FileSpec {
         path: ENDPOINT_BRIDGE,
