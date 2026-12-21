@@ -109,9 +109,9 @@ implementation selects and how it processes them.
   [batched gradients exceeded tolerance](https://github.com/turian/verify2fmodel/blob/main/docs/comparison.md#what-failed-on-our-wheel)
   at 29,165 of 131,072 samples on CPU and 59,804 on an A100 compared with
   [individual CPU gradients](https://github.com/turian/torch2fmodel/issues/250).
-  In [torch2fmodel 0.9.5](results/torch2fmodel/0.9.5/evidence.json), sustained
+  In [torch2fmodel 0.9.6](results/torch2fmodel/0.9.6/evidence.json), sustained
   and asymmetric CPU gradients passed with 0 failed coordinates, while
-  [sustained samplewise CUDA gradients](results/torch2fmodel/0.9.5/cuda.json)
+  [sustained samplewise CUDA gradients](results/torch2fmodel/0.9.6/cuda.json)
   still differed at 41,954–46,720 of 131,072 coordinates across eight GPUs.
 - **Batching can slow CPU scoring.** In a [single-thread benchmark](https://github.com/turian/torch2fmodel/blob/main/docs/performance.md),
   we scored eight 1.37-second stereo pairs. Throughput fell from 28.1 pairs
@@ -282,9 +282,9 @@ On a sustained stereo signal, we compared
 individual CPU gradients in historical torch2fmodel 0.9.0. Of 131,072 sample
 positions, 29,165 exceeded tolerance on CPU and 59,804 on an NVIDIA A100.
 Separate directional derivative checks with fixed branch decisions passed.
-In [torch2fmodel 0.9.5](results/torch2fmodel/0.9.5/evidence.json), sustained
+In [torch2fmodel 0.9.6](results/torch2fmodel/0.9.6/evidence.json), sustained
 and asymmetric CPU gradients passed with zero failed coordinates, while
-[sustained samplewise CUDA gradients](results/torch2fmodel/0.9.5/cuda.json)
+[sustained samplewise CUDA gradients](results/torch2fmodel/0.9.6/cuda.json)
 still differed at 41,954 or 46,720 of 131,072 coordinates across eight GPUs.
 
 ### CPU and GPU can make different detector decisions
@@ -322,7 +322,7 @@ two L40S GPUs passed. We kept the original activity boundaries.
 For silent or very short inputs we check how many frames contributed before
 interpreting a score.
 
-The [torch2fmodel 0.9.6 qualification record](https://github.com/turian/verify2fmodel/tree/v0.9.6/results/torch2fmodel/0.9.6)
+The [torch2fmodel 0.9.6 qualification record](results/torch2fmodel/0.9.6/README.md)
 links the source, both distribution hashes, test environments, numerical
 differences and failures (earlier records remain at
 [0.9.0](results/torch2fmodel/0.9.0/README.md),
@@ -338,7 +338,7 @@ outside this study.
 | Check | Evidence and limits |
 | --- | --- |
 | [Installed wheel](results/torch2fmodel/0.9.6/matrix.json) | Seven Linux environments each passed 41 quickstart examples and checked 15 module origins. With the metrics extra we ran 382 tests in each environment. Python 3.11–3.14 passed 336 and skipped 43. Python 3.15 passed 335 and skipped 44. Each run had three expected failures. |
-| [CPU scoring](results/torch2fmodel/0.9.6/evidence.json) | Both scalar and batch calls matched 182/182 SASSEC targets across 14 references (max abs 2.85 × 10⁻¹⁴ against McGill). We checked 2,748 retained frames on six pairs, five mono cases with a duplicated stereo control, five frozen-challenge cases (763 retained frames) and full sustained and asymmetric CPU gradients (all passed with zero failed coordinates). |
+| [CPU scoring](results/torch2fmodel/0.9.6/evidence.json) | Both scalar and batch calls matched 182/182 SASSEC targets across 14 references (maximum absolute error below 2.85 × 10⁻¹⁴ against McGill). We checked 2,748 retained frames on six pairs, five mono cases with a duplicated stereo control, five frozen-challenge cases (763 retained frames) and full sustained and asymmetric CPU gradients (all passed with zero failed coordinates). |
 | [Independent wheel replay](results/torch2fmodel/0.9.6/independent.json) | A synthetic stereo pair gave 64 reads, 63 retained frames and the expected features and score. An altered scorer failed. Restoring the original installation restored agreement. |
 | [ODAQ v1 and BSU](results/torch2fmodel/0.9.6/odaq.json) | We compared 210 trials across 22 references and 121,191 retained frames. The scalar and batch CPU scores agreed exactly. On 194 fresh pairs the largest absolute score difference from McGill was about 2.1316 × 10⁻¹⁴ points. We used no listener ratings. |
 | [CUDA comparisons](results/torch2fmodel/0.9.6/cuda.json) | All eight GPUs passed 182 SASSEC pairs, six traces and both asymmetric gradient checks. Cases A, B and C first differed at frame 85 in band 101. Cases D and E passed. The sustained raw gradient differed at 41,954 or 46,720 of 131,072 coordinates. All 16 tests on two L40S GPUs passed. |
@@ -408,8 +408,8 @@ It prints a PASS or FAIL line for each case and names the first differing field.
 It exits 0 when every requested case passes, 1 on a mismatch and 2 on an
 incomplete or invalid submission. Omitted stages are reported as `NOT MEASURED`.
 To check another implementation, we build its inputs from the matching
-[input recipes](https://github.com/turian/verify2fmodel/blob/v0.9.6/verification/fixtures.json)
-and write its observations in the [JSONL format](https://github.com/turian/verify2fmodel/blob/v0.9.6/verification/README.md#submit-observations).
+[input recipes](verification/fixtures.json)
+and write its observations in the [JSONL format](verification/README.md#submit-observations).
 
 ### Lean
 

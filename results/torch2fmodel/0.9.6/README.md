@@ -12,7 +12,9 @@ The [independent replay](independent.json) used a [separate observer](https://gi
 
 ## How closely did the CPU scores match McGill on ODAQ?
 
-We compared [210 trials](odaq.json) across 22 references and 121,191 retained frames. On a 32-vCPU Debian 13 worker we ran all 194 distinct pairs through McGill PQevalAudio Basic v1r0 with GNU Octave 9.4.0. We reused no answers. The comparison took 43 min 34 s, including 6 min 16 s for CPU scoring and 36 min 2 s for McGill.
+We compared [210 trials](odaq.json) across 22 references and 121,191 retained frames. On a 32-vCPU worker we ran all 194 distinct pairs through McGill PQevalAudio Basic v1r0 with GNU Octave 9.4.0. We reused no answers. The comparison took 43 min 34 s, including 6 min 16 s for CPU scoring and 36 min 2 s for McGill.
+
+We checked the existing input files against the manifest digest before scoring. The receipt lists the dataset and revision as `unknown` because the worker used those files without downloading the dataset. We recomputed every McGill answer.
 
 Scalar and batch CPU scores agreed exactly. The maximum absolute differences from McGill were approximately 2.8422 × 10⁻¹⁴ for AvgModDiff1B, 4.4409 × 10⁻¹⁶ for ADBB and 2.1316 × 10⁻¹⁴ points for both raw and clipped scores. We used no listener ratings. The results measure agreement with the reference implementation.
 

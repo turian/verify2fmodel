@@ -112,7 +112,7 @@ fn gradients(entry: &Value, failed: bool, version: &str) -> Result<(), String> {
             }
         }
         if failure {
-            // These are recorded failures. They vary with the hardware and run.
+            // These are recorded failures. The observed counts vary between releases.
             let sku = entry["sku"].as_str();
             let larger = match version {
                 "0.9.6" => matches!(sku, Some("A100-40GB" | "L40S" | "RTX-PRO-6000")),
@@ -297,6 +297,18 @@ fn the_new_archive_keeps_its_own_devices_and_cannot_pass_cuda() {
     ))
     .unwrap();
     assert_eq!(check(&gpu, &manifest).unwrap(), 8);
+    let mut relabeled = manifest.clone();
+    relabeled["version"] = json!("1.0.0");
+    relabeled["artifacts"]["torch2fmodel-1.0.0-py3-none-any.whl"] =
+        manifest["artifacts"]["torch2fmodel-0.9.6-py3-none-any.whl"].clone();
+    assert!(check(&gpu, &relabeled).unwrap_err().contains("manifest"));
+
+    let mut altered = gpu.clone();
+    altered["modal_sweep"][1]["gradients"][0]["raw"]["failed"] = json!(46720);
+    assert!(check(&altered, &manifest)
+        .unwrap_err()
+        .contains("failure witness changed"));
+
     let runtime = &mut gpu["modal_sweep"][1]["runtime"];
     assert_eq!(runtime["gpu"], "NVIDIA A10");
     runtime["gpu"] = json!("NVIDIA A10G");

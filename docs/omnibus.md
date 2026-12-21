@@ -439,8 +439,8 @@ separate checks.
 
 ## Software citation
 
-For the current released suite we use the [v0.9.6 citation](https://github.com/turian/verify2fmodel/blob/v0.9.6/CITATION.cff)
-and [evidence](https://github.com/turian/verify2fmodel/tree/v0.9.6/results/torch2fmodel/0.9.6)
+For the current released suite we use the [v0.9.6 citation](../CITATION.cff)
+and [evidence](../results/torch2fmodel/0.9.6/README.md)
 (earlier release records remain under `results/torch2fmodel/0.9.0`–`0.9.5`).
 We match the suite version in `CITATION.cff`, Cargo and Lake.
 The extracted Rust example has its own version.
