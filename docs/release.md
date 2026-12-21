@@ -222,6 +222,12 @@ hardware, environment or observed failure pattern before updating these checks.
 cargo run --locked --bin release -- --cuda-check "$receipt_dir/cuda.json" --require-structured
 ```
 
+For [0.9.6](../results/torch2fmodel/0.9.6/README.md) we bind the new source
+and wheel to their own device records. We observed a 72-SM A10 and two L40S
+devices. The A10 and RTX PRO 6000 exchanged gradient failure counts relative
+to the A10G and RTX PRO 6000 runs in 0.9.5. We check the exact observations
+for each release separately. Both archives fail all eight comparisons.
+
 The command audits evidence and reports the failure count. For example,
 the [0.9.5 archive](../results/torch2fmodel/0.9.5/cuda.json) records **eight
 failed configurations**. Where a consumer requires full CUDA parity, we add
