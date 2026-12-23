@@ -1,0 +1,208 @@
+//! Generate sparse stereo references and check the frames chosen by the installed wheel.
+//! The observer receives recipes only. We keep the expected rule and wrong rules here.
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::{collections::BTreeMap, env, fs::File, io::{BufRead, BufReader, Write},
+          process::{Command, Stdio}};
+
+const WHEEL: &str = "7fea34e7aa0f0e4c7074a2c9ff05ed06b271ae646525ae1cc4cdcc6f9e5ac12f";
+const PROFILE: &str = "mcgill-basic-v1r0";
+const HOP: usize = 1024;
+const LENGTHS: [usize; 18] = [1, 2, 4, 5, 6, 9, 1023, 1024, 1028, 2043, 2044, 2045, 2048, 2049,
+                              3072, 4096, 5000, 8192];
+const LEVELS: [i16; 7] = [100, 200, 201, -201, 500, i16::MAX, i16::MIN];
+
+type Pulses = BTreeMap<usize, i16>;
+/// Inclusive endpoints and the half-open range of retained frames.
+type Answer = (usize, usize, usize, usize);
+
+struct Case { samples: usize, channels: [Pulses; 2] }
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Rule {
+    Historical, InclusiveThreshold, EarlierStart, EarlierEnd, IgnoreShort, WrapMinimum,
+    WideStride, ExclusiveEnd,
+}
+const WRONG: [Rule; 7] = [Rule::InclusiveThreshold, Rule::EarlierStart, Rule::EarlierEnd,
+    Rule::IgnoreShort, Rule::WrapMinimum, Rule::WideStride, Rule::ExclusiveEnd];
+
+/// SplitMix64. We need a replayable stream here, not cryptographic randomness.
+struct Stream(u64);
+impl Stream {
+    fn below(&mut self, n: usize) -> usize {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        ((z ^ (z >> 31)) % n as u64) as usize
+    }
+}
+
+/// Starts of qualifying windows. A file shorter than five samples is one window.
+fn hits(pulses: &Pulses, samples: usize, rule: Rule) -> Vec<usize> {
+    let width = samples.min(5);
+    if samples == 0 || (width < 5 && rule == Rule::IgnoreShort) { return Vec::new(); }
+    let limit = if rule == Rule::InclusiveThreshold { 199 } else { 200 };
+    let mut starts: Vec<usize> = pulses.keys()
+        .flat_map(|&at| at.saturating_sub(width - 1)..=at.min(samples - width)).collect();
+    starts.sort_unstable();
+    starts.dedup();
+    starts.retain(|&start| {
+        let sum: i64 = pulses.range(start..start + width).map(|(_, &x)| {
+            if rule == Rule::WrapMinimum { i64::from(x.wrapping_abs()) } else { i64::from(x).abs() }
+        }).sum();
+        sum > limit
+    });
+    starts
+}
+
+/// The start uses the first active 2,048-sample block, advancing by 2,044. The
+/// end is the last qualifying window in either channel. We deliberately leave
+/// the backward block traversal out, so agreement also tests that it is immaterial.
+fn answer(case: &Case, rule: Rule) -> Answer {
+    let found = case.channels.each_ref().map(|p| hits(p, case.samples, rule));
+    let stride = if rule == Rule::WideStride { 2048 } else { 2044 };
+    let width = case.samples.min(5);
+    let mut low = 0;
+    for begin in (0..case.samples).step_by(stride) {
+        let end = (begin + 2048).min(case.samples);
+        let firsts = found.iter()
+            .filter_map(|h| h.iter().copied().find(|&s| s >= begin && s + width <= end));
+        let chosen = if rule == Rule::EarlierStart { firsts.min() } else { firsts.max() };
+        if let Some(start) = chosen { low = start; break; }
+    }
+    let lasts = found.iter().filter_map(|h| h.last().map(|s| s + width - 1));
+    let high = if rule == Rule::EarlierEnd { lasts.min() } else { lasts.max() }.unwrap_or(0);
+    let first = low / HOP;
+    let stop = if rule == Rule::ExclusiveEnd { high / HOP } else { (high + 1) / HOP };
+    (low, high, first, stop.max(first))
+}
+
+fn cases(seed: u64, count: usize) -> Vec<Case> {
+    let pulse = |samples, left: &[(usize, i16)], right: &[(usize, i16)]| Case {
+        samples, channels: [left.iter().copied().collect(), right.iter().copied().collect()],
+    };
+    // One small input for each wrong rule, independent of the seed.
+    let mut all = vec![
+        pulse(6, &[], &[]),
+        pulse(2048, &[(0, 200), (2047, 201)], &[]),
+        pulse(4096, &[(0, 201)], &[(1500, 201), (4095, 201)]),
+        pulse(4, &[(1, 201)], &[]),
+        pulse(2048, &[(0, i16::MIN), (2047, 500)], &[]),
+        pulse(8192, &[(2044, 100), (2048, 101), (8191, 201)], &[]),
+        pulse(1024, &[(1023, 201)], &[]),
+    ];
+    let mut stream = Stream(seed);
+    for _ in 0..count {
+        let samples = if stream.below(4) == 0 { 1 + stream.below(9000) }
+            else { LENGTHS[stream.below(LENGTHS.len())] };
+        let channels = [(); 2].map(|()| (0..stream.below(4)).map(|_| {
+            let near = [0, 4, 1023, 1024, 2040, 2043, 2044, 2047, 2048, 4087, 4092,
+                        samples.saturating_sub(5), samples - 1];
+            let pick = stream.below(near.len() + 6);
+            let at = near.get(pick).copied().unwrap_or_else(|| stream.below(samples));
+            (at.min(samples - 1), LEVELS[stream.below(LEVELS.len())])
+        }).collect());
+        all.push(Case { samples, channels });
+    }
+    all
+}
+
+fn digest(case: &Case) -> String {
+    let mut bytes = vec![0u8; 4 * case.samples];
+    for (channel, pulses) in case.channels.iter().enumerate() {
+        for (&at, level) in pulses {
+            let offset = 4 * at + 2 * channel;
+            bytes[offset..offset + 2].copy_from_slice(&level.to_le_bytes());
+        }
+    }
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+fn recipe(case: &Case) -> Value {
+    let [left, right] = case.channels.each_ref().map(|pulses| {
+        pulses.iter().map(|(&at, &level)| json!([at, at + 1, level])).collect::<Vec<_>>()
+    });
+    json!({"samples": case.samples, "left": left, "right": right})
+}
+
+fn compare(case: &Case, row: &Value, rule: Rule) -> Result<(), String> {
+    let (low, high, first, stop) = answer(case, rule);
+    let frames: Vec<usize> = (first..stop).collect();
+    if row["input_sha256"] != json!(digest(case)) { return Err("different input".into()); }
+    if row["start"] != json!(low) { return Err(format!("start {}, expected {low}", row["start"])); }
+    if row["end"] != json!(high) { return Err(format!("end {}, expected {high}", row["end"])); }
+    if row["retained"] != json!(frames) {
+        return Err(format!("frames {}, expected {first}..{stop}", row["retained"]));
+    }
+    Ok(())
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let [python, script, wheel, seed]: [String; 4] = env::args().skip(1).collect::<Vec<_>>()
+        .try_into().map_err(|_| "expected isolated Python, observer, wheel, seed")?;
+    let cases = cases(seed.parse()?, 3000);
+    let inputs: Vec<Value> = cases.iter().enumerate().map(|(i, case)| {
+        json!({"id": i, "profile": PROFILE, "stage": "boundary", "recipe": recipe(case)})
+    }).collect();
+    let path = std::path::PathBuf::from(env::var("RUNNER_TEMP")?).join(format!("endpoints-{seed}.json"));
+    let mut file = File::create_new(&path)?;
+    serde_json::to_writer(&mut file, &inputs)?;
+    file.flush()?;
+    drop(file);
+    let mut child = Command::new(python).args(["-IB", &script, &wheel, "--portable"])
+        .stdin(File::open(path)?).stdout(Stdio::piped()).spawn()?;
+    let mut lines = BufReader::new(child.stdout.take().ok_or("missing output")?).lines();
+    let header: Value = serde_json::from_str(&lines.next().ok_or("missing identity")??)?;
+    if header["revision"] != WHEEL { return Err("wrong wheel digest".into()); }
+    let mut rows: Vec<Value> = Vec::new();
+    for line in lines { rows.push(serde_json::from_str(&line?)?); }
+    if !child.wait()?.success() || rows.len() != cases.len() {
+        return Err("worker failure or incomplete observations".into());
+    }
+    for (i, (case, row)) in cases.iter().zip(&rows).enumerate() {
+        if row["id"] != json!(i) { return Err("reordered observations".into()); }
+        compare(case, row, Rule::Historical)
+            .map_err(|e| format!("seed {seed}, case {i}: {e}. Input: {}", recipe(case)))?;
+    }
+    let silent = cases.iter().filter(|c| c.channels.iter()
+        .all(|p| hits(p, c.samples, Rule::Historical).is_empty())).count();
+    let empty = rows.iter().filter(|r| r["retained"] == json!([])).count();
+    println!("Seed {seed}: {} cases agree. {silent} without a hit, {empty} without a retained frame",
+             cases.len());
+    // The same observations must contradict each wrong rule.
+    for rule in WRONG {
+        let caught = cases.iter().zip(&rows).filter(|(c, r)| compare(c, r, rule).is_err()).count();
+        let frames = cases.iter().filter(|c| {
+            let (a, b) = (answer(c, Rule::Historical), answer(c, rule));
+            (a.2..a.3) != (b.2..b.3) && !(a.2 >= a.3 && b.2 >= b.3)
+        }).count();
+        println!("{rule:?}: contradicted by {caught} cases, {frames} with a different frame list");
+        if caught == 0 { return Err(format!("the sample cannot distinguish {rule:?}").into()); }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn directed_inputs_distinguish_every_wrong_rule() {
+        let directed = cases(0, 0);
+        for rule in WRONG {
+            assert!(directed.iter().any(|c| answer(c, rule) != answer(c, Rule::Historical)), "{rule:?}");
+        }
+    }
+
+    #[test]
+    fn known_historical_answers() {
+        let one = |samples, left: &[(usize, i16)], right: &[(usize, i16)]| answer(&Case {
+            samples, channels: [left.iter().copied().collect(), right.iter().copied().collect()],
+        }, Rule::Historical);
+        assert_eq!(one(9, &[(0, 400)], &[(8, 400)]), (4, 8, 0, 0));
+        assert_eq!(one(4, &[(1, 201)], &[]), (0, 3, 0, 0));
+        assert_eq!(one(1024, &[(1023, 201)], &[]), (1019, 1023, 0, 1));
+        assert_eq!(one(5000, &[], &[]), (0, 0, 0, 0));
+    }
+}

@@ -1,6 +1,8 @@
 name: Check positive analysis weights on the released CPU wheel
 
 on:
+  schedule:
+    - cron: '47 3 * * 0'
   workflow_dispatch:
   pull_request:
     paths: &inputs
@@ -10,6 +12,7 @@ on:
       - rust-toolchain.toml
       - adapters/release/sync-runtime.rs
       - src/bin/window-support.rs
+      - src/bin/endpoint-sweep.rs
       - verification/spectral_samples.rs
       - verification/frame_edges.json
   push:
@@ -43,7 +46,8 @@ jobs:
           enable-cache: false
       - name: Install the locked CPU runtime and the hash-pinned wheel
         run: |
-          cargo build --locked --bin sync-runtime --bin window-support
+          cargo build --locked --bin sync-runtime --bin window-support --bin endpoint-sweep
+          cargo test --locked --bin endpoint-sweep
           target/debug/sync-runtime observer
           cd "$RUNNER_TEMP"
           curl --proto '=https' -fsS --retry 2 -O https://files.pythonhosted.org/packages/e8/f0/2374019866d681cf9299f2434d2a605d72f42a65fdf19a66af97dea31d73/torch2fmodel-0.9.6-py3-none-any.whl
@@ -54,3 +58,10 @@ jobs:
           target/debug/window-support "$RUNNER_TEMP/env/bin/python"
           observer/experiments/verification/observe_window.py
           "$RUNNER_TEMP/torch2fmodel-0.9.6-py3-none-any.whl"
+      - name: Compare retained frames on fixed and rotating references
+        run: |
+          for seed in 20261223 "$GITHUB_RUN_ID"; do
+            target/debug/endpoint-sweep "$RUNNER_TEMP/env/bin/python" \
+              observer/experiments/verification/observe_gate.py \
+              "$RUNNER_TEMP/torch2fmodel-0.9.6-py3-none-any.whl" "$seed"
+          done
