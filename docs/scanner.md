@@ -40,10 +40,14 @@ mismatched channels, historical short inputs and the tight delay witness.
 The historical upper endpoint, final retained indices, installed PyTorch
 code, signal processing and listener preference are outside these theorems.
 
-## Does the installed scorer choose the same frames?
+## Does the installed frame selector follow the same rule?
 
-We test this link with [generated references](../src/bin/endpoint-sweep.rs) on
-the released CPU wheel. The independent rule returns the start from the first
+We call the public `mcgill_frames` selector in the released CPU wheel on
+[generated references](../src/bin/endpoint-sweep.rs). The waveform scorer
+shares its internal range calculation through a separate read plan. This sweep
+does not observe that route, so a mistake confined to the read plan would pass.
+We observe the scorer's actual reads on 121 mono cases in
+[the window check](../src/bin/window-support.rs). The independent rule returns the start from the first
 active block and the end from the last qualifying window in either channel. A
 file of one to four samples counts as one window. The backward block positions
 do not enter this rule. Agreement therefore also tests that they are immaterial.
@@ -53,7 +57,8 @@ and prove the [greatest complete end](../formal/lean/ReverseEndpoint.lean) in th
 [The workflow](../.github/workflows/window-support.yml) replays one fixed and
 one new seed weekly and compares both endpoints and every retained index. The
 same observations must contradict seven wrong rules, including an earlier
-channel, a different block stride and a lost final sample. This is finite evidence
-about one wheel on CPU. It covers frame selection before any signal processing.
+channel, a different block stride and a lost final sample. Ignoring files under
+five samples changes the reported endpoints but never the retained frames. This
+is finite evidence about one selector on CPU, before any signal processing.
 
 See [the scanner investigation](https://github.com/turian/verify2fmodel/issues/423).

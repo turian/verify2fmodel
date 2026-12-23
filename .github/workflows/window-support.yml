@@ -1,4 +1,4 @@
-name: Check positive analysis weights on the released CPU wheel
+name: Check frame selection and analysis weights on the released CPU wheel
 
 on:
   schedule:
