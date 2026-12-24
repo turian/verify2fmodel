@@ -149,10 +149,39 @@ fn compare(case: &Case, row: &Row, rule: Rule) -> Result<(), String> {
     Ok(())
 }
 
+/// Replay each seed in its own observer process, side by side. The observer uses one
+/// Torch thread, so two seeds fit on a hosted runner.
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let [python, script, wheel, seed]: [String; 4] = env::args().skip(1).collect::<Vec<_>>()
-        .try_into().map_err(|_| "expected isolated Python, observer, wheel, seed")?;
-    let cases = cases(seed.parse()?, 3000);
+    let args: Vec<String> = env::args().skip(1).collect();
+    let [python, script, wheel, seeds @ ..] = args.as_slice() else {
+        return Err(USAGE.into());
+    };
+    if seeds.is_empty() { return Err(USAGE.into()); }
+    let seeds = seeds.iter().map(|s| s.parse()).collect::<Result<Vec<u64>, _>>()?;
+    all_seeds(&seeds, |seed| observe(python, script, wheel, seed).map_err(|e| e.to_string()))
+}
+
+const USAGE: &str = "expected isolated Python, observer, wheel, one or more seeds";
+
+/// Run every seed and print the reports in the order given. Any failure fails the run.
+fn all_seeds(seeds: &[u64], run: impl Fn(u64) -> Result<String, String> + Sync) -> Result<(), Box<dyn std::error::Error>> {
+    let results: Vec<Result<String, String>> = std::thread::scope(|scope| {
+        let run = &run;
+        let running: Vec<_> = seeds.iter().map(|&seed| scope.spawn(move || run(seed))).collect();
+        running.into_iter().map(|one| one.join().unwrap_or_else(|_| Err("a seed panicked".into()))).collect()
+    });
+    let mut failures = Vec::new();
+    for (seed, result) in seeds.iter().zip(results) {
+        match result {
+            Ok(report) => print!("{report}"),
+            Err(error) => failures.push(format!("seed {seed} failed: {error}")),
+        }
+    }
+    if failures.is_empty() { Ok(()) } else { Err(failures.join("; ").into()) }
+}
+
+fn observe(python: &str, script: &str, wheel: &str, seed: u64) -> Result<String, Box<dyn std::error::Error>> {
+    let cases = cases(seed, 3000);
     let inputs: Vec<Value> = cases.iter().enumerate().map(|(i, case)| {
         json!({"id": i, "profile": PROFILE, "stage": "boundary", "recipe": recipe(case)})
     }).collect();
@@ -161,16 +190,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     serde_json::to_writer(&mut file, &inputs)?;
     file.flush()?;
     drop(file);
-    let mut child = Command::new(python).args(["-IB", &script, &wheel, "--portable"])
+    let mut child = Command::new(python).args(["-IB", script, wheel, "--portable"])
         .stdin(File::open(path)?).stdout(Stdio::piped()).spawn()?;
     let lines = BufReader::new(child.stdout.take().ok_or("missing output")?).lines()
         .collect::<Result<Vec<_>, _>>()?;
     if !child.wait()?.success() { return Err("worker failure".into()); }
-    verify(seed.parse()?, &cases, &lines)
+    verify(seed, &cases, &lines)
 }
 
 /// Check the observer's whole output: its identity, then one row for each case.
-fn verify(seed: u64, cases: &[Case], lines: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+fn verify(seed: u64, cases: &[Case], lines: &[String]) -> Result<String, Box<dyn std::error::Error>> {
     let (identity, observed) = lines.split_first().ok_or("missing identity")?;
     let header: Header = records::decode(identity.as_bytes())?;
     if header.revision != WHEEL { return Err("wrong wheel digest".into()); }
@@ -185,7 +214,7 @@ fn verify(seed: u64, cases: &[Case], lines: &[String]) -> Result<(), Box<dyn std
     let silent = cases.iter().filter(|c| c.channels.iter()
         .all(|p| hits(p, c.samples, Rule::Historical).is_empty())).count();
     let empty = rows.iter().filter(|r| r.retained.is_empty()).count();
-    println!("Seed {seed}: {} cases agree. {silent} without a hit, {empty} without a retained frame",
+    let mut report = format!("Seed {seed}: {} cases agree. {silent} without a hit, {empty} without a retained frame\n",
              cases.len());
     // The same observations must contradict each wrong rule.
     for rule in WRONG {
@@ -194,15 +223,31 @@ fn verify(seed: u64, cases: &[Case], lines: &[String]) -> Result<(), Box<dyn std
             let (a, b) = (answer(c, Rule::Historical), answer(c, rule));
             (a.2..a.3) != (b.2..b.3) && !(a.2 >= a.3 && b.2 >= b.3)
         }).count();
-        println!("{rule:?}: contradicted by {caught} cases, {frames} with a different frame list");
+        report += &format!("{rule:?}: contradicted by {caught} cases, {frames} with a different frame list\n");
         if caught == 0 { return Err(format!("the sample cannot distinguish {rule:?}").into()); }
     }
-    Ok(())
+    Ok(report)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_seed_runs_and_any_failure_fails_the_run() {
+        let ran = std::sync::Mutex::new(Vec::new());
+        let run = |bad: u64| all_seeds(&[1, 2], |seed| {
+            ran.lock().unwrap().push(seed);
+            if seed == bad { Err("planted".into()) } else { Ok(String::new()) }
+        });
+        run(0).unwrap();
+        for bad in [1, 2] {
+            let error = run(bad).unwrap_err().to_string();
+            assert_eq!(error, format!("seed {bad} failed: planted"));
+        }
+        assert_eq!(ran.lock().unwrap().len(), 6);
+        assert!(all_seeds(&[1], |_| panic!("planted")).is_err());
+    }
 
     #[test]
     fn directed_inputs_distinguish_every_wrong_rule() {
