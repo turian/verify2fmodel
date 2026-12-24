@@ -1111,14 +1111,13 @@ pub fn verify_release_receipt_bytes(
 ) -> Result<(String, Value)> {
     let actual_digest = sha256_hex(bytes);
     if let Some(text) = sha256_text {
-        let mut lines = text.lines();
-        let Some(first) = lines.next() else {
-            return Err("receipt digest mismatch".into());
-        };
-        if lines.next().is_some() || !text.ends_with('\n') {
-            return Err("receipt digest mismatch".into());
-        }
-        let Some((digest, filename)) = first.split_once("  ") else {
+        // `str::lines` would silently drop a carriage return before the newline.
+        let Some((digest, filename)) = text
+            .strip_suffix('\n')
+            .filter(|line| !line.contains(['\r', '\n']))
+            .and_then(|line| line.split_once("  "))
+            .filter(|(_, name)| !name.is_empty())
+        else {
             return Err("receipt digest mismatch".into());
         };
         if digest != actual_digest {
@@ -1590,6 +1589,101 @@ mod tests {
 
             fs::remove_dir_all(&dir).unwrap();
         }
+    }
+
+    const ARCHIVED: &str = include_str!("../../results/torch2fmodel/0.9.6/odaq.json");
+
+    #[test]
+    fn archived_receipt_digest_line_rejects_every_single_character_edit() {
+        let read = |text: &str, name| {
+            verify_release_receipt_bytes(ARCHIVED.as_bytes(), Some(text), name).is_ok()
+        };
+        let exact = include_str!("../../results/torch2fmodel/0.9.6/odaq.sha256");
+        assert!(read(exact, Some("odaq.json")));
+        // Negative control: the previous reader compared this line, without its carriage return.
+        let carriage_return = exact.replace('\n', "\r\n");
+        assert_eq!(carriage_return.lines().next(), exact.lines().next());
+        assert!(!read(&carriage_return, Some("odaq.json")));
+        assert!(!read(&carriage_return, None));
+        let digest = exact.split_once("  ").unwrap().0;
+        assert!(!read(&format!("{digest}  \n"), None));
+
+        assert!(exact.is_ascii());
+        for at in 0..=exact.len() {
+            let (head, tail) = exact.split_at(at);
+            let mut edits = Vec::new();
+            for c in ['\r', '\n', '\t', ' ', '*', '\0', '0', 'A'] {
+                edits.push(format!("{head}{c}{tail}"));
+                if !tail.is_empty() {
+                    edits.push(format!("{head}{c}{}", &tail[1..]));
+                }
+            }
+            if !tail.is_empty() {
+                edits.push(format!("{head}{}", &tail[1..]));
+            }
+            for edit in edits.iter().filter(|edit| *edit != exact) {
+                assert!(!read(edit, Some("odaq.json")), "accepted {edit:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn archived_receipt_rejects_every_missing_null_or_duplicate_field() {
+        fn members(value: &Value, at: &str, found: &mut Vec<(String, String)>) {
+            for (name, child) in value.as_object().into_iter().flatten() {
+                found.push((at.to_owned(), name.clone()));
+                members(child, &format!("{at}/{name}"), found);
+            }
+        }
+        let receipt = verify_release_receipt_bytes(ARCHIVED.as_bytes(), None, None)
+            .unwrap()
+            .1;
+        let mut found = Vec::new();
+        members(&receipt, "", &mut found);
+        for (at, name) in &found {
+            let mut missing = receipt.clone();
+            let object = missing.pointer_mut(at).unwrap().as_object_mut().unwrap();
+            object.remove(name);
+            // A candidate need not come from a hosted run.
+            let optional =
+                at == "/candidate" && CANDIDATE_OPTIONAL_FIELDS.contains(&name.as_str());
+            assert_eq!(
+                validate_release_receipt_value(&missing).is_ok(),
+                optional,
+                "missing {at}/{name}"
+            );
+            // A fresh McGill replay records no saved-answer digest.
+            if (at.as_str(), name.as_str()) != ("/mcgill", "answers_sha256") {
+                let mut null = receipt.clone();
+                null.pointer_mut(at).unwrap()[name.as_str()] = Value::Null;
+                assert!(
+                    validate_release_receipt_value(&null).is_err(),
+                    "null {at}/{name}"
+                );
+            }
+        }
+
+        let mut duplicates = 0;
+        for (end, _) in ARCHIVED.match_indices("\":") {
+            let start = ARCHIVED[..end].rfind('"').unwrap();
+            let name = &ARCHIVED[start..=end];
+            let duplicate = format!("{}{name}:null,{}", &ARCHIVED[..start], &ARCHIVED[start..]);
+            // Negative control: an ordinary parse keeps the last value and hides the first.
+            assert_eq!(
+                serde_json::from_str::<Value>(&duplicate).unwrap(),
+                receipt,
+                "{name}"
+            );
+            assert_eq!(
+                verify_release_receipt_bytes(duplicate.as_bytes(), None, None)
+                    .unwrap_err()
+                    .to_string(),
+                "receipt JSON",
+                "{name}"
+            );
+            duplicates += 1;
+        }
+        assert_eq!(duplicates, found.len());
     }
 
     #[test]
