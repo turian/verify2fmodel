@@ -26,7 +26,7 @@ type Result<T> = std::result::Result<T, String>;
 
 /// The release whose wrong results we measured. Leave it alone when a pin moves.
 const WRONG_WHEEL: &str = "7fea34e7aa0f0e4c7074a2c9ff05ed06b271ae646525ae1cc4cdcc6f9e5ac12f";
-const OBSERVER: &str = "1bb9afb8b0ade3b212a6d3f81726a129bb08fc78f2b348484aa347f4041de17a";
+const OBSERVER: &str = "7b535ca7c17ca8f748a3533bcfe5dda5d4237f0336aa6413c0538ece4f9e1e53";
 const INSTALLATION: &str = "de559a0d4ebe18dd8a2679a06103b7219a89e2d330f520d08c79266810608b5b";
 const SCHEMA: &str = "selective-checkpoint-first-observation-v1";
 
