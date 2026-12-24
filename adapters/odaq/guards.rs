@@ -2,17 +2,25 @@
 //! Octave invocation wrapper, and subprocess RLIMIT_AS + wall-clock timeout guards
 //! for live ODAQ replay (<https://github.com/turian/verify2fmodel/issues/328>).
 
+use std::collections::HashMap;
 use std::env;
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode, Output, Stdio};
+use std::process::{Child, Command, ExitCode, ExitStatus, Output, Stdio};
+use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
 #[cfg(unix)]
+use nix::sys::signal::{Signal, kill, killpg};
+#[cfg(unix)]
+use nix::unistd::Pid;
+#[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, symlink};
+#[cfg(unix)]
+use std::os::unix::process::CommandExt;
 
 /// Binary32 bit pattern of `2^-24` (`5.960464477539063e-8_f32`), the exact
 /// nonzero result of `fmaf(1 + 2^-12, 1 + 2^-12, -(1 + 2^-11))`.
@@ -56,6 +64,9 @@ pub const OBSERVER_FINISH_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Maximum wall-clock duration allowed for a single Octave invocation (7 minutes).
 pub const OCTAVE_INVOCATION_TIMEOUT: Duration = Duration::from_secs(420);
+
+/// Maximum wait for a guarded child's pipes to close after the child has exited.
+pub const PIPE_DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Internal environment variable carrying the resolved path to the real `octave` binary.
 pub const REAL_OCTAVE_ENV: &str = "VERIFY2FMODEL_REAL_OCTAVE";
@@ -125,6 +136,7 @@ fn is_fma_disabling_hwcap(token: &str) -> bool {
     candidate.eq_ignore_ascii_case("-FMA")
         || candidate.eq_ignore_ascii_case("-AVX2")
         || candidate.eq_ignore_ascii_case("-AVX2_Usable")
+        || candidate.eq_ignore_ascii_case("-FMA_Usable")
 }
 
 /// Reject `GLIBC_TUNABLES` settings that disable hardware FMA or AVX2 in glibc `libm`.
@@ -160,6 +172,15 @@ pub fn verify_fma_runtime(
         }
     }
     check_glibc_tunables_fma(glibc_tunables)
+}
+
+/// Refuse a live replay on any other architecture: the numeric pins (Haswell BLAS
+/// kernels and the glibc FMA and AVX2 paths) are defined for `x86_64` only.
+pub fn require_x86_64(host: FmaHostProbe) -> Result<(), &'static str> {
+    if !host.is_x86_64 {
+        return Err("live ODAQ replay requires an x86_64 host");
+    }
+    Ok(())
 }
 
 /// Run the live runtime FMA canary, check host FMA+AVX2 hardware features on `x86_64`,
@@ -204,6 +225,29 @@ pub fn validate_pinned_runtime_env(
         return Err("FFTW planner pin must equal estimate");
     }
     Ok(())
+}
+
+/// Apply `validate_pinned_runtime_env` to the environment `cmd` will give its child:
+/// the inherited variables with the command's own settings and removals on top.
+pub fn validate_child_env(cmd: &Command) -> Result<(), &'static str> {
+    let mut effective: HashMap<OsString, OsString> = env::vars_os().collect();
+    for (key, value) in cmd.get_envs() {
+        match value {
+            Some(value) => effective.insert(key.to_owned(), value.to_owned()),
+            None => effective.remove(key),
+        };
+    }
+    let text: Vec<(String, String)> = effective
+        .iter()
+        .map(|(k, v)| {
+            (
+                k.to_string_lossy().into_owned(),
+                v.to_string_lossy().into_owned(),
+            )
+        })
+        .collect();
+    let pairs: Vec<(&str, &str)> = text.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    validate_pinned_runtime_env(&pairs, FFTW_THREADS, FFTW_PLANNER)
 }
 
 /// Escape a filesystem path for inclusion inside an Octave single-quoted string literal.
@@ -308,16 +352,102 @@ pub enum GuardedOutcome {
     TimedOut,
 }
 
-/// Run a subprocess with a wall-clock timeout and (on Linux) a `prlimit --as=<bytes>`
-/// address-space cap, draining stdout and stderr concurrently without `unsafe` code.
-pub fn run_guarded(
+/// Kill whatever is left of the process group led by the guarded child `pid`.
+fn kill_group(pid: u32) {
+    #[cfg(unix)]
+    {
+        if let Ok(pid) = i32::try_from(pid) {
+            let _ = killpg(Pid::from_raw(pid), Signal::SIGKILL);
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = pid;
+}
+
+/// `(pid, parent pid)` of every process listed under `/proc`.
+#[cfg(unix)]
+fn process_table() -> Vec<(i32, i32)> {
+    let Ok(entries) = fs::read_dir("/proc") else {
+        return Vec::new();
+    };
+    entries
+        .filter_map(|entry| {
+            let pid: i32 = entry.ok()?.file_name().to_str()?.parse().ok()?;
+            let stat = fs::read(format!("/proc/{pid}/stat")).ok()?;
+            let stat = String::from_utf8_lossy(&stat);
+            // The command name may hold spaces and parentheses; fields follow the last ')'.
+            let fields = stat.rsplit_once(')')?.1;
+            let parent = fields.split_whitespace().nth(1)?.parse().ok()?;
+            Some((pid, parent))
+        })
+        .collect()
+}
+
+/// Kill and reap `child` together with its descendants, including those that moved
+/// to another process group, as each guarded Octave does. Every member is stopped
+/// before the next scan so that none can start another or lose its parent link.
+/// Descendants are found through `/proc`; without it only `child` is killed.
+pub fn kill_tree(child: &mut Child) {
+    #[cfg(unix)]
+    {
+        if matches!(child.try_wait(), Ok(None))
+            && let Ok(root) = i32::try_from(child.id())
+        {
+            let _ = kill(Pid::from_raw(root), Signal::SIGSTOP);
+            let mut tree = vec![root];
+            loop {
+                let found: Vec<i32> = process_table()
+                    .into_iter()
+                    .filter(|(pid, parent)| tree.contains(parent) && !tree.contains(pid))
+                    .map(|(pid, _)| pid)
+                    .collect();
+                if found.is_empty() {
+                    break;
+                }
+                for &pid in &found {
+                    let _ = kill(Pid::from_raw(pid), Signal::SIGSTOP);
+                }
+                tree.extend(found);
+            }
+            for &pid in &tree[1..] {
+                let _ = kill(Pid::from_raw(pid), Signal::SIGKILL);
+            }
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// Kill a guarded child that reached its deadline. A returned status means the child
+/// had already exited by itself between the last poll and the kill.
+fn stop_at_deadline(child: &mut Child) -> io::Result<Option<ExitStatus>> {
+    kill_group(child.id());
+    let _ = child.kill();
+    let status = child.wait()?;
+    // On Unix a process ended by our SIGKILL has no exit code.
+    Ok((cfg!(unix) && status.code().is_some()).then_some(status))
+}
+
+/// Read a pipe to its end on a thread that the caller can stop waiting for.
+fn read_in_background(mut pipe: impl Read + Send + 'static) -> mpsc::Receiver<Vec<u8>> {
+    let (tx, rx) = mpsc::sync_channel(1);
+    thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = pipe.read_to_end(&mut buf);
+        let _ = tx.send(buf);
+    });
+    rx
+}
+
+/// Build the command for `run_command`: a `prlimit --as=<bytes>` address-space cap
+/// on Linux, and on Unix a new process group so that strays can be killed with it.
+fn guarded_command(
     program: &Path,
     args: &[&str],
     envs: &[(&str, &str)],
     max_address_space_bytes: u64,
-    timeout: Duration,
-) -> Result<GuardedOutcome, &'static str> {
-    if max_address_space_bytes == 0 || timeout.is_zero() {
+) -> Result<Command, &'static str> {
+    if max_address_space_bytes == 0 {
         return Err("guard limits must be positive");
     }
     let mut cmd = if cfg!(target_os = "linux") {
@@ -339,59 +469,77 @@ pub fn run_guarded(
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    #[cfg(unix)]
+    cmd.process_group(0);
+    Ok(cmd)
+}
 
+/// Run a `guarded_command` under a wall-clock timeout, draining stdout and stderr
+/// concurrently without `unsafe` code, and kill its process group when it ends.
+fn run_command(mut cmd: Command, timeout: Duration) -> Result<GuardedOutcome, &'static str> {
+    if timeout.is_zero() {
+        return Err("guard limits must be positive");
+    }
     let mut child = cmd.spawn().map_err(|_| "failed to spawn guarded subprocess")?;
-    let mut child_stdout = child
+    let child_stdout = child
         .stdout
         .take()
         .ok_or("failed to capture guarded subprocess stdout")?;
-    let mut child_stderr = child
+    let child_stderr = child
         .stderr
         .take()
         .ok_or("failed to capture guarded subprocess stderr")?;
-
-    let stdout_handle = thread::spawn(move || {
-        let mut buf = Vec::new();
-        let _ = child_stdout.read_to_end(&mut buf);
-        buf
-    });
-    let stderr_handle = thread::spawn(move || {
-        let mut buf = Vec::new();
-        let _ = child_stderr.read_to_end(&mut buf);
-        buf
-    });
+    let stdout_rx = read_in_background(child_stdout);
+    let stderr_rx = read_in_background(child_stderr);
 
     let start = Instant::now();
-    loop {
+    let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => {
-                let stdout = stdout_handle.join().unwrap_or_default();
-                let stderr = stderr_handle.join().unwrap_or_default();
-                return Ok(GuardedOutcome::Exited(Output {
-                    status,
-                    stdout,
-                    stderr,
-                }));
+                kill_group(child.id());
+                break status;
             }
-            Ok(None) => {
-                if start.elapsed() >= timeout {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    let _ = stdout_handle.join();
-                    let _ = stderr_handle.join();
-                    return Ok(GuardedOutcome::TimedOut);
-                }
-                thread::sleep(Duration::from_millis(5));
-            }
+            Ok(None) if start.elapsed() < timeout => thread::sleep(Duration::from_millis(5)),
+            Ok(None) => match stop_at_deadline(&mut child) {
+                Ok(Some(status)) => break status,
+                Ok(None) => return Ok(GuardedOutcome::TimedOut),
+                Err(_) => return Err("failed while polling guarded subprocess"),
+            },
             Err(_) => {
+                kill_group(child.id());
                 let _ = child.kill();
                 let _ = child.wait();
-                let _ = stdout_handle.join();
-                let _ = stderr_handle.join();
                 return Err("failed while polling guarded subprocess");
             }
         }
-    }
+    };
+
+    // A descendant that left the process group can still hold a pipe open.
+    let deadline = Instant::now() + PIPE_DRAIN_TIMEOUT;
+    let collect = |rx: mpsc::Receiver<Vec<u8>>| {
+        rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .map_err(|_| "guarded subprocess pipes stayed open")
+    };
+    let stdout = collect(stdout_rx)?;
+    let stderr = collect(stderr_rx)?;
+    Ok(GuardedOutcome::Exited(Output {
+        status,
+        stdout,
+        stderr,
+    }))
+}
+
+/// Run a subprocess with a wall-clock timeout and (on Linux) a `prlimit --as=<bytes>`
+/// address-space cap.
+pub fn run_guarded(
+    program: &Path,
+    args: &[&str],
+    envs: &[(&str, &str)],
+    max_address_space_bytes: u64,
+    timeout: Duration,
+) -> Result<GuardedOutcome, &'static str> {
+    let cmd = guarded_command(program, args, envs, max_address_space_bytes)?;
+    run_command(cmd, timeout)
 }
 
 /// Locate an executable named `octave` on the given `PATH` string, skipping `exclude_dir`.
@@ -521,16 +669,16 @@ pub fn execute_octave_guard(
     timeout: Duration,
 ) -> Result<Output, &'static str> {
     verify_fma_canary()?;
-    validate_pinned_runtime_env(&PINNED_RUNTIME_ENV, FFTW_THREADS, FFTW_PLANNER)?;
     let pinned_args = build_octave_pinned_args(raw_args)?;
     let arg_refs: Vec<&str> = pinned_args.iter().map(String::as_str).collect();
-    match run_guarded(
+    let cmd = guarded_command(
         real_octave,
         &arg_refs,
         &PINNED_RUNTIME_ENV,
         max_address_space_bytes,
-        timeout,
-    )? {
+    )?;
+    validate_child_env(&cmd)?;
+    match run_command(cmd, timeout)? {
         GuardedOutcome::Exited(output) => Ok(output),
         GuardedOutcome::TimedOut => Err("guarded Octave invocation timed out"),
     }
@@ -592,5 +740,227 @@ pub fn maybe_run_octave_guard(argv0: Option<&OsStr>, raw_args: &[OsString]) -> O
             eprintln!("ODAQ Octave guard failed: {err}");
             Some(ExitCode::FAILURE)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fma_disabling_tunables_are_refused_and_harmless_ones_pass() {
+        for bad in [
+            "glibc.cpu.hwcaps=-FMA_Usable",
+            "glibc.cpu.hwcaps=-AVX512F,-fma_usable",
+        ] {
+            assert!(check_glibc_tunables_fma(Some(bad)).is_err(), "{bad}");
+        }
+        for harmless in [
+            "glibc.malloc.arena_max=2",
+            "glibc.cpu.hwcaps=-AVX512F",
+            "glibc.malloc.arena_max=2:glibc.cpu.hwcaps=-AVX512F",
+        ] {
+            check_glibc_tunables_fma(Some(harmless)).unwrap();
+        }
+    }
+
+    #[test]
+    fn live_replay_refuses_other_architectures() {
+        let mut host = FmaHostProbe {
+            is_x86_64: true,
+            has_fma: true,
+            has_avx2: true,
+        };
+        require_x86_64(host).unwrap();
+        host.is_x86_64 = false;
+        assert!(require_x86_64(host).is_err());
+    }
+
+    #[test]
+    fn child_environment_check_sees_overrides_and_removals() {
+        let mut cmd = Command::new("unused");
+        cmd.envs(PINNED_RUNTIME_ENV);
+        validate_child_env(&cmd).unwrap();
+        for (key, _) in PINNED_RUNTIME_ENV {
+            let mut wrong = Command::new("unused");
+            wrong.envs(PINNED_RUNTIME_ENV).env(key, "3");
+            assert!(validate_child_env(&wrong).is_err(), "override of {key}");
+            let mut missing = Command::new("unused");
+            missing.envs(PINNED_RUNTIME_ENV).env_remove(key);
+            assert!(validate_child_env(&missing).is_err(), "removal of {key}");
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn guarded_octave_child_receives_the_pins() {
+        // `-h` makes the arguments pass through unchanged, so the shell prints its environment.
+        let args = ["-c", "env", "-h"].map(String::from);
+        let output = execute_octave_guard(
+            Path::new("/bin/sh"),
+            &args,
+            512 * 1024 * 1024,
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        let text = String::from_utf8_lossy(&output.stdout);
+        for (key, value) in PINNED_RUNTIME_ENV {
+            let expected = format!("{key}={value}");
+            assert!(text.lines().any(|line| line == expected), "{expected}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_child_that_exited_before_the_deadline_kill_is_not_a_timeout() {
+        let mut done = Command::new("/bin/sh")
+            .args(["-c", "exit 7"])
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        thread::sleep(Duration::from_millis(500));
+        let status = stop_at_deadline(&mut done).unwrap();
+        assert_eq!(status.and_then(|s| s.code()), Some(7));
+
+        let mut hung = Command::new("/bin/sleep")
+            .arg("15")
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        assert!(stop_at_deadline(&mut hung).unwrap().is_none());
+    }
+
+    /// True once `pid` has exited, whether or not it has been reaped.
+    #[cfg(target_os = "linux")]
+    fn gone_within(pid: i32, wait: Duration) -> bool {
+        let start = Instant::now();
+        loop {
+            let alive = fs::read_to_string(format!("/proc/{pid}/stat"))
+                .ok()
+                .and_then(|s| {
+                    s.rsplit_once(')')
+                        .map(|(_, f)| !f.trim_start().starts_with(['Z', 'X']))
+                })
+                .unwrap_or(false);
+            if !alive {
+                return true;
+            }
+            if start.elapsed() >= wait {
+                return false;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn stray_group_members_are_killed_and_escaped_pipe_holders_are_bounded() {
+        let run = |script: &str| {
+            run_guarded(
+                Path::new("/bin/sh"),
+                &["-c", script],
+                &[],
+                512 * 1024 * 1024,
+                Duration::from_secs(10),
+            )
+        };
+        let GuardedOutcome::Exited(output) = run("sleep 30 >/dev/null 2>&1 & echo $!").unwrap()
+        else {
+            panic!("shell timed out");
+        };
+        let stray: i32 = String::from_utf8_lossy(&output.stdout)
+            .trim()
+            .parse()
+            .unwrap();
+        assert!(gone_within(stray, Duration::from_secs(5)));
+
+        // A new session escapes the group kill, so only the drain bound ends the wait.
+        let start = Instant::now();
+        assert_eq!(
+            run("setsid sleep 15 & sleep 0.5").unwrap_err(),
+            "guarded subprocess pipes stayed open"
+        );
+        assert!(start.elapsed() < Duration::from_secs(12));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn kill_tree_reaches_a_descendant_in_another_session() {
+        use std::io::{BufRead, BufReader};
+
+        let spawn = || {
+            let mut child = Command::new("/bin/sh")
+                .args(["-c", "setsid sleep 15 >/dev/null & echo $!; wait"])
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let mut line = String::new();
+            BufReader::new(child.stdout.take().unwrap())
+                .read_line(&mut line)
+                .unwrap();
+            let grandchild: i32 = line.trim().parse().unwrap();
+            (child, grandchild)
+        };
+
+        // Control: killing only the direct child leaves the grandchild running.
+        let (mut child, grandchild) = spawn();
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(!gone_within(grandchild, Duration::from_millis(200)));
+        let _ = kill(Pid::from_raw(grandchild), Signal::SIGKILL);
+
+        let (mut child, grandchild) = spawn();
+        kill_tree(&mut child);
+        assert!(gone_within(grandchild, Duration::from_secs(5)));
+    }
+
+    /// The same 64 blocks of 16 MiB under two caps, so that only the cap differs.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn rlimit_as_alone_decides_whether_the_allocation_canary_completes() {
+        use std::os::unix::process::ExitStatusExt;
+
+        let exe = env::current_exe().unwrap();
+        let run = |cap: u64| {
+            let outcome = run_guarded(
+                &exe,
+                &[
+                    "--exact",
+                    "replay_tests::planted_allocate_until_fail_child",
+                    "--ignored",
+                    "--nocapture",
+                ],
+                &[
+                    ("VERIFY2FMODEL_ALLOC_CANARY", "1"),
+                    ("VERIFY2FMODEL_ALLOC_BLOCKS", "64"),
+                ],
+                cap,
+                Duration::from_secs(30),
+            )
+            .unwrap();
+            let GuardedOutcome::Exited(output) = outcome else {
+                panic!("allocation canary timed out");
+            };
+            let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+            (output.status, stderr)
+        };
+
+        let (status, stderr) = run(256 * 1024 * 1024);
+        let refused = status.code() == Some(42) && stderr.contains("ALLOC_CANARY_HIT_RLIMIT_AS");
+        assert!(
+            refused || matches!(status.signal(), Some(6 | 9 | 11)),
+            "256 MiB cap: status={status:?} stderr={stderr:?}"
+        );
+        eprintln!(
+            "RLIMIT_AS negative control: exit={:?} signal={:?}",
+            status.code(),
+            status.signal()
+        );
+
+        let (status, stderr) = run(4 * 1024 * 1024 * 1024);
+        assert!(
+            status.success() && stderr.contains("ALLOC_CANARY_COMPLETED"),
+            "4 GiB cap: status={status:?} stderr={stderr:?}"
+        );
     }
 }
