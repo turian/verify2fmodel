@@ -188,6 +188,10 @@ name = "mcgill_claims"
 path = "adapters/mcgill/claims.rs"
 
 [[bin]]
+name = "mcgill_live"
+path = "adapters/mcgill/live.rs"
+
+[[bin]]
 name = "odaq_release"
 path = "adapters/odaq/odaq_release.rs"
 
