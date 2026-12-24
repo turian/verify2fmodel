@@ -162,3 +162,26 @@ rational numbers in [`GradientBranch`](../formal/lean/Model.lean).
 These examples establish neither a general error bound for rearranged
 expressions nor a unique derivative at an absolute-value kink. We do not
 model FFT rounding or certify an end-to-end gradient on either device.
+
+## When does a quiet input look like a digital rest?
+
+We [generate](../formal/rust/tests/digital_rest.rs) 65,536 samples whose mean
+is 0.25 PCM16 step, following [the shared recipe](https://github.com/turian/verify2fmodel/issues/112).
+Our caller's rule keeps a source zero that has a zero neighbor and subtracts
+the whole-recording mean from every other sample. It is a preparation policy of
+this experiment, taken from neither a paper nor McGill.
+
+The first distinguishing witness is sample 8197. With the pair ±2⁻³⁰ step,
+binary64 subtraction leaves a value 2⁻³⁰ away from −0.25, while binary32 gives
+exactly −0.25, the value of a centered zero. A rest mask read back from
+centered binary32 values therefore calls the pair two original zeros. A full
+step, ±1, stays distinct in both widths. Deciding rests after cropping also
+fails: a crop that ends just after 8197 or starts at 8198 loses the zero
+neighbor. PCM16 rounding turns the tiny pair into a true rest, and the
+five-sample activity windows are the same with a rest or with ±1.
+
+Separately, 0.75 doubled, saturated at 1 and halved equals an untouched 0.5.
+Only a count taken at the saturation records it.
+
+We call no scorer here. Retained frames, raw and clipped scores, the effect of
+added leakage and the installed wheel's preparation remain unmeasured.

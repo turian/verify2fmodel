@@ -147,9 +147,12 @@ mod tests {
 
     #[test]
     fn probability_buckets_use_the_rounded_distance() {
-        // At half the gap below 0.5, subtraction rounds back to 0.5.
+        // Binary64 values just below 0.5 are 2^-54 apart. For Pc up to half that
+        // gap, 2^-55, Pc - 0.5 rounds to -0.5 (the midpoint ties to even). Such a
+        // Pc is as far from 0.5 as zero is, so both land in bucket -1.
         let midpoint = 2_f64.powi(-55);
         for (p, expected) in [
+            (0.0_f64, "-1"),
             (0.0_f64.next_up(), "-1"),
             (midpoint, "-1"),
             (midpoint.next_up(), "-2"),
