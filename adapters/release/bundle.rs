@@ -1377,7 +1377,11 @@ fn metadata(path: &str) -> Result<Value> {
     if !output.status.success() {
         return Err(format!("gh api {path} failed with {}", output.status).into());
     }
-    Ok(serde_json::from_slice(&output.stdout)?)
+    decode_metadata(output.stdout)
+}
+
+fn decode_metadata(body: Vec<u8>) -> Result<Value> {
+    fixtures::parse(&String::from_utf8(body)?)
 }
 
 fn main() -> Result<()> {
@@ -1679,6 +1683,19 @@ metrics = ["torchmetrics>=1.7"]
             rejected(check(&changed), diagnostic);
         }
         assert_eq!(check(&caller).unwrap(), BRANCH);
+    }
+
+    #[test]
+    fn producer_metadata_has_unique_keys() {
+        let good = r#"{"id":3,"head_repository":{"id":4}}"#;
+        assert_eq!(
+            decode_metadata(good.into()).unwrap(),
+            json!({"id":3,"head_repository":{"id":4}})
+        );
+        rejected(
+            decode_metadata(r#"{"id":3,"id":3}"#.into()),
+            "duplicate field 'id'",
+        );
     }
 
     #[test]
