@@ -24,7 +24,7 @@ const RECIPE: &str = "metric-subclass-transforms-recipe-v1";
 const OBSERVATION: &str = "metric-subclass-transforms-observation-v1";
 const VERSION: &str = "0.9.6";
 const WHEEL: &str = "7fea34e7aa0f0e4c7074a2c9ff05ed06b271ae646525ae1cc4cdcc6f9e5ac12f";
-const OBSERVER: &str = "5da16e1bcde6576b6a13a131f5102bcd53b37d59827709dda4c1708bc2b3ea06";
+const OBSERVER: &str = "756599eb773bc238c24e812b5ccab23f03fcdd190ecb67f4607e3d2aecd4c80b";
 const INSTALLATION: &str = "de559a0d4ebe18dd8a2679a06103b7219a89e2d330f520d08c79266810608b5b";
 
 /// The releases whose wrong results we measured, for each claim.
@@ -44,7 +44,7 @@ const SILENT_SCORE: f64 = 100.0;
 
 const TRANSFORMS: [&str; 2] = ["grad", "jvp"];
 /// Each operation and the number of pairs the metric holds after it.
-const OPERATIONS: [(&str, i64); 10] = [
+const OPERATIONS: [(&str, i64); 11] = [
     ("construct", 1),
     ("update", 2),
     ("forward", 2),
@@ -57,6 +57,8 @@ const OPERATIONS: [(&str, i64); 10] = [
     ("nested_load_state_dict", 2),
     // The manual sync is undone, so the local pair remains.
     ("sync_unsync", 1),
+    // Nothing is synced, so `unsync()` must refuse and leave the local pair.
+    ("refused_unsync", 1),
 ];
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
@@ -137,7 +139,7 @@ fn right() -> Observed {
                 operation: operation.into(),
                 // The transformed function doubles its input.
                 derivative: 2.0,
-                raised: None,
+                raised: (operation == "refused_unsync").then(|| "TorchMetricsUserError".into()),
                 wrapped_state: false,
                 deepcopy_error: None,
                 pickle_error: None,
@@ -172,6 +174,8 @@ fn published(version: &str) -> Observed {
                 // A metric cannot be built inside a transform at all.
                 "construct" => row.raised = error(),
                 "load_state_dict" | "nested_load_state_dict" if version == CLEAN_LOAD => {}
+                // No release overrides unsync(), so a refused call writes no state (measured on 0.9.6).
+                "refused_unsync" => {}
                 _ => {
                     row.wrapped_state = true;
                     row.deepcopy_error = error();
@@ -318,6 +322,9 @@ fn controls() -> Result<usize, String> {
     plant("a sync that does nothing", "grad sync_unsync:", &|s| {
         s.transforms[row(0, "sync_unsync")].raised = Some("AssertionError".into());
     });
+    plant("an unsync that was not refused", "grad refused_unsync:", &|s| {
+        s.transforms[row(0, "refused_unsync")].raised = None;
+    });
     plant("construction refused inside a transform", "jvp construct:", &|s| {
         s.transforms[row(1, "construct")].raised = Some("NotImplementedError".into());
     });
@@ -391,7 +398,7 @@ mod tests {
 
     #[test]
     fn planted_mistakes_are_rejected() {
-        assert_eq!(controls().unwrap(), 32);
+        assert_eq!(controls().unwrap(), 35);
     }
 
     fn observation(observed: Observed) -> String {
