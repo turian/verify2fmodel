@@ -5,9 +5,9 @@ use super::*;
 pub(super) const VERSION: &str = "0.9.6";
 pub(super) const WHEEL: &str = "7fea34e7aa0f0e4c7074a2c9ff05ed06b271ae646525ae1cc4cdcc6f9e5ac12f";
 pub(super) const OBSERVER: &str =
-    "c48be1d1c76e49759f3e49e02780728d1db1abfc75fec4c0cb81e554ce7781bb";
-const RECIPE: &str = "metric-sync-reset-recipe-v1";
-pub(super) const OBSERVATION: &str = "metric-sync-reset-observation-v1";
+    "1128b6e5881c468352943aef72884b31fd947b55300e0cab3e762625c7959b11";
+const RECIPE: &str = "metric-sync-reset-recipe-v2";
+pub(super) const OBSERVATION: &str = "metric-sync-reset-observation-v2";
 /// The releases whose wrong results we measured.
 /// Leave this list alone when the pin moves: every later release must be right.
 const PUBLISHED: [&str; 5] = ["0.9.2", "0.9.3", "0.9.4", "0.9.5", "0.9.6"];
@@ -87,7 +87,8 @@ pub(super) fn recipe() -> Vec<u8> {
         "schema": RECIPE,
         "local": {"sum": LOCAL_SUM, "total": 2},
         "other": {"sum": OTHER_SUM, "total": 1},
-        "samples": 4800
+        "samples": 4800,
+        "scored_samples": 27 * 1024
     });
     let mut bytes = serde_json::to_vec(&recipe).unwrap();
     bytes.push(b'\n');
