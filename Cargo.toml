@@ -68,6 +68,10 @@ name = "rust_tests"
 path = "scripts/rust_tests.rs"
 
 [[bin]]
+name = "mutants"
+path = "scripts/mutants.rs"
+
+[[bin]]
 name = "kani_gate"
 path = "scripts/kani_gate.rs"
 
@@ -130,6 +134,14 @@ path = "verification/exact_models.rs"
 [[bin]]
 name = "later-derivative-claims"
 path = "verification/later_derivatives.rs"
+
+[[bin]]
+name = "traced-scoring-claims"
+path = "verification/traced_scoring.rs"
+
+[[bin]]
+name = "draft-export-first-claims"
+path = "verification/draft_export_first.rs"
 
 [[bin]]
 name = "constant-table-claims"

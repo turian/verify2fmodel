@@ -854,6 +854,56 @@ mod tests {
         }
     }
 
+    // Linux accepts any bytes but `/` and NUL in a file name; macOS refuses these.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn stage_dir_refuses_wav_names_that_are_not_utf8() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+
+        let policy = WavPolicy::odaq_stereo_48k();
+        let tmp = TempDir::new("stage_non_utf8");
+        fs::write(tmp.0.join("reference.wav"), pcm16_stereo(64)).unwrap();
+        // Both names read as `a\u{FFFD}.wav` when converted lossily. The first has the wrong length.
+        for (name, frames) in [(&b"a\xfe.wav"[..], 32), (&b"a\xff.wav"[..], 64)] {
+            fs::write(tmp.0.join(OsStr::from_bytes(name)), pcm16_stereo(frames)).unwrap();
+        }
+        for redacted in [false, true] {
+            let result = validate_wav_stage_dir(&tmp.0, &policy, redacted);
+            assert!(
+                matches!(result, Err(WavError::InvalidStage { .. })),
+                "stage with non-UTF-8 names must be refused, got {result:?}"
+            );
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn stage_keys_never_merge_two_paths_and_a_lossy_key_is_caught() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+
+        // The claim: two different paths never get the same receipt key.
+        fn merges(key: fn(&Path) -> Result<String, WavError>, a: &[u8], b: &[u8]) -> bool {
+            let of = |bytes| key(Path::new(OsStr::from_bytes(bytes)));
+            matches!((of(a), of(b)), (Ok(a), Ok(b)) if a == b)
+        }
+        // The planted mistake: convert each name lossily.
+        fn lossy(rel: &Path) -> Result<String, WavError> {
+            Ok(rel.to_string_lossy().into_owned())
+        }
+
+        for (a, b) in [
+            (&b"a\xfe.wav"[..], &b"a\xff.wav"[..]),
+            ("a\u{fffd}.wav".as_bytes(), b"a\xff.wav"),
+            (b"d\xfe/x.wav", b"d\xff/x.wav"),
+        ] {
+            assert!(!merges(stage_key, a, b), "{a:?} and {b:?} share a key");
+            assert!(merges(lossy, a, b), "the control missed {a:?} and {b:?}");
+        }
+        assert_eq!(stage_key(Path::new("trial/x.wav")), Ok("trial/x.wav".to_owned()));
+    }
+
     #[test]
     fn f32le_payload_validation_rejects_nan_inf_and_out_of_range() {
         let valid: Vec<u8> = [-1.0_f32, 0.0, 0.5, 1.0]
