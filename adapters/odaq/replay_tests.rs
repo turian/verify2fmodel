@@ -1765,6 +1765,44 @@ fn an_exact_replay_keeps_the_sign_of_zero() {
     assert!(!identical(&row(0.0), &Actual::new()));
 }
 
+// Report a zero feature in the first row, negative in one measurement only.
+// The call sites must tell the two apart, not only `identical` itself.
+#[test]
+fn synthetic_replay_keeps_the_sign_of_zero_at_each_comparison() {
+    let observer = |flipped: usize| {
+        let mut inner = fake_synthetic_observer(synthetic_pairs(), None, false);
+        let mut measured = 0;
+        Observer::fake(Vec::new(), move |req| {
+            let measure = req.get("indices").is_some();
+            inner.send(req)?;
+            let mut response: Value = serde_json::from_str(&inner.read_line()?)?;
+            if measure {
+                measured += 1;
+                let adb_b: f64 = if measured == flipped { -0.0 } else { 0.0 };
+                let raw = checks::april_2020_raw(1.5, adb_b).unwrap();
+                for row in response["observation"]["rows"].as_array_mut().unwrap() {
+                    if row["id"] == "DE_0" {
+                        for mode in ["scalar", "batch"] {
+                            row[mode]["adb_b"] = json!(adb_b);
+                            row[mode]["raw"] = json!(raw);
+                            row[mode]["clipped"] = json!(raw.clamp(0.0, 100.0));
+                        }
+                    }
+                }
+            }
+            Ok(vec![response.to_string()])
+        })
+    };
+    synthetic(observer(0)).unwrap();
+    for (call, reason) in [
+        (2, "synthetic warmup equivalence"),
+        (5, "synthetic replay equivalence"),
+        (14, "restored replay"),
+    ] {
+        assert_eq!(synthetic(observer(call)).unwrap_err().to_string(), reason);
+    }
+}
+
 #[test]
 fn measure_rejected_report_faults_and_synthetic_harness_enforce_controls() {
     // rejected() checks exact error reason.
@@ -3049,6 +3087,28 @@ fn study_reconciles_observer_inventory_against_authenticated_manifest() {
             .to_string(),
         "unexpected ODAQ manifest"
     );
+
+    // An empty manifest is refused before the pin, and non-finite numbers before use.
+    for (bytes, reason) in [
+        ("", "missing or linked ODAQ stage or manifest"),
+        (r#"{"pairs":[{"samples_per_channel":1e999}]}"#, "unexpected ODAQ manifest"),
+        (r#"{"pairs":[{"samples_per_channel":NaN}]}"#, "unexpected ODAQ manifest"),
+    ] {
+        fs::write(dup_stage.join("manifest.json"), bytes).unwrap();
+        let pin = format!("{:x}", Sha256::digest(bytes));
+        assert_eq!(
+            load_stage_manifest(&dup_stage, &pin).unwrap_err().to_string(),
+            reason
+        );
+    }
+    for number in ["NaN", "Infinity", "-Infinity", "1e999"] {
+        assert_eq!(
+            parse_observer_line(&format!(r#"{{"seconds":{number}}}"#))
+                .unwrap_err()
+                .to_string(),
+            "missing or malformed observer response"
+        );
+    }
 
     #[cfg(unix)]
     {

@@ -1,8 +1,13 @@
 //! Replay the installed wheel outside both checkouts, including the negative controls.
 #[allow(dead_code)]
 mod bundle;
+mod feed;
+#[allow(dead_code)]
+#[path = "../../verification/fixtures.rs"]
+mod fixtures;
 
 use bundle::{Replay, expect_sha, sha256};
+use feed::feed;
 use serde_json::{Value, json};
 use std::env;
 use std::fs::{self, File, OpenOptions};
@@ -49,23 +54,34 @@ fn stereo_pair() -> Vec<u8> {
 }
 
 fn observe(python: &Path, pcm: &[u8], dest: &str) -> Result<()> {
-    let mut child = Command::new(python)
-        .arg("-I")
+    let mut cmd = Command::new(python);
+    cmd.arg("-I")
         .arg(
             Path::new(&env::var("GITHUB_WORKSPACE")?)
                 .join("observers/experiments/verification/observe.py"),
         )
-        .arg("runtime.json")
-        .stdin(Stdio::piped())
-        .stdout(File::create(dest)?)
-        .spawn()?;
-    let written = child.stdin.take().unwrap().write_all(pcm);
-    let status = child.wait()?;
-    written?;
+        .arg("runtime.json");
+    record(&mut cmd, pcm, dest)
+}
+
+fn record(cmd: &mut Command, pcm: &[u8], dest: &str) -> Result<()> {
+    let status = feed(cmd.stdout(File::create(dest)?), pcm)?.status;
     if !status.success() {
         return Err(format!("installed-wheel observer failed with {status}").into());
     }
     Ok(())
+}
+
+const RUNTIME_FIELDS: [&str; 5] = ["install", "python", "torch", "architecture", "threads"];
+
+fn parse_runtime(text: &str) -> Result<Value> {
+    let value = fixtures::parse(text)?;
+    let obj = value.as_object().ok_or("invalid runtime.json")?;
+    if obj.len() != RUNTIME_FIELDS.len() || !RUNTIME_FIELDS.iter().all(|key| obj.contains_key(*key))
+    {
+        return Err(format!("runtime.json: expected fields {RUNTIME_FIELDS:?}").into());
+    }
+    Ok(value)
 }
 
 fn reject(cmd: &mut Command, expected: &str) -> Result<()> {
@@ -116,7 +132,7 @@ fn receipt(suite: &Path, restored: &str, identity: &Value) -> Result<()> {
         let (key, value) = row.split_once('\t').ok_or("missing score value")?;
         values[key] = json!(value);
     }
-    let runtime: Value = serde_json::from_str(&runtime)?;
+    let runtime = parse_runtime(&runtime)?;
     let line = receipt_line(json!({
         "schema_version": 2,
         "observer_sha": env::var("OBSERVER_SHA")?,
@@ -312,6 +328,41 @@ mod tests {
             "retained\t2\nretained\t1\nretained\t10\nADBB\t2.1\nraw\t57\n"
         );
         assert_eq!(missing, "retained\t1\nretained\t2\nretained\t10\nraw\t57\n");
+    }
+
+    #[test]
+    fn runtime_record_rejects_repeated_unknown_and_missing_keys() {
+        let valid = r#"{"install":"i","python":"p","torch":"t","architecture":"a","threads":1}"#;
+        assert_eq!(parse_runtime(valid).unwrap()["threads"], 1);
+        for (old, new, error) in [
+            (
+                r#""threads":1"#,
+                r#""threads":8,"threads":1"#,
+                "duplicate field 'threads'",
+            ),
+            (
+                r#""threads":1"#,
+                r#""threads":1,"extra":1"#,
+                "runtime.json:",
+            ),
+            (r#","threads":1"#, "", "runtime.json:"),
+        ] {
+            let bad = valid.replacen(old, new, 1);
+            let observed = parse_runtime(&bad).unwrap_err().to_string();
+            assert!(observed.starts_with(error), "{bad}: {observed}");
+        }
+    }
+
+    #[test]
+    fn observer_that_stops_reading_is_judged_by_its_exit_status() {
+        let pcm = vec![0; 1 << 20];
+        let failed = |program| {
+            record(&mut Command::new(program), &pcm, "/dev/null")
+                .unwrap_err()
+                .to_string()
+        };
+        assert!(failed("false").starts_with("installed-wheel observer failed with"));
+        assert_eq!(failed("true"), "child exited 0 before reading all of stdin");
     }
 
     #[test]

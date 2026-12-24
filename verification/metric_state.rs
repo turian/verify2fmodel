@@ -220,6 +220,7 @@ fn parse_unique_json(text: &str) -> Result<Value, String> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PinPolicy {
     PinnedRelease,
+    SyncResetRelease,
     CandidateFormat,
 }
 
@@ -253,6 +254,7 @@ fn is_lower_hex_sha256(s: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
+mod metric_sync_reset;
 mod observation_input;
 mod records;
 use observation_input::sha256_file;
@@ -308,7 +310,7 @@ fn verify_provenance(
     cli: &ProvenanceInput,
     pin_policy: PinPolicy,
 ) -> Result<VerifiedProvenance, String> {
-    let require_cli = pin_policy == PinPolicy::PinnedRelease;
+    let require_cli = pin_policy != PinPolicy::CandidateFormat;
     let wheel_sha256 = check_digest_pair(
         "wheel_sha256",
         cli.wheel_sha256.as_deref(),
@@ -329,26 +331,35 @@ fn verify_provenance(
         ));
     }
 
-    if pin_policy == PinPolicy::PinnedRelease {
-        if obs_version != PINNED_VERSION {
+    if require_cli {
+        let (version, expected_wheel, expected_observer) = match pin_policy {
+            PinPolicy::SyncResetRelease => (
+                metric_sync_reset::VERSION,
+                metric_sync_reset::WHEEL,
+                metric_sync_reset::OBSERVER,
+            ),
+            PinPolicy::PinnedRelease => (PINNED_VERSION, PINNED_WHEEL_SHA256, PINNED_OBSERVER_SHA256),
+            PinPolicy::CandidateFormat => unreachable!(),
+        };
+        if obs_version != version {
             return Err(format!(
-                "torch2fmodel_version mismatch: expected pinned {PINNED_VERSION:?}, observed {obs_version:?}"
+                "torch2fmodel_version mismatch: expected pinned {version:?}, observed {obs_version:?}"
             ));
         }
         let wheel = wheel_sha256
             .as_deref()
             .expect("require_cli guarantees Some(wheel_sha256)");
-        if wheel != PINNED_WHEEL_SHA256 {
+        if wheel != expected_wheel {
             return Err(format!(
-                "wheel_sha256 mismatch: expected pinned {PINNED_WHEEL_SHA256}, observed {wheel}"
+                "wheel_sha256 mismatch: expected pinned {expected_wheel}, observed {wheel}"
             ));
         }
         let observer = observer_sha256
             .as_deref()
             .expect("require_cli guarantees Some(observer_sha256)");
-        if observer != PINNED_OBSERVER_SHA256 {
+        if observer != expected_observer {
             return Err(format!(
-                "observer_sha256 mismatch: expected pinned {PINNED_OBSERVER_SHA256}, observed {observer}"
+                "observer_sha256 mismatch: expected pinned {expected_observer}, observed {observer}"
             ));
         }
         let Some(ref helper) = cli.installation_helper_sha256 else {
@@ -2385,6 +2396,7 @@ fn run_check_with_options(opts: &CheckCliOptions, stdin_json: &str) -> Result<St
         .and_then(Value::as_str)
         .ok_or_else(|| "missing or non-string observation schema".to_owned())?;
     match schema {
+        metric_sync_reset::OBSERVATION => metric_sync_reset::check(opts, stdin_json),
         OBSERVATION_SCHEMA => {
             let obs: MetricStateObservation = records::decode(stdin_json.as_bytes())
                 .map_err(|err| format!("invalid observation JSON: {err}"))?;
@@ -3391,8 +3403,9 @@ fn main() -> ExitCode {
             let bytes = match tail.as_slice() {
                 [] | ["--contract", "v1"] => canonical_recipe_bytes(),
                 ["--contract", "v2"] => canonical_contract_v2_recipe_bytes(),
+                ["--contract", "sync-reset"] => metric_sync_reset::recipe(),
                 _ => {
-                    eprintln!("Usage: metric-state-claims inputs [--contract v1|v2]");
+                    eprintln!("Usage: metric-state-claims inputs [--contract v1|v2|sync-reset]");
                     return ExitCode::FAILURE;
                 }
             };
@@ -3436,7 +3449,9 @@ fn main() -> ExitCode {
                 eprintln!("Usage: metric-state-claims --controls");
                 return ExitCode::FAILURE;
             }
-            match run_planted_controls() {
+            let count = run_planted_controls()
+                .and_then(|count| Ok(count + metric_sync_reset::controls()?));
+            match count {
                 Ok(count) => {
                     println!(
                         "PASS metric-state-claims baseline and {count} planted negative controls passed"
@@ -3451,7 +3466,7 @@ fn main() -> ExitCode {
         }
         _ => {
             eprintln!(
-                "Usage: metric-state-claims <inputs [--contract v1|v2]|check [--wheel <path>|--wheel-sha256 <hex>] [--observer <path>|--observer-sha256 <hex> --installation-sha256 <hex>] [--allow-candidate-pins]|--controls>"
+                "Usage: metric-state-claims <inputs [--contract v1|v2|sync-reset]|check [--wheel <path>|--wheel-sha256 <hex>] [--observer <path>|--observer-sha256 <hex> --installation-sha256 <hex>] [--allow-candidate-pins]|--controls>"
             );
             ExitCode::FAILURE
         }
