@@ -6,6 +6,8 @@ use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::process::{self, Child, Command, ExitCode, ExitStatus};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 #[derive(Debug)]
@@ -320,31 +322,235 @@ fn extra_axiom(source: &str) -> Result<String> {
     )
 }
 
-fn check(work: &Path) -> Result {
-    // Copy only the committed inputs, without a Lake cache or generated challenge.
+const STAGE_FILES: [&str; 17] = [
+    "lean-toolchain",
+    "lakefile.toml",
+    "lake-manifest.json",
+    "comparator.json",
+    "Challenge.lean",
+    PCM,
+    REVERSE,
+    BRIDGE,
+    SATURATION,
+    MCGILL_BLOCK,
+    MCGILL_WINNING,
+    BAND_GEOMETRY,
+    BAND_EDGES,
+    BOUNDS_SPEC,
+    WEIGHTED_MEAN,
+    METRIC_STATE,
+    MODEL,
+];
+
+// Copy only the committed inputs, without a Lake cache or generated challenge.
+fn stage(work: &Path) -> Result {
     fs::create_dir_all(work.join("formal/lean"))?;
-    for file in [
-        "lean-toolchain",
-        "lakefile.toml",
-        "lake-manifest.json",
-        "comparator.json",
-        "Challenge.lean",
-        PCM,
-        REVERSE,
-        BRIDGE,
-        SATURATION,
-        MCGILL_BLOCK,
-        MCGILL_WINNING,
-        BAND_GEOMETRY,
-        BAND_EDGES,
-        BOUNDS_SPEC,
-        WEIGHTED_MEAN,
-        METRIC_STATE,
-        MODEL,
-    ] {
+    for file in STAGE_FILES {
         fs::copy(file, work.join(file))?;
     }
-    run(Command::new("sha256sum").args([
+    Ok(())
+}
+
+// Phases that edit one tree in turn, then the restored proofs in that same tree.
+fn mutations(work: &Path, done: &(dyn Fn(&str) + Sync)) -> Result {
+    let pcm = fs::read_to_string(work.join(PCM))?;
+    let reverse = fs::read_to_string(work.join(REVERSE))?;
+    let bridge = fs::read_to_string(work.join(BRIDGE))?;
+    let saturation = fs::read_to_string(work.join(SATURATION))?;
+    let mcgill_block = fs::read_to_string(work.join(MCGILL_BLOCK))?;
+    let mcgill_winning = fs::read_to_string(work.join(MCGILL_WINNING))?;
+    let band_geometry = fs::read_to_string(work.join(BAND_GEOMETRY))?;
+    let bounds_spec = fs::read_to_string(work.join(BOUNDS_SPEC))?;
+    let weighted_mean = fs::read_to_string(work.join(WEIGHTED_MEAN))?;
+    let metric_state = fs::read_to_string(work.join(METRIC_STATE))?;
+
+    let model = fs::read_to_string(work.join(MODEL))?;
+
+    fs::write(work.join(PCM), extra_axiom(&pcm)?)?;
+    reject(
+        work,
+        "Illegal axiom detected: 'FirstSlice.PcmBounds.pcm16MagnitudeBound'",
+    )?;
+    done("extra axiom");
+    fs::write(work.join(PCM), weaker_bounds_exchange(&pcm)?)?;
+    run(Command::new("lake")
+        .current_dir(work)
+        .args(["build", "Model"]))?;
+    reject(
+        work,
+        "Challenge and solution theorem statement do not match: 'FirstSlice.PcmBounds.bounds_exchange'",
+    )?;
+    fs::write(work.join(PCM), pcm)?;
+    done("weaker bounds exchange");
+    let (changed, caller) = reverse_mutation(&reverse, &bridge)?;
+    fs::write(work.join(REVERSE), changed)?;
+    fs::write(work.join(BRIDGE), caller)?;
+    run(Command::new("lake")
+        .current_dir(work)
+        .args(["build", "Model"]))?;
+    reject(
+        work,
+        "Challenge and solution theorem statement do not match: 'FirstSlice.Historical.reverse_correct_any_length'",
+    )?;
+    fs::write(work.join(REVERSE), reverse)?;
+    fs::write(work.join(BRIDGE), &bridge)?;
+    done("weaker reverse endpoint");
+    fs::write(work.join(BRIDGE), weaker_bridge(&bridge)?)?;
+    run(Command::new("lake")
+        .current_dir(work)
+        .args(["build", "Model"]))?;
+    reject(
+        work,
+        "Challenge and solution theorem statement do not match: 'FirstSlice.EndpointBridge.bounds_snd_eq_upper'",
+    )?;
+    fs::write(work.join(BRIDGE), bridge)?;
+    done("weaker endpoint bridge");
+    fs::write(work.join(SATURATION), weaker_saturation(&saturation)?)?;
+    run(Command::new("lake")
+        .current_dir(work)
+        .args(["build", "Model"]))?;
+    reject(
+        work,
+        "Challenge and solution theorem statement do not match: 'FirstSlice.PcmSaturation.wrapping_i16_abs_of_min_fails_activity'",
+    )?;
+    fs::write(work.join(SATURATION), saturation)?;
+    done("weaker saturation wrapping");
+    let (changed, caller) = delay_mutation(&mcgill_block, &model)?;
+    fs::write(work.join(MCGILL_BLOCK), changed)?;
+    fs::write(work.join(MODEL), caller)?;
+    run(Command::new("lake")
+        .current_dir(work)
+        .args(["build", "Model"]))?;
+    reject(
+        work,
+        "Challenge and solution theorem statement do not match: 'McGillBlock.onset_delay'",
+    )?;
+    fs::write(work.join(MCGILL_BLOCK), mcgill_block)?;
+    fs::write(work.join(MODEL), &model)?;
+    done("weaker McGill block delay");
+    fs::write(
+        work.join(MCGILL_WINNING),
+        weaker_mcgill_winning(&mcgill_winning)?,
+    )?;
+    run(Command::new("lake")
+        .current_dir(work)
+        .args(["build", "Model"]))?;
+    reject(
+        work,
+        "Challenge and solution theorem statement do not match: 'McGillBlock.onset_of_winning'",
+    )?;
+    fs::write(work.join(MCGILL_WINNING), mcgill_winning)?;
+    done("weaker McGill winning block");
+    fs::write(
+        work.join(BAND_GEOMETRY),
+        weaker_band_geometry(&band_geometry)?,
+    )?;
+    run(Command::new("lake")
+        .current_dir(work)
+        .args(["build", "Model"]))?;
+    reject(
+        work,
+        "Challenge and solution theorem statement do not match: 'BandGeometry.shared_edge'",
+    )?;
+    fs::write(work.join(BAND_GEOMETRY), band_geometry)?;
+    done("weaker critical-band shared edge");
+    fs::write(work.join(BOUNDS_SPEC), weaker_bounds_spec(&bounds_spec)?)?;
+    run(Command::new("lake")
+        .current_dir(work)
+        .args(["build", "Model"]))?;
+    reject(
+        work,
+        "Challenge and solution theorem statement do not match: 'TwoF.Bounds.laterBlocksPreserveStart'",
+    )?;
+    fs::write(work.join(BOUNDS_SPEC), bounds_spec)?;
+    done("weaker block-list start preservation");
+    fs::write(
+        work.join(WEIGHTED_MEAN),
+        weaker_weighted_mean(&weighted_mean)?,
+    )?;
+    run(Command::new("lake")
+        .current_dir(work)
+        .args(["build", "Model"]))?;
+    reject(
+        work,
+        "Challenge and solution theorem statement do not match: 'WeightedMean.canceling_opposing_jvp_zero'",
+    )?;
+    fs::write(work.join(WEIGHTED_MEAN), weighted_mean)?;
+    done("weaker canceling opposing JVP");
+    fs::write(
+        work.join(METRIC_STATE),
+        weaker_metric_state(&metric_state)?,
+    )?;
+    run(Command::new("lake")
+        .current_dir(work)
+        .args(["build", "Model"]))?;
+    reject(
+        work,
+        "Challenge and solution theorem statement do not match: 'MetricState.checked_int64_add_precondition'",
+    )?;
+    done("weaker checked int64 addition contract");
+    fs::write(work.join(METRIC_STATE), weaker_rank_bound(&metric_state)?)?;
+    run(Command::new("lake")
+        .current_dir(work)
+        .args(["build", "Model"]))?;
+    reject(
+        work,
+        "Challenge and solution theorem statement do not match: 'MetricState.metric_rank_prefix_bound'",
+    )?;
+    fs::write(work.join(METRIC_STATE), metric_state)?;
+    done("weaker rank count bound");
+    fs::write(work.join(MODEL), weaker_polarity(&model)?)?;
+    run(Command::new("lake")
+        .current_dir(work)
+        .args(["build", "Model"]))?;
+    reject(
+        work,
+        "Challenge and solution theorem statement do not match: 'SpectralPower.polarity_invariant'",
+    )?;
+    done("weaker spectral polarity invariance");
+    for (name, anchor, restriction) in NUMERICAL_CONTROLS {
+        let changed = replace_once(&model, anchor, &format!("{anchor}{restriction}"))?;
+        fs::write(work.join(MODEL), changed)?;
+        run(Command::new("lake")
+            .current_dir(work)
+            .args(["build", "Model"]))?;
+        reject(
+            work,
+            &format!("Challenge and solution theorem statement do not match: '{name}'"),
+        )?;
+        done(&format!("weaker {name}"));
+    }
+    fs::write(work.join(MODEL), model)?;
+
+    replay(work, "restored")?;
+    done("restored statements");
+    Ok(())
+}
+
+// Each lane owns a fresh tree. The two `lake check` runs are the long work, so
+// they run side by side with the incremental mutations.
+fn run_lanes(lanes: &[&(dyn Fn() -> Result + Sync)]) -> Result {
+    thread::scope(|scope| {
+        let running: Vec<_> = lanes.iter().map(|lane| scope.spawn(lane)).collect();
+        // Join every lane before we report, so no lane outlives its tree.
+        running
+            .into_iter()
+            .map(|lane| lane.join().unwrap_or_else(|_| Err("a lane panicked".into())))
+            .collect::<Vec<_>>()
+            .into_iter()
+            .collect()
+    })
+}
+
+const PHASES: usize = 26;
+
+fn check(work: &Path) -> Result {
+    let [original, bound, mutated] =
+        ["original", "weaker-bound", "mutations"].map(|name| work.join(name));
+    for tree in [&original, &bound, &mutated] {
+        stage(tree)?;
+    }
+    run(Command::new("sha256sum").current_dir(&original).args([
         "Challenge.lean",
         "comparator.json",
         REVERSE,
@@ -359,219 +565,41 @@ fn check(work: &Path) -> Result {
         METRIC_STATE,
         MODEL,
     ]))?;
-    let pcm = fs::read_to_string(work.join(PCM))?;
-    let reverse = fs::read_to_string(work.join(REVERSE))?;
-    let bridge = fs::read_to_string(work.join(BRIDGE))?;
-    let saturation = fs::read_to_string(work.join(SATURATION))?;
-    let mcgill_block = fs::read_to_string(work.join(MCGILL_BLOCK))?;
-    let mcgill_winning = fs::read_to_string(work.join(MCGILL_WINNING))?;
-    let band_geometry = fs::read_to_string(work.join(BAND_GEOMETRY))?;
-    let bounds_spec = fs::read_to_string(work.join(BOUNDS_SPEC))?;
-    let weighted_mean = fs::read_to_string(work.join(WEIGHTED_MEAN))?;
-    let metric_state = fs::read_to_string(work.join(METRIC_STATE))?;
 
-    let model = fs::read_to_string(work.join(MODEL))?;
-
-    // Only two phases run lake check. Estimate each repeated operation separately.
     let started = Instant::now();
-    let progress = |done, phase: &str, eta: &str| {
-        let elapsed = started.elapsed().as_secs();
+    let completed = AtomicUsize::new(0);
+    let done = |phase: &str| {
+        let n = completed.fetch_add(1, Ordering::AcqRel) + 1;
         let _ = writeln!(
             io::stderr(),
-            "Lean {done}/26 complete | {phase} | elapsed {elapsed}s | ETA {eta}"
+            "Lean {n}/{PHASES} complete | {phase} | elapsed {}s",
+            started.elapsed().as_secs()
         );
     };
-    progress(0, "original statements", "unavailable");
-    run(Command::new("lake").current_dir(work).arg("check"))?;
-    let replay_start = Instant::now();
-    replay(work, "original")?;
-    let kernels = replay_start.elapsed();
-
-    let repeat = started.elapsed().as_secs();
-    let eta = format!("~{repeat}s plus build and twenty-four rejections");
-    progress(1, "weaker magnitude bound", &eta);
-    fs::write(work.join(PCM), weaker_pcm(&pcm)?)?;
-    run(Command::new("lake").current_dir(work).arg("check"))?;
-    let rejection_start = Instant::now();
-    reject(
-        work,
-        "Challenge and solution theorem statement do not match: 'FirstSlice.PcmBounds.fiveMagnitudeSum_le'",
-    )?;
-    let rejection = rejection_start.elapsed();
-
-    let remaining = |n: u32| format!("~{}s plus build", (kernels + rejection * n).as_secs());
-    progress(2, "extra axiom", &remaining(23));
-    fs::write(work.join(PCM), extra_axiom(&pcm)?)?;
-    reject(
-        work,
-        "Illegal axiom detected: 'FirstSlice.PcmBounds.pcm16MagnitudeBound'",
-    )?;
-
-    progress(3, "weaker bounds exchange", &remaining(22));
-    fs::write(work.join(PCM), weaker_bounds_exchange(&pcm)?)?;
-    run(Command::new("lake")
-        .current_dir(work)
-        .args(["build", "Model"]))?;
-    reject(
-        work,
-        "Challenge and solution theorem statement do not match: 'FirstSlice.PcmBounds.bounds_exchange'",
-    )?;
-    fs::write(work.join(PCM), pcm)?;
-
-    progress(4, "weaker reverse endpoint", &remaining(21));
-    let (changed, caller) = reverse_mutation(&reverse, &bridge)?;
-    fs::write(work.join(REVERSE), changed)?;
-    fs::write(work.join(BRIDGE), caller)?;
-    run(Command::new("lake")
-        .current_dir(work)
-        .args(["build", "Model"]))?;
-    reject(
-        work,
-        "Challenge and solution theorem statement do not match: 'FirstSlice.Historical.reverse_correct_any_length'",
-    )?;
-    fs::write(work.join(REVERSE), reverse)?;
-    fs::write(work.join(BRIDGE), &bridge)?;
-
-    progress(5, "weaker endpoint bridge", &remaining(20));
-    fs::write(work.join(BRIDGE), weaker_bridge(&bridge)?)?;
-    run(Command::new("lake")
-        .current_dir(work)
-        .args(["build", "Model"]))?;
-    reject(
-        work,
-        "Challenge and solution theorem statement do not match: 'FirstSlice.EndpointBridge.bounds_snd_eq_upper'",
-    )?;
-    fs::write(work.join(BRIDGE), bridge)?;
-
-    progress(6, "weaker saturation wrapping", &remaining(19));
-    fs::write(work.join(SATURATION), weaker_saturation(&saturation)?)?;
-    run(Command::new("lake")
-        .current_dir(work)
-        .args(["build", "Model"]))?;
-    reject(
-        work,
-        "Challenge and solution theorem statement do not match: 'FirstSlice.PcmSaturation.wrapping_i16_abs_of_min_fails_activity'",
-    )?;
-    fs::write(work.join(SATURATION), saturation)?;
-
-    progress(7, "weaker McGill block delay", &remaining(18));
-    let (changed, caller) = delay_mutation(&mcgill_block, &model)?;
-    fs::write(work.join(MCGILL_BLOCK), changed)?;
-    fs::write(work.join(MODEL), caller)?;
-    run(Command::new("lake")
-        .current_dir(work)
-        .args(["build", "Model"]))?;
-    reject(
-        work,
-        "Challenge and solution theorem statement do not match: 'McGillBlock.onset_delay'",
-    )?;
-    fs::write(work.join(MCGILL_BLOCK), mcgill_block)?;
-    fs::write(work.join(MODEL), &model)?;
-
-    progress(8, "weaker McGill winning block", &remaining(17));
-    fs::write(
-        work.join(MCGILL_WINNING),
-        weaker_mcgill_winning(&mcgill_winning)?,
-    )?;
-    run(Command::new("lake")
-        .current_dir(work)
-        .args(["build", "Model"]))?;
-    reject(
-        work,
-        "Challenge and solution theorem statement do not match: 'McGillBlock.onset_of_winning'",
-    )?;
-    fs::write(work.join(MCGILL_WINNING), mcgill_winning)?;
-
-    progress(9, "weaker critical-band shared edge", &remaining(16));
-    fs::write(
-        work.join(BAND_GEOMETRY),
-        weaker_band_geometry(&band_geometry)?,
-    )?;
-    run(Command::new("lake")
-        .current_dir(work)
-        .args(["build", "Model"]))?;
-    reject(
-        work,
-        "Challenge and solution theorem statement do not match: 'BandGeometry.shared_edge'",
-    )?;
-    fs::write(work.join(BAND_GEOMETRY), band_geometry)?;
-
-    progress(10, "weaker block-list start preservation", &remaining(15));
-    fs::write(work.join(BOUNDS_SPEC), weaker_bounds_spec(&bounds_spec)?)?;
-    run(Command::new("lake")
-        .current_dir(work)
-        .args(["build", "Model"]))?;
-    reject(
-        work,
-        "Challenge and solution theorem statement do not match: 'TwoF.Bounds.laterBlocksPreserveStart'",
-    )?;
-    fs::write(work.join(BOUNDS_SPEC), bounds_spec)?;
-
-    progress(11, "weaker canceling opposing JVP", &remaining(14));
-    fs::write(
-        work.join(WEIGHTED_MEAN),
-        weaker_weighted_mean(&weighted_mean)?,
-    )?;
-    run(Command::new("lake")
-        .current_dir(work)
-        .args(["build", "Model"]))?;
-    reject(
-        work,
-        "Challenge and solution theorem statement do not match: 'WeightedMean.canceling_opposing_jvp_zero'",
-    )?;
-    fs::write(work.join(WEIGHTED_MEAN), weighted_mean)?;
-
-    progress(12, "weaker checked int64 addition contract", &remaining(13));
-    fs::write(
-        work.join(METRIC_STATE),
-        weaker_metric_state(&metric_state)?,
-    )?;
-    run(Command::new("lake")
-        .current_dir(work)
-        .args(["build", "Model"]))?;
-    reject(
-        work,
-        "Challenge and solution theorem statement do not match: 'MetricState.checked_int64_add_precondition'",
-    )?;
-
-    progress(13, "weaker rank count bound", &remaining(12));
-    fs::write(work.join(METRIC_STATE), weaker_rank_bound(&metric_state)?)?;
-    run(Command::new("lake")
-        .current_dir(work)
-        .args(["build", "Model"]))?;
-    reject(
-        work,
-        "Challenge and solution theorem statement do not match: 'MetricState.metric_rank_prefix_bound'",
-    )?;
-    fs::write(work.join(METRIC_STATE), metric_state)?;
-
-    progress(14, "weaker spectral polarity invariance", &remaining(11));
-    fs::write(work.join(MODEL), weaker_polarity(&model)?)?;
-    run(Command::new("lake")
-        .current_dir(work)
-        .args(["build", "Model"]))?;
-    reject(
-        work,
-        "Challenge and solution theorem statement do not match: 'SpectralPower.polarity_invariant'",
-    )?;
-    for (i, (name, anchor, restriction)) in NUMERICAL_CONTROLS.into_iter().enumerate() {
-        let changed = replace_once(&model, anchor, &format!("{anchor}{restriction}"))?;
-        progress(15 + i, &format!("weaker {name}"), &remaining(10 - i as u32));
-        fs::write(work.join(MODEL), changed)?;
-        run(Command::new("lake")
-            .current_dir(work)
-            .args(["build", "Model"]))?;
-        reject(
-            work,
-            &format!("Challenge and solution theorem statement do not match: '{name}'"),
-        )?;
+    run_lanes(&[
+        &|| {
+            run(Command::new("lake").current_dir(&original).arg("check"))?;
+            replay(&original, "original")?;
+            done("original statements");
+            Ok(())
+        },
+        &|| {
+            let pcm = fs::read_to_string(bound.join(PCM))?;
+            fs::write(bound.join(PCM), weaker_pcm(&pcm)?)?;
+            run(Command::new("lake").current_dir(&bound).arg("check"))?;
+            reject(
+                &bound,
+                "Challenge and solution theorem statement do not match: 'FirstSlice.PcmBounds.fiveMagnitudeSum_le'",
+            )?;
+            done("weaker magnitude bound");
+            Ok(())
+        },
+        &|| mutations(&mutated, &done),
+    ])?;
+    let finished = completed.load(Ordering::Acquire);
+    if finished != PHASES {
+        return Err(format!("expected {PHASES} completed Lean phases, got {finished}").into());
     }
-    fs::write(work.join(MODEL), model)?;
-
-    let eta = format!("~{}s", kernels.as_secs());
-    progress(25, "restored statements", &eta);
-    replay(work, "restored")?;
-    progress(26, "verified", "0s");
     println!(
         "We rejected twenty-three weaker statements and the unapproved axiom, then rechecked the originals."
     );
@@ -719,4 +747,139 @@ fn rejection_needs_exit_one_and_the_expected_error() {
         )
         .is_err()
     );
+}
+
+#[test]
+fn any_failed_lane_fails_the_check() {
+    let pass = || Ok(());
+    let fail = || Err(Failure(42, "planted failure".into()));
+    let panic = || panic!("planted panic");
+    run_lanes(&[&pass, &pass]).unwrap();
+    for lanes in [[&fail as &(dyn Fn() -> Result + Sync), &pass], [&pass, &fail]] {
+        assert_eq!(run_lanes(&lanes).unwrap_err().0, 42);
+    }
+    assert_eq!(run_lanes(&[&pass, &panic]).unwrap_err().0, 1);
+}
+
+// Everything besides STAGE_FILES that can change this replay's verdict. boundaries.yml skips
+// the replay on a pull request that changes none of these files.
+#[cfg(test)]
+const OTHER_INPUTS: [&str; 14] = [
+    ".cargo",
+    ":(glob)**/.gitattributes",
+    ".github/stage-bubblewrap.rs",
+    ".github/workflows/boundaries.yml",
+    "Cargo.lock",
+    "Cargo.toml",
+    "build.rs",
+    "extraction.toml",
+    "rust-toolchain",
+    "rust-toolchain.toml",
+    "scripts/check_statement.rs",
+    "scripts/toolchains.rs",
+    "src/json.rs",
+    "src/lib.rs",
+];
+// Absent today, and the pathspec matches .gitattributes at any depth. Adding one can change
+// the build, so it must replay.
+#[cfg(test)]
+const ADDABLE: [&str; 3] = [".cargo", ":(glob)**/.gitattributes", "rust-toolchain"];
+
+// The source modules a replay binary imports from our library are inputs too.
+#[test]
+fn replay_binaries_import_only_listed_modules() {
+    for source in [include_str!("check_statement.rs"), include_str!("toolchains.rs"), include_str!("../.github/stage-bubblewrap.rs")] {
+        for rest in source.split("\nuse verify2fmodel::").skip(1) {
+            let module = rest.split(':').next().unwrap();
+            assert!(OTHER_INPUTS.contains(&format!("src/{module}.rs").as_str()), "{module}");
+        }
+    }
+}
+
+// Run the workflow's own command in a scratch repository, with the replay replaced by `echo`.
+#[test]
+fn only_unrelated_pull_requests_skip_the_replay() {
+    let workflow = include_str!("../.github/workflows/boundaries.yml");
+    let line = |prefix: &str| {
+        workflow
+            .lines()
+            .find_map(|l| l.trim_start().strip_prefix(prefix))
+            .unwrap()
+    };
+    let mut listed: Vec<_> = line("REPLAY_INPUTS: ").split(' ').collect();
+    let mut wanted = [&STAGE_FILES[..], &OTHER_INPUTS[..]].concat();
+    listed.sort_unstable();
+    wanted.sort_unstable();
+    assert_eq!(listed, wanted);
+    for path in listed.iter().filter(|path| !ADDABLE.contains(path)) {
+        assert!(Path::new(env!("CARGO_MANIFEST_DIR")).join(path).is_file(), "{path}");
+    }
+
+    // A skipped step is recorded as skipped, never as a passed replay.
+    assert!(workflow.contains("      - name: Replay the model and reject a weaker theorem in a clean sandbox\n        if: steps.inputs.outputs.replay != 'false'\n        run: target/debug/check_statement\n"));
+    let command = line("run: test \"$GITHUB_EVENT_NAME\"");
+    let command = format!("test \"$GITHUB_EVENT_NAME\"{command}");
+    let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    let repo = std::env::temp_dir().join(format!("skip-{}-{nonce}", process::id()));
+    fs::create_dir(&repo).unwrap();
+    let git = |args: &[&str]| {
+        let status = Command::new("git")
+            .current_dir(&repo)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+            .args(args)
+            .status()
+            .unwrap();
+        assert!(status.success(), "{args:?}");
+    };
+    let commit = |path: &str, text: &str| {
+        fs::write(repo.join(path), text).unwrap();
+        git(&["add", "-A"]);
+        git(&["commit", "-qm", path]);
+    };
+    let ran_on = |event: &str, base: &str| {
+        let output = Command::new("bash")
+            .current_dir(&repo)
+            .args(["--noprofile", "--norc", "-eo", "pipefail", "-c", command.as_str()])
+            .env("GITHUB_EVENT_NAME", event)
+            .env("GITHUB_BASE_REF", base)
+            .env("GITHUB_OUTPUT", "/dev/stdout")
+            .env("REPLAY_INPUTS", listed.join(" "))
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        match String::from_utf8_lossy(&output.stdout).trim() {
+            "replay=true" => true,
+            "replay=false" => false,
+            other => panic!("unexpected decision {other:?}"),
+        }
+    };
+    let ran = |event: &str| ran_on(event, "main");
+    git(&["init", "-q"]);
+    commit("Challenge.lean", "theorem");
+    // Without a parent commit we cannot compare, so we replay.
+    assert!(ran("pull_request"));
+    commit("unrelated.md", "words");
+    assert!(!ran("pull_request"));
+    // A stacked pull request can be retargeted without a new run.
+    assert!(ran_on("pull_request", "stacked-base"));
+    for event in ["push", "workflow_dispatch"] {
+        assert!(ran(event), "{event}");
+    }
+    commit("Challenge.lean", "weaker theorem");
+    assert!(ran("pull_request"));
+    git(&["mv", "Challenge.lean", "moved.md"]);
+    git(&["commit", "-qm", "move an input away"]);
+    assert!(ran("pull_request"));
+    for dir in [".cargo", "src"] {
+        fs::create_dir(repo.join(dir)).unwrap();
+    }
+    for path in [".cargo/config.toml", ".gitattributes", "src/.gitattributes", "build.rs", "rust-toolchain"] {
+        commit(path, "added");
+        assert!(ran("pull_request"), "{path}");
+    }
+    commit("unrelated.md", "more words");
+    assert!(!ran("pull_request"));
+    fs::remove_dir_all(repo).unwrap();
 }

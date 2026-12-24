@@ -1211,6 +1211,33 @@ fn verify_receipt_subcommand_accepts_valid_and_rejects_tampered() {
     }
     assert_eq!(label(&args), "MATCHED ALL PINS");
 
+    // Planted mistake: nobody ran this receipt, yet all five pins match. The reader says
+    // that no run was checked, and refuses the record of a run that wrote another receipt.
+    let run_line = |args: &[OsString]| {
+        let (_, _, pins) = receipt_options(&args[1..]).unwrap();
+        pins.check_run(&digest, &doc)
+    };
+    assert_eq!(run_line(&args).unwrap(), "devbox run record: NOT CHECKED");
+    let mut recorded = args.clone();
+    recorded.extend(["--devbox-run-receipt".into(), dir.join("run.json").into_os_string()]);
+    for (reported, matches) in [("0".repeat(64), false), (digest.clone(), true)] {
+        let expected = devbox_run::Expected {
+            repository: "turian/verify2fmodel",
+            commit: doc["verifier_sha"].as_str().unwrap(),
+            target: "odaq-release",
+            result_line: &format!("PASS odaq-release {reported}"),
+            window: None,
+            server: None,
+        };
+        devbox_run::fixture::write(&dir, &expected, |_, _| ());
+        let code = if matches { ExitCode::SUCCESS } else { ExitCode::FAILURE };
+        assert_eq!(maybe_verify_receipt(&recorded), Some(code));
+        assert_eq!(run_line(&recorded).is_ok(), matches);
+    }
+    assert!(run_line(&recorded).unwrap().contains("MATCH authenticated=no"));
+    recorded.extend(["--devbox-run-receipt".into(), "run.json".into()]);
+    assert_eq!(maybe_verify_receipt(&recorded), Some(ExitCode::from(2)));
+
     // Replace the receipt and its sidecar together. Without a trusted digest,
     // the file pair is still internally valid, with identical release pins.
     let other = dir.join("other.json");
@@ -2317,6 +2344,7 @@ fn study_enforces_toctou_checkout_stability_and_writes_verified_release_receipt(
         acquire_seconds: 2.5,
     };
     let mut env = ReplayEnv::live();
+    env.build_commit = candidate::observe_verifier_sha(&verifier).unwrap();
     env.verifier_root = verifier.clone();
     env.observers_root = observers.clone();
     env.expected_observer_sha = obs_head.clone();
@@ -2346,6 +2374,24 @@ fn study_enforces_toctou_checkout_stability_and_writes_verified_release_receipt(
     pinned_env.provenance_hook = Some(Box::new(|| {
         Ok(("3".repeat(40), candidate::PINNED_OBSERVER_SHA.to_owned()))
     }));
+    // A binary built from another commit must not sign this checkout's name.
+    pinned_env.build_commit = "4".repeat(40);
+    let (rows_stale, expected_stale) = build_study_fixture(true);
+    let stale_obs = fake_study_observer(
+        None,
+        rows_stale,
+        expected_stale,
+        candidate::PINNED_HISTORICAL_PRODUCT_SHA.to_owned(),
+        PINNED_MCGILL.to_owned(),
+        || {},
+    );
+    let err = study(&args, None, stale_obs, &wheel_sha, Some(&cand), &pinned_env)
+        .err()
+        .expect("stale binary emitted a receipt")
+        .to_string();
+    assert!(err.contains("binary was built from"), "{err}");
+    assert!(!receipt_out.exists());
+    pinned_env.build_commit = "3".repeat(40);
     study(&args, None, full_obs, &wheel_sha, Some(&cand), &pinned_env).unwrap();
     let (digest, verified_doc) =
         receipt::verify_release_receipt_files(&receipt_out, Some(&sha_out)).unwrap();
@@ -3550,4 +3596,35 @@ fn runtime_provenance_is_validated_before_logging_and_aliased_receipt_paths_are_
     }
 
     fs::remove_dir_all(&root).unwrap();
+}
+
+// Each batch value agrees with its own scalar call, yet the two batch groupings differ.
+// Only the direct comparison between batches can see this.
+#[test]
+fn synthetic_regrouping_compares_batch_with_batch() {
+    // Measurement 11 is the full batch and 12 the first regrouped batch.
+    let observer = |drift: f64| {
+        let mut inner = fake_synthetic_observer(synthetic_pairs(), None, false);
+        let mut measured = 0;
+        Observer::fake(Vec::new(), move |req| {
+            let measure = req.get("indices").is_some();
+            inner.send(req)?;
+            let mut response: Value = serde_json::from_str(&inner.read_line()?)?;
+            measured += usize::from(measure);
+            if measure && (measured == 11 || measured == 12) {
+                let sign = if measured == 11 { 1.0 } else { -1.0 };
+                for row in response["observation"]["rows"].as_array_mut().unwrap() {
+                    let batch = &mut row["batch"];
+                    let adb_b = batch["adb_b"].as_f64().unwrap() + sign * drift;
+                    let raw = checks::april_2020_raw(1.5, adb_b).unwrap();
+                    batch["adb_b"] = json!(adb_b);
+                    batch["raw"] = json!(raw);
+                    batch["clipped"] = json!(raw.clamp(0.0, 100.0));
+                }
+            }
+            Ok(vec![response.to_string()])
+        })
+    };
+    synthetic(observer(4e-10)).unwrap();
+    assert_eq!(synthetic(observer(6e-10)).unwrap_err().to_string(), "adb_b");
 }

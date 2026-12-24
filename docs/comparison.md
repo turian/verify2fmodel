@@ -127,7 +127,7 @@ has eight samples and the shortest [pilot case](https://github.com/turian/torch2
 
 In our [synthetic Rust examples](../formal/rust/tests/reverse.rs#L93-L104),
 we reject unequal lengths and return no hit for two empty channels. For
-lengths 1–4 we use each whole channel as one window. With a silent left
+lengths 1–4 we adopt a convention: each whole channel is one window. With a silent left
 channel and right PCM16 samples `[201, 0]`, the inclusive end is 1 even
 though the impulse is at 0. Two channels of four 50s give no hit because
 neither magnitude sum exceeds 200 counts.

@@ -11,6 +11,8 @@ on:
       - verification/weighted_derivatives.rs
       - verification/batched_derivatives.rs
       - verification/nested_forward.rs
+      - verification/huge_modulation.rs
+      - verification/pooled_detection.rs
       - verification/metric_state.rs
       - verification/metric_sync_reset.rs
       - verification/observation_input.rs
@@ -21,6 +23,11 @@ on:
       - verification/exact_models.rs
       - verification/later_derivatives.rs
       - verification/draft_export_first.rs
+      - verification/waveform_invariants.rs
+      - src/calibration.rs
+      - formal/rust/src/lib.rs
+      - adapters/mcgill/pins.json
+      - verification/traced_scoring.rs
       - verification/float_bits.rs
       - scripts/toolchains.rs
       - extraction.toml
@@ -36,6 +43,11 @@ permissions:
 concurrency:
   group: "${{ github.workflow }}-${{ github.ref }}"
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+env:
+  # A runner builds each tree once: skip incremental state, keep line tables for backtraces.
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
 jobs:
   pinned-claims:
     name: Replay pinned autograd and metric-state claims
@@ -100,7 +112,7 @@ jobs:
           rustc --version --verbose | grep -Fx "release: $rust"
       - name: Build the claim binaries
         working-directory: verifier
-        run: cargo build --locked --bin detection-autograd-claims --bin metric-state-claims --bin waveform-gradient-claims --bin exact-model-claims --bin later-derivative-claims --bin draft-export-first-claims --bin toolchains
+        run: cargo build --locked --bin detection-autograd-claims --bin metric-state-claims --bin waveform-gradient-claims --bin exact-model-claims --bin later-derivative-claims --bin draft-export-first-claims --bin invariant-claims --bin traced-scoring-claims --bin toolchains
       - name: Run planted negative controls for all claim binaries
         working-directory: verifier
         run: >-
@@ -310,6 +322,29 @@ jobs:
           "$verifier" nested-inputs |
           env/bin/python -I "$observer" --wheel "$wheel" |
           "$verifier" nested-check --wheel "$wheel" --observer "$observer"
+      - name: Get the separately pinned pooled-detection observer
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: turian/torch2fmodel
+          ref: 12f22ecf78154af9340e2615499e6f836979885c
+          path: pooled-observer
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /experiments/verification/pooled_detection.py
+            /experiments/verification/installation.py
+          persist-credentials: false
+      - name: Replay Hessians of detection at a band probability of 1 and tiny excitations, known failures in 0.9.6
+        working-directory: ${{ runner.temp }}
+        env:
+          TORCH2FMODEL_EXPECTED_VERSION: "0.9.6"
+        run: >-
+          set -o pipefail &&
+          wheel="wheel/torch2fmodel-0.9.6-py3-none-any.whl" &&
+          observer="$GITHUB_WORKSPACE/pooled-observer/experiments/verification/pooled_detection.py" &&
+          verifier="$GITHUB_WORKSPACE/verifier/target/debug/detection-autograd-claims" &&
+          "$verifier" pooled-inputs |
+          env/bin/python -I "$observer" --wheel "$wheel" |
+          "$verifier" pooled-check --wheel "$wheel" --observer "$observer"
       - name: Get the separately pinned sync and reset observer
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -333,6 +368,29 @@ jobs:
           "$verifier" inputs --contract sync-reset |
           env/bin/python -I "$observer" --wheel "$wheel" |
           "$verifier" check --wheel "$wheel" --observer "$observer"
+      - name: Get the separately pinned huge-modulation observer
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: turian/torch2fmodel
+          ref: d8ecfe9bc9ad24f188166be91930ce877347681e
+          path: huge-observer
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /experiments/verification/huge_modulation.py
+            /experiments/verification/installation.py
+          persist-credentials: false
+      - name: Replay derivatives by a huge AvgModDiff1B, a known failure in 0.9.6
+        working-directory: ${{ runner.temp }}
+        env:
+          TORCH2FMODEL_EXPECTED_VERSION: "0.9.6"
+        run: >-
+          set -o pipefail &&
+          wheel="wheel/torch2fmodel-0.9.6-py3-none-any.whl" &&
+          observer="$GITHUB_WORKSPACE/huge-observer/experiments/verification/huge_modulation.py" &&
+          verifier="$GITHUB_WORKSPACE/verifier/target/debug/detection-autograd-claims" &&
+          "$verifier" huge-inputs |
+          env/bin/python -I "$observer" --wheel "$wheel" |
+          "$verifier" huge-check --wheel "$wheel" --observer "$observer"
       - name: Get the separately pinned observers for the Lean definitions and later derivatives
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -354,6 +412,52 @@ jobs:
           wheel="wheel/torch2fmodel-0.9.6-py3-none-any.whl" &&
           observer="$GITHUB_WORKSPACE/model-observer/experiments/verification/later_derivatives.py" &&
           verifier="$GITHUB_WORKSPACE/verifier/target/debug/later-derivative-claims" &&
+          "$verifier" inputs |
+          env/bin/python -IB "$observer" --wheel "$wheel" |
+          "$verifier" check "$wheel" "$observer"
+      - name: Get the separately pinned waveform-invariant observer
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: turian/torch2fmodel
+          ref: 04159bb0f244c5a33e1dbf367f5b4710931a92b2
+          path: invariant-observer
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /experiments/verification/waveform_invariants.py
+            /experiments/verification/installation.py
+          persist-credentials: false
+      - name: Replay stereo starts, lengths and waveform invariants on the published 0.9.6 wheel
+        working-directory: ${{ runner.temp }}
+        env:
+          TORCH2FMODEL_EXPECTED_VERSION: "0.9.6"
+        run: >-
+          set -o pipefail &&
+          wheel="wheel/torch2fmodel-0.9.6-py3-none-any.whl" &&
+          observer="$GITHUB_WORKSPACE/invariant-observer/experiments/verification/waveform_invariants.py" &&
+          verifier="$GITHUB_WORKSPACE/verifier/target/debug/invariant-claims" &&
+          "$verifier" inputs |
+          env/bin/python -IB "$observer" --wheel "$wheel" |
+          "$verifier" check "$wheel" "$observer"
+      - name: Get the separately pinned traced-scoring observer
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: turian/torch2fmodel
+          ref: e17a88feb6c89be27049b14f044af938fc8ad3ce
+          path: traced-observer
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /experiments/verification/traced_scoring.py
+            /experiments/verification/installation.py
+          persist-credentials: false
+      - name: Replay traces of the score, a known failure in 0.9.6
+        working-directory: ${{ runner.temp }}
+        env:
+          TORCH2FMODEL_EXPECTED_VERSION: "0.9.6"
+        run: >-
+          set -o pipefail &&
+          wheel="wheel/torch2fmodel-0.9.6-py3-none-any.whl" &&
+          observer="$GITHUB_WORKSPACE/traced-observer/experiments/verification/traced_scoring.py" &&
+          verifier="$GITHUB_WORKSPACE/verifier/target/debug/traced-scoring-claims" &&
           "$verifier" inputs |
           env/bin/python -IB "$observer" --wheel "$wheel" |
           "$verifier" check "$wheel" "$observer"
@@ -413,6 +517,29 @@ jobs:
           uv pip install --python env/bin/python --no-deps --no-index --reinstall "$wheel" &&
           observer="$GITHUB_WORKSPACE/model-observer/experiments/verification/later_derivatives.py" &&
           verifier="$GITHUB_WORKSPACE/verifier/target/debug/later-derivative-claims" &&
+          "$verifier" inputs |
+          env/bin/python -IB "$observer" --wheel "$wheel" |
+          "$verifier" check "$wheel" "$observer"
+      # When a release includes this refusal, replace this development build with its wheel.
+      - name: Get the torch2fmodel source that refuses to trace
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: turian/torch2fmodel
+          ref: e17a88feb6c89be27049b14f044af938fc8ad3ce
+          path: traced-product
+          persist-credentials: false
+      - name: Require a refusal to trace on the fixed development wheel
+        working-directory: ${{ runner.temp }}
+        env:
+          TORCH2FMODEL_EXPECTED_VERSION: "0.9.6"
+        run: >-
+          set -o pipefail &&
+          (cd "$GITHUB_WORKSPACE/traced-product" && uv build --no-sources --wheel --out-dir "$RUNNER_TEMP/traced") &&
+          wheel="traced/torch2fmodel-0.9.6-py3-none-any.whl" &&
+          sha256sum "$wheel" &&
+          uv pip install --python env/bin/python --no-deps --no-index --reinstall "$wheel" &&
+          observer="$GITHUB_WORKSPACE/traced-observer/experiments/verification/traced_scoring.py" &&
+          verifier="$GITHUB_WORKSPACE/verifier/target/debug/traced-scoring-claims" &&
           "$verifier" inputs |
           env/bin/python -IB "$observer" --wheel "$wheel" |
           "$verifier" check "$wheel" "$observer"

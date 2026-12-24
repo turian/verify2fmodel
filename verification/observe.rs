@@ -1,7 +1,28 @@
 // Example submitter. We receive only the stage and input bytes, never expected values.
 #[path = "../formal/rust/src/lib.rs"]
 mod scanner;
+// Kani compiles this file as edition 2015, which needs the explicit import.
+use std::convert::TryInto;
 use std::io::{self, Read};
+
+/// McGill's inclusive sample range and its retained frames, for equal lengths of
+/// at least five samples. Reverses both slices in place.
+pub fn historical_boundary(
+    left: &mut [i16],
+    right: &mut [i16],
+) -> (usize, usize, std::ops::Range<usize>) {
+    let start = scanner::mcgill_start(left, right).unwrap().source_start().sample;
+    left.reverse();
+    right.reverse();
+    // The high end is the latest qualifying complete-window end. We do not
+    // reflect the forward McGill rule.
+    let end = scanner::publications_end_from_reversed(left, right).unwrap().unwrap_or(0);
+    (start, end, retained_frames(start, end))
+}
+
+pub fn retained_frames(start: usize, end: usize) -> std::ops::Range<usize> {
+    start / 1024..(end + 1) / 1024
+}
 
 fn main() {
     let mut bytes = Vec::new();
@@ -30,14 +51,9 @@ fn main() {
     }
 
     assert_eq!(stage, "boundary");
-    // For these fixtures (at least five samples), the high end is the latest
-    // qualifying complete-window end. We do not reflect the forward McGill rule.
     assert!(left.len() >= 5);
-    let start = scanner::mcgill_start(&left, &right).unwrap().source_start().sample;
-    left.reverse();
-    right.reverse();
-    let end = scanner::publications_end_from_reversed(&left, &right).unwrap().unwrap_or(0);
-    let retained = (start / 1024..(end + 1) / 1024)
+    let (start, end, frames) = historical_boundary(&mut left, &mut right);
+    let retained = frames
         .map(|frame| frame.to_string())
         .collect::<Vec<_>>()
         .join(",");
