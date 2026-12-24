@@ -89,12 +89,17 @@ fn matches(label: &str, observed: &[F64Obs], expected: &[f64; 6]) -> Result<(), 
 }
 
 fn verdict(version: &str, observed: &Derivatives) -> Result<String, String> {
-    // Every release must give the same score.
-    let mut raw = [0.0; 6];
-    for (slot, m) in raw.iter_mut().zip(INPUTS) {
-        *slot = verify2fmodel::april_2020_raw(m, 0.0).ok_or("the raw score overflows")?;
+    // Every release must give the same score, bit for bit.
+    if observed.raw.len() != INPUTS.len() {
+        return Err(format!("raw: expected {} values", INPUTS.len()));
     }
-    matches("raw", &observed.raw, &raw)?;
+    for (entry, m) in observed.raw.iter().zip(INPUTS) {
+        let want = verify2fmodel::april_2020_raw(m, 0.0).ok_or("the raw score overflows")?;
+        let value = entry.decode("raw")?;
+        if value.to_bits() != want.to_bits() {
+            return Err(format!("raw: expected {want} at {m:e}, observed {value}"));
+        }
+    }
     let first = INPUTS.map(|m| expected(m).0);
     let second = INPUTS.map(|m| expected(m).1);
     let rows = [
@@ -187,7 +192,7 @@ pub(super) fn controls() -> Result<usize, String> {
         ..good.clone()
     };
     let moved = Derivatives {
-        raw: encode(raw.map(|x| f64::from_bits(x.to_bits() + 1000))),
+        raw: encode(raw.map(|x| f64::from_bits(x.to_bits() + 1))),
         ..good.clone()
     };
     let planted = [
