@@ -108,6 +108,10 @@ name = "exact-model-claims"
 path = "verification/exact_models.rs"
 
 [[bin]]
+name = "later-derivative-claims"
+path = "verification/later_derivatives.rs"
+
+[[bin]]
 name = "constant-table-claims"
 path = "verification/constant_tables.rs"
 
