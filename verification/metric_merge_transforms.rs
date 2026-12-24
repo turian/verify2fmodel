@@ -24,13 +24,15 @@ const RECIPE: &str = "metric-subclass-transforms-recipe-v1";
 const OBSERVATION: &str = "metric-subclass-transforms-observation-v1";
 const VERSION: &str = "0.9.6";
 const WHEEL: &str = "7fea34e7aa0f0e4c7074a2c9ff05ed06b271ae646525ae1cc4cdcc6f9e5ac12f";
-const OBSERVER: &str = "764f70504321bd62fd7913ef3c63b46416ec844717cbf20e75ad469b93d8c9d3";
+const OBSERVER: &str = "5da16e1bcde6576b6a13a131f5102bcd53b37d59827709dda4c1708bc2b3ea06";
 const INSTALLATION: &str = "de559a0d4ebe18dd8a2679a06103b7219a89e2d330f520d08c79266810608b5b";
 
 /// The releases whose wrong results we measured, for each claim.
 /// Leave these lists alone when the pin moves: every later release must be right.
 const MERGE_PUBLISHED: [&str; 2] = ["0.9.5", "0.9.6"];
 const TRANSFORM_PUBLISHED: [&str; 5] = ["0.9.2", "0.9.3", "0.9.4", "0.9.5", "0.9.6"];
+/// In this release a checkpoint load inside a transform already left no wrapper.
+const CLEAN_LOAD: &str = "0.9.2";
 
 /// The receiver and the source of one merge. `worst` is the subclass's own
 /// state, reduced by its minimum. All values are exact in binary.
@@ -42,14 +44,19 @@ const SILENT_SCORE: f64 = 100.0;
 
 const TRANSFORMS: [&str; 2] = ["grad", "jvp"];
 /// Each operation and the number of pairs the metric holds after it.
-const OPERATIONS: [(&str, i64); 7] = [
+const OPERATIONS: [(&str, i64); 10] = [
     ("construct", 1),
     ("update", 2),
     ("forward", 2),
     ("compute", 1),
-    ("reset", 1),
+    ("reset", 0),
     ("merge_state", 2),
-    ("to_float32", 1),
+    ("to_cpu", 1),
+    // The checkpoint holds two pairs. The nested load runs only the metric's hook.
+    ("load_state_dict", 2),
+    ("nested_load_state_dict", 2),
+    // The manual sync is undone, so the local pair remains.
+    ("sync_unsync", 1),
 ];
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
@@ -164,7 +171,7 @@ fn published(version: &str) -> Observed {
             match row.operation.as_str() {
                 // A metric cannot be built inside a transform at all.
                 "construct" => row.raised = error(),
-                "to_float32" => {}
+                "load_state_dict" | "nested_load_state_dict" if version == CLEAN_LOAD => {}
                 _ => {
                     row.wrapped_state = true;
                     row.deepcopy_error = error();
@@ -266,65 +273,64 @@ fn controls() -> Result<usize, String> {
     if !verdict(VERSION, false, &published(VERSION))?.starts_with("KNOWN FAILURE") {
         return Err("the published results were not reported as a known failure".into());
     }
-    let change = |edit: fn(&mut Observed)| {
+    // Rows are grad in the order of OPERATIONS, then jvp in the same order.
+    let row = |transform: usize, operation: &str| {
+        let at = OPERATIONS.iter().position(|(name, _)| *name == operation);
+        transform * OPERATIONS.len() + at.expect("a listed operation")
+    };
+    let mut planted: Vec<(String, Observed, String)> = Vec::new();
+    let mut plant = |name: &str, reason: &str, edit: &dyn Fn(&mut Observed)| {
         let mut seen = right();
         edit(&mut seen);
-        seen
+        planted.push((name.into(), seen, reason.into()));
     };
-    // Rows 0 to 6 are grad in the order of OPERATIONS; rows 7 to 13 are jvp.
-    let planted: [(&str, Observed, &str); 9] = [
-        (
-            "a refused subclass merge",
-            change(|s| s.subclass_merge = refused()),
-            "subclass merge:",
-        ),
-        (
-            "a merge that drops the subclass state",
-            change(|s| s.subclass_merge.worst = RECEIVER.2),
-            "subclass merge:",
-        ),
-        (
-            "an unchecked float total",
-            change(|s| s.subclass_merge_float_total = right().subclass_merge),
-            "subclass merge of a float total:",
-        ),
-        (
-            "a wrapper left by update",
-            change(|s| s.transforms[1].wrapped_state = true),
-            "grad update:",
-        ),
-        (
-            "a metric that cannot pickle after forward under jvp",
-            change(|s| s.transforms[9].pickle_error = Some("NotImplementedError".into())),
-            "jvp forward:",
-        ),
-        (
-            "an update dropped to avoid the wrapper",
-            change(|s| s.transforms[1].total = Some(1)),
-            "grad update:",
-        ),
-        (
-            "construction refused inside a transform",
-            change(|s| s.transforms[7].raised = Some("NotImplementedError".into())),
-            "jvp construct:",
-        ),
-        (
-            "a transform that lost the derivative",
-            change(|s| s.transforms[0].derivative = 0.0),
-            "grad construct:",
-        ),
-        (
-            "a missing row",
-            change(|s| {
-                s.transforms.pop();
-            }),
-            "transform rows:",
-        ),
-    ];
+    plant("a refused subclass merge", "subclass merge:", &|s| {
+        s.subclass_merge = refused();
+    });
+    plant("a merge that drops the subclass state", "subclass merge:", &|s| {
+        s.subclass_merge.worst = RECEIVER.2;
+    });
+    plant(
+        "an unchecked float total",
+        "subclass merge of a float total:",
+        &|s| s.subclass_merge_float_total = right().subclass_merge,
+    );
+    // Each operation must be able to fail alone, under both transforms.
+    for (at, transform) in TRANSFORMS.iter().enumerate() {
+        for (operation, _) in OPERATIONS {
+            let index = row(at, operation);
+            plant(
+                &format!("a wrapper left by {transform} {operation}"),
+                &format!("{transform} {operation}:"),
+                &|s| s.transforms[index].wrapped_state = true,
+            );
+        }
+    }
+    plant("a metric that cannot pickle", "jvp forward:", &|s| {
+        s.transforms[row(1, "forward")].pickle_error = Some("NotImplementedError".into());
+    });
+    plant("an update dropped to avoid the wrapper", "grad update:", &|s| {
+        s.transforms[row(0, "update")].total = Some(1);
+    });
+    plant("a reset that keeps the totals", "grad reset:", &|s| {
+        s.transforms[row(0, "reset")].total = Some(1);
+    });
+    plant("a sync that does nothing", "grad sync_unsync:", &|s| {
+        s.transforms[row(0, "sync_unsync")].raised = Some("AssertionError".into());
+    });
+    plant("construction refused inside a transform", "jvp construct:", &|s| {
+        s.transforms[row(1, "construct")].raised = Some("NotImplementedError".into());
+    });
+    plant("a transform that lost the derivative", "grad construct:", &|s| {
+        s.transforms[row(0, "construct")].derivative = 0.0;
+    });
+    plant("a missing row", "transform rows:", &|s| {
+        s.transforms.pop();
+    });
     for (name, seen, reason) in &planted {
         match verdict(LATER, false, seen) {
             Ok(message) => return Err(format!("accepted {name}: {message}")),
-            Err(message) if message.starts_with(*reason) => {}
+            Err(message) if message.starts_with(reason.as_str()) => {}
             Err(message) => return Err(format!("{name} failed for another reason: {message}")),
         }
     }
@@ -385,7 +391,7 @@ mod tests {
 
     #[test]
     fn planted_mistakes_are_rejected() {
-        assert_eq!(controls().unwrap(), 11);
+        assert_eq!(controls().unwrap(), 32);
     }
 
     fn observation(observed: Observed) -> String {
@@ -406,6 +412,22 @@ mod tests {
             wheel: WHEEL.into(),
             observer: OBSERVER.into(),
             installation: INSTALLATION.into(),
+        }
+    }
+
+    #[test]
+    fn the_record_must_match_the_recipe_and_name_its_runtime() {
+        let good = observation(published(VERSION));
+        let sha = format!("{:x}", Sha256::digest(recipe()));
+        for (from, to) in [
+            (sha.as_str(), WHEEL),
+            (OBSERVATION, RECIPE),
+            (r#""torch":"2""#, r#""torch":"""#),
+            (r#""torch2fmodel_version":"0.9.6""#, r#""torch2fmodel_version":"0.9.5""#),
+        ] {
+            let bad = good.replace(from, to);
+            assert_ne!(bad, good);
+            assert!(check(&bad, &pinned(), false).is_err(), "{from}");
         }
     }
 
