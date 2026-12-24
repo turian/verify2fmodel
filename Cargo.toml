@@ -60,6 +60,10 @@ name = "rust_tests"
 path = "scripts/rust_tests.rs"
 
 [[bin]]
+name = "mutants"
+path = "scripts/mutants.rs"
+
+[[bin]]
 name = "kani_gate"
 path = "scripts/kani_gate.rs"
 
