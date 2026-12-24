@@ -394,8 +394,8 @@ impl Inventory {
                     string(&item["name"])?,
                     public_version(string(&item["version"])?)?,
                 )?;
-            } else if source.get("editable").is_none() && source.get("virtual").is_none() {
-                // uv marks the project itself as editable or virtual.
+            } else if source["editable"] != "." && source["virtual"] != "." {
+                // uv marks the project itself this way. Another path is a local folder.
                 return Err(format!("untracked lockfile source {source}").into());
             }
         }
