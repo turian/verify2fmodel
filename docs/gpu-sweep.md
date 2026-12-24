@@ -105,9 +105,9 @@ scored anything.
 ## Check two L40S devices
 
 A sweep may also pin `L40S-2.json`: the `ISOLATION` JSON printed by the
-[torch2fmodel isolation probe](https://github.com/turian/torch2fmodel/blob/f61771fad8fd721ea49d23989facde24b7fb74a1/experiments/cuda/modal_isolation.py).
+[torch2fmodel isolation probe](https://github.com/turian/torch2fmodel/blob/cd4a7f10062df3f80d324ef8402ac6cecd580112/experiments/cuda/modal_isolation.py).
 We accept it only when the recorded probe revision is
-`f61771fad8fd721ea49d23989facde24b7fb74a1`, so we launch the probe with that
+`cd4a7f10062df3f80d324ef8402ac6cecd580112`, so we launch the probe with that
 revision as `--probe`. The [reader](../scripts/gpu_sweep/isolation.rs) requires:
 
 - the pinned wheel, the cu130 runtime and two distinct L40S devices;
@@ -117,12 +117,14 @@ revision as `--probe`. The [reader](../scripts/gpu_sweep/isolation.rs) requires:
 - the other device current at each call, apart from the checkpoint replay;
 - bit-equal scores and equal gradient digests in every measurement, with both
   active lanes inside the clamp and the silent pair at 100;
-- at least 17 passing tests and the rejected stray allocation, as reported.
+- at least 18 passing tests and the rejected stray allocation, as reported.
 
 The probe reports these numbers itself. We see no raw gradient, only its digest,
 and we do not check the scores against a reference or the release commit that
 supplied the tests. We have no archived record from a real run of this probe.
 The reader's controls use a synthetic record laid out as the probe prints it.
+The release gate separately reads a summary of the same probe, described in the
+[release guide](release.md).
 
 ## How to interpret a new result
 

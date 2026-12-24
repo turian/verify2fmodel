@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 /// The record's attachment name in a sweep.
 pub(super) const NAME: &str = "L40S-2.json";
 /// The reviewed torch2fmodel commit of `experiments/cuda/modal_isolation.py`.
-pub(super) const PROBE: &str = "f61771fad8fd721ea49d23989facde24b7fb74a1";
+pub(super) const PROBE: &str = "cd4a7f10062df3f80d324ef8402ac6cecd580112";
 /// Each measurement's target device and mode, in the probe's order. The first
 /// is also the one whose autograd mappings the probe samples.
 const PLAN: [(usize, &str); 7] = [
@@ -30,7 +30,7 @@ const STAGES: [&str; 7] = [
     "after_backward",
 ];
 /// The multi-device suite at the probe revision and one metric lifecycle test.
-const TESTS: u64 = 17;
+const TESTS: u64 = 18;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -213,7 +213,7 @@ mod tests {
             "wheel":"torch2fmodel-9.9.9-py3-none-any.whl","sha256":wheel,"version":"9.9.9",
             "installed":"/tmp/x/torch2fmodel/__init__.py","torch":"2.14.1+cu130",
             "torchmetrics":"1.9.0","cuda":"13.0","driver":["620.70.10","620.70.10"],
-            "python":"3.12.3","devices":[device("a"),device("b")],"tests":17,
+            "python":"3.12.3","devices":[device("a"),device("b")],"tests":18,
             "fixture_sha256":digest(b"f"),"observations":rows,"mappings":mappings,
             "stray_allocation_rejected":true})
     }
@@ -262,7 +262,7 @@ mod tests {
             ("/devices/1/name", json!("NVIDIA L4"), "distinct"),
             ("/devices/1/cc", json!("8.6"), "distinct"),
             ("/devices/1/bytes", json!(23712694272_u64), "distinct"),
-            ("/tests", json!(16), "incomplete"),
+            ("/tests", json!(17), "incomplete"),
             ("/stray_allocation_rejected", json!(false), "incomplete"),
         ] {
             let result = edited(&[(path, value)]);
