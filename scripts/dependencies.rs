@@ -1333,6 +1333,8 @@ mod tests {
             "source = {url = 'https://example.com/g-0.1.0-py3-none-any.whl'}",
             "source = {path = 'g-0.1.0-py3-none-any.whl'}",
             "source = {directory = '../g'}",
+            "source = {editable = '../g'}",
+            "source = {virtual = '../g'}",
             "",
         ] {
             assert!(
