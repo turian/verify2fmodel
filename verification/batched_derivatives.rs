@@ -1,5 +1,5 @@
 //! Second derivatives of the raw score and both features when PyTorch batches a backward.
-//! See "torch2fmodel loses second derivatives when PyTorch batches a backward" in docs/reference-bugs.md.
+//! See "torch2fmodel loses second derivatives when PyTorch batches a derivative" in docs/reference-bugs.md.
 use super::*;
 
 pub(super) const VERSION: &str = "0.9.6";
@@ -270,7 +270,7 @@ pub(super) fn controls() -> Result<usize, String> {
     for (name, version, scores, reason) in &planted {
         match verdict(version, scores) {
             Ok(message) => return Err(format!("accepted {name}: {message}")),
-            Err(message) if message.starts_with(*reason) => {}
+            Err(message) if message.starts_with(*reason) => println!("rejected {name}"),
             Err(message) => return Err(format!("{name} failed for another reason: {message}")),
         }
     }

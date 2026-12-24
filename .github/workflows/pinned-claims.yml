@@ -244,7 +244,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: turian/torch2fmodel
-          ref: 94e3497e52a6e69698c73604e510f86ccb78325d
+          ref: 059c102508a4492e29ddb7880c50f245fa772dd3
           path: batched-observer
           sparse-checkout-cone-mode: false
           sparse-checkout: |
