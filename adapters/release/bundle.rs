@@ -1208,9 +1208,7 @@ fn check_source_payload(data: &[u8], wheel: &[u8]) -> Result<()> {
     ] {
         expected.push(format!("{root}{name}"));
     }
-    let package = capabilities::MODULES
-        .iter()
-        .copied()
+    let package = capabilities::modules(capabilities::VERSION)
         .chain(["py.typed", capabilities::FILE]);
     for name in package.clone() {
         expected.push(format!("{root}torch2fmodel/{name}"));
@@ -1559,7 +1557,7 @@ metrics = ["torchmetrics>=1.7"]
         }
         let package = root.join("torch2fmodel");
         fs::create_dir(&package)?;
-        for file in capabilities::MODULES {
+        for file in capabilities::modules(capabilities::VERSION) {
             fs::write(package.join(file), "# fixture")?;
         }
         fs::write(package.join("py.typed"), "")?;
