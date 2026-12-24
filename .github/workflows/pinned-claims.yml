@@ -11,6 +11,7 @@ on:
       - verification/weighted_derivatives.rs
       - verification/batched_derivatives.rs
       - verification/nested_forward.rs
+      - verification/pooled_detection.rs
       - verification/metric_state.rs
       - verification/metric_sync_reset.rs
       - verification/observation_input.rs
@@ -309,6 +310,29 @@ jobs:
           "$verifier" nested-inputs |
           env/bin/python -I "$observer" --wheel "$wheel" |
           "$verifier" nested-check --wheel "$wheel" --observer "$observer"
+      - name: Get the separately pinned pooled-detection observer
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: turian/torch2fmodel
+          ref: 2858d3a2d9eba4ebd6e38615b23623a18c27f307
+          path: pooled-observer
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /experiments/verification/pooled_detection.py
+            /experiments/verification/installation.py
+          persist-credentials: false
+      - name: Replay Hessians of pooled detection at a band probability of 1, a known failure in 0.9.6
+        working-directory: ${{ runner.temp }}
+        env:
+          TORCH2FMODEL_EXPECTED_VERSION: "0.9.6"
+        run: >-
+          set -o pipefail &&
+          wheel="wheel/torch2fmodel-0.9.6-py3-none-any.whl" &&
+          observer="$GITHUB_WORKSPACE/pooled-observer/experiments/verification/pooled_detection.py" &&
+          verifier="$GITHUB_WORKSPACE/verifier/target/debug/detection-autograd-claims" &&
+          "$verifier" pooled-inputs |
+          env/bin/python -I "$observer" --wheel "$wheel" |
+          "$verifier" pooled-check --wheel "$wheel" --observer "$observer"
       - name: Get the separately pinned sync and reset observer
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
