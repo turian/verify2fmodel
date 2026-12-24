@@ -230,7 +230,14 @@ pub fn validate_pinned_runtime_env(
 /// Apply `validate_pinned_runtime_env` to the environment `cmd` will give its child:
 /// the inherited variables with the command's own settings and removals on top.
 pub fn validate_child_env(cmd: &Command) -> Result<(), &'static str> {
-    let mut effective: HashMap<OsString, OsString> = env::vars_os().collect();
+    validate_child_env_over(env::vars_os(), cmd)
+}
+
+fn validate_child_env_over(
+    inherited: impl IntoIterator<Item = (OsString, OsString)>,
+    cmd: &Command,
+) -> Result<(), &'static str> {
+    let mut effective: HashMap<OsString, OsString> = inherited.into_iter().collect();
     for (key, value) in cmd.get_envs() {
         match value {
             Some(value) => effective.insert(key.to_owned(), value.to_owned()),
@@ -531,6 +538,7 @@ fn run_command(mut cmd: Command, timeout: Duration) -> Result<GuardedOutcome, &'
 
 /// Run a subprocess with a wall-clock timeout and (on Linux) a `prlimit --as=<bytes>`
 /// address-space cap.
+#[cfg(test)]
 pub fn run_guarded(
     program: &Path,
     args: &[&str],
@@ -788,6 +796,17 @@ mod tests {
             let mut missing = Command::new("unused");
             missing.envs(PINNED_RUNTIME_ENV).env_remove(key);
             assert!(validate_child_env(&missing).is_err(), "removal of {key}");
+        }
+        // A correct inherited environment passes, until the command removes a pin from it.
+        let inherited = || PINNED_RUNTIME_ENV.map(|(k, v)| (k.into(), v.into()));
+        validate_child_env_over(inherited(), &Command::new("unused")).unwrap();
+        for (key, _) in PINNED_RUNTIME_ENV {
+            let mut removed = Command::new("unused");
+            removed.env_remove(key);
+            assert!(
+                validate_child_env_over(inherited(), &removed).is_err(),
+                "removal of inherited {key}"
+            );
         }
     }
 
