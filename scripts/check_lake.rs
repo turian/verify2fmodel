@@ -16,6 +16,7 @@ use verify2fmodel::json::parse_unique_str;
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 const PACKAGE: &str = "verify2fmodel";
+const UNSANDBOXED: &str = "CHECK_LAKE_UNSANDBOXED";
 const EXPECTED_TARGETS: [&str; 1] = ["Model"];
 const EXPECTED_LIBS: [&str; 13] = [
     "PcmBounds",
@@ -639,21 +640,25 @@ struct LakeRunner {
 
 impl LakeRunner {
     fn detect() -> Result<Self> {
+        let set = |name| env::var_os(name).is_some_and(|value| !value.is_empty());
         Self::select(
             env::var_os("COMPARATOR_BWRAP"),
-            env::var_os("GITHUB_ACTIONS").is_some_and(|v| !v.is_empty()),
+            set("GITHUB_ACTIONS"),
+            env::var_os(UNSANDBOXED).is_some_and(|value| value == "1"),
             probe_bwrap,
         )
     }
 
+    // Running without the sandbox takes an explicit request, and CI never allows one.
     fn select(
         configured: Option<OsString>,
         in_ci: bool,
-        probe_bwrap: impl Fn(&Path) -> Result,
+        unsandboxed: bool,
+        probe: impl Fn(&Path) -> Result,
     ) -> Result<Self> {
-        if let Some(bwrap) = configured.filter(|s| !s.is_empty()) {
+        if let Some(bwrap) = configured.filter(|value| !value.is_empty()) {
             let path = PathBuf::from(bwrap);
-            probe_bwrap(&path)?;
+            probe(&path)?;
             return Ok(Self { bwrap: Some(path) });
         }
         if in_ci {
@@ -662,13 +667,15 @@ impl LakeRunner {
                     .into(),
             );
         }
-        if cfg!(target_os = "linux") {
-            let path = PathBuf::from("bwrap");
-            if probe_bwrap(&path).is_ok() {
-                return Ok(Self { bwrap: Some(path) });
-            }
+        let path = PathBuf::from("bwrap");
+        match probe(&path) {
+            Ok(()) => Ok(Self { bwrap: Some(path) }),
+            Err(_) if unsandboxed => Ok(Self { bwrap: None }),
+            Err(error) => Err(format!(
+                "no usable bubblewrap ({error}); set COMPARATOR_BWRAP, or set {UNSANDBOXED}=1 to build with network access"
+            )
+            .into()),
         }
-        Ok(Self { bwrap: None })
     }
 
     fn bwrap_args(
@@ -1530,12 +1537,44 @@ mod tests {
         let works = |_: &Path| -> Result { Ok(()) };
         let broken = |_: &Path| -> Result { Err("broken".into()) };
         for configured in [None, Some(OsString::new())] {
-            let error = LakeRunner::select(configured, true, works).unwrap_err();
+            let error = LakeRunner::select(configured, true, false, works).unwrap_err();
             assert!(error.to_string().contains("COMPARATOR_BWRAP"), "{error}");
         }
-        assert!(LakeRunner::select(Some("bwrap".into()), true, broken).is_err());
-        let runner = LakeRunner::select(Some("bwrap".into()), true, works).unwrap();
+        assert!(LakeRunner::select(Some("bwrap".into()), true, false, broken).is_err());
+        let runner = LakeRunner::select(Some("bwrap".into()), true, false, works).unwrap();
         assert_eq!(runner.bwrap, Some(PathBuf::from("bwrap")));
+    }
+
+    #[test]
+    fn unsandboxed_runs_need_an_explicit_request_outside_ci() {
+        type Probe = fn(&Path) -> Result;
+        type Select = fn(Option<OsString>, bool, bool, Probe) -> Result<LakeRunner>;
+        let usable: Probe = |_| Ok(());
+        let unusable: Probe = |_| Err("no user namespaces".into());
+        let refuses_silent_fallback = |select: Select| {
+            select(None, false, false, unusable).is_err()
+                && select(None, true, true, usable).is_err()
+        };
+        assert!(refuses_silent_fallback(LakeRunner::select));
+        // Planted mistake: fall back to direct execution without being asked.
+        assert!(!refuses_silent_fallback(|configured, in_ci, _, probe| {
+            LakeRunner::select(configured, in_ci, true, probe)
+        }));
+
+        let configured = || Some(OsString::from("/opt/bwrap"));
+        for in_ci in [false, true] {
+            for unsandboxed in [false, true] {
+                // A configured sandbox is always used, never skipped.
+                let runner = LakeRunner::select(configured(), in_ci, unsandboxed, usable).unwrap();
+                assert_eq!(runner.bwrap, Some(PathBuf::from("/opt/bwrap")));
+                assert!(LakeRunner::select(configured(), in_ci, unsandboxed, unusable).is_err());
+            }
+        }
+        let asked = LakeRunner::select(None, false, true, unusable).unwrap();
+        assert_eq!(asked.bwrap, None);
+        // A sandbox found on PATH is used even when running without one was allowed.
+        let found = LakeRunner::select(None, false, true, usable).unwrap();
+        assert_eq!(found.bwrap, Some(PathBuf::from("bwrap")));
     }
 
     #[test]
