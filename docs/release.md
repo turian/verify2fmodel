@@ -235,6 +235,9 @@ and wheel to their own device records. We observed a 72-SM A10 and two L40S
 devices. The A10 and RTX PRO 6000 exchanged gradient failure counts relative
 to the A10G and RTX PRO 6000 runs in 0.9.5. We check the exact observations
 for each release separately. Both archives fail all eight comparisons.
+On fresh 1.0.0 evidence we accept an A10G with 80 streaming multiprocessors or an
+A10 with 72, and we reject crossed pairs. A failed sustained gradient must carry
+the counts observed on that model.
 
 The command audits evidence and reports the failure count. For example,
 the [0.9.5 archive](../results/torch2fmodel/0.9.5/cuda.json) records **eight
