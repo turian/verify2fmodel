@@ -383,8 +383,22 @@ provenance, we obtain the expected values independently from the reviewed
 release record and the trusted record of the qualification run.
 
 ```sh
-replay_odaq --verify-receipt odaq.json --receipt-sha256 odaq.sha256 --expected-version "$VERSION" --expected-sha256 "$RECEIPT_SHA256" --expected-wheel-sha256 "$WHEEL_SHA256" --expected-source-sha "$SOURCE_SHA" --expected-verifier-sha "$VERIFIER_SHA"
+replay_odaq --verify-receipt odaq.json --receipt-sha256 odaq.sha256 --expected-version "$VERSION" --expected-sha256 "$RECEIPT_SHA256" --expected-wheel-sha256 "$WHEEL_SHA256" --expected-source-sha "$SOURCE_SHA" --expected-verifier-sha "$VERIFIER_SHA" --devbox-run-receipt "$RUN_RECEIPT"
 ```
+
+One author can write a receipt and supply all five matching pins, so the pins
+alone do not show that anyone ran the job. For a devbox run we therefore also pass
+`--devbox-run-receipt`. This is the JSON that `devbox run` saved, with its `.log`
+beside it, copied from the machine that started the run. We require a passing
+`make odaq-release` at the verifier commit whose log reports this receipt's
+SHA-256. The second output line then says `devbox run record: MATCH
+authenticated=no`. Without the option it says `NOT CHECKED`, as for a run on
+Modal or GitHub Actions.
+
+devbox signs neither file, so someone who writes all three can still forge a
+match. `odaq.json` records no start time, finish time or host, so we cannot
+compare those. Closing the gap needs a record signed by devbox
+([verify2fmodel#237](https://github.com/turian/verify2fmodel/issues/237)).
 
 We reject every mismatched pin, even when the receipt and sidecar agree.
 We print `MATCHED ALL PINS` only with all five comparisons. Fewer pins
