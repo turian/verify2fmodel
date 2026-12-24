@@ -1,5 +1,5 @@
 //! Isolate the real calibration from the code generating its inputs.
-#[path = "../src/lib.rs"]
+#[path = "../src/calibration.rs"]
 mod model;
 
 fn main() {

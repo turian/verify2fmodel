@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::{env, fs};
+use verify2fmodel::json::parse_unique_str;
 
 const PCM_BOUNDS: &str = "formal/lean/PcmBounds.lean";
 const REVERSE_ENDPOINT: &str = "formal/lean/ReverseEndpoint.lean";
@@ -1571,8 +1572,7 @@ fn lean_messages(out: Output) -> Audit<Vec<Value>> {
     for bytes in [out.stdout, out.stderr] {
         let output = String::from_utf8(bytes).map_err(|e| e.to_string())?;
         for line in output.lines().filter(|s| !s.trim().is_empty()) {
-            messages
-                .push(serde_json::from_str(line).map_err(|e| format!("Lean JSON: {e}: {line}"))?);
+            messages.push(parse_unique_str(line).map_err(|e| format!("Lean JSON: {e}: {line}"))?);
         }
     }
     Ok(messages)
@@ -2331,5 +2331,24 @@ mod tests {
             assert!(verify(&altered).is_err(), "{field}");
         }
         verify(&messages).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn lean_messages_have_unique_keys() {
+        use std::os::unix::process::ExitStatusExt;
+        let read = |stdout: &str, stderr: &str| {
+            lean_messages(Output {
+                status: std::process::ExitStatus::from_raw(0),
+                stdout: stdout.into(),
+                stderr: stderr.into(),
+            })
+        };
+        let good = r#"{"severity":"information"}"#;
+        assert_eq!(read(good, good).unwrap().len(), 2);
+        let repeated = r#"{"severity":"information","severity":"information"}"#;
+        for err in [read(repeated, ""), read("", repeated)].map(Result::unwrap_err) {
+            assert!(err.contains("duplicate JSON key"), "{err}");
+        }
     }
 }

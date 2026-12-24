@@ -8,6 +8,7 @@ use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use verify2fmodel::json::parse_unique_str;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const CRATE: &str = "formal/rust";
@@ -269,7 +270,7 @@ fn parse_json_lines(label: &str, text: &str) -> Result<Vec<serde_json::Value>> {
     let mut rows = Vec::new();
     for line in text.lines() {
         rows.push(
-            serde_json::from_str(line)
+            parse_unique_str(line)
                 .map_err(|err| format!("{label} produced invalid JSON row {line:?}: {err}"))?,
         );
     }
@@ -466,7 +467,7 @@ fn is_elf32_i386_file(path: &Path) -> Result<bool> {
 fn parse_test_executables(stdout: &str) -> Result<BTreeMap<String, PathBuf>> {
     let mut executables = BTreeMap::new();
     for line in stdout.lines().filter(|line| !line.trim().is_empty()) {
-        let msg: serde_json::Value = serde_json::from_str(line)?;
+        let msg = parse_unique_str(line)?;
         if msg.get("reason").and_then(serde_json::Value::as_str) != Some("compiler-artifact") {
             continue;
         }
@@ -1416,6 +1417,21 @@ fn parse_test_executables_reads_cargo_json_paths() {
         r#"{"reason":"compiler-artifact","target":{"kind":["test"],"name":"scalar"},"executable":"/tmp/other"}"#
     );
     assert!(parse_test_executables(&duplicate).is_err());
+}
+
+#[test]
+fn replay_rows_and_cargo_messages_have_unique_keys() {
+    assert_eq!(
+        parse_json_lines("replay", "[0,0,4]\nnull\n").unwrap(),
+        [serde_json::json!([0, 0, 4]), serde_json::Value::Null]
+    );
+    let repeated = r#"{"reason":"build-finished","reason":"build-finished"}"#;
+    for err in [
+        parse_json_lines("replay", repeated).unwrap_err(),
+        parse_test_executables(repeated).unwrap_err(),
+    ] {
+        assert!(err.to_string().contains("duplicate JSON key"), "{err}");
+    }
 }
 
 #[cfg(test)]
