@@ -8,9 +8,27 @@ fn git(args: &[&str]) -> Option<String> {
         .then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
 }
 
+/// Rerun after any change to the sources or to the commit checked out, so the record is current.
+fn watch() {
+    for entry in std::fs::read_dir(".").into_iter().flatten().flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        // Build outputs and git's own files. `git status` ignores all three.
+        if !matches!(&*name, "target" | ".lake" | ".git") {
+            println!("cargo::rerun-if-changed={name}");
+        }
+    }
+    // A packed branch has no file of its own. Cargo then reruns every time, which is safe.
+    let branch = git(&["symbolic-ref", "-q", "HEAD"]);
+    for name in ["HEAD"].into_iter().chain(branch.as_deref()) {
+        if let Some(path) = git(&["rev-parse", "--git-path", name]) {
+            println!("cargo::rerun-if-changed={path}");
+        }
+    }
+}
+
 fn main() {
-    // A path that never exists: Cargo then reruns this script on every build.
-    println!("cargo::rerun-if-changed=always-rerun");
+    watch();
     let clean =
         git(&["status", "--porcelain", "--untracked-files=all"]).is_some_and(|s| s.is_empty());
     let commit = clean
