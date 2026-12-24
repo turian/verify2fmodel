@@ -39,7 +39,7 @@ const DIFFERENCE: f64 = 1e-5;
 
 fn recipe() -> Vec<u8> {
     let recipe = json!({
-        "schema": "draft-export-gradient-recipe-v1", "samples": 8192,
+        "schema": "draft-export-gradient-recipe-v1", "samples": 48000,
         "reference_seed": 0, "noise_seed": 1, "direction_seed": 2,
         "scales": BTreeMap::from(POINTS), "step": STEP
     });
