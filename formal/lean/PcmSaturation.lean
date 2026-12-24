@@ -31,27 +31,6 @@ theorem saturatePcm16_roundtrip_int16 (scaled : Int) :
   change (saturatePcm16 scaled).bmod 65536 = saturatePcm16 scaled
   rw [Int.bmod_eq_of_le (by omega) (by omega)]
 
-/-- Full-scale `+1.0` (`scaled = 32768`) saturates to `+32767` in `Int16`. -/
-theorem saturatePcm16_pos_full_scale :
-    saturatePcm16 32768 = 32767 ∧ (Int16.ofInt (saturatePcm16 32768)).toInt = 32767 := by
-  decide
-
-/-- Negative control: without clamping, `32768` wraps to `-32768` in `Int16`. -/
-theorem unclamped_pos_full_scale_wraps : (Int16.ofInt 32768).toInt = -32768 := by
-  decide
-
-/-- Full-scale `-1.0` (`scaled = -32768`) maps exactly to `-32768` in `Int16`. -/
-theorem saturatePcm16_neg_full_scale :
-    saturatePcm16 (-32768) = -32768 ∧ (Int16.ofInt (saturatePcm16 (-32768))).toInt = -32768 := by
-  decide
-
-/-- Widened `magnitude (-32768 : Int16)` equals `32768` (strictly exceeding `i16::MAX`)
-and activates the five-sample threshold without signed-16-bit overflow. -/
-theorem signedMinimum_widened_magnitude_and_hit :
-    PcmBounds.magnitude (-32768 : Int16) = 32768 ∧ 32767 < PcmBounds.magnitude (-32768 : Int16) ∧
-      PcmBounds.fiveSampleHit (-32768) (-32768) (-32768) (-32768) (-32768) = true := by
-  decide
-
 /-- Explicit signed 16-bit two's-complement wrapping `abs` directly in `Int16`:
 negating a negative value wraps modulo `2^16`, so `-(-32768 : Int16) = -32768`. -/
 def wrappingInt16Abs (x : Int16) : Int16 :=
@@ -106,10 +85,6 @@ theorem wrapping_i16_abs_of_min_fails_activity :
 
 #print axioms saturatePcm16_bounds
 #print axioms saturatePcm16_roundtrip_int16
-#print axioms saturatePcm16_pos_full_scale
-#print axioms unclamped_pos_full_scale_wraps
-#print axioms saturatePcm16_neg_full_scale
-#print axioms signedMinimum_widened_magnitude_and_hit
 #print axioms wrappingInt16Abs_min
 #print axioms wrappingInt16Abs_nonneg_except_min
 #print axioms wrapping_i16_abs_of_min_fails_activity

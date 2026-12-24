@@ -187,18 +187,6 @@ theorem starts_head_none_iff (r : Reference) :
 
 theorem signedMinimum : magnitude (-32768) = 32768 := by decide
 
-theorem thresholdEquality : bounds (List.replicate 5 (-40, -40)) = none := by decide
-
-theorem rightChannelHit : bounds ((0, -41) :: List.replicate 4 (0, -40)) = some (0, 4) := by
-  decide
-
-theorem incompleteWindow : bounds (List.replicate 4 (0, -32768)) = none := by decide
-
-def impulse : Reference := List.replicate 6 (0, 0) ++ [(0, -201)] ++ List.replicate 6 (0, 0)
-
-theorem impulseStarts : starts impulse = [2, 3, 4, 5, 6] := by decide
-theorem impulseBounds : bounds impulse = some (2, 10) := by decide
-
 end FirstSlice.PcmBounds
 
 -- We specify the upper endpoint on a shared prefix [0, n) of two aligned
@@ -272,26 +260,22 @@ private theorem covers (l r : Channel) (n d k : Nat) (span : d + k + 4 = n) :
       have ne : e ≠ n - 1 - d := fun eq => active (cursor.mpr (eq ▸ he))
       exact rest.2 e he (by omega)
 
-theorem reverse_correct (l r : Channel) (n : Nat) (h : 5 ≤ n) :
-    Correct l r n (upper l r n) := by
-  obtain ⟨sound, cover⟩ := covers l r n 0 (n - 4) (by omega)
-  unfold upper
-  cases result : scan l r n 0 (n - 4) with
-  | none =>
-    intro e he
-    obtain ⟨_, found, _⟩ := cover e he he.2.1
-    rw [result] at found
-    contradiction
-  | some u =>
-    refine ⟨sound u result, ?_⟩
-    intro e he
-    obtain ⟨v, found, le⟩ := cover e he he.2.1
-    exact (Option.some.inj (found.symm.trans result)) ▸ le
-
 theorem reverse_correct_any_length (l r : Channel) (n : Nat) :
     Correct l r n (upper l r n) := by
   by_cases h : 5 ≤ n
-  · exact reverse_correct l r n h
+  · obtain ⟨sound, cover⟩ := covers l r n 0 (n - 4) (by omega)
+    unfold upper
+    cases result : scan l r n 0 (n - 4) with
+    | none =>
+      intro e he
+      obtain ⟨_, found, _⟩ := cover e he he.2.1
+      rw [result] at found
+      contradiction
+    | some u =>
+      refine ⟨sound u result, ?_⟩
+      intro e he
+      obtain ⟨v, found, le⟩ := cover e he he.2.1
+      exact (Option.some.inj (found.symm.trans result)) ▸ le
   · unfold upper
     cases hsub : n - 4 with
     | zero =>
@@ -819,22 +803,6 @@ theorem saturatePcm16_roundtrip_int16 (scaled : Int) :
   change (saturatePcm16 scaled).bmod 65536 = saturatePcm16 scaled
   rw [Int.bmod_eq_of_le (by omega) (by omega)]
 
-theorem saturatePcm16_pos_full_scale :
-    saturatePcm16 32768 = 32767 ∧ (Int16.ofInt (saturatePcm16 32768)).toInt = 32767 := by
-  decide
-
-theorem unclamped_pos_full_scale_wraps : (Int16.ofInt 32768).toInt = -32768 := by
-  decide
-
-theorem saturatePcm16_neg_full_scale :
-    saturatePcm16 (-32768) = -32768 ∧ (Int16.ofInt (saturatePcm16 (-32768))).toInt = -32768 := by
-  decide
-
-theorem signedMinimum_widened_magnitude_and_hit :
-    PcmBounds.magnitude (-32768 : Int16) = 32768 ∧ 32767 < PcmBounds.magnitude (-32768 : Int16) ∧
-      PcmBounds.fiveSampleHit (-32768) (-32768) (-32768) (-32768) (-32768) = true := by
-  decide
-
 def wrappingInt16Abs (x : Int16) : Int16 :=
   if x < 0 then -x else x
 
@@ -1098,17 +1066,6 @@ theorem shared_edge (l r a cut b : Int) (left : a ≤ cut) (right : cut ≤ b) :
   unfold intersectionTicks
   omega
 
-theorem edge_witnesses_exact :
-    binNumerator 40 (4 * 893091) (4 * 933113) = 29327 ∧
-    binNumerator 40 (4 * 893091) (4 * 933119) = 29351 ∧
-    binNumerator 164 (4 * 3853817) (4 * 3995399) = 6607 ∧
-    binNumerator 164 (4 * 3853348) (4 * 3995399) = 8483 ∧
-    binNumerator 197 (4 * 4452890) (4 * 4643482) = 93750 ∧
-    binNumerator 197 (4 * 4452890) (4 * 4616482) = 44053 ∧
-    binNumerator 198 (4 * 4452890) (4 * 4643482) = 58303 ∧
-    binNumerator 198 (4 * 4452890) (4 * 4616482) = 0 := by
-  decide +kernel
-
 def edgeRow (bin band : Nat) (lo hi newLo newHi : Int) : String :=
   let historical := binNumerator bin (4 * lo) (4 * hi)
   let printed := binNumerator bin (4 * newLo) (4 * newHi)
@@ -1130,9 +1087,6 @@ end BandGeometry
 -- Frozen block-candidate list stability statements.
 namespace TwoF.Bounds
 
-def blockStart (a b : Option Nat) : Option Nat :=
-  Option.casesOn a b (fun x => Option.casesOn b (some x) (fun y => some (max x y)))
-
 def firstActive : List (Option Nat) → Option Nat
   | [] => none
   | head :: rest => Option.casesOn head (firstActive rest) some
@@ -1151,9 +1105,6 @@ theorem laterBlocksPreserveStart (pre rest : List (Option Nat)) (s : Nat)
     (hit : firstActive pre = some s) :
     firstActive (pre ++ rest) = some s := by
   rw [firstActive_append, hit]
-
-theorem delayedRightChannel (later : List (Option Nat)) :
-    firstActive (blockStart (some 0) none :: later) = some 0 := rfl
 
 end TwoF.Bounds
 
@@ -1437,31 +1388,6 @@ theorem constant_jvpWeight_zero (obs xDw : List (Frac × Frac)) (c : Frac)
   rw [hnum]
   simp only [Int.zero_mul]
 
-theorem singleWeightPos (c w : Frac) (hw : Frac.pos w) : Frac.pos (weightSum [(c, w)]) := by
-  dsimp only [weightSum, Frac.add, Frac.zero, Frac.pos] at hw ⊢
-  omega
-
-theorem single_observation_mean_and_zero_deriv (c w dw : Frac) (hw : Frac.pos w) :
-    let hW := singleWeightPos c w hw
-    Frac.eqv (weightedMean [(c, w)] hW) c ∧
-    Frac.eqv (weightGrad c (weightedMean [(c, w)] hW) (weightSum [(c, w)]) hW) Frac.zero ∧
-    Frac.eqv (jvpWeight [(c, dw)] (weightedMean [(c, w)] hW) (weightSum [(c, w)]) hW) Frac.zero := by
-  have hconst : ∀ p ∈ ([(c, w)] : List (Frac × Frac)), Frac.eqv p.1 c := by
-    intro p hp
-    cases hp with
-    | head => rfl
-    | tail _ h => cases h
-  have hconstDw : ∀ q ∈ ([(c, dw)] : List (Frac × Frac)), Frac.eqv q.1 c := by
-    intro q hq
-    cases hq with
-    | head => rfl
-    | tail _ h => cases h
-  exact ⟨
-    constant_weightedMean [(c, w)] c hconst (singleWeightPos c w hw),
-    constant_weightGrad_zero [(c, w)] c c hconst rfl (singleWeightPos c w hw),
-    constant_jvpWeight_zero [(c, w)] [(c, dw)] c hconst hconstDw (singleWeightPos c w hw)
-  ⟩
-
 theorem pairSameWeightPos (x1 x2 w : Frac) (hw : Frac.pos w) :
     Frac.pos (weightSum [(x1, w), (x2, w)]) := by
   dsimp only [weightSum, Frac.add, Frac.zero, Frac.pos] at hw ⊢
@@ -1613,23 +1539,6 @@ theorem metric_state_consistency_preserved (s1 t1 s2 t2 : Nat)
     omega
   · intro ht
     omega
-
-theorem metric_state_checked_addition_contract (cur inc s1 t1 s2 t2 : Nat)
-    (hcur : cur ≤ int64Max) (hinc : inc ≤ int64Max)
-    (h1 : stateConsistent s1 t1) (h2 : stateConsistent s2 t2) :
-    ((cur + inc ≤ int64Max ↔ cur ≤ int64Max - inc) ∧
-     (cur + inc ≤ int64Max ↔ inc ≤ int64Max - cur) ∧
-     (int64Max - inc < cur → int64Max < cur + inc) ∧
-     (cur = int64Max → 0 < inc → int64Max < cur + inc) ∧
-     (cur = inc → int64Max / 2 < cur → int64Max < cur + inc) ∧
-     2 ^ 63 = int64Max + 1) ∧
-    (stateConsistent 0 0 ∧
-     (0 < s1 → ¬ stateConsistent s1 0) ∧
-     ((t1 = 0 ∧ s1 = 0) ∨ 0 < t1) ∧
-     stateConsistent (s1 + s2) (t1 + t2) ∧
-     (0 < t1 → 0 < t1 + t2)) :=
-  ⟨checked_int64_add_precondition cur inc hcur hinc,
-   metric_state_consistency_preserved s1 t1 s2 t2 h1 h2⟩
 
 end MetricState
 

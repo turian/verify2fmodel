@@ -109,7 +109,10 @@ policies underspecified. Our Rust scanner in
 [`formal/rust/src/lib.rs`](../formal/rust/src/lib.rs#L67-L70) treats all
 zero-origin frame starts before EOF as candidates, allowing right padding.
 We [prove the gate on one complete five-sample window](../formal/aeneas/GateRefinement.lean)
-and [test the scanner separately](../formal/rust/tests/differential.rs).
+and [three extracted scan entry points](scanner.md) separately. The gate proof
+alone says nothing about which windows a scan visits. We
+[test the native scanner](../formal/rust/tests/differential.rs) and compare
+retained frames on finite inputs, without a proof of the final frame list.
 On a separate late-tail fixture, both the complete-frame and right-padded
 zero-origin candidate grids keep frames 6–12, whereas [McGill, audioeval-rs
 and PyEvalAudio kept 7–11, and Seabass kept 7–10](https://github.com/turian/torch2fmodel/blob/7d41aacdf1c23d6891f7e429d2929910298824c2/experiments/upstream-paper/README.md#results-on-four-pinned-implementations).
@@ -133,12 +136,12 @@ For nine samples, the McGill helper recorded inclusive bounds `[4, 8]`.
 Reflecting the forward rule gives `[4, 4]`. Both retain zero frames, so we
 compare the upper sample directly. The [post-merge run](https://github.com/turian/verify2fmodel/actions/runs/49541470646/job/152531497259)
 at [`dd16a0c`](https://github.com/turian/verify2fmodel/commit/dd16a0cd87759bd3c31034a2a7d5f907393aae28)
-also rejected the exclusive end 9. The [complete-window theorem](../formal/lean/ReverseEndpoint.lean#L105-L120)
+also rejected the exclusive end 9. The [complete-window theorem](../formal/lean/ReverseEndpoint.lean#L97-L113)
 `reverse_correct_any_length` covers every length. It gives the greatest
 qualifying complete window end, or no hit when none qualifies. For lengths
 1–4 it always gives no hit. McGill can use a partial window there.
-The correspondence with the Rust block scan for lengths of at least five
-remains open.
+The theorem concerns a Lean model. Its correspondence with the backward
+Rust block scan for lengths of at least five is tested and remains unproved.
 
 We curated these historical records by hand. [Generating and checking the
 table](https://github.com/turian/verify2fmodel/issues/9) remains open. We welcome

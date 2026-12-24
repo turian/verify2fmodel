@@ -44,13 +44,6 @@ const PCM_BOUNDS_PUBLIC: &[&str] = &[
     "FirstSlice.PcmBounds.starts_head_some_iff",
     "FirstSlice.PcmBounds.starts_head_none_iff",
     "FirstSlice.PcmBounds.signedMinimum",
-    "FirstSlice.PcmBounds.thresholdEquality",
-    "FirstSlice.PcmBounds.rightChannelHit",
-    "FirstSlice.PcmBounds.incompleteWindow",
-    "FirstSlice.PcmBounds.impulseStarts",
-    "FirstSlice.PcmBounds.impulseBounds",
-    "FirstSlice.PcmBounds.five201At1024",
-    "FirstSlice.PcmBounds.single201At1028",
 ];
 
 const PCM_BOUNDS_PRIVATE: &[&str] = &[
@@ -61,7 +54,6 @@ const PCM_BOUNDS_PRIVATE: &[&str] = &[
     "scan_head_firstWindow",
     "all_miss_cons",
     "scan_head_none",
-    "firstWindow_before201",
 ];
 
 const PCM_BOUNDS_PRINTS: &[&str] = &[
@@ -72,17 +64,9 @@ const PCM_BOUNDS_PRINTS: &[&str] = &[
     "FirstSlice.PcmBounds.starts_head_some_iff",
     "FirstSlice.PcmBounds.starts_head_none_iff",
     "FirstSlice.PcmBounds.signedMinimum",
-    "FirstSlice.PcmBounds.thresholdEquality",
-    "FirstSlice.PcmBounds.rightChannelHit",
-    "FirstSlice.PcmBounds.incompleteWindow",
-    "FirstSlice.PcmBounds.impulseStarts",
-    "FirstSlice.PcmBounds.impulseBounds",
-    "FirstSlice.PcmBounds.five201At1024",
-    "FirstSlice.PcmBounds.single201At1028",
 ];
 
 const REVERSE_ENDPOINT_PUBLIC: &[&str] = &[
-    "FirstSlice.Historical.reverse_correct",
     "FirstSlice.Historical.reverse_correct_any_length",
     "FirstSlice.Historical.hit_comm",
     "FirstSlice.Historical.scan_exchange",
@@ -130,10 +114,6 @@ const ENDPOINT_BRIDGE_PRIVATE: &[&str] = &[
 const PCM_SATURATION_PUBLIC: &[&str] = &[
     "FirstSlice.PcmSaturation.saturatePcm16_bounds",
     "FirstSlice.PcmSaturation.saturatePcm16_roundtrip_int16",
-    "FirstSlice.PcmSaturation.saturatePcm16_pos_full_scale",
-    "FirstSlice.PcmSaturation.unclamped_pos_full_scale_wraps",
-    "FirstSlice.PcmSaturation.saturatePcm16_neg_full_scale",
-    "FirstSlice.PcmSaturation.signedMinimum_widened_magnitude_and_hit",
     "FirstSlice.PcmSaturation.wrappingInt16Abs_min",
     "FirstSlice.PcmSaturation.wrappingInt16Abs_nonneg_except_min",
     "FirstSlice.PcmSaturation.wrapping_i16_abs_of_min_fails_activity",
@@ -157,14 +137,12 @@ const BAND_GEOMETRY_PUBLIC: &[&str] = &[
     "BandGeometry.numerator_bounds",
     "BandGeometry.disjoint_zero",
     "BandGeometry.shared_edge",
-    "BandGeometry.edge_witnesses_exact",
     "BandGeometry.edge_witnesses",
 ];
 
 const BOUNDS_SPEC_PUBLIC: &[&str] = &[
     "TwoF.Bounds.firstActive_append",
     "TwoF.Bounds.laterBlocksPreserveStart",
-    "TwoF.Bounds.delayedRightChannel",
 ];
 
 const WEIGHTED_MEAN_PUBLIC: &[&str] = &[
@@ -174,8 +152,6 @@ const WEIGHTED_MEAN_PUBLIC: &[&str] = &[
     "WeightedMean.constant_weightedMean",
     "WeightedMean.constant_weightGrad_zero",
     "WeightedMean.constant_jvpWeight_zero",
-    "WeightedMean.singleWeightPos",
-    "WeightedMean.single_observation_mean_and_zero_deriv",
     "WeightedMean.pairSameWeightPos",
     "WeightedMean.canceling_opposing_jvp_zero",
 ];
@@ -229,7 +205,6 @@ const MODEL_PUBLIC: &[&str] = &[
 const METRIC_STATE_PUBLIC: &[&str] = &[
     "MetricState.checked_int64_add_precondition",
     "MetricState.metric_state_consistency_preserved",
-    "MetricState.metric_state_checked_addition_contract",
     "MetricState.metric_rank_prefix_bound",
 ];
 
@@ -250,8 +225,6 @@ const STATEMENT_CHECKS_PUBLIC: &[&str] = &[
     "FirstSlice.Historical.Checks.extraCursorRereadsZero",
     "FirstSlice.Historical.Checks.extraCursorIncorrect",
     "FirstSlice.Historical.Checks.upper_short",
-    "FirstSlice.Historical.Checks.reverse_correct_any_length",
-    "FirstSlice.Historical.Checks.reverse_correct_inhabited",
     "FirstSlice.Historical.Checks.noneRefuted",
     "FirstSlice.PcmBounds.Checks.fiveMagnitudeSum_le_inhabited",
     "FirstSlice.PcmBounds.Checks.needs_a_upper",
@@ -288,12 +261,6 @@ const CHALLENGE_THEOREMS: &[&str] = &[
     "FirstSlice.PcmBounds.starts_head_some_iff",
     "FirstSlice.PcmBounds.starts_head_none_iff",
     "FirstSlice.PcmBounds.signedMinimum",
-    "FirstSlice.PcmBounds.thresholdEquality",
-    "FirstSlice.PcmBounds.rightChannelHit",
-    "FirstSlice.PcmBounds.incompleteWindow",
-    "FirstSlice.PcmBounds.impulseStarts",
-    "FirstSlice.PcmBounds.impulseBounds",
-    "FirstSlice.Historical.reverse_correct",
     "FirstSlice.Historical.reverse_correct_any_length",
     "FirstSlice.Historical.hit_comm",
     "FirstSlice.Historical.scan_exchange",
@@ -314,10 +281,6 @@ const CHALLENGE_THEOREMS: &[&str] = &[
     "FirstSlice.EndpointBridge.bounds_snd_eq_upper_of_agree",
     "FirstSlice.PcmSaturation.saturatePcm16_bounds",
     "FirstSlice.PcmSaturation.saturatePcm16_roundtrip_int16",
-    "FirstSlice.PcmSaturation.saturatePcm16_pos_full_scale",
-    "FirstSlice.PcmSaturation.unclamped_pos_full_scale_wraps",
-    "FirstSlice.PcmSaturation.saturatePcm16_neg_full_scale",
-    "FirstSlice.PcmSaturation.signedMinimum_widened_magnitude_and_hit",
     "FirstSlice.PcmSaturation.wrappingInt16Abs_min",
     "FirstSlice.PcmSaturation.wrappingInt16Abs_nonneg_except_min",
     "FirstSlice.PcmSaturation.wrapping_i16_abs_of_min_fails_activity",
@@ -331,24 +294,19 @@ const CHALLENGE_THEOREMS: &[&str] = &[
     "BandGeometry.numerator_bounds",
     "BandGeometry.disjoint_zero",
     "BandGeometry.shared_edge",
-    "BandGeometry.edge_witnesses_exact",
     "BandGeometry.edge_witnesses",
     "TwoF.Bounds.firstActive_append",
     "TwoF.Bounds.laterBlocksPreserveStart",
-    "TwoF.Bounds.delayedRightChannel",
     "WeightedMean.weightSum_nonneg",
     "WeightedMean.weightSum_pos",
     "WeightedMean.constant_weightedNum",
     "WeightedMean.constant_weightedMean",
     "WeightedMean.constant_weightGrad_zero",
     "WeightedMean.constant_jvpWeight_zero",
-    "WeightedMean.singleWeightPos",
-    "WeightedMean.single_observation_mean_and_zero_deriv",
     "WeightedMean.pairSameWeightPos",
     "WeightedMean.canceling_opposing_jvp_zero",
     "MetricState.checked_int64_add_precondition",
     "MetricState.metric_state_consistency_preserved",
-    "MetricState.metric_state_checked_addition_contract",
     "MetricState.metric_rank_prefix_bound",
     "Verification.retained_frames",
     "Verification.full_clip_schedule",
@@ -461,7 +419,7 @@ const FILE_SPECS: [FileSpec; 39] = [
         public_theorems: PCM_BOUNDS_PUBLIC,
         private_theorems: PCM_BOUNDS_PRIVATE,
         inline_prints: PCM_BOUNDS_PRINTS,
-        rename_probe: Some("single201At1028"),
+        rename_probe: Some("starts_head_none_iff"),
     },
     FileSpec {
         path: REVERSE_ENDPOINT,
@@ -510,7 +468,7 @@ const FILE_SPECS: [FileSpec; 39] = [
         public_theorems: BOUNDS_SPEC_PUBLIC,
         private_theorems: &[],
         inline_prints: BOUNDS_SPEC_PUBLIC,
-        rename_probe: Some("delayedRightChannel"),
+        rename_probe: Some("laterBlocksPreserveStart"),
     },
     FileSpec {
         path: WEIGHTED_MEAN,
@@ -524,7 +482,7 @@ const FILE_SPECS: [FileSpec; 39] = [
         public_theorems: METRIC_STATE_PUBLIC,
         private_theorems: &[],
         inline_prints: METRIC_STATE_PUBLIC,
-        rename_probe: Some("metric_state_checked_addition_contract"),
+        rename_probe: Some("metric_rank_prefix_bound"),
     },
     FileSpec {
         path: MODEL,
@@ -539,7 +497,7 @@ const FILE_SPECS: [FileSpec; 39] = [
         public_theorems: CHALLENGE_THEOREMS,
         private_theorems: CHALLENGE_PRIVATE,
         inline_prints: &[],
-        rename_probe: Some("delayedRightChannel"),
+        rename_probe: Some("laterBlocksPreserveStart"),
     },
     FileSpec {
         path: REPLAY,

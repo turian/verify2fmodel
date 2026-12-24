@@ -684,11 +684,11 @@ fn mutate_band_edges_tsv(tsv: &str) -> Result<String> {
     Ok(tsv.replacen(before, after, 1))
 }
 
-fn mutate_band_geometry_exact_witness(source: &str) -> Result<String> {
-    let before = "binNumerator 40 (4 * 893091) (4 * 933113) = 29327";
-    let after = "binNumerator 40 (4 * 893091) (4 * 933113) = 29328";
+fn mutate_band_geometry_edge(source: &str) -> Result<String> {
+    let before = "edgeRow 40 28 893091 933113 893091 933119";
+    let after = "edgeRow 40 28 893091 933114 893091 933119";
     if source.matches(before).count() != 1 {
-        return Err("expected one bin-40 exact witness in formal/lean/BandGeometry.lean".into());
+        return Err("expected one bin-40 edge row in formal/lean/BandGeometry.lean".into());
     }
     Ok(source.replacen(before, after, 1))
 }
@@ -726,14 +726,14 @@ fn verify_band_edges_controls(work: &Path) -> Result<()> {
         .into());
     }
 
-    // 2. Restore band-edges.tsv and flip one numerator in edge_witnesses_exact; Lean must reject it.
+    // 2. Restore band-edges.tsv and move one band edge in BandGeometry.lean; Lean must reject edge_witnesses.
     fs::write(&tsv_path, &tsv_src)?;
-    fs::write(&lean_path, mutate_band_geometry_exact_witness(&lean_src)?)?;
-    let exact_out = run_lean_strict(&lean_path)?;
-    let exact_log = String::from_utf8([exact_out.stdout, exact_out.stderr].concat())?;
-    if exact_out.status.success() || !exact_log.contains("error:") {
+    fs::write(&lean_path, mutate_band_geometry_edge(&lean_src)?)?;
+    let edge_out = run_lean_strict(&lean_path)?;
+    let edge_log = String::from_utf8([edge_out.stdout, edge_out.stderr].concat())?;
+    if edge_out.status.success() || !edge_log.contains("error:") {
         return Err(format!(
-            "mutated edge_witnesses_exact unexpectedly passed Lean check:\n{exact_log}"
+            "moved band edge unexpectedly passed Lean check:\n{edge_log}"
         )
         .into());
     }
@@ -749,7 +749,7 @@ fn verify_band_edges_controls(work: &Path) -> Result<()> {
         .into());
     }
     println!(
-        "Rejected flipped numerators in band-edges.tsv (edge_witnesses) and BandGeometry.lean (edge_witnesses_exact), then rechecked restored scratch copy."
+        "Rejected a flipped numerator in band-edges.tsv and a moved band edge in BandGeometry.lean, then rechecked restored scratch copy."
     );
     Ok(())
 }
@@ -1691,15 +1691,15 @@ fn band_edges_control_mutations_match_uniquely() {
     assert!(mutate_band_edges_tsv("").is_err());
 
     let lean = include_str!("../formal/lean/BandGeometry.lean");
-    let mutated_lean = mutate_band_geometry_exact_witness(lean).unwrap();
+    let mutated_lean = mutate_band_geometry_edge(lean).unwrap();
     assert_ne!(mutated_lean, lean);
     assert_eq!(
         mutated_lean.replacen(
-            "binNumerator 40 (4 * 893091) (4 * 933113) = 29328",
-            "binNumerator 40 (4 * 893091) (4 * 933113) = 29327",
+            "edgeRow 40 28 893091 933114 893091 933119",
+            "edgeRow 40 28 893091 933113 893091 933119",
             1,
         ),
         lean
     );
-    assert!(mutate_band_geometry_exact_witness("").is_err());
+    assert!(mutate_band_geometry_edge("").is_err());
 }
