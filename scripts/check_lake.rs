@@ -103,10 +103,19 @@ struct CargoLock {
     package: Vec<CargoPackage>,
 }
 
+// Every table refuses a setting we do not list. We name descriptive settings to
+// allow them, and check the value of each one that affects the build.
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Lakefile {
     name: String,
     version: String,
+    #[serde(rename = "license")]
+    _license: Option<String>,
+    #[serde(rename = "description")]
+    _description: Option<String>,
+    #[serde(rename = "keywords")]
+    _keywords: Option<Vec<String>>,
     #[serde(rename = "defaultTargets")]
     default_targets: Vec<String>,
     #[serde(rename = "licenseFiles", default)]
@@ -123,6 +132,7 @@ struct Lakefile {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct LeanOptions {
     #[serde(rename = "autoImplicit")]
     auto_implicit: bool,
@@ -131,8 +141,11 @@ struct LeanOptions {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct LeanTarget {
     name: String,
+    #[serde(rename = "srcDir")]
+    src_dir: Option<String>,
     #[serde(rename = "leanOptions", default)]
     lean_options: Option<toml::Value>,
     #[serde(rename = "moreLeanArgs", default)]
@@ -272,6 +285,15 @@ fn check_target_overrides(kind: &str, targets: &[LeanTarget]) -> Result<BTreeSet
     for target in targets {
         if !names.insert(target.name.clone()) {
             return Err(format!("duplicate {kind} {:?} in lakefile.toml", target.name).into());
+        }
+        // Challenge.lean sits at the repository root.
+        let src_dir = (target.name != "Challenge").then_some("formal/lean");
+        if target.src_dir.as_deref() != src_dir {
+            return Err(format!(
+                "lakefile.toml [[{kind}]] {:?} must use srcDir {src_dir:?}",
+                target.name
+            )
+            .into());
         }
         if target.lean_options.is_some() {
             return Err(format!(
@@ -1155,7 +1177,7 @@ mod tests {
 
         let mut exe_opts = repo_inputs();
         exe_opts.lakefile.push_str(
-            "\n[[lean_exe]]\nname = \"Probe\"\nleanOptions = { autoImplicit = true }\n",
+            "\n[[lean_exe]]\nname = \"Probe\"\nsrcDir = \"formal/lean\"\nleanOptions = { autoImplicit = true }\n",
         );
         let err = check_metadata(&exe_opts).unwrap_err().to_string();
         assert!(err.contains("leanOptions"), "unexpected: {err}");
@@ -1175,6 +1197,43 @@ mod tests {
         );
         let err = check_metadata(&pkg_weak_args).unwrap_err().to_string();
         assert!(err.contains("weakLeanArgs"), "unexpected: {err}");
+    }
+
+    #[test]
+    fn refuse_unrecognized_lake_settings_in_every_table() {
+        let original = repo_inputs().lakefile;
+        let changed = |old: &str, new: &str| replace_once(&original, old, new).unwrap();
+        let options = "\nrelaxedAutoImplicit = false\n";
+        let model = "name = \"Model\"\nsrcDir = \"formal/lean\"\n";
+        for (lakefile, message) in [
+            (format!("unrecognized = true\n{original}"), "unknown field `unrecognized`"),
+            (
+                changed(options, &format!("{options}unrecognized = true\n")),
+                "unknown field `unrecognized`",
+            ),
+            (
+                changed(model, &format!("{model}unrecognized = true\n")),
+                "unknown field `unrecognized`",
+            ),
+            (
+                format!("{original}\n[[lean_exe]]\nname = \"Probe\"\nunrecognized = true\n"),
+                "unknown field `unrecognized`",
+            ),
+            (
+                format!("{original}\n[[unrecognized]]\nname = \"Probe\"\n"),
+                "unknown field `unrecognized`",
+            ),
+            (
+                changed(model, "name = \"Model\"\nsrcDir = \"elsewhere\"\n"),
+                "must use srcDir Some(\"formal/lean\")",
+            ),
+        ] {
+            let mut inputs = repo_inputs();
+            inputs.lakefile = lakefile;
+            let error = check_metadata(&inputs).unwrap_err().to_string();
+            assert!(error.contains(message), "expected {message}: {error}");
+        }
+        check_metadata(&repo_inputs()).unwrap();
     }
 
     #[test]
