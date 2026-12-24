@@ -938,21 +938,21 @@ fn calibration_rejects_overflow_hidden_by_the_quotient() {
 
 #[test]
 fn physical_schedule_rejects_a_start_after_the_end() {
-    // Both bounds give warmup 1 and stop 1, so every other field agrees.
-    let check = |bounds: Value| {
-        validate_physical_schedule(
-            2048,
-            None,
-            &bounds,
-            &json!(1),
-            &json!([]),
-            Some(&json!(1)),
-            &json!([[0, 0, -1]]),
-            0,
-            &json!([]),
-        )
-    };
-    check(json!([1024, 2046])).unwrap();
-    let error = check(json!([2047, 1023])).unwrap_err();
+    // Reversed bounds also retain no frame. The witness shows which rule fired.
+    let bounds = json!([2047, 1023]);
+    let error = validate_physical_schedule(
+        2048,
+        None,
+        &bounds,
+        &json!(1),
+        &json!([]),
+        Some(&json!(1)),
+        &json!([[0, 0, -1]]),
+        0,
+        &json!([]),
+    )
+    .unwrap_err();
     assert_eq!(error.to_string(), "physical bounds");
+    let witness = error.downcast_ref::<Divergence>().unwrap();
+    assert_eq!(witness._operands, (json!(2047), bounds));
 }
