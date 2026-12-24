@@ -15,7 +15,8 @@
 //! GPU UUID, mixed-device CUDA op launch, or warm CUDA graph capture failure.
 
 mod l4_replay;
-use serde::Deserialize;
+mod records;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::fs;
@@ -50,7 +51,7 @@ const REQUIRED_CAPTURE_SITES: [&str; 6] = [
     "batch._noise_weight",
 ];
 
-#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct SourceIssues {
     verifier_claim: String,
@@ -61,7 +62,7 @@ struct SourceIssues {
     first_use_capture_followup: String,
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct FutureRevisitPolicy {
     upstream_issue: String,
@@ -70,7 +71,7 @@ struct FutureRevisitPolicy {
     revisit_action: String,
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct ReceiptPins {
     torch2fmodel_version: String,
@@ -86,7 +87,7 @@ struct ReceiptPins {
     gpu_spec: String,
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct GpuInfo {
     index: usize,
@@ -97,7 +98,7 @@ struct GpuInfo {
     multi_processor_count: u32,
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct AmbientRestoration {
     cuda1_calls_ambient_before: usize,
@@ -106,7 +107,7 @@ struct AmbientRestoration {
     bidirectional_cuda0_calls_ambient_after: Vec<usize>,
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct FixtureWitness {
     lane_roles: Vec<String>,
@@ -124,7 +125,7 @@ struct FixtureWitness {
     active_lane0_hvp_max_abs: f64,
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct ParityCheck {
     output: String,
@@ -139,7 +140,7 @@ struct ParityCheck {
     max_abs_diff: f64,
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct ParityGroups {
     features_batch: Vec<ParityCheck>,
@@ -150,14 +151,14 @@ struct ParityGroups {
     score_from_features: Vec<ParityCheck>,
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct MixedDeviceCheck {
     error: String,
     functional_cuda_ops_launched: u64,
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct CaptureSiteCheck {
     site: String,
@@ -169,14 +170,14 @@ struct CaptureSiteCheck {
     max_abs_diff: f64,
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct UnguardedLdexpControl {
     expected: Vec<f64>,
     unguarded_cuda1_with_current0: Vec<f64>,
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct MultiGpuReceipt {
     schema: String,
@@ -745,6 +746,13 @@ fn verify_receipt(r: &MultiGpuReceipt) -> Result<(), String> {
     Ok(())
 }
 
+fn read_receipt(bytes: &[u8]) -> Result<MultiGpuReceipt, String> {
+    let receipt: MultiGpuReceipt =
+        records::decode(bytes).map_err(|err| format!("parse receipt: {err}"))?;
+    verify_receipt(&receipt)?;
+    Ok(receipt)
+}
+
 fn load_pinned_receipt() -> Result<MultiGpuReceipt, String> {
     serde_json::from_slice(PINNED_RECEIPT_BYTES)
         .map_err(|err| format!("parse embedded multigpu receipt: {err}"))
@@ -1040,15 +1048,8 @@ fn main() -> ExitCode {
                     return ExitCode::FAILURE;
                 }
             };
-            let receipt: MultiGpuReceipt = match serde_json::from_slice(&bytes) {
-                Ok(r) => r,
-                Err(err) => {
-                    eprintln!("FAIL parse {path}: {err}");
-                    return ExitCode::FAILURE;
-                }
-            };
-            match verify_receipt(&receipt) {
-                Ok(()) => {
+            match read_receipt(&bytes) {
+                Ok(receipt) => {
                     println!(
                         "PASS historical multigpu-receipt-claims verified {} ({}, torch {}, {}), driver and observer provenance unavailable",
                         path,
@@ -1148,6 +1149,28 @@ mod tests {
         reject(|r| r.gpus[1].total_memory_bytes -= 1, "hardware metadata mismatch");
         reject(|r| r.gpus[0].multi_processor_count += 1, "hardware metadata mismatch");
         reject(|r| r.gpus[0].uuid.replace_range(4..5, "a"), "UUID mismatch");
+    }
+
+    #[test]
+    fn a_positional_parity_row_is_not_evidence() {
+        read_receipt(PINNED_RECEIPT_BYTES).unwrap();
+        let bad = records::positional::<MultiGpuReceipt>(
+            std::str::from_utf8(PINNED_RECEIPT_BYTES).unwrap(),
+            "/parity_checks/features_batch/0",
+            &[
+                "output",
+                "dtype",
+                "shape",
+                "cuda0_sha256",
+                "cuda1_sha256",
+                "output_device",
+                "expected_device",
+                "mismatches",
+                "max_ulp",
+                "max_abs_diff",
+            ],
+        );
+        assert!(read_receipt(bad.as_bytes()).unwrap_err().contains("named fields"));
     }
 
     #[test]

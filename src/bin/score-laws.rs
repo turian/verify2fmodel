@@ -5,6 +5,8 @@ use std::io::{self, Write};
 
 #[path = "../../verification/full_clip.rs"]
 mod full_clip;
+#[path = "../../verification/records.rs"]
+mod records;
 
 #[derive(Serialize)]
 struct Pair<'a> {
@@ -12,7 +14,7 @@ struct Pair<'a> {
     estimate: &'a [i16],
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct Row {
     reference_sha256: String,
@@ -24,7 +26,7 @@ struct Row {
     clipped: f64,
 }
 
-#[derive(Debug, Deserialize, PartialEq)]
+#[derive(Debug, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct NormalizedRow {
     reference_sha256: String,
@@ -293,7 +295,7 @@ fn run_stream(
                 }
                 let label = format!("{name}[{i},{j}]");
                 let line = lines.next().ok_or_else(|| format!("{label} missing"))??;
-                let row: Row = serde_json::from_str(&line).map_err(|e| format!("{label} {e}"))?;
+                let row: Row = records::decode(line.as_bytes()).map_err(|e| format!("{label} {e}"))?;
                 writeln!(
                     out,
                     "{label} {line} raw={:016x} clipped={:016x}",
@@ -406,7 +408,7 @@ fn normalized(
         }
         let label = format!("normalized[{i}]");
         let line = lines.next().ok_or("missing normalized score")??;
-        let row: NormalizedRow = serde_json::from_str(&line).map_err(|e| format!("{label} {e}"))?;
+        let row: NormalizedRow = records::decode(line.as_bytes()).map_err(|e| format!("{label} {e}"))?;
         check_normalized_row(&label, &row, &digest(reference), &digest(estimate))?;
         scores[i] = row.clipped;
         writeln!(out, "{label} {line}")?;
@@ -1104,6 +1106,33 @@ mod tests {
 
         let mut check_out = Vec::new();
         run_stream(Some("check"), &mut stream.iter().cloned().map(Ok), &mut check_out).unwrap();
+
+        // A row without field names is not evidence. The last row is normalized.
+        let mut planted = stream.clone();
+        planted[0] = records::positional::<Row>(
+            &stream[0],
+            "",
+            &[
+                "reference_sha256",
+                "estimate_sha256",
+                "retained",
+                "avg_mod_diff_1b",
+                "adb_b",
+                "raw",
+                "clipped",
+            ],
+        );
+        let mut planted_normalized = stream.clone();
+        *planted_normalized.last_mut().unwrap() = records::positional::<NormalizedRow>(
+            stream.last().unwrap(),
+            "",
+            &["reference_sha256", "estimate_sha256", "clipped"],
+        );
+        for rows in [planted, planted_normalized] {
+            let mut rows = rows.into_iter().map(Ok);
+            let err = run_stream(Some("check"), &mut rows, &mut Vec::new()).unwrap_err();
+            assert!(err.to_string().contains("named fields"), "{err}");
+        }
 
         // Trailing observation rejected.
         let mut with_trailing = stream.clone();

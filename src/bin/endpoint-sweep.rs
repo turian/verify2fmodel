@@ -1,5 +1,9 @@
 //! Generate sparse stereo references and check the frames chosen by the installed wheel.
 //! The observer receives recipes only. We keep the expected rule and wrong rules here.
+#[path = "../../verification/records.rs"]
+mod records;
+
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, env, fs::File, io::{BufRead, BufReader, Write},
@@ -15,6 +19,13 @@ const LEVELS: [i16; 7] = [100, 200, 201, -201, 500, i16::MAX, i16::MIN];
 type Pulses = BTreeMap<usize, i16>;
 /// Inclusive endpoints and the half-open range of retained frames.
 type Answer = (usize, usize, usize, usize);
+
+// Name only the fields we check. The portable format has others.
+#[derive(Deserialize, Serialize)]
+struct Header { revision: String }
+
+#[derive(Deserialize, Serialize)]
+struct Row { id: usize, input_sha256: String, start: usize, end: usize, retained: Vec<usize> }
 
 struct Case { samples: usize, channels: [Pulses; 2] }
 
@@ -126,14 +137,14 @@ fn recipe(case: &Case) -> Value {
     json!({"samples": case.samples, "left": left, "right": right})
 }
 
-fn compare(case: &Case, row: &Value, rule: Rule) -> Result<(), String> {
+fn compare(case: &Case, row: &Row, rule: Rule) -> Result<(), String> {
     let (low, high, first, stop) = answer(case, rule);
     let frames: Vec<usize> = (first..stop).collect();
-    if row["input_sha256"] != json!(digest(case)) { return Err("different input".into()); }
-    if row["start"] != json!(low) { return Err(format!("start {}, expected {low}", row["start"])); }
-    if row["end"] != json!(high) { return Err(format!("end {}, expected {high}", row["end"])); }
-    if row["retained"] != json!(frames) {
-        return Err(format!("frames {}, expected {first}..{stop}", row["retained"]));
+    if row.input_sha256 != digest(case) { return Err("different input".into()); }
+    if row.start != low { return Err(format!("start {}, expected {low}", row.start)); }
+    if row.end != high { return Err(format!("end {}, expected {high}", row.end)); }
+    if row.retained != frames {
+        return Err(format!("frames {:?}, expected {first}..{stop}", row.retained));
     }
     Ok(())
 }
@@ -153,21 +164,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut child = Command::new(python).args(["-IB", &script, &wheel, "--portable"])
         .stdin(File::open(path)?).stdout(Stdio::piped()).spawn()?;
     let mut lines = BufReader::new(child.stdout.take().ok_or("missing output")?).lines();
-    let header: Value = serde_json::from_str(&lines.next().ok_or("missing identity")??)?;
-    if header["revision"] != WHEEL { return Err("wrong wheel digest".into()); }
-    let mut rows: Vec<Value> = Vec::new();
-    for line in lines { rows.push(serde_json::from_str(&line?)?); }
+    let header: Header = records::decode(lines.next().ok_or("missing identity")??.as_bytes())?;
+    if header.revision != WHEEL { return Err("wrong wheel digest".into()); }
+    let mut rows: Vec<Row> = Vec::new();
+    for line in lines { rows.push(records::decode(line?.as_bytes())?); }
     if !child.wait()?.success() || rows.len() != cases.len() {
         return Err("worker failure or incomplete observations".into());
     }
     for (i, (case, row)) in cases.iter().zip(&rows).enumerate() {
-        if row["id"] != json!(i) { return Err("reordered observations".into()); }
+        if row.id != i { return Err("reordered observations".into()); }
         compare(case, row, Rule::Historical)
             .map_err(|e| format!("seed {seed}, case {i}: {e}. Input: {}", recipe(case)))?;
     }
     let silent = cases.iter().filter(|c| c.channels.iter()
         .all(|p| hits(p, c.samples, Rule::Historical).is_empty())).count();
-    let empty = rows.iter().filter(|r| r["retained"] == json!([])).count();
+    let empty = rows.iter().filter(|r| r.retained.is_empty()).count();
     println!("Seed {seed}: {} cases agree. {silent} without a hit, {empty} without a retained frame",
              cases.len());
     // The same observations must contradict each wrong rule.
@@ -193,6 +204,26 @@ mod tests {
         for rule in WRONG {
             assert!(directed.iter().any(|c| answer(c, rule) != answer(c, Rule::Historical)), "{rule:?}");
         }
+    }
+
+    #[test]
+    fn repeated_or_unnamed_answers_are_not_evidence() {
+        let case = &cases(0, 0)[1];
+        let (start, end, first, stop) = answer(case, Rule::Historical);
+        let good = json!({"id": 1, "stage": "boundary", "input_sha256": digest(case),
+            "start": start, "end": end, "retained": (first..stop).collect::<Vec<_>>()}).to_string();
+        let row = records::decode::<Row>(good.as_bytes()).unwrap();
+        compare(case, &row, Rule::Historical).unwrap();
+
+        // Keeping the last copy would hide the wrong start.
+        let repeated = good.replacen('{', r#"{"start":7,"#, 1);
+        assert_eq!(serde_json::from_str::<Value>(&repeated).unwrap()["start"], json!(start));
+        assert!(records::decode::<Row>(repeated.as_bytes()).is_err());
+        let revision = r#"{"revision":"wrong","revision":"right"}"#;
+        assert!(records::decode::<Header>(revision.as_bytes()).is_err());
+        let unnamed = records::positional::<Row>(
+            &good, "", &["id", "input_sha256", "start", "end", "retained"]);
+        assert!(records::decode::<Row>(unnamed.as_bytes()).is_err());
     }
 
     #[test]

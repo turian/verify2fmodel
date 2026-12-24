@@ -1,10 +1,10 @@
 //! Equal-length mono PCM16. McGill Basic v1r0 and the same driver with DataBounds=0
 //! and Starts(1) corrected to StartS(1). See docs/reference-bugs.md for provenance.
-use super::{Pair, Row, check_row, hash, wave};
-use serde::Deserialize;
+use super::{Pair, Row, check_row, hash, records, wave};
+use serde::{Deserialize, Serialize};
 use std::io::{self, Write};
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Comparison {
     profile: String,
@@ -81,7 +81,7 @@ pub(super) fn run(
             continue;
         }
         let line = lines.next().ok_or_else(|| format!("{name} missing"))??;
-        let row: Comparison = serde_json::from_str(&line).map_err(|e| format!("{name} {e}"))?;
+        let row: Comparison = records::decode(line.as_bytes()).map_err(|e| format!("{name} {e}"))?;
         if row.profile != "full_clip_audiolabs2020" {
             return Err(format!("{name} wrong full-clip profile").into());
         }
@@ -116,4 +116,29 @@ fn a_ceiling_with_a_fabricated_frame_count_is_still_wrong() {
     planted.retained = 46;
     assert!(compare(name, &planted, full, &r, &e).unwrap_err().contains("modulation"));
     compare(name, &make(full), full, &r, &e).unwrap();
+}
+
+#[test]
+fn a_positional_schedule_row_is_not_evidence() {
+    let (name, historical, full) = CASES[0];
+    let (reference, estimate) = samples(name);
+    let make = |(retained, avg_mod_diff_1b, adb_b): Expected| {
+        let raw = verify2fmodel::april_2020_raw(avg_mod_diff_1b, adb_b).unwrap();
+        Row {
+            reference_sha256: hash(&reference), estimate_sha256: hash(&estimate), retained,
+            avg_mod_diff_1b, adb_b, raw, clipped: raw.clamp(0.0, 100.0),
+        }
+    };
+    let good = serde_json::to_string(&Comparison {
+        profile: "full_clip_audiolabs2020".into(),
+        historical: make(historical),
+        full_clip: make(full),
+    }).unwrap();
+    let bad = records::positional::<Comparison>(&good, "", &["profile", "historical", "full_clip"]);
+    let check = |line: String| {
+        run(false, &mut std::iter::once(Ok(line)), &mut Vec::new()).unwrap_err().to_string()
+    };
+    // The named row passes, so the check stops at the next case.
+    assert_eq!(check(good), "addition missing");
+    assert!(check(bad).contains("named fields"));
 }

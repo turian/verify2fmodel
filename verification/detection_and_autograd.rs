@@ -83,6 +83,7 @@ fn is_lower_hex_sha256(s: &str) -> bool {
 }
 
 mod observation_input;
+mod records;
 use observation_input::sha256_file;
 
 fn check_digest_pair(
@@ -2848,7 +2849,7 @@ impl Drop for TempDir {
 
 fn run_check_with_options(opts: &CheckCliOptions, stdin_json: &str) -> Result<String, String> {
     let cli_prov = resolve_cli_provenance(opts)?;
-    let obs: AutogradEdgesObservation = serde_json::from_str(stdin_json)
+    let obs: AutogradEdgesObservation = records::decode(stdin_json.as_bytes())
         .map_err(|err| format!("invalid observation JSON: {err}"))?;
     let sha = canonical_recipe_sha256();
     let prov = verify_observation(&obs, &sha, &cli_prov, opts.pin_policy)?;
@@ -4335,6 +4336,31 @@ mod tests {
             let rel = (hv_i - expected_i).abs() / expected_i.abs();
             assert!(rel < 1e-12, "row {i}: hv={hv_i:e}, expected={expected_i:e}, rel={rel:e}");
         }
+    }
+
+    #[test]
+    fn a_positional_record_inside_a_tagged_case_is_not_evidence() {
+        let good = serde_json::to_string(&synthetic_passing_observation()).unwrap();
+        let check = |json: &str| {
+            run_check_cli(
+                &[
+                    "--wheel-sha256",
+                    PINNED_WHEEL_SHA256,
+                    "--observer-sha256",
+                    PINNED_OBSERVER_SHA256,
+                    "--installation-sha256",
+                    PINNED_INSTALLATION_HELPER_SHA256,
+                ],
+                json,
+            )
+        };
+        check(&good).unwrap();
+        let bad = records::positional::<AutogradEdgesObservation>(
+            &good,
+            "/results/0/pc",
+            &["value", "bits", "kind"],
+        );
+        assert!(check(&bad).unwrap_err().contains("named fields"));
     }
 
     #[test]
