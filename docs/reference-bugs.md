@@ -90,6 +90,11 @@ In pinned `PQevalAudio-v1r0.tar.gz` (`3ea1d0d6…`), `PQevalAudio.m` prints `>>>
 - **Bidirectional PyTorch mirror (`MEASURED`):** In `torch2fmodel` (`ef6edea8`, CPU and NVIDIA L4 CUDA; [mirror table](https://github.com/turian/verify2fmodel/issues/259#issuecomment-7817981458)), unequal-length probes (`8` per device) raised `8/8` semantic `ValueError` rejections on CPU (`two_f_model`, `TwoFModel`, `score`, `score_batch`), and on CUDA raised `6` semantic `ValueError` rejections (`two_f_model`, `TwoFModel`, `score_batch`) plus `2` upfront CPU-only device-guard rejections on `score` (`expected decoded CPU int16 PCM`, so the CUDA length check on `score` was not reached).
 - **Permanent verifier claims:** Locked as regenerable WAV hash and characterization assertions in [verify2fmodel#263](https://github.com/turian/verify2fmodel/pull/263) (merged; cross-host pin reconciliation tracked in [verify2fmodel#268](https://github.com/turian/verify2fmodel/issues/268)), with live pair-length enforcement in [verify2fmodel#261](https://github.com/turian/verify2fmodel/pull/261) (merged).
 
+The disturbance need not be long. On a 32,768-sample pair, 1,024 samples of
+noise appended to the estimate alone move the raw score from 62.46 to 51.28,
+because McGill reads them to fill the reference's last frame
+([measurement](numerical-contracts.md#unequal-lengths-and-offsets)).
+
 ### Pinned ffmpeg 6.1.1 silently exits 0 on 6 corrupt WAV classes
 
 Across 14 WAV edge cases tested against Ubuntu 24.04’s pinned `ffmpeg 6.1.1-3ubuntu5` (`OBSERVED` / `MEASURED`, [trial log](https://github.com/turian/verify2fmodel/issues/246#issuecomment-7803802279)), only 0-byte files and corrupt `RIFF` magic exited non-zero (`rc = 183`), while six malformed container/sample classes exited `0`:
@@ -102,11 +107,6 @@ Across 14 WAV edge cases tested against Ubuntu 24.04’s pinned `ffmpeg 6.1.1-3u
 6. `0xFFFFFFFF` oversized chunk lengths (decoded as 20 samples).
 
 - **Bidirectional PyTorch probe & fixes (`MEASURED`):** Core `torch2fmodel` APIs rejected non-finite inputs across `24/24` CPU cases (all semantic `ValueError`) and `24/24` CUDA cases (`21` semantic `ValueError` on `two_f_model`/`TwoFModel`/`score_batch` plus `3` upfront CPU-only device guards on `score`; [mirror table](https://github.com/turian/verify2fmodel/issues/259#issuecomment-7817981458)). Probing `torch2fmodel/examples/score_wav.py` revealed four malformed containers (`0xFFFFFFFF` RIFF size, trailing bytes past RIFF size, odd-byte PCM16 partial frames, and 0-sample `data`) that stdlib `wave.open` silently accepted and scored as `Clipped 100.000`. That implementation-only gap was filed as [torch2fmodel#411](https://github.com/turian/torch2fmodel/issues/411) (closed) and fixed with a fail-closed pure-stdlib RIFF/WAVE parser in [torch2fmodel#413](https://github.com/turian/torch2fmodel/pull/413) (merged; `51,000` fuzzed containers raised only `ValueError` and `254` valid WAVs decoded bit-identically). On the verifier side, [verify2fmodel#261](https://github.com/turian/verify2fmodel/pull/261) (merged) adds a fail-closed pure-Rust RIFF/WAVE guard (`wav-guard`), wires `f32le` finiteness/range validation directly into `adapters/odaq/check_stage.rs` (verified on the pinned `0.9.2` ODAQ manifest), and enforces strict `ffmpeg` fallback flags plus Rust equivalence checks.
-
-The disturbance need not be long. On a 32,768-sample pair, 1,024 samples of
-noise appended to the estimate alone move the raw score from 62.46 to 51.28,
-because McGill reads them to fill the reference's last frame
-([measurement](numerical-contracts.md#unequal-lengths-and-offsets)).
 
 ### McGill ignores its EndS argument
 
