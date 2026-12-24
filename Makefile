@@ -145,3 +145,15 @@ lean-proof:
 	@target/debug/check_lake
 	@target/debug/check_axioms
 	@target/debug/check_statement
+
+.PHONY: mutants mutants-help
+help: mutants-help
+mutants-help:
+	@echo "make mutants checks that tests notice changes to score, clipping and receipt code (cargo-mutants 27.1.0, about 1900 mutants). SLICE=name picks slices; MUTANT_JOBS=4 sets workers."
+
+SLICE ?=
+MUTANT_JOBS ?= 4
+mutants:
+	@mkdir -p target
+	@$(RUSTC) --edition=2024 scripts/mutants.rs -o target/mutants_runner
+	@MUTANT_JOBS="$(MUTANT_JOBS)" target/mutants_runner $(SLICE)
