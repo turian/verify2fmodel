@@ -126,7 +126,7 @@ jobs:
           sha256sum --strict --check &&
           cd metric-product &&
           uv build --no-sources --wheel --out-dir "$RUNNER_TEMP/env" &&
-          sha256sum "$RUNNER_TEMP/env/torch2fmodel-0.9.4-py3-none-any.whl"
+          echo "cd39882125b48c4e5fbe1768d05b0ff7028081c0c4cc8e66b3c7e182a24dbecf  $RUNNER_TEMP/env/torch2fmodel-0.9.4-py3-none-any.whl" | sha256sum --strict --check
       - name: Replay metric-state v2 on the installed development wheel
         working-directory: ${{ runner.temp }}
         env:
