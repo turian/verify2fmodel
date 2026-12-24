@@ -854,6 +854,29 @@ mod tests {
         }
     }
 
+    // Linux accepts any bytes but `/` and NUL in a file name; macOS refuses these.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn stage_dir_refuses_wav_names_that_are_not_utf8() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+
+        let policy = WavPolicy::odaq_stereo_48k();
+        let tmp = TempDir::new("stage_non_utf8");
+        fs::write(tmp.0.join("reference.wav"), pcm16_stereo(64)).unwrap();
+        // Both names read as `a\u{FFFD}.wav` when converted lossily. The first has the wrong length.
+        for (name, frames) in [(&b"a\xfe.wav"[..], 32), (&b"a\xff.wav"[..], 64)] {
+            fs::write(tmp.0.join(OsStr::from_bytes(name)), pcm16_stereo(frames)).unwrap();
+        }
+        for redacted in [false, true] {
+            let result = validate_wav_stage_dir(&tmp.0, &policy, redacted);
+            assert!(
+                matches!(result, Err(WavError::InvalidStage { .. })),
+                "stage with non-UTF-8 names must be refused, got {result:?}"
+            );
+        }
+    }
+
     #[test]
     fn f32le_payload_validation_rejects_nan_inf_and_out_of_range() {
         let valid: Vec<u8> = [-1.0_f32, 0.0, 0.5, 1.0]
