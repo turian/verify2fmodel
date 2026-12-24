@@ -323,6 +323,37 @@ our owned Rust code from evidence that shares its structure.
   direct McGill observation, and [`verification/observe.rs`](../verification/observe.rs)
   exercises the portable checker using `src/lib.rs`.
 
+### Which code does each theorem describe?
+
+We can prove a statement about Rust, because we translate our compiled Rust to
+Lean. We cannot do this for PyTorch. Every link from a theorem to torch2fmodel is
+an executable comparison on the inputs we list, never a proof.
+
+| Theorems | Connected to | Check | What remains trusted |
+| --- | --- | --- | --- |
+| Five-sample gate and magnitude ([`formal/aeneas`](../formal/aeneas)) | The Rust in [`src/lib.rs`](../formal/rust/src/lib.rs), which `release_gate` compiles | Proof about the translated Rust, in [the extraction workflow](../.github/workflows/extraction.yml) | Charon and Aeneas, the Rust compiler, and the decoding and calls around the gate |
+| First and last activity, McGill's block rule ([`formal/scanner`](../formal/scanner), `McGillBlock`, `McGillWinning`) | The same Rust file, which `observe` compiles | The same workflow | The same tools. `mcgill_start` is proved for at least five samples |
+| `PcmBounds`, `ReverseEndpoint`, `EndpointBridge` | The same Rust file | [Lean and Rust replay](../.github/check-boundaries.rs) of 35 recordings | Other inputs, and the Lean evaluator |
+| `MetricState`, `WeightedMean`, and from `Model` the score formula and the retained frames | The published torch2fmodel 0.9.6 wheel | [`exact-model-claims`](../verification/exact_models.rs) on 38 inputs, in [the wheel workflow](../.github/workflows/pinned-claims.yml) | Other inputs, rounding within the stated bounds, the Lean evaluator and its number parsing |
+| `BandGeometry` | Four bin weights of the same wheel, and [`band-edges.tsv`](../formal/lean/band-edges.tsv) | The same comparison, and `edge_witnesses` for the file | The other weights, which [`constant_tables.rs`](../verification/constant_tables.rs) checks without Lean |
+| The rest of `Model`, `PcmSaturation` and `BoundsSpec` | No running code | Only the proof | Whether the code follows the model |
+
+For the wheel comparison, [`WheelModel.lean`](../formal/replay/WheelModel.lean)
+evaluates the definitions that the theorems name and copies none of them. Two
+conditions in `MetricState` have no name of their own. There we derive the program's
+rule from the theorem. The inputs are exact binary64 values. Lean computes with exact
+fractions and rounds once at the end. We count the rounded operations in the wheel to
+bound the difference, and require an exact zero or an overflow to match in every bit.
+We then plant seven mistakes in the Lean program and eight in the installed wheel,
+such as the mean of the ranks' means. Each must fail at the case that we name.
+
+A theorem about exact numbers says nothing about rounding. For example,
+`constant_weightGrad_zero` proves a zero gradient for exact fractions, and the
+comparison shows that the wheel also returned exactly zero on two such inputs.
+
+A [test](../verification/exact_models.rs) also fails if `release_gate` or `observe`
+stops calling the Rust file that we translate.
+
 ## The extracted five-sample gate
 
 For any five signed PCM16 samples of one channel, the translated
@@ -403,7 +434,8 @@ In [the Lean model](../formal/lean/WeightedMean.lean) we define `weightGrad`
 by the closed form `(xᵢ − μ) / W` for total weight `W > 0`. We assume this
 expression gives the partial derivative of the mean with respect to `wᵢ`.
 Lean proves rational identities for this expression. We check the floating-point
-implementation separately.
+implementation separately, on [the inputs that Lean also evaluates](#which-code-does-each-theorem-describe)
+and on the inputs below.
 
 We use the [pinned workflow](../.github/workflows/pinned-claims.yml) to replay
 the original 0.9.4 checks before installing the [0.9.5 wheel](https://pypi.org/project/torch2fmodel/0.9.5/)

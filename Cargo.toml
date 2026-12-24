@@ -104,6 +104,10 @@ name = "metric-state-claims"
 path = "verification/metric_state.rs"
 
 [[bin]]
+name = "exact-model-claims"
+path = "verification/exact_models.rs"
+
+[[bin]]
 name = "constant-table-claims"
 path = "verification/constant_tables.rs"
 
