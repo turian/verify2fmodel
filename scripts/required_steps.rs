@@ -5,6 +5,7 @@
 //! reader's tests compare both and fail when a workflow and its contract differ.
 
 pub struct Contract {
+    #[allow(dead_code)] // The release reader finds runs by file, except in its tests.
     pub workflow: &'static str,
     pub file: &'static str,
     pub job: &'static str,
