@@ -1,5 +1,5 @@
 //! Submit only fixture recipes to the installed wheel. Hash the observer's exact JSONL.
-use super::{Result, observe, sha256};
+use super::{Result, fixtures, observe, sha256};
 use serde_json::{Value, json};
 use std::fs;
 use std::io::{self, Write};
@@ -50,7 +50,7 @@ fn cases(pack: &Value, inclusive: bool) -> Result<(Vec<Value>, Vec<String>)> {
 
 fn check_header(data: &[u8], wheel_hash: &str) -> Result<()> {
     let line = data.split(|b| *b == b'\n').next().ok_or("missing header")?;
-    let header: Value = serde_json::from_slice(line)?;
+    let header = fixtures::parse(std::str::from_utf8(line)?)?;
     if header["implementation"] != "torch2fmodel" || header["revision"] != wheel_hash {
         return Err("portable observations identify a different wheel".into());
     }
@@ -119,6 +119,15 @@ mod tests {
             check_header(data.as_bytes(), wheel)?;
             assert!(check_header(data.as_bytes(), other).is_err());
         }
+        let repeated = header
+            .to_string()
+            .replacen('{', r#"{"revision":"stale","#, 1);
+        assert_eq!(
+            check_header(repeated.as_bytes(), &original)
+                .unwrap_err()
+                .to_string(),
+            "duplicate field 'revision'"
+        );
         header["implementation"] = json!("other");
         assert!(check_header(&serde_json::to_vec(&header)?, &original).is_err());
         header["implementation"] = json!("torch2fmodel");

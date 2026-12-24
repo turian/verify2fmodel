@@ -340,6 +340,9 @@ struct TorchMirrorLane {
 #[derive(Debug, Deserialize, Serialize)]
 struct QualificationRecord {
     manifest_sha256: String,
+    trials: usize,
+    distinct_pcm_pairs: usize,
+    retained_frames: usize,
     runtime: QualificationRuntime,
 }
 
@@ -363,7 +366,8 @@ const STAGED_FFMPEG: &str =
 /// ahead of the next release. Otherwise the newest record must match the pin.
 const OCTAVE_BEFORE_PINS: Option<(SemVer, &str)> = None;
 
-/// Refuse a record whose tools are older than the pins without a stated reason.
+/// Refuse a record whose tools are older than the pins without a stated reason,
+/// or which pairs the pinned stage manifest with an ffmpeg that did not decode it.
 fn check_older_runtime(
     release: SemVer,
     record: &QualificationRecord,
@@ -380,11 +384,16 @@ fn check_older_runtime(
             "newest ODAQ release record uses an older Octave runtime than adapters/mcgill/pins.json",
         );
     }
-    let staged = record.manifest_sha256 == PINNED_ODAQ_MANIFEST_SHA256
-        && record.runtime.ffmpeg == STAGED_FFMPEG;
+    let pinned_manifest = record.manifest_sha256 == PINNED_ODAQ_MANIFEST_SHA256;
+    let staged = pinned_manifest && record.runtime.ffmpeg == STAGED_FFMPEG;
     if ffmpeg < pins_ffmpeg && !staged {
         return Err(
             "newest ODAQ release record uses an older ffmpeg runtime than adapters/mcgill/pins.json",
+        );
+    }
+    if pinned_manifest && !staged {
+        return Err(
+            "newest ODAQ release record pairs the pinned stage manifest with an ffmpeg that did not decode it",
         );
     }
     Ok(())
@@ -921,6 +930,14 @@ fn check_pin_summary(
     }
     check_corpus_band_receipt(&qc.odaq, PINNED_ODAQ_MANIFEST_SHA256, 210, 194)?;
     check_corpus_band_receipt(&qc.sassec, PINNED_SASSEC_ZIP_SHA256, 182, 182)?;
+    if newest_record.trials != qc.odaq.trials
+        || newest_record.distinct_pcm_pairs != qc.odaq.distinct_pairs
+        || newest_record.retained_frames != qc.odaq.retained_frames
+    {
+        return Err(
+            "newest ODAQ release record counts disagree with the ODAQ band-probability receipt",
+        );
+    }
     if qc.odaq.trials.checked_add(qc.sassec.trials) != Some(qc.combined.trials)
         || qc.odaq.distinct_pairs.checked_add(qc.sassec.distinct_pairs)
             != Some(qc.combined.distinct_pairs)
@@ -1721,6 +1738,7 @@ mod tests {
             "newest ODAQ release record uses an older Octave runtime than adapters/mcgill/pins.json";
         let ffmpeg_error =
             "newest ODAQ release record uses an older ffmpeg runtime than adapters/mcgill/pins.json";
+        let pairing_error = "newest ODAQ release record pairs the pinned stage manifest with an ffmpeg that did not decode it";
 
         // Simulate a later release, so neither a new record nor a declaration changes this test.
         let results = make_temp_results_dir("next-record");
@@ -1734,6 +1752,7 @@ mod tests {
             (old_octave, STAGED_FFMPEG, PINNED_ODAQ_MANIFEST_SHA256, Err(octave_error)),
             (octave, "ffmpeg version 6.1.0", PINNED_ODAQ_MANIFEST_SHA256, Err(ffmpeg_error)),
             (octave, STAGED_FFMPEG, other_manifest.as_str(), Err(ffmpeg_error)),
+            (octave, ffmpeg, PINNED_ODAQ_MANIFEST_SHA256, Err(pairing_error)),
         ] {
             let mut record = committed.clone();
             record["runtime"]["octave"] = json!(octave);
@@ -1748,6 +1767,22 @@ mod tests {
                 &results,
             );
             outcomes.push((verdict.map(|_| ()), expected));
+        }
+        // One wrong count at a time must disagree with the ODAQ receipt.
+        let counts_error =
+            "newest ODAQ release record counts disagree with the ODAQ band-probability receipt";
+        for field in ["trials", "distinct_pcm_pairs", "retained_frames"] {
+            let mut record = committed.clone();
+            record[field] = json!(committed[field].as_u64().unwrap() - 1);
+            fs::write(dir.join("odaq.json"), serde_json::to_vec(&record).unwrap()).unwrap();
+            let verdict = check_pin_summary(
+                PINS_BYTES,
+                SUMMARY_BYTES,
+                ODAQ_RECEIPT_RS,
+                ODAQ_REPLAY_RS,
+                &results,
+            );
+            outcomes.push((verdict.map(|_| ()), Err(counts_error)));
         }
         fs::remove_dir_all(&results).unwrap();
         for (i, (observed, expected)) in outcomes.into_iter().enumerate() {

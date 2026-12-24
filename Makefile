@@ -38,9 +38,17 @@ deploy:
 	@echo "BLOCKED this project has no deployment path" >&2
 	@exit 2
 
+.PHONY: rust-tests
+rust-tests:
+	@test "$$(uname -s)" = "Linux" || { echo "BLOCKED make rust-tests runs on a Linux devbox, not $$(uname -s); run it through devbox run" >&2; exit 2; }
+	@mkdir -p target
+	@$(RUSTC) --edition=2024 scripts/rust_tests.rs -o target/rust_tests
+	@target/rust_tests
+
 .PHONY: maintenance-help
 help: maintenance-help
 maintenance-help:
+	@echo "make rust-tests runs the ordinary Rust tests on a Linux devbox with the pinned toolchain, checked by SHA-256."
 	@echo "make check-deps checks update rules. make audit queries GitHub and OSV for advisories."
 	@echo "make cite prints BibTeX for this commit. make update-citation refreshes the citation."
 

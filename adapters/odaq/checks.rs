@@ -14,7 +14,8 @@ pub const HOP_SAMPLES: u64 = 1024;
 pub const STEREO_CHANNELS: u64 = 2;
 /// Binary64 evaluation rounding allowance for the AudioLabs April 2020 calibration
 /// `R(M, A) = 56.1345 / (1 + (0.0282 * M + 0.8628)^2) - 27.1451 * A + 86.3515`.
-/// Matches `src/bin/score-laws.rs` (~70 ULPs at raw = 120, >4x above worst-case
+/// A difference must be strictly below it, as in `src/bin/score-laws.rs`
+/// (~70 ULPs at raw = 120, >4x above worst-case
 /// evaluation reassociation error, and 40,000x tighter than `LIMITS["raw"]`).
 pub const CALIBRATION_TOLERANCE: f64 = 1e-12;
 const LIMITS: [(&str, f64); 4] = [
@@ -318,7 +319,8 @@ fn check_physical_schedule(
         .checked_add(1)
         .ok_or_else(|| Divergence::new("physical bounds", &Value::Null, bounds))?
         / HOP_SAMPLES;
-    if expected_stop == 0 || expected_stop < expected_warmup {
+    // At least one retained frame. This also rules out `expected_stop == 0`.
+    if expected_stop <= expected_warmup {
         return Err(Divergence::new(
             "physical bounds",
             &Value::from(HOP_SAMPLES - 1),
@@ -481,31 +483,15 @@ fn check_calibration(row: &Value) -> std::result::Result<(), Divergence> {
         return Err(Divergence::new("calibration", m_val, raw_val));
     };
     let delta = (raw - expected_raw).abs();
-    if !delta.is_finite() || delta > CALIBRATION_TOLERANCE {
+    if !delta.is_finite() || delta >= CALIBRATION_TOLERANCE {
         return Err(Divergence::new(
             "calibration",
             &Value::from(expected_raw),
             raw_val,
         ));
     }
-    check_clipped(row)?;
-    let expected_clipped = expected_raw.clamp(0.0, 100.0);
-    let expected_clipped = if expected_clipped == 0.0 {
-        0.0
-    } else {
-        expected_clipped
-    };
-    let clipped = row["clipped"].as_f64().ok_or_else(|| {
-        Divergence::new("clipped", &Value::from(expected_clipped), &row["clipped"])
-    })?;
-    if (clipped - expected_clipped).abs() > CALIBRATION_TOLERANCE {
-        return Err(Divergence::new(
-            "clipped",
-            &Value::from(expected_clipped),
-            &row["clipped"],
-        ));
-    }
-    Ok(())
+    // Clamping cannot widen the raw difference, so the exact clamp suffices.
+    check_clipped(row)
 }
 
 pub fn check_score_calibration(row: &Value) -> Result<()> {

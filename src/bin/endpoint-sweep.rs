@@ -163,14 +163,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     drop(file);
     let mut child = Command::new(python).args(["-IB", &script, &wheel, "--portable"])
         .stdin(File::open(path)?).stdout(Stdio::piped()).spawn()?;
-    let mut lines = BufReader::new(child.stdout.take().ok_or("missing output")?).lines();
-    let header: Header = records::decode(lines.next().ok_or("missing identity")??.as_bytes())?;
+    let lines = BufReader::new(child.stdout.take().ok_or("missing output")?).lines()
+        .collect::<Result<Vec<_>, _>>()?;
+    if !child.wait()?.success() { return Err("worker failure".into()); }
+    verify(seed.parse()?, &cases, &lines)
+}
+
+/// Check the observer's whole output: its identity, then one row for each case.
+fn verify(seed: u64, cases: &[Case], lines: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+    let (identity, observed) = lines.split_first().ok_or("missing identity")?;
+    let header: Header = records::decode(identity.as_bytes())?;
     if header.revision != WHEEL { return Err("wrong wheel digest".into()); }
     let mut rows: Vec<Row> = Vec::new();
-    for line in lines { rows.push(records::decode(line?.as_bytes())?); }
-    if !child.wait()?.success() || rows.len() != cases.len() {
-        return Err("worker failure or incomplete observations".into());
-    }
+    for line in observed { rows.push(records::decode(line.as_bytes())?); }
+    if rows.len() != cases.len() { return Err("incomplete observations".into()); }
     for (i, (case, row)) in cases.iter().zip(&rows).enumerate() {
         if row.id != i { return Err("reordered observations".into()); }
         compare(case, row, Rule::Historical)
@@ -224,6 +230,32 @@ mod tests {
         let unnamed = records::positional::<Row>(
             &good, "", &["id", "input_sha256", "start", "end", "retained"]);
         assert!(records::decode::<Row>(unnamed.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn whole_output_rejects_repeated_unnamed_or_missing_records() {
+        let cases = cases(0, 0);
+        let mut good = vec![json!({"revision": WHEEL}).to_string()];
+        good.extend(cases.iter().enumerate().map(|(i, case)| {
+            let (start, end, first, stop) = answer(case, Rule::Historical);
+            json!({"id": i, "input_sha256": digest(case), "start": start, "end": end,
+                "retained": (first..stop).collect::<Vec<_>>()}).to_string()
+        }));
+        verify(0, &cases, &good).unwrap();
+        let rejected = |at: usize, line: String, reason: &str| {
+            let mut lines = good.clone();
+            lines[at] = line;
+            let error = verify(0, &cases, &lines).unwrap_err().to_string();
+            assert!(error.contains(reason), "{error}");
+        };
+        // Each repeated key ends in the accepted value.
+        rejected(0, good[0].replacen('{', r#"{"revision":"a","#, 1), "duplicate field");
+        rejected(1, good[1].replacen('{', r#"{"id":9,"#, 1), "duplicate field");
+        rejected(0, json!([WHEEL]).to_string(), "positional array");
+        let unnamed = records::positional::<Row>(
+            &good[1], "", &["id", "input_sha256", "start", "end", "retained"]);
+        rejected(1, unnamed, "positional array");
+        assert!(verify(0, &cases, &good[..good.len() - 1]).is_err());
     }
 
     #[test]
