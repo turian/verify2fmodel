@@ -33,6 +33,8 @@ on:
       - verification/compare.rs
       - verification/detection_and_autograd.rs
       - verification/metric_state.rs
+      - verification/metric_merge_transforms.rs
+      - verification/observation_input.rs
       - verification/records.rs
       - rust-toolchain.toml
       - formal/inputs.sha256
@@ -294,3 +296,36 @@ jobs:
           "$bin/metric-state-claims" inputs --contract v2 |
           "$python" -IB "$obs/metric_state_v2.py" --wheel "$wheel" |
           "$bin/metric-state-claims" check --allow-candidate-pins --wheel "$wheel" --observer "$obs/metric_state_v2.py"
+      - name: Get the separately pinned subclass merge and torch.func observer
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: turian/torch2fmodel
+          ref: 484968f96e2e1d2cbdccae7b3abd1130720cbbdb
+          path: merge-observers
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /experiments/verification/metric_subclass_transforms.py
+            /experiments/verification/installation.py
+          persist-credentials: false
+      - name: Fetch the published 0.9.6 wheel for the subclass merge control
+        if: github.repository == 'turian/verify2fmodel'
+        run: >-
+          curl --proto '=https' --proto-redir '=https' -fsS --retry 2 --create-dirs --output-dir "$RUNNER_TEMP/merge-control"
+          -O https://files.pythonhosted.org/packages/e8/f0/2374019866d681cf9299f2434d2a605d72f42a65fdf19a66af97dea31d73/torch2fmodel-0.9.6-py3-none-any.whl
+      - name: Replay subclass merge and torch.func state on the installed candidate or verifier control
+        working-directory: ${{ runner.temp }}
+        shell: bash
+        env:
+          WHEEL_DIR: ${{ github.repository == 'turian/torch2fmodel' && 'replay' || 'merge-control' }}
+          MODE: ${{ github.repository == 'turian/torch2fmodel' && '--candidate' || '' }}
+          TORCH2FMODEL_EXPECTED_VERSION: ${{ github.repository == 'turian/torch2fmodel' && env.TORCH2FMODEL_EXPECTED_VERSION || '0.9.6' }}
+        run: >-
+          set -o pipefail &&
+          WHEEL="$WHEEL_DIR/torch2fmodel-$TORCH2FMODEL_EXPECTED_VERSION-py3-none-any.whl" &&
+          python="$RUNNER_TEMP/claims-env/bin/python" &&
+          uv pip install --python "$python" --no-deps --no-index --reinstall "$WHEEL" &&
+          observer="$GITHUB_WORKSPACE/merge-observers/experiments/verification/metric_subclass_transforms.py" &&
+          claims="$GITHUB_WORKSPACE/verifier/target/debug/metric-merge-transform-claims" &&
+          "$claims" inputs |
+          "$python" -IB "$observer" --wheel "$WHEEL" |
+          "$claims" check --wheel "$WHEEL" --observer "$observer" $MODE
