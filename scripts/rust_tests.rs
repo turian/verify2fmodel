@@ -219,6 +219,8 @@ struct Tally {
     failed: u64,
     ignored: u64,
     skipped: Vec<String>,
+    /// Result lines that do not report success with all of their counts.
+    not_ok: u64,
 }
 
 impl Tally {
@@ -232,18 +234,27 @@ impl Tally {
             }
         } else if let Some(rest) = line.strip_prefix("test result: ") {
             self.finished += 1;
-            let counts = rest.split_once(". ").map_or("", |(_, counts)| counts);
+            let (status, counts) = rest.split_once(". ").unwrap_or_default();
+            // How often we read each of the passed, failed and ignored counts.
+            let mut read = [0; 3];
+            let mut unreadable = false;
             for part in counts.split("; ") {
-                if let Some((n, label)) = part.split_once(' ')
-                    && let Ok(n) = n.parse::<u64>()
-                {
-                    match label {
-                        "passed" => self.passed += n,
-                        "failed" => self.failed += n,
-                        "ignored" => self.ignored += n,
-                        _ => {}
+                if let Some((n, label)) = part.rsplit_once(' ') {
+                    let (i, total) = match label {
+                        "passed" => (0, &mut self.passed),
+                        "failed" => (1, &mut self.failed),
+                        "ignored" => (2, &mut self.ignored),
+                        _ => continue,
+                    };
+                    read[i] += 1;
+                    match n.parse::<u64>() {
+                        Ok(n) => *total = total.saturating_add(n),
+                        Err(_) => unreadable = true,
                     }
                 }
+            }
+            if status != "ok" || read != [1; 3] || unreadable {
+                self.not_ok += 1;
             }
         } else if let Some(rest) = line.strip_prefix("test ")
             && let Some((name, reason)) = rest.split_once(" ... ignored")
@@ -263,6 +274,9 @@ impl Tally {
                 "{} test binaries started but {} reported a result",
                 self.started, self.finished
             ));
+        }
+        if self.not_ok > 0 {
+            return Err(format!("{} result lines do not report success", self.not_ok));
         }
         if self.passed == 0 {
             return Err("no test ran".into());
@@ -420,6 +434,18 @@ mod tests {
         // A test that exits its process with status 0 leaves no result line.
         assert!(read(&format!("{good}running 1 test\n")).verdict(true).is_err());
         assert!(read(&good.replace("0 failed", "1 failed")).verdict(true).is_err());
+        // A successful exit does not excuse a result we cannot read as success.
+        for bad in [
+            good.replace("result: ok.", "result: FAILED."),
+            good.replace("0 failed", "99999999999999999999 failed"),
+            good.replace("0 failed; ", ""),
+            // A readable count does not excuse an unreadable one beside it.
+            "running 1 test\ntest result: ok. 1 passed; 99999999999999999999 failed; 0 failed; \
+             0 ignored; 0 measured\n"
+                .to_owned(),
+        ] {
+            assert!(read(&bad).verdict(true).is_err(), "{bad}");
+        }
     }
 
     #[test]
