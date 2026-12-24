@@ -1274,6 +1274,15 @@ mod tests {
             receipt("other", &counts, errors).unwrap_err().to_string(),
             "installed wheel digest"
         );
+        // An error name with no budget would otherwise be published unchecked.
+        let mut unbudgeted = counts.clone();
+        unbudgeted["max_abs"]["extra"] = json!(0.0);
+        for (aggregate, cpu) in [(&unbudgeted, errors), (&counts, &unbudgeted["max_abs"])] {
+            assert_eq!(
+                receipt(wheel, aggregate, cpu).unwrap_err().to_string(),
+                "aggregate error fields"
+            );
+        }
         for (value, expected) in [
             (json!({}), "aggregate error fields"),
             (json!(1.0), "raw"),
@@ -1686,6 +1695,186 @@ mod tests {
         assert_eq!(duplicates, found.len());
     }
 
+    // Well-formed but wrong values, one field at a time. Each named error comes from
+    // the check for that field, so a deleted or weakened check changes the outcome.
+    #[test]
+    fn archived_receipt_rejects_each_wrong_value_and_unknown_nested_field() {
+        let archived = verify_release_receipt_bytes(ARCHIVED.as_bytes(), None, None)
+            .unwrap()
+            .1;
+        let edited = |edits: &[(&str, Value)]| {
+            let mut receipt = archived.clone();
+            for (path, value) in edits {
+                let (at, name) = path.rsplit_once('/').unwrap();
+                receipt.pointer_mut(at).unwrap()[name] = value.clone();
+            }
+            let line = receipt_line(&receipt).unwrap();
+            verify_release_receipt_bytes(line.as_bytes(), None, None)
+                .map(|_| ())
+                .map_err(|error| error.to_string())
+        };
+        let (upper64, short64) = ("A".repeat(64), "a".repeat(63));
+        let (hex64, hex40, upper40) = ("a".repeat(64), "9".repeat(40), "A".repeat(40));
+
+        let identity = "receipt candidate identity";
+        let digests = "receipt candidate digests";
+        let fields = "receipt candidate fields";
+        for (path, wrong, expected) in [
+            ("/schema_version", json!(1), "receipt schema_version"),
+            ("/profile", json!("mcgill-v1r0-advanced"), "full replay receipt required"),
+            ("/study", json!("ODAQ-v1-BSU-timing-only"), "full replay receipt required"),
+            ("/verifier_sha", json!(upper40), "receipt verifier_sha"),
+            ("/verifier_sha", json!(hex40), digests),
+            ("/source_sha", json!(upper40), "receipt source_sha"),
+            ("/candidate/repository", json!("other/torch2fmodel"), identity),
+            ("/candidate/distribution", json!("torch2fmodel-dev"), identity),
+            ("/candidate/mode", json!("timing"), identity),
+            ("/candidate/version", json!("0.9.6rc1"), "receipt candidate version"),
+            ("/candidate/version", json!("0.9.5"), digests),
+            ("/candidate/verifier_sha", json!(hex40), digests),
+            (
+                "/candidate/wheel_filename",
+                json!("torch2fmodel-0.9.5-py3-none-any.whl"),
+                digests,
+            ),
+            ("/candidate/sdist_filename", json!("torch2fmodel-0.9.5.tar.gz"), digests),
+            ("/candidate/wheel_sha256", json!(upper64), digests),
+            ("/candidate/wheel_sha256", json!(short64), digests),
+            ("/candidate/sdist_sha256", json!(upper64), digests),
+            ("/candidate/sdist_sha256", json!(short64), digests),
+            ("/candidate/run_id", json!(""), fields),
+            ("/candidate/run_id", json!("1x"), fields),
+            ("/candidate/run_attempt", json!("0"), fields),
+            ("/candidate/artifact_id", json!("01"), fields),
+            ("/candidate/artifact_digest", json!(upper64), fields),
+            ("/candidate/artifact_digest", json!(short64), fields),
+            ("/candidate/artifact_digest", json!(format!("sha1:{hex64}")), fields),
+            ("/candidate/qualification_verifier_sha", json!(upper40), fields),
+            ("/odaq_source/manifest_sha256", json!(hex64), "receipt odaq_source"),
+            ("/odaq_source/dataset", json!("zenodo"), "receipt odaq_source"),
+            ("/odaq_source/revision", json!(hex40), "receipt odaq_source"),
+            ("/runtime/workers", json!(8), "receipt runtime workers"),
+            ("/runtime/cpu_cores", json!(0), "receipt runtime cpu_cores"),
+            ("/runtime/mcgill_archive_sha256", json!(hex64), "receipt runtime provenance"),
+            ("/runtime/observer_revision", json!(hex40), "receipt runtime provenance"),
+            (
+                "/runtime/thread_limits/OMP_NUM_THREADS",
+                json!("2"),
+                "receipt runtime thread_limits",
+            ),
+            ("/trials_by_condition/DE", json!(69), "condition coverage"),
+            ("/budgets/raw", json!(1.0), "receipt budgets"),
+            (
+                "/maximum_absolute_error_between_cpu_modes_by_condition/DE/raw",
+                json!(1e-12),
+                "inconsistent condition maxima",
+            ),
+        ] {
+            assert_eq!(edited(&[(path, wrong.clone())]), Err(expected.into()), "{path} = {wrong}");
+        }
+
+        // Every accepted origin and hosted-run form, then its nearest rejected neighbour.
+        let origin = |dataset: &str, revision: &str| {
+            edited(&[
+                ("/odaq_source/dataset", json!(dataset)),
+                ("/odaq_source/revision", json!(revision)),
+            ])
+        };
+        assert_eq!(origin(source::DEFAULT_HUB_DATASET, &hex40), Ok(()));
+        assert_eq!(origin("zenodo", "zenodo"), Ok(()));
+        for (dataset, revision) in [
+            (source::DEFAULT_HUB_DATASET, "main"),
+            (source::DEFAULT_HUB_DATASET, "zenodo"),
+            ("zenodo", hex40.as_str()),
+            ("other/ODAQ-Collection", hex40.as_str()),
+        ] {
+            assert_eq!(
+                origin(dataset, revision),
+                Err("receipt odaq_source".into()),
+                "{dataset} {revision}"
+            );
+        }
+        for (path, right) in [
+            ("/candidate/artifact_id", json!("7")),
+            ("/candidate/artifact_digest", json!(hex64)),
+            ("/candidate/artifact_digest", json!(format!("sha256:{hex64}"))),
+            ("/candidate/mode", json!("private")),
+            ("/runtime/workers", json!(4)),
+        ] {
+            assert_eq!(edited(&[(path, right)]), Ok(()), "{path}");
+        }
+
+        // Reused McGill answers count only with their digest and the exact 4 + 190 split.
+        let reused = |fresh: u64, reused: u64, answers: Value| {
+            edited(&[
+                ("/mcgill/provenance", json!("reused")),
+                ("/mcgill/fresh_pairs", json!(fresh)),
+                ("/mcgill/reused_pairs", json!(reused)),
+                ("/mcgill/answers_sha256", answers),
+            ])
+        };
+        assert_eq!(reused(4, 190, json!(hex64)), Ok(()));
+        for (fresh, kept, answers) in [
+            (4, 190, Value::Null),
+            (4, 190, json!(upper64)),
+            (4, 189, json!(hex64)),
+            (3, 190, json!(hex64)),
+        ] {
+            assert_eq!(
+                reused(fresh, kept, answers.clone()),
+                Err("receipt mcgill provenance".into()),
+                "{fresh} {kept} {answers}"
+            );
+        }
+
+        // An unknown field inside any object is unchecked evidence.
+        fn objects(value: &Value, at: &str, found: &mut Vec<String>) {
+            if let Some(object) = value.as_object() {
+                found.push(at.to_owned());
+                for (name, child) in object {
+                    objects(child, &format!("{at}/{name}"), found);
+                }
+            }
+        }
+        let mut found = Vec::new();
+        objects(&archived, "", &mut found);
+        assert_eq!(found.len(), 25);
+        for at in found {
+            assert!(edited(&[(format!("{at}/note").as_str(), json!("x"))]).is_err(), "{at}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn receipt_and_digest_links_are_refused_even_when_their_targets_match() {
+        let dir = std::env::temp_dir().join(format!("odaq-receipt-links-{}", std::process::id()));
+        for name in ["real", "receipt-link", "digest-link"] {
+            fs::create_dir_all(dir.join(name)).unwrap();
+        }
+        let digest = format!("{}  odaq.json\n", sha256_hex(ARCHIVED.as_bytes()));
+        fs::write(dir.join("real/odaq.json"), ARCHIVED).unwrap();
+        fs::write(dir.join("real/odaq.sha256"), &digest).unwrap();
+        fs::write(dir.join("receipt-link/odaq.sha256"), &digest).unwrap();
+        fs::write(dir.join("digest-link/odaq.json"), ARCHIVED).unwrap();
+        for file in ["receipt-link/odaq.json", "digest-link/odaq.sha256"] {
+            let target = dir.join("real").join(Path::new(file).file_name().unwrap());
+            std::os::unix::fs::symlink(target, dir.join(file)).unwrap();
+        }
+        let verify = |name: &str| {
+            let folder = dir.join(name);
+            verify_release_receipt_files(
+                &folder.join("odaq.json"),
+                Some(&folder.join("odaq.sha256")),
+            )
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+        };
+        assert_eq!(verify("real"), Ok(()));
+        assert_eq!(verify("receipt-link"), Err("missing receipt file".into()));
+        assert_eq!(verify("digest-link"), Err("missing receipt digest file".into()));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn release_receipt_verifier_rejects_tampered_fields_and_invalid_provenance() {
         let candidate = sample_candidate();
@@ -1874,6 +2063,9 @@ mod tests {
             "AMD EPYC-Milan Processor"
         );
         assert_eq!(sanitize_cpu_model("/home/agent/secret"), "unknown");
+        assert_eq!(sanitize_cpu_model("Intel\u{ae} Xeon\u{7}"), "Intel Xeon");
+        assert_eq!(sanitize_cpu_model(&"x".repeat(129)), "x".repeat(128));
+        assert_eq!(sanitize_cpu_model("\u{ae}"), "unknown");
         assert_eq!(
             parse_proc_cpuinfo_model("processor\t: 0\nmodel name\t: AMD EPYC-Milan Processor\n")
                 .as_deref(),
