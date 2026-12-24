@@ -559,7 +559,7 @@ jobs:
           set -o pipefail &&
           (cd "$GITHUB_WORKSPACE/draft-export-product" && uv build --no-sources --wheel --out-dir "$RUNNER_TEMP/draft-export") &&
           wheel="draft-export/torch2fmodel-0.9.6-py3-none-any.whl" &&
-          sha256sum "$wheel" &&
+          echo "952164235d2de877c7401a3658ddb51fbfeac5ac9058b551e421c1968e3a8e77  $wheel" | sha256sum --strict --check &&
           uv pip install --python env/bin/python --no-deps --no-index --reinstall "$wheel" &&
           observer="$GITHUB_WORKSPACE/draft-export-observer/experiments/verification/draft_export_first.py" &&
           verifier="$GITHUB_WORKSPACE/verifier/target/debug/draft-export-first-claims" &&
