@@ -26,8 +26,9 @@ already covers that input.
 For [the extracted gate](../formal/aeneas/GateRefinement.lean), five signed
 samples are inputs. We can prove the threshold decision across the whole
 domain and break the proof by accepting equality. A scanner that skips the
-last window still passes this gate proof. We test the scanner with exactly one
-hit at its last cursor, and check the retained indices in the installed scorer.
+last window still passes this gate proof. We [prove the extracted scans
+separately](scanner.md), test them with exactly one hit at the last cursor, and
+compare the retained frames of the installed selector on generated references.
 
 ## Decide whether to keep a proof
 

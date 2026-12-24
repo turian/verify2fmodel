@@ -178,8 +178,32 @@ fn weaker_bounds_exchange(source: &str) -> Result<String> {
 }
 
 fn weaker_reverse(source: &str) -> Result<String> {
-    let theorem = "\ntheorem reverse_correct (l r : Channel)";
+    let theorem = "\ntheorem reverse_correct_any_length (l r : Channel)";
     replace_once(source, theorem, &format!("{theorem} (_mono : l = r)"))
+}
+
+// The endpoint bridge consumes the full theorem. As in delay_mutation, keep
+// its proof under a separate name for that caller only.
+fn reverse_mutation(reverse: &str, bridge: &str) -> Result<(String, String)> {
+    let start = reverse
+        .find("\ntheorem reverse_correct_any_length ")
+        .ok_or("missing reverse theorem")?;
+    let rest = &reverse[start..];
+    let end = rest
+        .find("\n/-- Swapping stereo channels preserves single-window")
+        .ok_or("missing end of reverse theorem")?;
+    let original = &rest[..end];
+    let helper = replace_once(
+        original,
+        "theorem reverse_correct_any_length ",
+        "theorem consumer_reverse ",
+    )?;
+    let changed = replace_once(reverse, original, &format!("{helper}{}", weaker_reverse(original)?))?;
+    let name = "Historical.reverse_correct_any_length ";
+    if !bridge.contains(name) {
+        return Err("missing reverse theorem caller".into());
+    }
+    Ok((changed, bridge.replace(name, "Historical.consumer_reverse ")))
 }
 
 fn weaker_bridge(source: &str) -> Result<String> {
@@ -278,7 +302,7 @@ fn weaker_rank_bound(source: &str) -> Result<String> {
 }
 
 fn weaker_metric_state(source: &str) -> Result<String> {
-    let theorem = "\ntheorem metric_state_checked_addition_contract (cur inc s1 t1 s2 t2 : Nat)";
+    let theorem = "\ntheorem checked_int64_add_precondition (cur inc : Nat)";
     replace_once(source, theorem, &format!("{theorem} (_same_inc : cur = inc)"))
 }
 
@@ -395,15 +419,18 @@ fn check(work: &Path) -> Result {
     fs::write(work.join(PCM), pcm)?;
 
     progress(4, "weaker reverse endpoint", &remaining(21));
-    fs::write(work.join(REVERSE), weaker_reverse(&reverse)?)?;
+    let (changed, caller) = reverse_mutation(&reverse, &bridge)?;
+    fs::write(work.join(REVERSE), changed)?;
+    fs::write(work.join(BRIDGE), caller)?;
     run(Command::new("lake")
         .current_dir(work)
         .args(["build", "Model"]))?;
     reject(
         work,
-        "Challenge and solution theorem statement do not match: 'FirstSlice.Historical.reverse_correct'",
+        "Challenge and solution theorem statement do not match: 'FirstSlice.Historical.reverse_correct_any_length'",
     )?;
     fs::write(work.join(REVERSE), reverse)?;
+    fs::write(work.join(BRIDGE), &bridge)?;
 
     progress(5, "weaker endpoint bridge", &remaining(20));
     fs::write(work.join(BRIDGE), weaker_bridge(&bridge)?)?;
@@ -504,7 +531,7 @@ fn check(work: &Path) -> Result {
         .args(["build", "Model"]))?;
     reject(
         work,
-        "Challenge and solution theorem statement do not match: 'MetricState.metric_state_checked_addition_contract'",
+        "Challenge and solution theorem statement do not match: 'MetricState.checked_int64_add_precondition'",
     )?;
 
     progress(13, "weaker rank count bound", &remaining(12));
@@ -579,6 +606,11 @@ fn independent_mutations() {
             .replace(" (_mono : l = r)", ""),
         reverse
     );
+    let (changed, caller) = reverse_mutation(reverse, bridge).unwrap();
+    assert!(changed.contains("theorem consumer_reverse (l r : Channel) (n : Nat) :"));
+    assert!(changed.contains("theorem reverse_correct_any_length (l r : Channel) (_mono : l = r) (n : Nat) :"));
+    assert!(!caller.contains("reverse_correct_any_length"));
+    assert_eq!(caller.replace("consumer_reverse", "reverse_correct_any_length"), bridge);
     assert_eq!(
         weaker_bridge(bridge)
             .unwrap()

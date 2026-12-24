@@ -16,8 +16,7 @@ prove that:
   weighted mean equals `c` (`constant_weightedMean`), every weight-gradient
   entry `(x_i - μ) / W` is identically `0` (`constant_weightGrad_zero`), and the
   first-order weight-tangent JVP `(∑ dw_i * (x_i - μ)) / W` is identically `0`
-  (`constant_jvpWeight_zero`), specializing directly to single-observation
-  slices (`single_observation_mean_and_zero_deriv`);
+  (`constant_jvpWeight_zero`). A single observation is one such slice;
 - for symmetric opposing observations `x_1 = c - d`, `x_2 = c + d` with equal
   positive weights `w_1 = w_2 = w > 0` and equal tangents `dw_1 = dw_2 = dw`,
   the exact weighted mean is `c` and the exact first-order weight-tangent JVP
@@ -320,35 +319,6 @@ theorem constant_jvpWeight_zero (obs xDw : List (Frac × Frac)) (c : Frac)
   rw [hnum]
   simp only [Int.zero_mul]
 
-/-- A single positive weight gives a strictly positive total weight. -/
-theorem singleWeightPos (c w : Frac) (hw : Frac.pos w) : Frac.pos (weightSum [(c, w)]) := by
-  dsimp only [weightSum, Frac.add, Frac.zero, Frac.pos] at hw ⊢
-  omega
-
-/-- Single-observation specialization: for any value `c`, positive weight `w > 0`,
-and weight tangent `dw`, the weighted mean equals `c` and both its weight
-derivative and weight-tangent JVP are identically zero. -/
-theorem single_observation_mean_and_zero_deriv (c w dw : Frac) (hw : Frac.pos w) :
-    let hW := singleWeightPos c w hw
-    Frac.eqv (weightedMean [(c, w)] hW) c ∧
-    Frac.eqv (weightGrad c (weightedMean [(c, w)] hW) (weightSum [(c, w)]) hW) Frac.zero ∧
-    Frac.eqv (jvpWeight [(c, dw)] (weightedMean [(c, w)] hW) (weightSum [(c, w)]) hW) Frac.zero := by
-  have hconst : ∀ p ∈ ([(c, w)] : List (Frac × Frac)), Frac.eqv p.1 c := by
-    intro p hp
-    cases hp with
-    | head => rfl
-    | tail _ h => cases h
-  have hconstDw : ∀ q ∈ ([(c, dw)] : List (Frac × Frac)), Frac.eqv q.1 c := by
-    intro q hq
-    cases hq with
-    | head => rfl
-    | tail _ h => cases h
-  exact ⟨
-    constant_weightedMean [(c, w)] c hconst (singleWeightPos c w hw),
-    constant_weightGrad_zero [(c, w)] c c hconst rfl (singleWeightPos c w hw),
-    constant_jvpWeight_zero [(c, w)] [(c, dw)] c hconst hconstDw (singleWeightPos c w hw)
-  ⟩
-
 /-- Two equal positive weights have a strictly positive total weight. -/
 theorem pairSameWeightPos (x1 x2 w : Frac) (hw : Frac.pos w) :
     Frac.pos (weightSum [(x1, w), (x2, w)]) := by
@@ -450,8 +420,6 @@ theorem canceling_opposing_jvp_zero (c d w dw : Frac) (hw : Frac.pos w) :
 #print axioms constant_weightedMean
 #print axioms constant_weightGrad_zero
 #print axioms constant_jvpWeight_zero
-#print axioms singleWeightPos
-#print axioms single_observation_mean_and_zero_deriv
 #print axioms pairSameWeightPos
 #print axioms canceling_opposing_jvp_zero
 

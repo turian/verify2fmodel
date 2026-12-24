@@ -16,8 +16,9 @@
 //!   1. `merge_state` semantic validation with atomic receiver state and cached
 //!      `compute()` preservation.
 //!   2. Checked `int64`/`float64` accumulation, partial `strict=False` rejection,
-//!      and `(sum_score > 0, total == 0)` invariant (paired with Lean theorem
-//!      `MetricState.metric_state_checked_addition_contract`).
+//!      and `(sum_score > 0, total == 0)` invariant (paired with Lean theorems
+//!      `MetricState.checked_int64_add_precondition` and
+//!      `MetricState.metric_state_consistency_preserved`).
 //!   3. Direct `load_state_dict(..., strict=True)` atomicity on unexpected keys,
 //!      missing buffer keys, and empty state dicts.
 //!   4. `MetricCollection` mono-then-stereo grouping safety across `TwoFModel()`

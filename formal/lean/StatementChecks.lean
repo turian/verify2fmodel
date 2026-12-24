@@ -14,7 +14,7 @@ frozen statements independently of these probes.
   effect when `autoImplicit = false`, while `check_lakefile_at` still rejects it.
 * Hypothesis satisfiability and necessity: an inhabitant of each hypothesis and
   a counterexample without it (bound definitionally to the model statement via
-  `propOf ... := rfl`), or a proof that the hypothesis is redundant.
+  `propOf ... := rfl`).
 * Reverse-scan extensional noninterference and short prefixes: the value of
   `upper` depends only on channel values in the prefix `[0, n)` and window-test
   outputs at cursors `c` with `c + 4 ≤ n - 1` (extensional value independence,
@@ -113,8 +113,8 @@ theorem correct_local (l l' r r' : Channel) (n : Nat)
     · rintro ⟨hu, greatest⟩
       exact ⟨(elig u).2 hu, fun e he => greatest e ((elig e).1 he)⟩
 
-/-- Extensional noninterference: the conclusion of `reverse_correct` depends
-only on channel values in `[0, n)`. -/
+/-- Extensional noninterference: the conclusion of `reverse_correct_any_length`
+depends only on channel values in `[0, n)`. -/
 theorem reverse_correct_local (l l' r r' : Channel) (n : Nat)
     (hl : ∀ j, j < n → l j = l' j) (hr : ∀ j, j < n → r j = r' j) :
     Correct l r n (upper l r n) ↔ Correct l' r' n (upper l' r' n) := by
@@ -205,7 +205,7 @@ theorem extraCursorIncorrect :
   obtain ⟨⟨lo, _, _⟩, _⟩ := h
   omega
 
-/-! ## Short prefixes and the hypothesis `5 ≤ n` -/
+/-! ## Short prefixes -/
 
 /-- With four or fewer samples there is no complete window and `upper` returns
 `none` independently of the channel functions. -/
@@ -215,31 +215,8 @@ theorem upper_short (l r : Channel) (n : Nat) (short : n ≤ 4) : upper l r n = 
   | zero => rfl
   | succ k => omega
 
-/-- `reverse_correct` without `5 ≤ n`. The hypothesis is redundant: for
-`n ≤ 4` the scan returns `none` and no end is eligible. -/
-theorem reverse_correct_any_length (l r : Channel) (n : Nat) :
-    Correct l r n (upper l r n) := by
-  by_cases long : 5 ≤ n
-  · exact reverse_correct l r n long
-  · rw [upper_short l r n (by omega)]
-    intro e he
-    obtain ⟨lo, hi, _⟩ := he
-    omega
-
-abbrev ReverseCorrectProp (useLong : Bool) : Prop :=
-  ∀ (l r : Channel) (n : Nat), Keep useLong (5 ≤ n) → Correct l r n (upper l r n)
-
-example : propOf (@reverse_correct) = ReverseCorrectProp true := rfl
-
-example : ReverseCorrectProp false :=
-  fun l r n _ => FirstSlice.Historical.Checks.reverse_correct_any_length l r n
-
-/-- The hypothesis is satisfiable and the conclusion is not vacuous: a
-complete window can qualify, so `none` is refutable. -/
-theorem reverse_correct_inhabited :
-    Correct (fun _ => 0) (fun _ => 0) 5 (upper (fun _ => 0) (fun _ => 0) 5) :=
-  reverse_correct _ _ 5 (by decide)
-
+/-- The conclusion is not vacuous: a complete window can qualify, so `none`
+is refutable. -/
 theorem noneRefuted : ¬ Correct (fun i => if i = 4 then 201 else 0) (fun _ => 0) 5 none := by
   intro h
   exact h 4 ⟨by decide, by decide, Or.inl (by decide)⟩
@@ -260,8 +237,6 @@ theorem noneRefuted : ¬ Correct (fun i => if i = 4 then 201 else 0) (fun _ => 0
 #print axioms extraCursorRereadsZero
 #print axioms extraCursorIncorrect
 #print axioms upper_short
-#print axioms FirstSlice.Historical.Checks.reverse_correct_any_length
-#print axioms reverse_correct_inhabited
 #print axioms noneRefuted
 
 end FirstSlice.Historical.Checks
@@ -319,6 +294,9 @@ theorem needs_e : ¬ FiveMagnitudeSumProp true true true true true false := fun 
 
 The lemmas have no hypotheses. We check each right-hand side directly. -/
 
+/-- At index 6 the impulse lies in five complete windows, starting at indices 2 through 6. -/
+def impulse : Reference := List.replicate 6 (0, 0) ++ [(0, -201)] ++ List.replicate 6 (0, 0)
+
 theorem firstWindow_holds : FirstWindow impulse 2 := by
   refine ⟨by decide, ?_⟩
   intro j hj
@@ -368,8 +346,7 @@ def rightChannel (r : Reference) : Historical.Channel := fun i => (sampleAt r i)
 
 /-! ## Threshold table
 
-Each row checks the forward `bounds` and the reverse `upper`. The rows
-complement `thresholdEquality`, `rightChannelHit` and `impulseBounds`. -/
+Each row checks the forward `bounds` and the reverse `upper`. -/
 
 def thresholdTable : List (Reference × Option (Nat × Nat)) := [
   -- 199, 200 and 201 in the left channel, with mixed signs
@@ -380,6 +357,8 @@ def thresholdTable : List (Reference × Option (Nat × Nat)) := [
   ([(0, 39), (0, -40), (0, 40), (0, -40), (0, 40)], none),
   ([(0, 40), (0, -40), (0, 40), (0, -40), (0, 40)], none),
   ([(0, 40), (0, 40), (0, -41), (0, 40), (0, 40)], some (0, 4)),
+  -- 200 in both channels at once, which pooling or an inclusive threshold would accept
+  (List.replicate 5 (-40, -40), none),
   -- 199 in one channel does not combine with 101 in the other
   ([(40, 101), (40, 0), (40, 0), (40, 0), (39, 0)], none),
   -- five signed minima in either or both channels
