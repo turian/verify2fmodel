@@ -52,6 +52,10 @@ name = "toolchains"
 path = "scripts/toolchains.rs"
 
 [[bin]]
+name = "rust_tests"
+path = "scripts/rust_tests.rs"
+
+[[bin]]
 name = "source-visibility"
 path = ".github/source-visibility.rs"
 
