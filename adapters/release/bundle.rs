@@ -11,6 +11,7 @@ pub(crate) fn validate_cpu_evidence(evidence: &serde_json::Value) -> std::result
     cpu_evidence::validate(&evidence["reference_cpu"])
 }
 
+use flate2::bufread::DeflateDecoder;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -664,27 +665,77 @@ fn le_u64(bytes: &[u8], i: usize) -> u64 {
     ])
 }
 
-fn check_extra_fields(extra: &[u8], strict: bool) -> Result<()> {
+/// Check the framing of a ZIP extra block and return its ZIP64 body length.
+/// Wheels must also use known fields, each at most once and with a valid body.
+fn check_extra_fields(extra: &[u8], strict: bool, central: bool) -> Result<Option<usize>> {
+    let malformed = "artifact members: malformed ZIP extra field";
+    let mut seen = Vec::new();
+    let mut zip64 = None;
     let mut pos = 0;
     while pos < extra.len() {
-        let header = extra
-            .get(pos..pos + 4)
-            .ok_or("artifact members: malformed ZIP extra field")?;
+        let header = extra.get(pos..pos + 4).ok_or(malformed)?;
         let id = le_u16(header, 0);
         let len = usize::from(le_u16(header, 2));
         pos += 4;
-        if extra.get(pos..pos + len).is_none() {
-            return Err("artifact members: malformed ZIP extra field".into());
-        }
+        let body = extra.get(pos..pos + len).ok_or(malformed)?;
         // Reject Info-ZIP Unicode path and comment overrides everywhere; for
         // wheels, allow only ZIP64 (0x0001), Extended Timestamp (0x5455), and
         // Info-ZIP Unix UID/GID (0x7875).
         if matches!(id, 0x7075 | 0x6375) || (strict && !matches!(id, 0x0001 | 0x5455 | 0x7875)) {
             return Err(format!("artifact members: unexpected ZIP extra field 0x{id:04x}").into());
         }
+        if strict {
+            let valid = match id {
+                0x5455 => timestamps_fill(body, central),
+                0x7875 => (central && body.is_empty()) || unix_ids_fill(body),
+                _ => true,
+            };
+            if !valid || seen.contains(&id) {
+                return Err(malformed.into());
+            }
+            seen.push(id);
+        }
+        if id == 0x0001 {
+            zip64 = Some(len);
+        }
         pos += len;
     }
-    Ok(())
+    Ok(zip64)
+}
+
+/// A flag byte, then one time per flag. A central header stores only the modification time.
+fn timestamps_fill(body: &[u8], central: bool) -> bool {
+    let Some(&flags) = body.first() else {
+        return false;
+    };
+    let stored = if central { flags & 1 } else { flags };
+    flags & !0x07 == 0 && body.len() as u64 == 1 + 4 * u64::from(stored.count_ones())
+}
+
+/// Version 1, then a user and a group ID, each after its own length of 1 to 8 bytes.
+fn unix_ids_fill(body: &[u8]) -> bool {
+    let [1, uid, rest @ ..] = body else {
+        return false;
+    };
+    rest.get(usize::from(*uid)).is_some_and(|gid| {
+        (1..=8).contains(uid)
+            && (1..=8).contains(gid)
+            && rest.len() == 1 + usize::from(*uid) + usize::from(*gid)
+    })
+}
+
+/// Whether the ZIP64 fields hold exactly the values that the 32-bit fields defer to them.
+/// Sizes defer together, and only the central header also stores an offset.
+fn zip64_fills(
+    [compressed, uncompressed, offset]: [u32; 3],
+    central: Option<usize>,
+    local: Option<usize>,
+) -> bool {
+    let sizes = if compressed == u32::MAX { 16 } else { 0 };
+    let total = if offset == u32::MAX { sizes + 8 } else { sizes };
+    (compressed == u32::MAX) == (uncompressed == u32::MAX)
+        && local == (sizes > 0).then_some(sizes)
+        && central == (total > 0).then_some(total)
 }
 
 fn check_eocd_tail(data: &[u8], cd_start: usize, cd_end: usize, require_eof: bool) -> Result<()> {
@@ -702,7 +753,7 @@ fn check_eocd_tail(data: &[u8], cd_start: usize, cd_end: usize, require_eof: boo
             .and_then(|end| data.get(cd_end..end))
             .ok_or(invalid)?;
         let eocd64_size = usize::try_from(le_u64(eocd64, 4)).map_err(|_| invalid)?;
-        if eocd64_size < 44 {
+        if eocd64_size != 44 {
             return Err(invalid.into());
         }
         let eocd64_cd_size = le_u64(eocd64, 40);
@@ -787,6 +838,14 @@ fn check_wheel_headers(zip: &mut Archive<'_>, data: &[u8]) -> Result<()> {
     check_archive_headers(zip, data, true)
 }
 
+/// Whether `raw` is exactly one Deflate stream that expands to `size` bytes.
+fn deflate_fills(raw: &[u8], size: u64) -> bool {
+    let mut stream = DeflateDecoder::new(raw);
+    std::io::copy(&mut stream.by_ref().take(size.saturating_add(1)), &mut std::io::sink())
+        .is_ok_and(|written| written == size)
+        && stream.total_in() == raw.len() as u64
+}
+
 fn check_archive_headers(zip: &mut Archive<'_>, data: &[u8], strict_wheel: bool) -> Result<()> {
     let invalid = "artifact members: duplicate or inconsistent ZIP entry";
     if zip.has_duplicate_names() {
@@ -849,8 +908,8 @@ fn check_archive_headers(zip: &mut Archive<'_>, data: &[u8], strict_wheel: bool)
         let local_extra = data
             .get(local_extra_start..local_extra_start + local_extra_len)
             .ok_or(invalid)?;
-        check_extra_fields(central_extra, strict_wheel)?;
-        check_extra_fields(local_extra, strict_wheel)?;
+        let central_zip64 = check_extra_fields(central_extra, strict_wheel, true)?;
+        let local_zip64 = check_extra_fields(local_extra, strict_wheel, false)?;
         if strict_wheel {
             if central_comment_len != 0 || !member.comment().is_empty() {
                 return Err("artifact members: unexpected ZIP entry comment".into());
@@ -893,11 +952,21 @@ fn check_archive_headers(zip: &mut Archive<'_>, data: &[u8], strict_wheel: bool)
             {
                 return Err("artifact members: mismatched local and central ZIP headers".into());
             }
+            if !zip64_fills([central_comp, central_uncomp, rel_offset], central_zip64, local_zip64) {
+                return Err("artifact members: malformed ZIP extra field".into());
+            }
+            if name.ends_with('/') && (member.size(), member.compressed_size()) != (0, 0) {
+                return Err("artifact members: ZIP directory entry is not empty".into());
+            }
             let comp_len = usize::try_from(member.compressed_size())?;
-            local_pos = local_extra_start
+            let data_start = local_extra_start
                 .checked_add(local_extra_len)
-                .and_then(|n| n.checked_add(comp_len))
                 .ok_or(invalid)?;
+            local_pos = data_start.checked_add(comp_len).ok_or(invalid)?;
+            let stream = data.get(data_start..local_pos).ok_or(invalid)?;
+            if local_method == 8 && !deflate_fills(stream, member.size()) {
+                return Err("artifact members: Deflate stream does not fill its entry".into());
+            }
         }
         cd_pos = central_extra_start
             .checked_add(central_extra_len)
@@ -956,9 +1025,9 @@ fn tar_bounded(data: &[u8], args: &[&str], limit: u64) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn check_sdist_project(project: &toml::Value, path: &str) -> Result<Dependencies> {
+fn check_sdist_project(release: Release, project: &toml::Value, path: &str) -> Result<Dependencies> {
     if project.get("name").and_then(toml::Value::as_str) != Some("torch2fmodel")
-        || project.get("version").and_then(toml::Value::as_str) != Some(CANDIDATE.0)
+        || project.get("version").and_then(toml::Value::as_str) != Some(release.0)
     {
         return Err(format!("wrong sdist project in {path}").into());
     }
@@ -1045,7 +1114,11 @@ fn check_sdist_project(project: &toml::Value, path: &str) -> Result<Dependencies
 }
 
 fn check_sdist(data: &[u8]) -> Result<Dependencies> {
-    let base = CANDIDATE.base();
+    check_release_sdist(CANDIDATE, data)
+}
+
+fn check_release_sdist(release: Release, data: &[u8]) -> Result<Dependencies> {
+    let base = release.base();
     let root = format!("{base}/");
     let listing = tar(data, &["-tzf", "-"])?;
     let names: Vec<_> = std::str::from_utf8(&listing)?.lines().collect();
@@ -1085,11 +1158,11 @@ fn check_sdist(data: &[u8]) -> Result<Dependencies> {
         }
         let bytes = tar(data, &["-xOzf", "-", &path])?;
         let observed = if file == "PKG-INFO" {
-            CANDIDATE.metadata_dependencies(&bytes)?
+            release.metadata_dependencies(&bytes)?
         } else {
             let config: toml::Value = toml::from_str(std::str::from_utf8(&bytes)?)?;
             let project = config.get("project").ok_or("missing sdist project")?;
-            check_sdist_project(project, &path)?
+            check_sdist_project(release, project, &path)?
         };
         if let Some(expected) = dependencies
             && expected != observed
@@ -3019,6 +3092,79 @@ metrics = ["torchmetrics>=1.7"]
     }
 
     #[test]
+    fn wheel_requires_each_deflate_stream_to_fill_its_entry() -> Result<()> {
+        let base = custom_wheel(&[], &[("torch2fmodel/mod.py", b"x = 1\n")], None)?;
+        CANDIDATE.check_wheel(Path::new(WHEEL), &base)?;
+        let last = {
+            let mut zip = ZipArchive::new(Cursor::new(&base))?;
+            let member = zip.by_index_raw(zip.len() - 1)?;
+            (
+                usize::try_from(member.header_start())?,
+                usize::try_from(member.central_header_start())?,
+            )
+        };
+        for extra in [&b"x"[..], b"spare!"] {
+            // Extend the last entry over the inserted bytes in both of its headers.
+            let mut wheel = insert_gap_before_cd(&base, extra)?;
+            for at in [last.0 + 18, last.1 + extra.len() + 20] {
+                let size = le_u32(&wheel, at) + u32::try_from(extra.len())?;
+                wheel[at..at + 4].copy_from_slice(&size.to_le_bytes());
+            }
+            // Isolate our span check from the ZIP library's own checks.
+            let mut zip = ZipArchive::new(Cursor::new(&wheel))?;
+            zip.validate_header_consistency()?;
+            std::io::copy(&mut zip.by_index(zip.len() - 1)?, &mut std::io::sink())?;
+            rejected(
+                CANDIDATE.check_wheel(Path::new(WHEEL), &wheel),
+                "Deflate stream does not fill its entry",
+            );
+        }
+        Ok(())
+    }
+
+    const PUBLISHED: &str = "\
+391fed8fa1bcb22439f8a30185ad85dbd3b9905523fa1c79abef211e6c847da3  torch2fmodel-0.9.0-py3-none-any.whl
+051fba38d0fe7a51f2e591411d7d7477cc75ae368a9059ebc7f1a915af916751  torch2fmodel-0.9.0.tar.gz
+1d6c42bcde8a061b7a1b1e256d34a9f75c0db0b31b5e5367ce8e32d588b4e6bd  torch2fmodel-0.9.1-py3-none-any.whl
+7c4f0070fb6d06f4da0d9d0f5a269a4bcc7456f1943681425284ddfe60b99767  torch2fmodel-0.9.1.tar.gz
+125929cfc4f46159ed3c1b617e8fc21ddd361c491398169fc177af84ed03485c  torch2fmodel-0.9.2-py3-none-any.whl
+6f153c30e9e031589e1aeea479c63450274a6f773907b0f46665e3795e108a8b  torch2fmodel-0.9.2.tar.gz
+7736d69ba44db47e79dc892a689c0ed859e793ab695ab39cba74f3a30252fc46  torch2fmodel-0.9.3-py3-none-any.whl
+0695d445c6e61994c63d5feccdec92ba256fee6602ba649e5d6cf8321f5bfe72  torch2fmodel-0.9.3.tar.gz
+f018d40a87f03df919d33bddb0cec54a3fdb2ea3399ac9ef06c9a7a0d6193d6c  torch2fmodel-0.9.4-py3-none-any.whl
+58c8241d45970b82fe8b81d8e1d06dc1712d9f46f8037f74e5880e63545fb0f7  torch2fmodel-0.9.4.tar.gz
+2989e0cf7995253ff23c9b40abcc4ab5854bfa5f2ab65affb3e8aefc470c93f2  torch2fmodel-0.9.5-py3-none-any.whl
+b115c17eaefba544a23b1c4dd56211476ca86916ec1c81766a822bf35e7aab5c  torch2fmodel-0.9.5.tar.gz
+7fea34e7aa0f0e4c7074a2c9ff05ed06b271ae646525ae1cc4cdcc6f9e5ac12f  torch2fmodel-0.9.6-py3-none-any.whl
+262ea57f54d0012d49f16189daa9c216b90b572f4b60e7fb4960e97dc905e869  torch2fmodel-0.9.6.tar.gz";
+
+    // verify-candidate.yml downloads these files. Rejecting one would block a release.
+    #[test]
+    #[ignore = "needs PUBLISHED_ARCHIVES, a directory holding every published archive"]
+    fn every_published_archive_passes() -> Result<()> {
+        let dir = env::var_os("PUBLISHED_ARCHIVES").ok_or("PUBLISHED_ARCHIVES is unset")?;
+        let (mut wheels, mut sources) = (0, 0);
+        for line in PUBLISHED.lines() {
+            let (pin, name) = line.split_once("  ").ok_or("invalid pin")?;
+            let raw = fs::read(Path::new(&dir).join(name))?;
+            expect_sha(name, &raw, pin)?;
+            let version = name.split('-').nth(1).ok_or("missing version")?;
+            if let Some(version) = version.strip_suffix(".tar.gz") {
+                check_release_sdist(Release(version), &raw)
+                    .map_err(|error| format!("{name}: {error}"))?;
+                sources += 1;
+            } else {
+                Release(version)
+                    .check_wheel(Path::new(name), &raw)
+                    .map_err(|error| format!("{name}: {error}"))?;
+                wheels += 1;
+            }
+        }
+        assert_eq!((wheels, sources), (7, 7));
+        Ok(())
+    }
+
+    #[test]
     fn rejects_local_entry_gap_and_prefix() -> Result<()> {
         let wheel_path = Path::new(WHEEL);
         let base = custom_wheel(&[], &[("torch2fmodel/mod.py", b"x = 1\n")], None)?;
@@ -3134,9 +3280,9 @@ metrics = ["torchmetrics>=1.7"]
         );
 
         // Malformed extra field blocks.
-        rejected(check_extra_fields(&[0x34, 0x12], true), "malformed ZIP extra field");
+        rejected(check_extra_fields(&[0x34, 0x12], true, true), "malformed ZIP extra field");
         rejected(
-            check_extra_fields(&[0x34, 0x12, 0x05, 0x00, 0x01], true),
+            check_extra_fields(&[0x34, 0x12, 0x05, 0x00, 0x01], true, true),
             "malformed ZIP extra field",
         );
 
@@ -3301,22 +3447,41 @@ metrics = ["torchmetrics>=1.7"]
             );
         }
 
-        // MAX_MEMBER header guard: MAX_MEMBER passes header checks; +1 and +2 fail.
-        for (size, should_pass) in [
-            (u32::try_from(MAX_MEMBER)?, true),
-            (u32::try_from(MAX_MEMBER + 1)?, false),
-            (u32::try_from(MAX_MEMBER + 2)?, false),
-        ] {
+        // MAX_MEMBER header guard: a real member of exactly MAX_MEMBER passes; +1 and +2 fail.
+        let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+        let fast = SimpleFileOptions::default().compression_level(Some(1));
+        zip.start_file("torch2fmodel/zeros", fast)?;
+        zip.write_all(&vec![0; usize::try_from(MAX_MEMBER)?])?;
+        let largest = zip.finish()?.into_inner();
+        let mut z = ZipArchive::new(Cursor::new(largest.as_slice()))?;
+        assert_eq!(z.by_index_raw(0)?.size(), MAX_MEMBER);
+        check_wheel_headers(&mut z, &largest)?;
+        for size in [u32::try_from(MAX_MEMBER + 1)?, u32::try_from(MAX_MEMBER + 2)?] {
             let mut mutated = base.clone();
             mutated[22..26].copy_from_slice(&size.to_le_bytes());
             mutated[cd + 24..cd + 28].copy_from_slice(&size.to_le_bytes());
             let mut z = ZipArchive::new(Cursor::new(mutated.as_slice()))?;
-            let res = check_wheel_headers(&mut z, &mutated);
-            if should_pass {
-                res?;
-            } else {
-                rejected(res, "Unexpected candidate member size");
+            rejected(check_wheel_headers(&mut z, &mutated), "Unexpected candidate member size");
+        }
+
+        // A directory entry holds no bytes: neither data nor an empty Deflate stream.
+        for data in [&b"x"[..], b""] {
+            let mut wheel = custom_wheel(&[], &[("torch2fmodel/d_", data)], None)?;
+            let (local, central) = {
+                let mut z = ZipArchive::new(Cursor::new(&wheel))?;
+                let file = z.by_name("torch2fmodel/d_")?;
+                (
+                    usize::try_from(file.header_start())? + 30,
+                    usize::try_from(file.central_header_start())? + 46,
+                )
+            };
+            for at in [local, central] {
+                wheel[at + b"torch2fmodel/d".len()] = b'/';
             }
+            rejected(
+                CANDIDATE.check_wheel(wheel_path, &wheel),
+                "ZIP directory entry is not empty",
+            );
         }
 
         // Defense-in-depth checks inside check_archive_headers() isolated from zip::ZipArchive.
@@ -3392,15 +3557,19 @@ metrics = ["torchmetrics>=1.7"]
             rejected(CANDIDATE.check_wheel(wheel_path, &wheel), expected_err);
         }
 
-        // EOCD tail: ZIP64 record size < 44 fails, > 44 (extensible data sector) passes,
-        // and independent eocd_cd_offset mismatches fail.
+        // EOCD tail: only the fixed 44-byte ZIP64 record passes, with or without
+        // an extensible data sector, and independent eocd_cd_offset mismatches fail.
         let (zip64, cd_start, cd_end) = with_zip64_eocd(&base)?;
         let mut zip64_ext = Vec::with_capacity(zip64.len() + 4);
         zip64_ext.extend_from_slice(&zip64[..cd_end + 56]);
         zip64_ext[cd_end + 4..cd_end + 12].copy_from_slice(&48_u64.to_le_bytes());
         zip64_ext.extend_from_slice(&[0u8; 4]);
         zip64_ext.extend_from_slice(&zip64[cd_end + 56..]);
-        check_eocd_tail(&zip64_ext, cd_start, cd_end, true)?;
+        check_eocd_tail(&zip64, cd_start, cd_end, true)?;
+        rejected(
+            check_eocd_tail(&zip64_ext, cd_start, cd_end, true),
+            "duplicate or inconsistent ZIP entry",
+        );
         for bad_eocd64_size in [43_u64, 0_u64] {
             let mut mutated = zip64.clone();
             mutated[cd_end + 4..cd_end + 12].copy_from_slice(&bad_eocd64_size.to_le_bytes());
@@ -3524,20 +3693,67 @@ metrics = ["torchmetrics>=1.7"]
         overflow_req.run_id = "99999999999999999999999".into();
         rejected(overflow_req.validate(), "Invalid workflow");
 
-        // Multiple consecutive extra fields: valid pair passes; second unknown field fails.
-        let mut two_valid = Vec::new();
-        two_valid.extend_from_slice(&0x5455_u16.to_le_bytes());
-        two_valid.extend_from_slice(&1_u16.to_le_bytes());
-        two_valid.push(1);
-        two_valid.extend_from_slice(&0x7875_u16.to_le_bytes());
-        two_valid.extend_from_slice(&2_u16.to_le_bytes());
-        two_valid.extend_from_slice(&[1, 0]);
-        check_extra_fields(&two_valid, true)?;
-        let mut second_bad = two_valid[..5].to_vec();
-        second_bad.extend_from_slice(&0x1234_u16.to_le_bytes());
-        second_bad.extend_from_slice(&1_u16.to_le_bytes());
-        second_bad.push(0);
-        rejected(check_extra_fields(&second_bad, true), "unexpected ZIP extra field 0x1234");
+        // Known extra fields pass together; an unknown, repeated or misshapen one fails.
+        let field = |id: u16, body: &[u8]| {
+            let mut bytes = id.to_le_bytes().to_vec();
+            bytes.extend_from_slice(&u16::try_from(body.len()).unwrap().to_le_bytes());
+            bytes.extend_from_slice(body);
+            bytes
+        };
+        let time = field(0x5455, &[1, 0, 0, 0, 0]);
+        let ids = field(0x7875, &[1, 1, 7, 2, 8, 0]);
+        let sizes = field(0x0001, &[0; 16]);
+        let all = [time.clone(), ids.clone(), sizes.clone()].concat();
+        for central in [false, true] {
+            assert_eq!(check_extra_fields(&all, true, central)?, Some(16));
+            assert_eq!(check_extra_fields(&time, true, central)?, None);
+            rejected(
+                check_extra_fields(&[time.clone(), field(0x1234, &[0])].concat(), true, central),
+                "unexpected ZIP extra field 0x1234",
+            );
+            for bad in [
+                [time.clone(), time.clone()].concat(),
+                [ids.clone(), ids.clone()].concat(),
+                [sizes.clone(), sizes.clone()].concat(),
+                field(0x5455, &[]),
+                field(0x5455, &[8]),
+                field(0x5455, &[1]),
+                field(0x5455, &[1, 0, 0, 0, 0, 0]),
+                field(0x7875, &[1, 0]),
+                field(0x7875, &[2, 1, 7, 1, 8]),
+                field(0x7875, &[1, 0, 1, 8]),
+                field(0x7875, &[1, 1, 7, 0]),
+                field(0x7875, &[1, 9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 8]),
+                field(0x7875, &[1, 1, 7, 1, 8, 0]),
+            ] {
+                rejected(check_extra_fields(&bad, true, central), "malformed ZIP extra field");
+            }
+        }
+        // Only a central header may leave out the access time or the IDs.
+        for short in [field(0x5455, &[3, 0, 0, 0, 0]), field(0x7875, &[])] {
+            check_extra_fields(&short, true, true)?;
+            assert!(check_extra_fields(&short, true, false).is_err());
+        }
+        // Workflow artifacts, which GitHub writes, keep only the framing checks.
+        check_extra_fields(&field(0x5455, &[]), false, true)?;
+
+        let max = u32::MAX;
+        for (raw, central, local, fills) in [
+            ([1, 2, 3], None, None, true),
+            ([max, max, 3], Some(16), Some(16), true),
+            ([max, max, max], Some(24), Some(16), true),
+            ([1, 2, max], Some(8), None, true),
+            ([1, 2, 3], Some(16), None, false),
+            ([1, 2, 3], None, Some(16), false),
+            ([1, 2, 3], Some(0), None, false),
+            ([max, max, 3], Some(24), Some(16), false),
+            ([max, max, 3], Some(16), Some(24), false),
+            ([max, max, 3], None, Some(16), false),
+            ([max, 2, 3], Some(16), Some(16), false),
+            ([1, max, 3], None, None, false),
+        ] {
+            assert_eq!(zip64_fills(raw, central, local), fills, "{raw:?} {central:?} {local:?}");
+        }
 
         // sdist where PKG-INFO is a directory instead of a regular file.
         let dir = env::temp_dir().join(format!(
