@@ -931,12 +931,12 @@ fn faults(observer: &mut Observer, pairs: &[Value], live: &Value) -> Result<()> 
     rejected(decisions(pairs, &changed), "batch detections")
 }
 
-fn with_scalar(row: &Value) -> Result<Value> {
+fn with_mode(row: &Value, mode: &str) -> Result<Value> {
     let mut result = row["decisions"].clone();
     result
         .as_object_mut()
         .ok_or("decisions")?
-        .extend(row["scalar"].as_object().ok_or("scalar")?.clone());
+        .extend(row[mode].as_object().ok_or("scores")?.clone());
     Ok(result)
 }
 
@@ -979,11 +979,13 @@ fn synthetic(mut observer: Observer) -> Result<()> {
     let (before, live, _) = measure(&mut observer, pairs, all, 1)?;
     let (mut regrouped, _, _) = measure(&mut observer, pairs, &[1, 2], 1)?;
     regrouped.extend(measure(&mut observer, pairs, &[0], 1)?.0);
+    // Synthetic regrouping: lanes 1 and 2, then lane 0. Each mode is compared
+    // directly with its own values from the full batch.
     for (key, row) in &before {
-        checks::compare(
-            &with_scalar(row)?,
-            &with_scalar(regrouped.get(key).ok_or("regrouped row")?)?,
-        )?;
+        let other = regrouped.get(key).ok_or("regrouped row")?;
+        for mode in ["scalar", "batch"] {
+            checks::compare(&with_mode(row, mode)?, &with_mode(other, mode)?)?;
+        }
     }
     require(
         cpu_summary(pairs, &regrouped, false)?["by_condition"] == json!({"DE":2,"LP":1}),
@@ -992,8 +994,16 @@ fn synthetic(mut observer: Observer) -> Result<()> {
     let changed = regrouped
         .get_mut(pairs[1]["id"].as_str().ok_or("trial")?)
         .ok_or("regrouped row")?;
-    changed["batch"]["raw"] = json!(changed["scalar"]["raw"].as_f64().ok_or("raw")? + 1.0);
-    rejected(cpu_summary(pairs, &regrouped, false), "raw")?;
+    let scalar_raw = changed["scalar"]["raw"].clone();
+    let batch_raw = json!(scalar_raw.as_f64().ok_or("raw")? + 1.0);
+    changed["batch"]["raw"] = batch_raw.clone();
+    checks::require_witness(
+        cpu_summary(pairs, &regrouped, false),
+        "CPU",
+        2,
+        "scalar/batch",
+        (&scalar_raw, &batch_raw),
+    )?;
     faults(&mut observer, pairs, &live)?;
     require(
         identical(&measure(&mut observer, pairs, all, 1)?.0, &baseline),
@@ -1004,6 +1014,7 @@ fn synthetic(mut observer: Observer) -> Result<()> {
         t.sort_by(f64::total_cmp);
         (t[1] + t[2]) / 2.0
     });
+    println!("Synthetic regrouping (lanes 1, 2 then 0) matched the full batch.");
     println!(
         "Synthetic stereo exact replay and 14 controls passed. CPU threads {threads}, four-run medians. Two passes (2 batch, 6 scalar) {two:.3}s. One pass (1 batch, 3 scalar) {one:.3}s."
     );
@@ -1239,6 +1250,7 @@ fn load_stage_manifest(stage: &Path, expected_pin: &str) -> Result<Vec<Value>> {
 
 struct ReplayEnv {
     verifier_root: PathBuf,
+    build_commit: String,
     observers_root: PathBuf,
     expected_observer_sha: String,
     expected_product_sha: String,
@@ -1268,6 +1280,7 @@ impl ReplayEnv {
     fn live() -> Self {
         Self {
             verifier_root: PathBuf::from(env!("CARGO_MANIFEST_DIR")),
+            build_commit: env!("VERIFY2FMODEL_BUILD_COMMIT").to_owned(),
             observers_root: observer_root(),
             expected_observer_sha: candidate::PINNED_OBSERVER_SHA.to_owned(),
             expected_product_sha: candidate::PINNED_HISTORICAL_PRODUCT_SHA.to_owned(),
@@ -1406,7 +1419,9 @@ fn study(
 ) -> Result<Option<answers::Trial>> {
     let replay_start = Instant::now();
     let initial_provenance = if args.receipt_out.is_some() {
-        Some(env.observe_provenance(&args.product)?)
+        let observed = env.observe_provenance(&args.product)?;
+        candidate::check_build_commit(&env.build_commit, &observed.0)?;
+        Some(observed)
     } else {
         None
     };

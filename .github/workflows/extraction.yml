@@ -25,6 +25,12 @@ on:
 permissions:
   contents: read
 
+# A new push to a pull request cancels the older run. Every other event runs in full.
+# The workflow name keeps the weekly workflow's call apart from a direct run.
+concurrency:
+  group: extraction-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   extract:
     name: Check the extracted PCM16 gate and its mutation in Lean

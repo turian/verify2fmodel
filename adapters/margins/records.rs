@@ -88,6 +88,27 @@ fn read_record(root: Option<&Path>, (path, size, oid): (&str, u64, &str)) -> Res
     Ok(data)
 }
 
+/// The six rows the archived records give, in pair order.
+const ROWS: [&str; 6] = [
+    "0 463 1 461 0 - -2@232 -1@3 0 inside -1 6 false",
+    "1 468 0 164 0 - -6@395 -6@196 0 inside 4 6 false",
+    "2 451 1 440 0 - -2@459 -3@153 0 inside 5 6 false",
+    "3 468 0 267 0 - -8@114 -8@195 0 inside 5 5 false",
+    "4 468 0 291 0 - -8@215 -7@458 0 inside 6 3 false",
+    "5 430 0 0 0 - -1@0 - 0 high 6 4 false",
+];
+
+// Name the pair only, never an operand.
+fn check_rows(rows: &[String]) -> Result<()> {
+    if rows.len() != ROWS.len() {
+        return Err("Wrong number of margin rows".into());
+    }
+    match rows.iter().zip(ROWS).position(|(row, known)| row != known) {
+        Some(pair) => Err(format!("Margin row for pair {pair} changed").into()),
+        None => Ok(()),
+    }
+}
+
 struct Pair {
     first: usize,
     excluded: usize,
@@ -234,10 +255,15 @@ fn main() -> Result<()> {
     }
     replay::report(&stats);
     check::header();
-    for (i, p) in records.iter().enumerate() {
-        println!("{}", check::row(i, p.first, p.excluded, p.raw, &p.pc));
+    let rows: Vec<_> = records
+        .iter()
+        .enumerate()
+        .map(|(i, p)| check::row(i, p.first, p.excluded, p.raw, &p.pc))
+        .collect();
+    for row in &rows {
+        println!("{row}");
     }
-    Ok(())
+    check_rows(&rows)
 }
 
 #[cfg(test)]
@@ -275,6 +301,20 @@ mod tests {
         for frames in [&[7, 8][..], &[6, 8, 7], &[6, 7, 7], &[6, 7], &[6, 7, 8, 8]] {
             assert!(extract(frames).is_err());
         }
+    }
+
+    #[test]
+    fn reject_changed_missing_or_reordered_rows() {
+        let rows = ROWS.map(String::from);
+        check_rows(&rows).unwrap();
+        assert!(check_rows(&rows[..5]).is_err());
+        let mut changed = rows.clone();
+        changed.swap(3, 4);
+        let err = check_rows(&changed).unwrap_err().to_string();
+        assert_eq!(err, "Margin row for pair 3 changed");
+        let mut changed = rows;
+        changed[5] = changed[5].replace("-1@0", "-1@1");
+        assert!(check_rows(&changed).is_err());
     }
 
     #[test]
