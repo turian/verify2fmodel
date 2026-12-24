@@ -45,7 +45,7 @@ reproduce the known gradient and branch disagreements. The result is
 Provide exactly `qualification.json` and `cuda.json`. We bind their
 original bytes to the index, check the wheel digest and use the
 [CUDA reader](../scripts/cuda_matrix.rs) for the complete measured runtime
-profiles, source revision, score and gradient comparisons and two-L4 test.
+profiles, source revision, score and gradient comparisons and two-GPU test.
 That reader requires all eight profiles including B300 and permits no
 device substitutions. Its stricter rules take precedence. These files
 contain aggregate observations. We cannot establish the observer revision

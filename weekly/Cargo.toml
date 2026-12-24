@@ -9,9 +9,20 @@ publish = false
 [package.metadata]
 cargo-fuzz = true
 
+[features]
+# The reader checks compile the ODAQ adapter, so the weekly run leaves them out.
+readers = ["dep:flate2", "dep:serde", "dep:serde_json", "dep:sha2", "dep:toml", "dep:zip"]
+
 [dependencies]
 libfuzzer-sys = "=0.4.13"
 arbitrary = "=1.5.0"
+# The same pins as the root package.
+flate2 = { version = "=1.1.11", default-features = false, features = ["zlib-rs"], optional = true }
+serde = { version = "=1.0.230", features = ["derive"], optional = true }
+serde_json = { version = "=1.0.157", features = ["float_roundtrip"], optional = true }
+sha2 = { version = "=0.10.9", optional = true }
+toml = { version = "=1.2.3", optional = true }
+zip = { version = "=9.9.0", default-features = false, features = ["deflate"], optional = true }
 
 [dev-dependencies]
 proptest = { version = "=1.12.0", default-features = false, features = ["std"] }
@@ -19,6 +30,30 @@ proptest = { version = "=1.12.0", default-features = false, features = ["std"] }
 [[bin]]
 name = "differential"
 path = "differential.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "receipt"
+path = "receipt.rs"
+required-features = ["readers"]
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "score"
+path = "score.rs"
+required-features = ["readers"]
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "reader-controls"
+path = "reader_controls.rs"
+required-features = ["readers"]
 test = false
 doc = false
 bench = false

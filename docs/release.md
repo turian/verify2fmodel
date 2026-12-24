@@ -80,6 +80,9 @@ We wait for both proofs. If extraction was filtered out, we dispatch
 We save each URL and set `suite_run` and `suite_attempt` from the boundary
 push's `databaseId` and `attempt`, and `extraction_run` and `extraction_attempt`
 from extraction. A missing or pending result leaves the release on hold.
+When extraction also has a push run on this revision, the reader requires it to
+pass too, even if `--run` names a manual run. We rerun a failed push run; a new
+manual run does not replace it.
 
 ```sh
 (
@@ -217,11 +220,18 @@ cargo run --locked --bin release -- --cuda-apply "$entry" "$log" > "$updated_ent
 
 The [gradient probe](https://github.com/turian/torch2fmodel/blob/2c4e9a1ecf5352f378223ea4f9bbc333f62b4cc1/experiments/batch/probe_gradients.py#L39-L48) reports two different pairs of samples. We store the pair with the largest absolute error in the ADBB receipt. The pair with the largest excess over tolerance stays in the log, along with the two absolute peaks. When the log contains these diagnostics we require all three and check that the peaks bound the reported samples.
 
+Each of the three gradient rows in the log also needs
+[`ordinary_call`](https://github.com/turian/torch2fmodel/blob/86660056d37c7fd16ca0481d51e7c532dec83378/experiments/batch/gradients.md):
+one call with no stage replaced must give the observed score and gradient, and the
+CUDA control that cuts the state between tiles must change the asymmetric gradients.
+An older probe prints no such field and can still exit as expected, so we refuse its
+log. The archived 0.9.5 and 0.9.6 records predate the field.
+
 We keep `qualification.json` from the independently verified distribution beside
 `cuda.json`. We run the same check as the [tag workflow](../.github/workflows/check-release.yml)
-after combining the entries. For 1.0.0 we require the structured fields on
-every worker, including the A100-40GB summary. We bind the source and wheel to
-the manifest and check eight distinct device configurations, the two-L4 smoke
+after combining the entries. For any release after 0.9.6 we require the structured
+fields on every worker, including the A100-40GB summary. We bind the source and
+wheel to the manifest and check eight distinct device configurations, the two-GPU
 test, SASSEC score budgets, six native traces, the frozen mismatch coordinates
 and each sustained and asymmetric gradient trial. We must review any change in
 hardware, environment or observed failure pattern before updating these checks.
@@ -235,9 +245,16 @@ and wheel to their own device records. We observed a 72-SM A10 and two L40S
 devices. The A10 and RTX PRO 6000 exchanged gradient failure counts relative
 to the A10G and RTX PRO 6000 runs in 0.9.5. We check the exact observations
 for each release separately. Both archives fail all eight comparisons.
-On fresh 1.0.0 evidence we accept an A10G with 80 streaming multiprocessors or an
+On a later release we accept an A10G with 80 streaming multiprocessors or an
 A10 with 72, and we reject crossed pairs. A failed sustained gradient must carry
-the counts observed on that model.
+a count observed on that model. The RTX PRO 6000 has two, one from each archive.
+
+We fill `multi_gpu_smoke` for a later release from the
+[isolation probe](https://github.com/turian/torch2fmodel/blob/cd4a7f10062df3f80d324ef8402ac6cecd580112/experiments/cuda/modal_isolation.py),
+which tests the qualified wheel on two L40S devices. We copy its `harness` commit
+and `stray_allocation_rejected`, and set `checks.passing_tests` to its `tests`
+count. We require at least 18 passing tests and none skipped. The probe prints no
+platform, so we check none there.
 
 The command audits evidence and reports the failure count. For example,
 the [0.9.5 archive](../results/torch2fmodel/0.9.5/cuda.json) records **eight
@@ -332,7 +349,10 @@ On an approved research worker we keep saved answers in private storage
 and export only the cleared receipt and digest.
 
 Each standalone `odaq.json` receipt observes `verifier_sha`, `observer_sha`,
-and `historical_product_sha` strictly from clean git checkouts. Caller-supplied
+and `historical_product_sha` strictly from clean git checkouts. `odaq_release`, and
+`replay_odaq` with `--receipt-out`, refuse to run when they were built from another commit
+or from a modified tree. `check_stage` does not check its own build commit, so we rebuild
+all three together. Caller-supplied
 overrides and `qualification.json` fallbacks are never used. The receipt
 contains no private audio, per-trial predictions, or host paths. It binds the
 following values.
@@ -363,8 +383,22 @@ provenance, we obtain the expected values independently from the reviewed
 release record and the trusted record of the qualification run.
 
 ```sh
-replay_odaq --verify-receipt odaq.json --receipt-sha256 odaq.sha256 --expected-version "$VERSION" --expected-sha256 "$RECEIPT_SHA256" --expected-wheel-sha256 "$WHEEL_SHA256" --expected-source-sha "$SOURCE_SHA" --expected-verifier-sha "$VERIFIER_SHA"
+replay_odaq --verify-receipt odaq.json --receipt-sha256 odaq.sha256 --expected-version "$VERSION" --expected-sha256 "$RECEIPT_SHA256" --expected-wheel-sha256 "$WHEEL_SHA256" --expected-source-sha "$SOURCE_SHA" --expected-verifier-sha "$VERIFIER_SHA" --devbox-run-receipt "$RUN_RECEIPT"
 ```
+
+One author can write a receipt and supply all five matching pins, so the pins
+alone do not show that anyone ran the job. For a devbox run we therefore also pass
+`--devbox-run-receipt`. This is the JSON that `devbox run` saved, with its `.log`
+beside it, copied from the machine that started the run. We require a passing
+`make odaq-release` at the verifier commit whose log reports this receipt's
+SHA-256. The second output line then says `devbox run record: MATCH
+authenticated=no`. Without the option it says `NOT CHECKED`, as for a run on
+Modal or GitHub Actions.
+
+devbox signs neither file, so someone who writes all three can still forge a
+match. `odaq.json` records no start time, finish time or host, so we cannot
+compare those. Closing the gap needs a record signed by devbox
+([verify2fmodel#237](https://github.com/turian/verify2fmodel/issues/237)).
 
 We reject every mismatched pin, even when the receipt and sidecar agree.
 We print `MATCHED ALL PINS` only with all five comparisons. Fewer pins

@@ -49,7 +49,7 @@ does not observe that route, so a mistake confined to the read plan would pass.
 We observe the scorer's actual reads on 121 mono cases in
 [the window check](../src/bin/window-support.rs). The independent rule returns the start from the first
 active block and the end from the last qualifying window in either channel. A
-file of one to four samples counts as one window. The backward block positions
+file of one to four samples counts as one window by convention. The backward block positions
 do not enter this rule. Agreement therefore also tests that they are immaterial.
 We already compare the two end rules on [native Rust inputs](../formal/rust/tests/reverse.rs)
 and prove the [greatest complete end](../formal/lean/ReverseEndpoint.lean) in the model.

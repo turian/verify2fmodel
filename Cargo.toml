@@ -52,8 +52,20 @@ name = "toolchains"
 path = "scripts/toolchains.rs"
 
 [[bin]]
+name = "extraction_proof"
+path = "scripts/extraction_proof.rs"
+
+[[bin]]
 name = "rust_tests"
 path = "scripts/rust_tests.rs"
+
+[[bin]]
+name = "mutants"
+path = "scripts/mutants.rs"
+
+[[bin]]
+name = "kani_gate"
+path = "scripts/kani_gate.rs"
 
 [[bin]]
 name = "source-visibility"
@@ -114,6 +126,10 @@ path = "verification/exact_models.rs"
 [[bin]]
 name = "later-derivative-claims"
 path = "verification/later_derivatives.rs"
+
+[[bin]]
+name = "traced-scoring-claims"
+path = "verification/traced_scoring.rs"
 
 [[bin]]
 name = "draft-export-first-claims"
@@ -178,3 +194,7 @@ path = "adapters/mcgill/claims.rs"
 [[bin]]
 name = "odaq_release"
 path = "adapters/odaq/odaq_release.rs"
+
+[[bin]]
+name = "invariant-claims"
+path = "verification/waveform_invariants.rs"

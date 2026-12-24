@@ -1,0 +1,3 @@
+# Survivors of `make mutants` that we reviewed and accept, one `path: change` per line.
+# Repeat a line once for each surviving occurrence, and give the reason above it.
+# We have accepted none yet.
