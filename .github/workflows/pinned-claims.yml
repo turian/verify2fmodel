@@ -17,6 +17,7 @@ on:
       - verification/metric_sync_reset.rs
       - verification/observation_input.rs
       - verification/records.rs
+      - src/json.rs
       - verification/waveform_gradient.rs
       - verification/waveform_sweeps.rs
       - src/bin/waveform-gradient-claims.rs

@@ -1,8 +1,12 @@
 //! Strict decoding of the typed evidence behind a verdict.
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
+use verify2fmodel::json::parse_unique_value;
 
-/// Decode a record whose fields are all named.
+/// Decode a record whose fields are all named and whose keys are unique at every depth.
+///
+/// Derived structs reject a repeated field, but maps and `serde_json::Value` fields
+/// keep the last value of a repeated key, which would hide the earlier one.
 ///
 /// Derived structs also accept their fields as a positional array. Serde does so even
 /// inside a tagged enum, where it buffers the input and hides it from a custom
@@ -10,7 +14,7 @@ use serde_json::Value;
 /// which always has named fields.
 pub fn decode<T: DeserializeOwned + Serialize>(json: &[u8]) -> Result<T, String> {
     let record: T = serde_json::from_slice(json).map_err(|e| e.to_string())?;
-    let raw: Value = serde_json::from_slice(json).map_err(|e| e.to_string())?;
+    let raw = parse_unique_value(json).map_err(|e| e.to_string())?;
     let written = serde_json::to_value(&record).map_err(|e| e.to_string())?;
     if !named(&raw, &written) {
         return Err("expected named fields, found a positional array".into());
