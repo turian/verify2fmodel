@@ -18,6 +18,7 @@ nix = { version = "=0.32.0", features = ["signal"] }
 serde = { version = "=1.0.228", features = ["derive"] }
 serde_json = { version = "=1.0.157", features = ["float_roundtrip"] }
 sha2 = "=0.10.9"
+flate2 = { version = "=1.1.11", default-features = false, features = ["zlib-rs"] }
 serde_yaml_ng = "=0.10.0"
 toml = "=1.1.6"
 zip = { version = "=9.9.0", default-features = false, features = ["deflate"] }

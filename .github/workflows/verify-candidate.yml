@@ -75,7 +75,7 @@ jobs:
           path: observers
           sparse-checkout: experiments/verification
           persist-credentials: false
-      - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
         with:
           version: "0.13.10"
           checksum: bf65ac1a0af10f92c522d91ac096c7c0a39657647b155577e7836c2cbbb4526c
@@ -92,6 +92,21 @@ jobs:
       - name: Test the archive reader
         working-directory: verifier
         run: cargo test --locked --bin bundle
+      - name: Check the archive reader on every published archive
+        if: github.repository == 'turian/verify2fmodel'
+        working-directory: verifier
+        env:
+          PUBLISHED_ARCHIVES: ${{ runner.temp }}/published
+        run: |
+          for version in 0.9.{0..6}; do
+            base=https://files.pythonhosted.org/packages
+            curl --proto '=https' --proto-redir '=https' -fsSL --retry 2 --connect-timeout 10 --max-time 60 --max-filesize 1048576 \
+              --output-dir "$PUBLISHED_ARCHIVES" --create-dirs \
+              -O "$base/py3/t/torch2fmodel/torch2fmodel-$version-py3-none-any.whl" \
+              -O "$base/source/t/torch2fmodel/torch2fmodel-$version.tar.gz"
+          done
+          cargo test --locked --bin bundle -- --ignored --exact tests::every_published_archive_passes | tee "$RUNNER_TEMP/published.log"
+          grep -F "1 passed" "$RUNNER_TEMP/published.log"
       - name: Stage the portable checker for offline replay
         run: install -D -t "$RUNNER_TEMP/replay" verifier/target/debug/portable-check
       - name: Compile the installed-wheel reader
