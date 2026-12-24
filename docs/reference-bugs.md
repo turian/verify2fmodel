@@ -58,6 +58,7 @@ The [full-clip schedule](#what-changes-when-we-include-silence) is a provisional
 | [Four McGill PQCB.m Table 6 frequencies differ from ITU-R BS.1387-1 and BS.1387-2](#four-mcgill-pqcbm-table-6-frequencies-differ-from-itu-r-bs1387-1-and-bs1387-2) | **Medium · Class B** · Public McGill Basic `v1r0` (`CB/PQCB.m`) and `AFsp-v9r0` (`CB/PQCB.h`) scoring on all 48 kHz recordings | Four entries in `PQCB.m` differ from ITU-R BS.1387-1/2 Table 6 (`0/109` differences between `-1` and `-2`): `fu[28]`, `fl[66]`, `fu[70]`, and center frequency `fc[100]` (`13294.850` vs `13296.850 Hz`). On the 16 ITU items, `fc[100]` alone shifts `2f` by `<= 2.947e-7` vs `<= 0.3327` clipped / `0.9016` raw for the 3 band-edge typos; on all 182 SASSEC pairs, fixing the 3 edges shifts `168/182` scores (max `0.080375`) with `0/1,092` within-ref and `0/16,471` global rank flips | **Intentionally mirrored**: `torch2fmodel/_basic_bands.py` mirrors all four McGill values to preserve `mcgill_v1r0_audiolabs2020` parity ([Kabal, 2002](https://www.mmsp.ece.mcgill.ca/Documents/Reports/2002/KabalR2002v2.pdf), [April 2020 AudioLabs recalibration](https://www.audiolabs-erlangen.de/resources/2019-WASPAA-SEBASS#NewModelParams)); executable Rust claim over all 327 ITU Table 6 entries and 19 planted negative controls live in [`verification/constant_tables.rs`](../verification/constant_tables.rs), cross-checked against the Lean exact-tick overlap witnesses in [`formal/lean/BandGeometry.lean`](../formal/lean/BandGeometry.lean) and [`formal/lean/band-edges.tsv`](../formal/lean/band-edges.tsv) | [README](../README.md#four-table-6-frequencies-differ-from-the-standard), [scientific findings](scientific-findings.md), [SASSEC sensitivity](https://github.com/turian/verify2fmodel/issues/294#issuecomment-7835855212), [ITU conformance audit](https://github.com/turian/verify2fmodel/issues/294#issuecomment-7837554029), [`verification/constant_tables.rs`](../verification/constant_tables.rs), [`formal/lean/BandGeometry.lean`](../formal/lean/BandGeometry.lean), [`formal/lean/band-edges.tsv`](../formal/lean/band-edges.tsv), [verify2fmodel#14](https://github.com/turian/verify2fmodel/issues/14), [#131](https://github.com/turian/verify2fmodel/issues/131), [#294](https://github.com/turian/verify2fmodel/issues/294) |
 | [Stereo cancellation, trailing noise and short clips](scientific-findings.md#what-can-an-active-reference-leave-out) | Medium · Class C · reachable with active 48 kHz PCM16 | Both McGill implementations score 100 after polarity inversion or after changing 31744 unread samples. At 25599 samples only ADBB contributes. | Mirrored for historical parity on torch2fmodel 0.9.4 and [development](https://github.com/turian/torch2fmodel/commit/9858270789f7cff30d86d3b5c92ea7db92f8bb88), CPU and CUDA L4. The reversed tail pair scores 0. | [Issue](https://github.com/turian/verify2fmodel/issues/355) · [Pull request](https://github.com/turian/verify2fmodel/pull/372) · [Rust replay](../verification/spectral_coverage.rs) · [Power identity](../formal/lean/Model.lean) |
 | [Errors outside the analyzed bands can score 100, and a small in-band error can score 60](#errors-outside-the-analyzed-bands-can-score-100-and-a-small-in-band-error-can-score-60) | Medium · Class C (quirk shared with the reference, not a torch2fmodel bug) · reachable with ordinary 48 kHz PCM16 | MEASURED on McGill v1r0: a tone at 18.5 kHz or above scores 100 while carrying 1.1 dB more power than the reference. So does a ramped constant offset with more power than the reference. | Mirrored for historical parity. On 103 pairs of identical samples, the largest raw-score difference between torch2fmodel 0.9.6 on CPU and McGill is 2.84 × 10⁻¹⁴. CUDA is UNMEASURED on these inputs. | [Issue](https://github.com/turian/torch2fmodel/issues/325) · [Replay](https://github.com/turian/torch2fmodel/blob/9c6775cbb1b714d7dafb90c524708ab36187636f/experiments/blind-spots/README.md) · [Run](https://github.com/turian/torch2fmodel/actions/runs/51528106932) |
+| [A changed prediction can score above the reference itself](#a-changed-prediction-can-score-above-the-reference-itself) | Medium · Class C · PCM16 noise scaled by 0.95 or 1.05; raw score only | McGill v1r0 gives `ADBB = -0.5` when it detects frames but every band error truncates to zero steps. The raw score is 131.93, against 118.53 for identical inputs. Both clip to 100. | Mirrored for parity on torch2fmodel at development commit [`1fe53a1`](https://github.com/turian/torch2fmodel/commit/1fe53a14e04835ba45b3d10b383b2ff60a33f5c4), CPU, PyTorch 2.13.0. CUDA is UNMEASURED. | [Issue](https://github.com/turian/verify2fmodel/issues/167) · [Rust check](../adapters/mcgill/reference_preference.rs) |
 | [McGill block-stride boundary scanner jumps 2,043 samples on a 1-sample delay and scores silent references at 100](#mcgill-block-stride-boundary-scanner-jumps-2043-samples-on-a-1-sample-delay-and-scores-silent-references-at-100) | **Medium · Class B** · Public McGill Basic `v1r0` on staggered stereo onsets or silent/sub-threshold references (`< 5` samples `MEASURED` on McGill C `AFsp-v9r0`, `UNMEASURED` on McGill MATLAB `v1r0`) | Delaying the right channel by `1` sample (`2,047 → 2,048`) moves the start `2,043` samples earlier (`[2043, 143999] → [0, 143999]`, `139 → 140` frames), dropping the `2f` score **`-2.6051` points** (`34.9035 → 32.2984`); with a silent reference, zero retained frames default both features to `0` (`raw 118.53` / `clipped 100.0000`, rescued to **`17.4980`** under [Torcoli et al., WASPAA 2021, §2.1](https://arxiv.org/pdf/2107.10151#page=2) `boundary_disabled`). On pinned McGill C `AFsp-v9r0`, `0`-sample WAVs exit `1` (`AFrdWVhead - Invalid WAVE file header`) and `1..=4`-sample WAVs exit `0` with `bounds = [0, N-1]` and `ADBB = AvgModDiff1B = 0` (`0` ASan/UBSan/FPE faults). Across `5` real listening corpora (`1,608` trials), canonical has `0` zero-active-frame items, `contiguous_boundary_scan` is rank-neutral (`\|Δρ\| ≤ 0.00012`), and `boundary_disabled` yields small corpus-dependent shifts (`SASSEC -0.0026`, pooled held-out `SEBASS +0.0037 [+0.0001, +0.0076]`, `NISQA_TEST_P501 +0.0207`, neutral on `EARS`/`ODAQ`/`NISQA_TEST_FOR`) | **Intentionally mirrored** in canonical `mcgill_v1r0_audiolabs2020` (`0.00e+00` precursor parity across `1,608` trials); `two_f_model` rejects empty inputs with `ValueError`, and `two_f_model_details` exposes `active_frames` / `has_active_reference` to filter zero-frame pairs | [README](../README.md#a-one-sample-delay-can-move-the-start-earlier), [silence finding](../README.md#silence-can-yield-a-perfect-score), [causal ablation receipt](https://github.com/turian/verify2fmodel/issues/326#issuecomment-7860944849), [`src/bin/causal-ablation-receipt-claims.rs`](../src/bin/causal-ablation-receipt-claims.rs), [`src/bin/afsp-sanitizer-run.rs`](../src/bin/afsp-sanitizer-run.rs), [verify2fmodel#126](https://github.com/turian/verify2fmodel/issues/126), [verify2fmodel#326](https://github.com/turian/verify2fmodel/issues/326), [verify2fmodel#328](https://github.com/turian/verify2fmodel/issues/328) |
 | [torch2fmodel loses second derivatives of forward mode](#torch2fmodel-loses-second-derivatives-of-forward-mode) | **Medium · Class A** (implementation-only bug) · `torch.func.jvp` of `torch.func.jvp`, so `jacfwd(jacfwd(f))`; also `jacrev(jacfwd(f))` when a frame has zero weight | Reference probe: not applicable, because the McGill code has no derivatives. | MEASURED on the published wheels, CPU: silently wrong in the raw score of 0.9.2, 0.9.5 and 0.9.6, and in the `AvgModDiff1B` reducer of 0.9.2 to 0.9.6. 0.9.0 and 0.9.1 are right. Scores, first derivatives and `torch.func.hessian` are right. CUDA is UNMEASURED. | [Rust check](../verification/nested_forward.rs) · [Workflow](../.github/workflows/pinned-claims.yml) · [Fix](https://github.com/turian/torch2fmodel/commit/c71d97a50dc2df5f3c7cd06380746bf5b9b4af0d) |
 | [torch2fmodel gets later derivatives wrong](#torch2fmodel-gets-later-derivatives-wrong) | **Medium · Class A** (implementation-only bug) · Third derivatives, a backward through `torch.autograd.functional.jvp`, a first scoring call inside a nested `torch.func` transform, and second derivatives of `mcgill_detection` | Reference probe: not applicable, because the McGill code has no derivatives. | MEASURED on the published 0.9.6 wheel, CPU: wrong without an error, NaN, or an internal PyTorch error. Scores, first derivatives and ordinary second derivatives of the score are right. CUDA is UNMEASURED. | [Rust check](../verification/later_derivatives.rs) · [Workflow](../.github/workflows/pinned-claims.yml) · [Fix](https://github.com/turian/torch2fmodel/commit/225cb2b957601099805658ae396f0d6156b2509d) |
@@ -344,6 +345,53 @@ In [the Lean model](../formal/lean/Model.lean), `full_clip_schedule` shows
 that for at least 1,024 samples, every physical index lies in a scheduled
 window. It does not establish a nonzero window weight or score change.
 The listening accuracy of these scores for isolated subbands remains unmeasured.
+
+### A changed prediction can score above the reference itself
+
+We asked whether any changed prediction outranks the reference passed as its
+own prediction. It does, in two ways (`MEASURED`,
+[verify2fmodel#167](https://github.com/turian/verify2fmodel/issues/167)).
+
+**On the PCM16 grid, on the raw score.** The reference is 65,536 samples of
+deterministic mono noise in `[-8000, 8000]` at 48 kHz. Each prediction is the
+reference at a different level, rounded to PCM16. McGill `v1r0` under GNU Octave
+`9.4.0` gave the features. torch2fmodel at development commit [`1fe53a1`](https://github.com/turian/torch2fmodel/commit/1fe53a14e04835ba45b3d10b383b2ff60a33f5c4)
+reproduced the raw scores of the 100%, 99%, 95% and 90% rows; we did not score
+105% with it, or run a published wheel.
+
+| Prediction level | `AvgModDiff1B` | `ADBB` | Raw score | Clipped |
+| --- | ---: | ---: | ---: | ---: |
+| 100% (identical) | 0 | 0 | 118.53 | 100 |
+| 99% | 0.038 | 0 | 118.50 | 100 |
+| 95% | 0.194 | -0.5 | **131.93** | 100 |
+| 105% | 0.185 | -0.5 | **131.94** | 100 |
+| 90% | 0.395 | 1.533 | 76.58 | 76.58 |
+
+The `-0.5` comes from McGill's
+`PQavgMOVB.m`: frames are detected as distorted while every band error
+truncates to zero steps. An objective that maximizes the raw score can therefore
+move a perfect output's level away from the reference. We have not measured
+training, and this says nothing about listeners.
+
+**The clipped score cannot prefer a changed PCM16 prediction.** This follows
+from the code rather than from a search. Identical inputs
+give zero difference in every band, so both features are zero, the raw score is
+118.53 and the clipped score is 100, its maximum. A tie is possible, and common.
+
+**Off the PCM16 grid, on both scores.** torch2fmodel rounds the normalized
+reference alone, so a float waveform `x` passed in both roles reaches the scorer
+as two different operands. For 26,623 samples lying 31/64 of a count off the
+grid, `x` against itself scored 96.84 (raw and clipped), rounding one sample
+raised it to 96.85 and rounding all of them gave raw 118.53 and clipped 100.
+We reproduced the values first seen on 0.9.0 at the same development commit, in
+float32 and float64.
+McGill reads PCM16 and has no counterpart for an off-grid input. We did not
+search for the largest raw score a changed prediction can reach.
+
+The [Rust check](../adapters/mcgill/reference_preference.rs) regenerates the
+inputs, verifies their digests and recomputes the scores from the observed
+features. It rejects a reducer that treats zero steps as `ADBB = 0` and a
+comparison of clipped scores. It does not rerun McGill or torch2fmodel.
 
 ## Model properties and practitioner guardrails (not upstream bugs)
 

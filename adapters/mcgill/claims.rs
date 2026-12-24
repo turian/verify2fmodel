@@ -4,6 +4,7 @@
 
 #[path = "../../verification/records.rs"]
 mod records;
+mod reference_preference;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -1399,6 +1400,26 @@ fn default_results_dir() -> std::path::PathBuf {
 }
 
 fn main() -> ExitCode {
+    let mut arguments = std::env::args_os().skip(1);
+    if arguments
+        .next()
+        .is_some_and(|a| a == "--write-preference-wavs")
+    {
+        return match arguments
+            .next()
+            .map(|d| reference_preference::write_wavs(Path::new(&d)))
+        {
+            Some(Ok(())) => ExitCode::SUCCESS,
+            _ => {
+                eprintln!("FAIL could not write the WAV files to the directory");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    if let Err(reason) = reference_preference::run() {
+        eprintln!("FAIL {reason}");
+        return ExitCode::FAILURE;
+    }
     let run = || -> Result<CharacterizationSummary, &'static str> {
         let results_dir = default_results_dir();
         let summary = check_pin_summary(
