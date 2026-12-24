@@ -448,25 +448,52 @@ struct Options<'a> {
 
 fn check(options: &Options<'_>, api: impl Fn(&str, bool) -> Evidence<String>) -> Evidence<Verdict> {
     let workflow = options.workflow;
+    let file = workflow.file;
+    let revision = options.revision;
+    let newest = |filter: &str| -> Evidence<Option<u64>> {
+        let path = format!("workflows/{file}/runs?branch=main{filter}&head_sha={revision}&per_page=1");
+        let page = json(&api(&path, false)?)?;
+        let run = rows(&page, "workflow_runs")?.first();
+        run.map(|run| number(run, "id")).transpose()
+    };
+    // A manual run must not stand in for the push run, so we read both.
+    let pushed = match workflow.events.len() > 1 && workflow.events.contains(&"push") {
+        true => newest("&event=push")?,
+        false => None,
+    };
+    let chosen = match options.run.or(pushed) {
+        Some(id) => id,
+        None => {
+            let filter = match workflow.events {
+                [event] => format!("&event={event}"),
+                _ => String::new(),
+            };
+            let Some(id) = newest(&filter)? else {
+                return Ok((BLOCKED, format!("no {file} run for {revision}")));
+            };
+            id
+        }
+    };
+    if let Some(id) = pushed.filter(|&id| id != chosen) {
+        let verdict = check_run(options, id, None, &api)?;
+        if verdict.0 != PASS {
+            return Ok(verdict);
+        }
+    }
+    check_run(options, chosen, options.attempt, &api)
+}
+
+fn check_run(
+    options: &Options<'_>,
+    run_id: u64,
+    expected_attempt: Option<u64>,
+    api: &impl Fn(&str, bool) -> Evidence<String>,
+) -> Evidence<Verdict> {
+    let workflow = options.workflow;
     let scope = workflow.scope;
     let file = workflow.file;
     let revision = options.revision;
     let get = |path: &str| json(&api(path, false)?);
-    let run_id = if let Some(id) = options.run {
-        id
-    } else {
-        let filter = match workflow.events {
-            [event] => format!("&event={event}"),
-            _ => String::new(),
-        };
-        let page = get(&format!(
-            "workflows/{file}/runs?branch=main{filter}&head_sha={revision}&per_page=1"
-        ))?;
-        let Some(run) = rows(&page, "workflow_runs")?.first() else {
-            return Ok((BLOCKED, format!("no {file} run for {revision}")));
-        };
-        number(run, "id")?
-    };
     let run = get(&format!("runs/{run_id}"))?;
     let event = field(&run, "event")?;
     let path = format!(".github/workflows/{file}");
@@ -485,7 +512,7 @@ fn check(options: &Options<'_>, api: impl Fn(&str, bool) -> Evidence<String>) ->
     }
     let attempt = number(&run, "run_attempt")?;
     let url = format!("https://github.com/{REPO}/actions/runs/{run_id}/attempts/{attempt}");
-    if let Some(expected) = options.attempt
+    if let Some(expected) = expected_attempt
         && expected != attempt
     {
         return Ok((FAIL, format!("expected attempt {expected}, found {url}")));
@@ -1944,6 +1971,8 @@ mod tests {
                 ("runs/7", false) => run.to_string(),
                 ("runs/7/attempts/2/jobs?per_page=100", false) => page.to_string(),
                 ("jobs/9/logs", true) => log.expect("unexpected log read").into(),
+                // No separate push run beside the one under test.
+                (_, false) if path.starts_with("workflows/") => r#"{"workflow_runs":[]}"#.into(),
                 _ => panic!("unexpected API path {path}, raw={raw}"),
             })
         })
@@ -2392,21 +2421,30 @@ mod tests {
 
     #[test]
     fn discovery_filters() {
-        for (scope, query) in [
-            ("suite", "boundaries.yml/runs?branch=main&event=push"),
-            ("extraction", "extraction.yml/runs?branch=main"),
+        for (scope, queries) in [
+            ("suite", &["boundaries.yml/runs?branch=main&event=push"][..]),
+            (
+                "extraction",
+                &[
+                    "extraction.yml/runs?branch=main&event=push",
+                    "extraction.yml/runs?branch=main",
+                ],
+            ),
             (
                 "odaq-full",
-                "odaq.yml/runs?branch=main&event=workflow_dispatch",
+                &["odaq.yml/runs?branch=main&event=workflow_dispatch"],
             ),
         ] {
             let options = parse(["--ref", SHA, "--scope", scope]).unwrap().unwrap();
+            let asked = std::cell::RefCell::new(Vec::new());
             let result = check(&options, |path, raw| {
                 assert!(!raw);
-                assert_eq!(path, format!("workflows/{query}&head_sha={SHA}&per_page=1"));
+                asked.borrow_mut().push(path.to_owned());
                 Ok(json!({"workflow_runs":[]}).to_string())
             });
             assert_eq!(result.unwrap().0, BLOCKED);
+            let expected = queries.iter().map(|q| format!("workflows/{q}&head_sha={SHA}&per_page=1"));
+            assert_eq!(asked.into_inner(), expected.collect::<Vec<_>>());
         }
     }
 
