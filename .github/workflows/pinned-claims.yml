@@ -26,6 +26,7 @@ on:
       - src/calibration.rs
       - formal/rust/src/lib.rs
       - adapters/mcgill/pins.json
+      - verification/traced_scoring.rs
       - verification/float_bits.rs
       - scripts/toolchains.rs
       - extraction.toml
@@ -110,7 +111,7 @@ jobs:
           rustc --version --verbose | grep -Fx "release: $rust"
       - name: Build the claim binaries
         working-directory: verifier
-        run: cargo build --locked --bin detection-autograd-claims --bin metric-state-claims --bin waveform-gradient-claims --bin exact-model-claims --bin later-derivative-claims --bin invariant-claims --bin toolchains
+        run: cargo build --locked --bin detection-autograd-claims --bin metric-state-claims --bin waveform-gradient-claims --bin exact-model-claims --bin later-derivative-claims --bin invariant-claims --bin traced-scoring-claims --bin toolchains
       - name: Run planted negative controls for all claim binaries
         working-directory: verifier
         run: >-
@@ -436,6 +437,29 @@ jobs:
           "$verifier" inputs |
           env/bin/python -IB "$observer" --wheel "$wheel" |
           "$verifier" check "$wheel" "$observer"
+      - name: Get the separately pinned traced-scoring observer
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: turian/torch2fmodel
+          ref: e17a88feb6c89be27049b14f044af938fc8ad3ce
+          path: traced-observer
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /experiments/verification/traced_scoring.py
+            /experiments/verification/installation.py
+          persist-credentials: false
+      - name: Replay traces of the score, a known failure in 0.9.6
+        working-directory: ${{ runner.temp }}
+        env:
+          TORCH2FMODEL_EXPECTED_VERSION: "0.9.6"
+        run: >-
+          set -o pipefail &&
+          wheel="wheel/torch2fmodel-0.9.6-py3-none-any.whl" &&
+          observer="$GITHUB_WORKSPACE/traced-observer/experiments/verification/traced_scoring.py" &&
+          verifier="$GITHUB_WORKSPACE/verifier/target/debug/traced-scoring-claims" &&
+          "$verifier" inputs |
+          env/bin/python -IB "$observer" --wheel "$wheel" |
+          "$verifier" check "$wheel" "$observer"
       - name: Install pinned Lean and build the model
         working-directory: verifier
         run: |
@@ -469,6 +493,29 @@ jobs:
           uv pip install --python env/bin/python --no-deps --no-index --reinstall "$wheel" &&
           observer="$GITHUB_WORKSPACE/model-observer/experiments/verification/later_derivatives.py" &&
           verifier="$GITHUB_WORKSPACE/verifier/target/debug/later-derivative-claims" &&
+          "$verifier" inputs |
+          env/bin/python -IB "$observer" --wheel "$wheel" |
+          "$verifier" check "$wheel" "$observer"
+      # When a release includes this refusal, replace this development build with its wheel.
+      - name: Get the torch2fmodel source that refuses to trace
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: turian/torch2fmodel
+          ref: e17a88feb6c89be27049b14f044af938fc8ad3ce
+          path: traced-product
+          persist-credentials: false
+      - name: Require a refusal to trace on the fixed development wheel
+        working-directory: ${{ runner.temp }}
+        env:
+          TORCH2FMODEL_EXPECTED_VERSION: "0.9.6"
+        run: >-
+          set -o pipefail &&
+          (cd "$GITHUB_WORKSPACE/traced-product" && uv build --no-sources --wheel --out-dir "$RUNNER_TEMP/traced") &&
+          wheel="traced/torch2fmodel-0.9.6-py3-none-any.whl" &&
+          sha256sum "$wheel" &&
+          uv pip install --python env/bin/python --no-deps --no-index --reinstall "$wheel" &&
+          observer="$GITHUB_WORKSPACE/traced-observer/experiments/verification/traced_scoring.py" &&
+          verifier="$GITHUB_WORKSPACE/verifier/target/debug/traced-scoring-claims" &&
           "$verifier" inputs |
           env/bin/python -IB "$observer" --wheel "$wheel" |
           "$verifier" check "$wheel" "$observer"
