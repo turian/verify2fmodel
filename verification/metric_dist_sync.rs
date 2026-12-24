@@ -6,7 +6,7 @@ use super::*;
 pub(super) const VERSION: &str = "0.9.6";
 pub(super) const WHEEL: &str = "7fea34e7aa0f0e4c7074a2c9ff05ed06b271ae646525ae1cc4cdcc6f9e5ac12f";
 pub(super) const OBSERVER: &str =
-    "eacbf2111e2a1351ef3fa49ef64df4364a2d080a928ac8673e28c09a32fbc80f";
+    "fb598082228855c30a6dad57783e4a1079f29d532f6abbe3d1051ad177a91eef";
 const RECIPE: &str = "metric-dist-sync-recipe-v1";
 pub(super) const OBSERVATION: &str = "metric-dist-sync-observation-v1";
 /// The releases whose wrong results we measured.
