@@ -367,13 +367,68 @@ mod tests {
         assert!(values("boundary", &bad_boundary, "boundary/test").is_err());
     }
 
+    fn scan(
+        pcm: &[[i16; 2]],
+        channels: &[usize],
+        step: usize,
+        limit: usize,
+        magnitude: fn(i16) -> i32,
+    ) -> Option<usize> {
+        let sum = |window: &[[i16; 2]], channel: usize| -> i32 {
+            window.iter().map(|sample| magnitude(sample[channel])).sum()
+        };
+        pcm.windows(5)
+            .enumerate()
+            .step_by(step)
+            .take(limit)
+            .find(|(_, window)| channels.iter().any(|&channel| sum(window, channel) > 200))
+            .map(|(start, _)| start)
+    }
+
+    #[test]
+    fn window_cases_reject_scanners_that_pass_the_threshold_pair() {
+        let exact: fn(i16) -> i32 = |x| i32::from(x).abs();
+        let wrapping: fn(i16) -> i32 = |x| i32::from(x.wrapping_abs());
+        let all = usize::MAX;
+        let pack = pack().unwrap();
+        let groups = pack["stages"].as_array().unwrap();
+        let window = groups.iter().find(|group| group["stage"] == "window").unwrap();
+        type Scanner<'a> = (&'a str, &'a [usize], usize, usize, fn(i16) -> i32, &'a [&'a str]);
+        let scanners: [Scanner; 5] = [
+            ("correct", &[0, 1], 1, all, exact, &[]),
+            ("right only", &[1], 1, all, exact, &["left-201", "later-201", "signed-minimum"]),
+            ("first window only", &[0, 1], 1, 1, exact, &["later-201", "later-201-swap"]),
+            ("disjoint windows", &[0, 1], 5, all, exact, &["later-201", "later-201-swap"]),
+            ("16-bit magnitude", &[0, 1], 1, all, wrapping, &["signed-minimum"]),
+        ];
+        for (name, channels, step, limit, magnitude, missed) in scanners {
+            let mut rejected = Vec::new();
+            for case in window["cases"].as_array().unwrap() {
+                let id = case["id"].as_str().unwrap();
+                let pcm: Vec<_> = fixture_bytes(&pack["inputs"][id])
+                    .unwrap()
+                    .chunks_exact(4)
+                    .map(|s| [i16::from_le_bytes([s[0], s[1]]), i16::from_le_bytes([s[2], s[3]])])
+                    .collect();
+                let start = scan(&pcm, channels, step, limit, magnitude);
+                let label = format!("window/{id}");
+                let want = values("window", &case["expected"], &label).unwrap();
+                let got = start.map_or("null".to_owned(), |sample| sample.to_string());
+                if compare::compare(&label, &want, &got).is_err() {
+                    rejected.push(id);
+                }
+            }
+            assert_eq!(rejected, missed, "{name}");
+        }
+    }
+
     #[test]
     fn decode_validates_all_stages_window_null_and_rejects_tampered_rows() {
         let fixture_pack = pack().unwrap();
         let all_stages = ["calibration", "window", "boundary"];
         let valid = build_jsonl(&fixture_pack, &all_stages);
         let operands = decode_lines(&valid, &fixture_pack).unwrap();
-        assert_eq!(operands.len(), 8 + 2 + 15);
+        assert_eq!(operands.len(), 8 + 6 + 15);
 
         // Calibration wants include raw_atol; window/sum-200 decodes start: null as "null".
         let cal_first = operands
@@ -403,7 +458,7 @@ mod tests {
         // Partial stage selection returns only requested stages.
         let window_only = build_jsonl(&fixture_pack, &["window"]);
         let win_ops = decode_lines(&window_only, &fixture_pack).unwrap();
-        assert_eq!(win_ops.len(), 2);
+        assert_eq!(win_ops.len(), 6);
         assert_eq!(win_ops[0].0, "window/sum-200");
         assert_eq!(win_ops[0].2, "null");
         assert_eq!(win_ops[1].0, "window/sum-201");
@@ -447,7 +502,7 @@ mod tests {
         let err = decode_lines(&truncated, &fixture_pack)
             .unwrap_err()
             .to_string();
-        assert!(err.contains("NOT MEASURED window/sum-201"), "{err}");
+        assert!(err.contains("NOT MEASURED window/signed-minimum"), "{err}");
 
         let mut trailing = window_only;
         trailing.push("{}".into());

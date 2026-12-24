@@ -399,7 +399,7 @@ The commands below target v0.9.6. Earlier releases have their own
 [v0.9.3 instructions](https://github.com/turian/verify2fmodel/blob/v0.9.3/docs/release-0.9.3.md#use-the-verifier),
 [v0.9.4 instructions](https://github.com/turian/verify2fmodel/blob/v0.9.4/docs/release-0.9.4.md#use-the-verifier),
 and [v0.9.5 instructions](https://github.com/turian/verify2fmodel/blob/v0.9.5/docs/release-0.9.5.md#use-the-verifier).
-With Rust 1.100.1 we save the [passing example](docs/omnibus.md#try-a-window-submission)
+With Rust 1.100.1 we save the [passing example](https://github.com/turian/verify2fmodel/blob/v0.9.6/docs/omnibus.md#try-a-window-submission)
 as `results.jsonl`, install the checker and run it.
 
 ```sh
@@ -412,7 +412,7 @@ It prints a PASS or FAIL line for each case and names the first differing field.
 It exits 0 when every requested case passes, 1 on a mismatch and 2 on an
 incomplete or invalid submission. Omitted stages are reported as `NOT MEASURED`.
 To check another implementation, we build its inputs from the matching
-[input recipes](verification/fixtures.json)
+[input recipes](https://github.com/turian/verify2fmodel/blob/v0.9.6/verification/fixtures.json)
 and write its observations in the [JSONL format](verification/README.md#submit-observations).
 
 ### Lean
