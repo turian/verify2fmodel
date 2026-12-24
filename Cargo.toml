@@ -19,7 +19,7 @@ serde = { version = "=1.0.228", features = ["derive"] }
 serde_json = { version = "=1.0.157", features = ["float_roundtrip"] }
 sha2 = "=0.10.9"
 serde_yaml_ng = "=0.10.0"
-toml = "=1.1.6"
+toml = "=1.2.3"
 zip = { version = "=9.9.0", default-features = false, features = ["deflate"] }
 
 [[bin]]

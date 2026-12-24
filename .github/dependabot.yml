@@ -37,6 +37,11 @@ updates:
       cargo-updates:
         applies-to: version-updates
         patterns: ["*"]
+    # sha2 0.11 digests no longer implement LowerHex, so our {:x} formatting fails to compile.
+    # This skips 0.x minor proposals; patch releases still arrive.
+    ignore:
+      - dependency-name: "sha2"
+        update-types: ["version-update:semver-minor"]
   - package-ecosystem: "cargo"
     directory: "/weekly"
     schedule:
