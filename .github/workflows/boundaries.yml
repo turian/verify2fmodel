@@ -82,8 +82,6 @@ jobs:
           target/debug/stage-bubblewrap
           target/debug/toolchains lean
       - name: Check Lake package metadata and independent consumer import
-        env:
-          CARGO_NET_OFFLINE: "true"
         run: target/debug/check_lake
       - name: Install 32-bit multilib support from signed Ubuntu sources
         run: >-

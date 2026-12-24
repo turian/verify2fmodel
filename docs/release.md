@@ -524,7 +524,10 @@ including line breaks, paired release link, verification summary, qualified
 product hashes and changelog link. We verify that the in-repo consumer guide
 (`docs/release-<version>.md`) stays aligned with the tag. We dispatch
 `gh workflow run check-release.yml -R "$repo" --ref "$tag" -f tag="$tag" -f published_sha="$ref"`
-from the release tag so that the example text and toolchain pins match.
+from the release tag so that the example text and toolchain pins match. The job
+refuses any other checkout. To replay an older tag with the examples and pins of
+a later ref, we set `--ref` to that ref, add `-f later_checkout=true` and record
+that choice with the run.
 We record the run titled `Published $tag at $ref` and its attempt.
 Outside both checkouts on a fresh worker, the job repeats the [Cargo install and Lake dependency](../README.md#use-the-verifier)
 using the public tag. We check the [valid and altered JSONL](omnibus.md#try-a-window-submission)
