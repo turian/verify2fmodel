@@ -22,6 +22,11 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  # A runner builds each tree once: skip incremental state, keep line tables for backtraces.
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
 jobs:
   afsp-asan-ubsan-fpe:
     name: Replay pinned McGill C AFsp-v9r0 under ASan, UBSan, and FPE traps

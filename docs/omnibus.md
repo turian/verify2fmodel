@@ -100,7 +100,9 @@ into `formal/`. Neither needs a product checkout, external audio or Torch.
 | [Rust extraction](https://github.com/turian/verify2fmodel/actions/runs/49517757849/job/152448821485) | The [five-sample gate](#the-extracted-five-sample-gate), including a fresh translation after changing the Rust comparison | `make verify-extraction` |
 
 On pull requests the [boundary workflow](../.github/workflows/boundaries.yml)
-checks the proposed merge. The [extraction workflow](../.github/workflows/extraction.yml)
+checks the proposed merge. A pull request into main that changes none of the
+replay's inputs skips the [independent statement check](#independent-statement-check),
+and GitHub records that step as skipped. The [extraction workflow](../.github/workflows/extraction.yml)
 checks the head commit when its inputs change. We can also dispatch it manually.
 On the [control change](https://github.com/turian/verify2fmodel/pull/69),
 the boundary job took 5 minutes 13 seconds and extraction took 2 minutes
@@ -112,6 +114,8 @@ and independent consumer check](../scripts/check_lake.rs). We run the
 For maintainers with Rust, `bakery` and GitHub access, `make verify`, `make test` and `make check`
 build the [receipt reader](../src/bin/suite.rs) at `target/suite` on first use.
 It checks the clean checkout, repository, run URL, commit, status and every required boundary step (including the Lake metadata and consumer import check).
+It accepts a skipped statement replay on a pull request run only and prints
+`replay: SKIPPED`, so a PASS there does not say the replay ran. Main pushes replay.
 It reports PASS (0), FAIL (1), BLOCKED (2) or PENDING (3). Make returns
 2 for a failed recipe. Use `make verify-extraction` for the separately named extraction workflow.
 
@@ -184,6 +188,9 @@ original proofs across all six kernels. We then introduce provable weakenings
 and an undeclared axiom one at a time. Comparator must reject each change with
 the expected error. The checker replays the restored proofs across all six
 kernels and reports how many of the following weakenings it rejected.
+It runs three lanes at once, each in its own fresh directory: the original
+proofs, the first weakening with its own `lake check`, and the remaining
+changes in turn with the restored replay.
 
 - `a = b` added to `fiveMagnitudeSum_le` (`PcmBounds`).
 - `r ≠ []` added to `bounds_exchange` (`PcmBounds`).
@@ -342,14 +349,16 @@ an executable comparison on the inputs we list, never a proof.
 
 For the wheel comparison, [`WheelModel.lean`](../formal/replay/WheelModel.lean)
 evaluates the definitions that the theorems name and copies none of them. Three
-conditions have no name of their own. For the two in `MetricState`, we derive the
-program's rule from the theorem. We typed the third, the retained-frame condition,
-again from `retained_frames`, and no proof ties our copy to that theorem. The inputs
-are exact binary64 values. Lean computes with exact
+conditions have no name of their own: two in `MetricState` and the retained-frame
+condition in `retained_frames`. We type each as a rule and derive its meaning from
+the theorem. The inputs are exact binary64 values. Lean computes with exact
 fractions and rounds once at the end. We count the rounded operations in the wheel to
 bound the difference, and require an exact zero or an overflow to match in every bit.
 We then plant seven mistakes in the Lean program and eight in the installed wheel,
-such as the mean of the ranks' means. Each must fail at the case that we name.
+such as the mean of the ranks' means. Twelve must fail at the case that we name. The
+other three change one of those rules, and Lean must refuse to compile them. Before
+and after, the installed package must hold the wheel's files byte for byte, because a
+development build can carry a release's version number.
 
 A theorem about exact numbers says nothing about rounding. For example,
 `constant_weightGrad_zero` proves a zero gradient for exact fractions, and the
