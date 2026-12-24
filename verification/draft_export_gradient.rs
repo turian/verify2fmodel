@@ -36,6 +36,8 @@ const STEP: f64 = 1e-6;
 const ROUNDING: f64 = 1e-10;
 /// The truncation and rounding error we allow a central difference.
 const DIFFERENCE: f64 = 1e-5;
+/// 0.9.6 loses the ADB part only, which was 1% to 5% of each derivative here.
+const WRONG: f64 = 5e-3;
 
 fn recipe() -> Vec<u8> {
     let recipe = json!({
@@ -130,12 +132,12 @@ fn right(point: &Point) -> Result<()> {
     Ok(())
 }
 
-/// The 0.9.6 failure: the score is right and every derivative is far from it.
+/// The 0.9.6 failure: the score is right and every derivative is wrong.
 fn detached(point: &Point) -> Result<()> {
     let found = errors(point)?;
     for (name, error) in [("gradient", found.gradient), ("slope", found.difference),
                           ("second derivative", found.hessian)] {
-        if !(error > 1e-2) {
+        if !(error > WRONG) {
             return Err(format!("{name}: relative error {error:e}, expected a wrong one"));
         }
     }
@@ -160,10 +162,11 @@ fn scale(word: &mut String, factor: f64) {
 
 /// Mistakes to plant in right results: a name, and what happens to one point.
 const MISTAKES: [(&str, fn(&mut Point)); 6] = [
-    ("a detached gradient", |point| {
+    ("a detached ADB gradient, as in 0.9.6", |point| {
         point.gradient_difference = point.gradient_norm.clone();
-        point.slope = float_bits::hex(0.0);
-        point.forward_slope = float_bits::hex(0.0);
+        scale(&mut point.gradient_difference, 0.0174);
+        scale(&mut point.slope, 1.01);
+        scale(&mut point.forward_slope, 1.01);
     }),
     ("a slope that eager mode shares and the score does not", |point| {
         scale(&mut point.slope, 1.001);
