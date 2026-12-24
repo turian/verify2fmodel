@@ -519,6 +519,34 @@ fn value_errors(expected: &Value, actual: &Value) -> std::result::Result<Errors,
     Ok(errors)
 }
 
+/// Require the private witness of a rejected comparison: its position and both operands.
+/// The operands stay in memory and never enter the public message.
+pub fn require_witness(
+    result: Result<Value>,
+    name: &str,
+    row: usize,
+    mode: &str,
+    operands: (&Value, &Value),
+) -> Result<()> {
+    let error = result
+        .err()
+        .ok_or("synthetic control missed or wrong failure")?;
+    let witness = error
+        .downcast_ref::<Divergence>()
+        .ok_or("synthetic control missed or wrong failure")?;
+    let at = witness
+        ._context
+        .as_ref()
+        .map(|(n, r, m)| (n.as_str(), *r, *m));
+    if witness.field != "raw"
+        || at != Some((name, row, mode))
+        || (&witness._operands.0, &witness._operands.1) != operands
+    {
+        return Err("synthetic witness mismatch".into());
+    }
+    Ok(())
+}
+
 pub fn compare(expected: &Value, actual: &Value) -> Result<Value> {
     decisions(expected, actual)?;
     Ok(fields(value_errors(expected, actual)?))

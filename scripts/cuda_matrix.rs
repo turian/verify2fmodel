@@ -94,6 +94,9 @@ fn gradients(entry: &Value, failed: bool, version: &str) -> Result<(), String> {
         {
             return Err(format!("wrong {fixture} gradient identity or verdict"));
         }
+        if !super::predates_ordinary_call(version) {
+            super::ordinary_call(fixture, &g["ordinary_call"], fixture)?;
+        }
         for part in ["raw", "adbb"] {
             let component = &g[part];
             let scalar = component["scalar"]
@@ -370,6 +373,22 @@ fn a_substituted_identity_is_rejected_in_the_new_archive() {
     rejects(&changed, &manifest, "two-device smoke");
 }
 
+/// Give archived rows the field that the current gradient probe adds.
+#[cfg(test)]
+fn add_ordinary_calls(gpu: &mut Value) {
+    for row in gpu["modal_sweep"].as_array_mut().unwrap() {
+        for g in row["gradients"].as_array_mut().unwrap() {
+            let mut call = json!({"score_equal": true, "gradient":
+                {"failed": 0, "max_abs": 0.0, "index": [0, 0], "scalar": 0.0, "batch": 0.0}});
+            if g["fixture"] == "asymmetric" {
+                call["detached_carry_failures"] = json!(7);
+            }
+            g["ordinary_call"] = call;
+        }
+    }
+    gpu["qualification"]["gradients"] = gpu["modal_sweep"][2]["gradients"].clone();
+}
+
 /// Relabel the 0.9.5 rows as a synthetic 1.0.0 candidate and vary the A10.
 #[test]
 fn fresh_evidence_accepts_each_a10_model_with_its_own_count() {
@@ -400,12 +419,14 @@ fn fresh_evidence_accepts_each_a10_model_with_its_own_count() {
     gpu["multi_gpu_smoke"]["wheel_sha256"] = manifest["artifacts"][wheel]["sha256"].clone();
     gpu["multi_gpu_smoke"]["commit"] = manifest["source_sha"].clone();
     assert_eq!(gpu["modal_sweep"][1]["runtime"]["gpu"], "NVIDIA A10G");
+    add_ordinary_calls(&mut gpu);
     assert_eq!(check(&gpu, &manifest).unwrap(), 8);
 
     let mut plain = gpu.clone();
     plain["modal_sweep"][1]["runtime"]["gpu"] = json!("NVIDIA A10");
     plain["modal_sweep"][1]["runtime"]["sm_count"] = json!(72);
     plain["modal_sweep"][1]["gradients"] = newer["modal_sweep"][1]["gradients"].clone();
+    add_ordinary_calls(&mut plain);
     assert_eq!(check(&plain, &manifest).unwrap(), 8);
 
     for (record, crossed) in [(&gpu, 72), (&plain, 80)] {
@@ -475,6 +496,9 @@ fn relabeling_the_archive_cannot_certify_a_new_wheel() {
     gpu["multi_gpu_smoke"]["wheel"] = json!(wheel);
     gpu["multi_gpu_smoke"]["wheel_sha256"] = sha;
     gpu["multi_gpu_smoke"]["commit"] = commit;
+    // A new release cannot carry rows from a probe without `ordinary_call`.
+    assert!(check(&gpu, &manifest).unwrap_err().contains("ordinary_call"));
+    add_ordinary_calls(&mut gpu);
     assert_eq!(check(&gpu, &manifest).unwrap(), 8);
     gpu["modal_sweep"][0]["verdict"] = json!("PASS");
     assert!(

@@ -956,3 +956,31 @@ fn physical_schedule_rejects_a_start_after_the_end() {
     let witness = error.downcast_ref::<Divergence>().unwrap();
     assert_eq!(witness._operands, (json!(2047), bounds));
 }
+
+#[test]
+fn synthetic_witness_requires_position_and_both_operands() {
+    let (rows, _, mut actual) = fixture();
+    let group = [0, 1, 6].map(|i| rows[i].clone());
+    let row = actual.get_mut(group[1]["id"].as_str().unwrap()).unwrap();
+    let scalar = row["scalar"]["raw"].clone();
+    let batch = json!(51.0);
+    row["batch"]["raw"] = batch.clone();
+    let check = |name, row, mode, left, right| {
+        require_witness(
+            cpu_summary(&group, &actual, false),
+            name,
+            row,
+            mode,
+            (left, right),
+        )
+    };
+    check("CPU", 2, "scalar/batch", &scalar, &batch).unwrap();
+    for wrong in [
+        check("pilot", 2, "scalar/batch", &scalar, &batch),
+        check("CPU", 1, "scalar/batch", &scalar, &batch),
+        check("CPU", 2, "batch", &scalar, &batch),
+        check("CPU", 2, "scalar/batch", &batch, &scalar),
+    ] {
+        assert_eq!(wrong.unwrap_err().to_string(), "synthetic witness mismatch");
+    }
+}

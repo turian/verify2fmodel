@@ -217,6 +217,13 @@ cargo run --locked --bin release -- --cuda-apply "$entry" "$log" > "$updated_ent
 
 The [gradient probe](https://github.com/turian/torch2fmodel/blob/2c4e9a1ecf5352f378223ea4f9bbc333f62b4cc1/experiments/batch/probe_gradients.py#L39-L48) reports two different pairs of samples. We store the pair with the largest absolute error in the ADBB receipt. The pair with the largest excess over tolerance stays in the log, along with the two absolute peaks. When the log contains these diagnostics we require all three and check that the peaks bound the reported samples.
 
+Each of the three gradient rows in the log also needs
+[`ordinary_call`](https://github.com/turian/torch2fmodel/blob/86660056d37c7fd16ca0481d51e7c532dec83378/experiments/batch/gradients.md):
+one call with no stage replaced must give the observed score and gradient, and the
+CUDA control that cuts the state between tiles must change the asymmetric gradients.
+An older probe prints no such field and can still exit as expected, so we refuse its
+log. The archived 0.9.5 and 0.9.6 records predate the field.
+
 We keep `qualification.json` from the independently verified distribution beside
 `cuda.json`. We run the same check as the [tag workflow](../.github/workflows/check-release.yml)
 after combining the entries. For 1.0.0 we require the structured fields on

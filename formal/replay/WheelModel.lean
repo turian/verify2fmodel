@@ -132,6 +132,15 @@ private def Metric.step (m : Metric) (name : String) (totals : List Total) : Met
 The first hit of each channel gives the start and the last hit in either gives the end.
 The claim about the extracted Rust scan uses the same `McGillBlock.onset`. -/
 
+/-- Whether frame `k` is retained, written as in `retained_frames`. -/
+private def kept (l u k : Nat) : Bool :=
+  decide (l ≤ Verification.halfEnd k ∧ Verification.halfEnd k ≤ u)
+
+example (l u k : Nat) (h : l ≤ u) :
+    kept l u k = true ↔ l / 1024 ≤ k ∧ k < (u + 1) / 1024 := by
+  simp only [kept, decide_eq_true_eq]
+  exact (Verification.retained_frames l u k h).1.symm
+
 private def frames (left right : Array Int16) : String × List Nat :=
   let n := left.size
   let start (x : Array Int16) := (FirstSlice.PcmBounds.starts (x.toList.map fun s => (s, 0))).head?
@@ -139,8 +148,7 @@ private def frames (left right : Array Int16) : String × List Nat :=
   match McGillBlock.onset (start left) (start right),
       FirstSlice.Historical.upper (sample left) (sample right) n with
   | some l, some u =>
-    (s!"{l},{u}", (List.range (n / 1024 + 2)).filter fun k =>
-      decide (l ≤ Verification.halfEnd k ∧ Verification.halfEnd k ≤ u))
+    (s!"{l},{u}", (List.range (n / 1024 + 2)).filter (kept l u))
   | _, _ => ("0,0", [])
 
 /-! ## Input lines -/
