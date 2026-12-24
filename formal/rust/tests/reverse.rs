@@ -19,7 +19,8 @@ fn channel_end(block: &[i16]) -> Option<usize> {
 
 /// Both channels start at sample zero and arrive in original time order.
 /// Return the zero-based inclusive upper sample, keeping silence distinct
-/// from a true hit at zero. A file of 1–4 samples uses its whole length.
+/// from a true hit at zero. By convention a file of 1–4 samples counts as one
+/// window over its whole length, the short-input convention.
 fn mcgill_end(left: &[i16], right: &[i16]) -> Result<Option<usize>, LengthMismatch> {
     if left.len() != right.len() {
         return Err(LengthMismatch);
@@ -178,8 +179,8 @@ fn publications_end_from_reversed_short_and_mismatched() {
     assert_eq!(mcgill_end(&[], &[]), Ok(None));
 
     // For N in 1..=4, no complete five-sample window exists: publications_end_from_reversed
-    // always returns Ok(None), whereas mcgill_end sums the available prefix and returns
-    // Ok(Some(N - 1)) when the prefix sum exceeds 200.
+    // always returns Ok(None), whereas mcgill_end, by the short-input convention, sums
+    // the available prefix and returns Ok(Some(N - 1)) when that sum exceeds 200.
     for n in 1..=4 {
         let zeros = vec![0_i16; n];
         let at_threshold = vec![50_i16; n];

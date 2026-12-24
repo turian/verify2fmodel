@@ -52,6 +52,10 @@ name = "toolchains"
 path = "scripts/toolchains.rs"
 
 [[bin]]
+name = "extraction_proof"
+path = "scripts/extraction_proof.rs"
+
+[[bin]]
 name = "rust_tests"
 path = "scripts/rust_tests.rs"
 
