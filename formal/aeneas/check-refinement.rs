@@ -566,6 +566,7 @@ fn main() -> Result<()> {
         [] => check_refinement(),
         [flag] if flag == "--compare" => compare_gate::compare(),
         [flag] if flag == "--scan" => scanner::check(),
+        [flag, entry] if flag == "--scan-profile" => scanner::check_profile(entry),
         _ => Err("usage: check-refinement [--compare|--scan]".into()),
     }
 }
