@@ -51,6 +51,7 @@ enum PinPolicy {
     WeightedRelease,
     BatchedRelease,
     NestedRelease,
+    HugeRelease,
     PooledRelease,
     CandidateFormat,
 }
@@ -177,6 +178,11 @@ fn verify_provenance(
                 nested_forward::VERSION,
                 nested_forward::WHEEL,
                 nested_forward::OBSERVER,
+            ),
+            PinPolicy::HugeRelease => (
+                huge_modulation::VERSION,
+                huge_modulation::WHEEL,
+                huge_modulation::OBSERVER,
             ),
             PinPolicy::PooledRelease => (
                 pooled_detection::VERSION,
@@ -1156,6 +1162,7 @@ struct WeightedCaseSpec {
 }
 
 mod batched_derivatives;
+mod huge_modulation;
 mod nested_forward;
 mod pooled_detection;
 mod weighted_derivatives;
@@ -4187,7 +4194,7 @@ fn run_weighted_mean_subnormal_controls() -> Result<usize, String> {
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
-        Some("inputs" | "weighted-inputs" | "batched-inputs" | "nested-inputs" | "pooled-inputs") => {
+        Some("inputs" | "weighted-inputs" | "batched-inputs" | "nested-inputs" | "huge-inputs" | "pooled-inputs") => {
             if args.len() != 1 {
                 eprintln!("Usage: detection-autograd-claims {}", args[0]);
                 return ExitCode::FAILURE;
@@ -4196,6 +4203,7 @@ fn main() -> ExitCode {
                 "weighted-inputs" => weighted_derivatives::recipe(),
                 "batched-inputs" => batched_derivatives::recipe(),
                 "nested-inputs" => nested_forward::recipe(),
+                "huge-inputs" => huge_modulation::recipe(),
                 "pooled-inputs" => pooled_detection::recipe(),
                 _ => canonical_recipe_bytes(),
             };
@@ -4207,7 +4215,7 @@ fn main() -> ExitCode {
             }
             ExitCode::SUCCESS
         }
-        Some("check" | "weighted-check" | "batched-check" | "nested-check" | "pooled-check") => {
+        Some("check" | "weighted-check" | "batched-check" | "nested-check" | "huge-check" | "pooled-check") => {
             let flags: Vec<&str> = args[1..].iter().map(String::as_str).collect();
             let opts = match parse_check_args(&flags) {
                 Ok(parsed) => parsed,
@@ -4227,6 +4235,7 @@ fn main() -> ExitCode {
                 "weighted-check" => weighted_derivatives::check(&opts, &buf),
                 "batched-check" => batched_derivatives::check(&opts, &buf),
                 "nested-check" => nested_forward::check(&opts, &buf),
+                "huge-check" => huge_modulation::check(&opts, &buf),
                 "pooled-check" => pooled_detection::check(&opts, &buf),
                 _ => run_check_with_options(&opts, &buf),
             };
@@ -4250,6 +4259,7 @@ fn main() -> ExitCode {
                 Ok(count
                     + batched_derivatives::controls()?
                     + nested_forward::controls()?
+                    + huge_modulation::controls()?
                     + pooled_detection::controls()?)
             });
             match count {
@@ -4267,7 +4277,7 @@ fn main() -> ExitCode {
         }
         _ => {
             eprintln!(
-                "Usage: detection-autograd-claims <inputs|check [--wheel <path>|--wheel-sha256 <hex>] [--observer <path>|--observer-sha256 <hex> --installation-sha256 <hex>] [--allow-candidate-pins]|weighted-inputs|weighted-check --wheel <path> --observer <path>|batched-inputs|batched-check --wheel <path> --observer <path>|nested-inputs|nested-check --wheel <path> --observer <path>|pooled-inputs|pooled-check --wheel <path> --observer <path>|--controls>"
+                "Usage: detection-autograd-claims <inputs|check [--wheel <path>|--wheel-sha256 <hex>] [--observer <path>|--observer-sha256 <hex> --installation-sha256 <hex>] [--allow-candidate-pins]|weighted-inputs|weighted-check --wheel <path> --observer <path>|batched-inputs|batched-check --wheel <path> --observer <path>|nested-inputs|nested-check --wheel <path> --observer <path>|huge-inputs|huge-check --wheel <path> --observer <path>|pooled-inputs|pooled-check --wheel <path> --observer <path>|--controls>"
             );
             ExitCode::FAILURE
         }

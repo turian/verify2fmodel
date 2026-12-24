@@ -80,6 +80,9 @@ We wait for both proofs. If extraction was filtered out, we dispatch
 We save each URL and set `suite_run` and `suite_attempt` from the boundary
 push's `databaseId` and `attempt`, and `extraction_run` and `extraction_attempt`
 from extraction. A missing or pending result leaves the release on hold.
+When extraction also has a push run on this revision, the reader requires it to
+pass too, even if `--run` names a manual run. We rerun a failed push run; a new
+manual run does not replace it.
 
 ```sh
 (
@@ -339,7 +342,10 @@ On an approved research worker we keep saved answers in private storage
 and export only the cleared receipt and digest.
 
 Each standalone `odaq.json` receipt observes `verifier_sha`, `observer_sha`,
-and `historical_product_sha` strictly from clean git checkouts. Caller-supplied
+and `historical_product_sha` strictly from clean git checkouts. `odaq_release`, and
+`replay_odaq` with `--receipt-out`, refuse to run when they were built from another commit
+or from a modified tree. `check_stage` does not check its own build commit, so we rebuild
+all three together. Caller-supplied
 overrides and `qualification.json` fallbacks are never used. The receipt
 contains no private audio, per-trial predictions, or host paths. It binds the
 following values.
