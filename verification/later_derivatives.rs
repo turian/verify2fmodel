@@ -25,7 +25,7 @@ type Result<T> = std::result::Result<T, String>;
 
 /// The release whose wrong results we measured. Leave it alone when a pin moves.
 const WRONG_WHEEL: &str = "7fea34e7aa0f0e4c7074a2c9ff05ed06b271ae646525ae1cc4cdcc6f9e5ac12f";
-const OBSERVER: &str = "c7eaef9e147f88c7546768451473778869de94772e8c264450faa5fc84dac2a1";
+const OBSERVER: &str = "3f0958287ed3ef6f52d7004c9ff87c83688bc4c41b12cb5f27cc15b8e272a1f6";
 const INSTALLATION: &str = "de559a0d4ebe18dd8a2679a06103b7219a89e2d330f520d08c79266810608b5b";
 
 const V: [f64; 3] = [1.0, -0.5, 0.7];
@@ -41,6 +41,9 @@ const W: [f64; 2] = [0.0, 1.0];
 const MEAN: f64 = 3.0;
 const MEAN_V: [f64; 4] = [1.0, -0.5, 0.7, 0.3];
 const MEAN_U: [f64; 4] = [1.0, 2.0, -1.0, 0.5];
+
+/// Where (x^0.3 - target^0.3)^2 has its minimum. Its third derivative there is 6 f' f'' = -0.378 x^-2.4.
+const POWERS: [f64; 4] = [0.5, 1.0, 2.0, 4.0];
 
 /// A sixteenth of a PCM16 step.
 const FULL_SCALE_STEP: f64 = 1.0 / 524_288.0;
@@ -58,6 +61,7 @@ fn recipe() -> Vec<u8> {
             "levels": [32_767.5 / 32_768.0, 32_767.0 / 32_768.0], "step": FULL_SCALE_STEP
         },
         "weighted_mean": {"values": X, "weights": W, "target": MEAN, "v": MEAN_V, "u": MEAN_U},
+        "power": {"values": POWERS},
         "detection": {
             "point": [0.05, 0.05], "step": STEP, "bands_each": 40, "reference": 1e4,
             "extreme": [1e-300, 1e20]
@@ -184,13 +188,14 @@ const THIRDS: [&str; 3] = [
     "weighted mean thirds, forward",
 ];
 const MINIMUM: &str = "loss at its minimum";
+const POWER_MINIMUM: &str = "power loss at its minimum";
 const LOUDER: &str = "detection, reverse over forward";
 const EXTREME: &str = "detection at extreme excitations";
 const FULL_SCALE: &str = "full-scale gradients";
 
 /// Each claim, part of the message that 0.9.6 must give, and the size of its error as we
 /// measured it on CPU. See `Wrong` for what a size counts.
-const CLAIMS: [(&str, &str, Option<f64>); 11] = [
+const CLAIMS: [(&str, &str, Option<f64>); 12] = [
     (JVP, "relative error", Some(3.6e-2)),
     (REVERSE, "relative error", Some(1.4e-2)),
     (FORWARD, "relative error", Some(1.7e-1)),
@@ -199,6 +204,7 @@ const CLAIMS: [(&str, &str, Option<f64>); 11] = [
     (THIRDS[1], "expected", Some(12.0)),
     (THIRDS[2], "expected", Some(12.0)),
     (MINIMUM, "expected", Some(173.05)),
+    (POWER_MINIMUM, "relative error", Some(4.8e-2)),
     (LOUDER, "NaN", Some(2.0)),
     (EXTREME, "NaN", Some(2.0)),
     (FULL_SCALE, "expected a zero gradient", Some(8.85754575563314e-3)),
@@ -268,6 +274,10 @@ fn claim(name: &str, r: &Results) -> std::result::Result<(), Wrong> {
             }).collect();
             exactly(&rows(r, name, 1, 4)?[0], &want)
         }
+        POWER_MINIMUM => {
+            let want = POWERS.map(|x| -0.378 * x.powf(-2.4));
+            near(&rows(r, name, 1, 4)?[0], &want, 1e-12)
+        }
         LOUDER => {
             let g = rows(r, "detection gradients", 4, 2)?;
             let want = [slope(&g[0], &g[1]), slope(&g[2], &g[3])].concat();
@@ -310,7 +320,7 @@ fn verdict(known_wrong: bool, results: &Results) -> Result<()> {
 
 /// Mistakes to plant in right results: a name, the row and column, and what happens to the value.
 /// Most repeat what 0.9.6 did.
-const MISTAKES: [(&str, usize, usize, fn(f64) -> f64); 13] = [
+const MISTAKES: [(&str, usize, usize, fn(f64) -> f64); 14] = [
     (JVP, 0, 0, |x| 1.05 * x),
     (REVERSE, 0, 0, |x| 1.02 * x),
     (FORWARD, 0, 0, |x| 1.2 * x),
@@ -319,6 +329,8 @@ const MISTAKES: [(&str, usize, usize, fn(f64) -> f64); 13] = [
     (THIRDS[1], 10, 2, |x| x - 12.0),
     (THIRDS[2], 10, 2, |x| x - 12.0),
     (MINIMUM, 0, 1, |x| x - 101.0),
+    // One of the three equal terms of the third derivative is lost.
+    (POWER_MINIMUM, 0, 0, |x| x * 2.0 / 3.0),
     (LOUDER, 0, 0, |_| f64::NAN),
     (EXTREME, 0, 0, |_| f64::NAN),
     (FULL_SCALE, 0, 0, |_| -0.009),
