@@ -1997,10 +1997,11 @@ mod tests {
         let found = std::fs::read_dir(root.join("src/bin")).unwrap();
         let found = found
             .map(|file| file.unwrap().path().file_stem().unwrap().to_string_lossy().into_owned());
-        // Claims that need a published wheel run in the pinned-claims workflow.
+        // Claims that need a published wheel run in the pinned-claims workflow or their own.
         let workflows = [
             include_str!("../.github/workflows/boundaries.yml"),
             include_str!("../.github/workflows/pinned-claims.yml"),
+            include_str!("../.github/workflows/metric-merge-transforms.yml"),
         ]
         .concat();
         for name in declared.chain(found).filter(|name| name.ends_with("claims")) {
