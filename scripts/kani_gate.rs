@@ -1,0 +1,165 @@
+//! `make kani`: run `formal/kani/scan.rs`, then plant mistakes in copies of the
+//! sources and require Kani to reject each with the expected assertion.
+//! Without the pinned Kani we print BLOCKED and exit 2. We install nothing.
+use std::error::Error;
+use std::fs;
+use std::path::Path;
+use std::process::{Command, ExitCode};
+
+type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
+
+const VERSION: &str = "0.68.0";
+const HARNESS: &str = "formal/kani/scan.rs";
+const SOURCES: [&str; 3] = [HARNESS, "formal/rust/src/lib.rs", "verification/observe.rs"];
+
+/// File, original text, mistake, harness that must fail and its failed assertion.
+const MISTAKES: [(&str, &str, &str, &str, &str); 2] = [
+    (
+        "formal/rust/src/lib.rs",
+        "while left.len() - i >= WINDOW {",
+        "while left.len() - i > WINDOW {",
+        "historical_boundary",
+        "historical end differs",
+    ),
+    (
+        "verification/observe.rs",
+        "(end + 1) / 1024",
+        "end / 1024",
+        "retained_frames",
+        "frame list differs",
+    ),
+];
+
+/// Kani must report every harness verified and every cover point reached.
+fn verified(output: &str, harnesses: usize) -> Result {
+    let summary = format!(
+        "Complete - {harnesses} successfully verified harnesses, 0 failures, {harnesses} total."
+    );
+    if !output.contains(&summary) {
+        return Err(format!("Kani did not report: {summary}").into());
+    }
+    let covers: Vec<_> = output
+        .lines()
+        .filter_map(|line| {
+            line.trim()
+                .strip_prefix("** ")?
+                .strip_suffix(" cover properties satisfied")?
+                .split_once(" of ")
+        })
+        .collect();
+    if covers.len() != harnesses || covers.iter().any(|(reached, total)| reached != total) {
+        return Err(format!("a harness left a cover point unreached: {covers:?}").into());
+    }
+    Ok(())
+}
+
+fn rejected(output: &str, assertion: &str) -> bool {
+    output.contains("VERIFICATION:- FAILED")
+        && output
+            .lines()
+            .any(|line| line.starts_with("Failed Checks:") && line.contains(assertion))
+}
+
+/// Replace the one occurrence of `old`.
+fn plant(source: &str, old: &str, new: &str) -> Result<String> {
+    if source.matches(old).count() != 1 {
+        return Err(format!("planted mistake needs exactly one `{old}`").into());
+    }
+    Ok(source.replace(old, new))
+}
+
+fn kani(directory: &Path, arguments: &[&str]) -> Result<(bool, String)> {
+    let output = Command::new("kani")
+        .current_dir(directory)
+        .arg(HARNESS)
+        .args(arguments)
+        .output()?;
+    let text = String::from_utf8_lossy(&output.stdout).into_owned()
+        + &String::from_utf8_lossy(&output.stderr);
+    print!("{text}");
+    Ok((output.status.success(), text))
+}
+
+fn run() -> Result {
+    let harnesses = fs::read_to_string(HARNESS)?.matches("#[kani::proof]").count();
+    let (success, output) = kani(Path::new("."), &[])?;
+    if !success {
+        return Err("Kani failed on the unchanged sources".into());
+    }
+    verified(&output, harnesses)?;
+
+    for (number, (file, old, new, harness, assertion)) in MISTAKES.into_iter().enumerate() {
+        let copy = Path::new("target/kani-mistakes").join(number.to_string());
+        for source in SOURCES {
+            let text = fs::read_to_string(source)?;
+            let text = if source == file { plant(&text, old, new)? } else { text };
+            let path = copy.join(source);
+            fs::create_dir_all(path.parent().ok_or("source without a directory")?)?;
+            fs::write(path, text)?;
+        }
+        let (success, output) = kani(&copy, &["--harness", harness])?;
+        if success || !rejected(&output, assertion) {
+            return Err(format!("{harness} did not reject `{new}` with: {assertion}").into());
+        }
+        println!("Planted mistake rejected: `{new}` in {file}.");
+    }
+    println!("kani: {harnesses} harnesses verified, {} planted mistakes rejected.", MISTAKES.len());
+    Ok(())
+}
+
+fn main() -> ExitCode {
+    let found = Command::new("kani")
+        .arg("--version")
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .map(|output| String::from_utf8_lossy(&output.stdout).into_owned());
+    if !found.as_ref().is_some_and(|text| text.split_whitespace().any(|w| w == VERSION)) {
+        eprintln!(
+            "BLOCKED make kani needs Kani {VERSION} on PATH, found {}",
+            found.as_deref().map_or("none", str::trim)
+        );
+        return ExitCode::from(2);
+    }
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("FAILED make kani: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn requires_every_harness_and_cover() {
+        let good = " ** 2 of 2 cover properties satisfied\n\
+                    Complete - 1 successfully verified harnesses, 0 failures, 1 total.\n";
+        assert!(verified(good, 1).is_ok());
+        assert!(verified(good, 2).is_err());
+        assert!(verified(&good.replace("2 of 2", "1 of 2"), 1).is_err());
+    }
+
+    #[test]
+    fn a_failure_needs_the_expected_assertion() {
+        let output = "Failed Checks: historical end differs\nVERIFICATION:- FAILED\n";
+        assert!(rejected(output, "historical end differs"));
+        assert!(!rejected(output, "frame list differs"));
+        assert!(!rejected("error: could not compile", "historical end differs"));
+    }
+
+    #[test]
+    fn planted_mistakes_apply() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        for (file, old, new, harness, assertion) in MISTAKES {
+            let source = fs::read_to_string(root.join(file)).unwrap();
+            assert!(plant(&source, old, new).is_ok(), "{old}");
+            let harnesses = fs::read_to_string(root.join(HARNESS)).unwrap();
+            assert!(harnesses.contains(&format!("fn {harness}()")));
+            assert!(harnesses.contains(assertion));
+        }
+    }
+}

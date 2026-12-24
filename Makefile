@@ -64,3 +64,13 @@ check-deps:
 
 audit:
 	@cargo run --quiet --locked --bin dependencies -- --audit
+
+.PHONY: kani kani-help
+help: kani-help
+kani-help:
+	@echo "make kani checks the boundary scanner on short inputs, and the historical frame list, with Kani 0.68.0; BLOCKED without it."
+
+kani:
+	@mkdir -p target
+	@$(RUSTC) --edition=2024 scripts/kani_gate.rs -o target/kani_gate
+	@target/kani_gate

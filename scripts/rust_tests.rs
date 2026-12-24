@@ -49,6 +49,7 @@ const NOT_RUN: &[(&str, &str)] = &[
         "formal/rust in release mode and on i686",
         "hosted CI runs them with the Lean checks and a second target",
     ),
+    ("formal/kani", "make kani runs it on a box with Kani"),
     ("Lean checks", "they need Lean and Mathlib downloads"),
 ];
 
