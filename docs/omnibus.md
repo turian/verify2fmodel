@@ -184,6 +184,9 @@ original proofs across all six kernels. We then introduce provable weakenings
 and an undeclared axiom one at a time. Comparator must reject each change with
 the expected error. The checker replays the restored proofs across all six
 kernels and reports how many of the following weakenings it rejected.
+It runs three lanes at once, each in its own fresh directory: the original
+proofs, the first weakening with its own `lake check`, and the remaining
+changes in turn with the restored replay.
 
 - `a = b` added to `fiveMagnitudeSum_le` (`PcmBounds`).
 - `r ≠ []` added to `bounds_exchange` (`PcmBounds`).
