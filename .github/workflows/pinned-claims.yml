@@ -590,7 +590,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: turian/torch2fmodel
-          ref: 76c2463991db27b47ceef1b3e9be444ac6ed7513
+          ref: f2116f4617c59bbdd3b9bbf075f3f29b4599947d
           path: missing-product
           persist-credentials: false
       - name: Require NaN derivatives of a missing score, and the zero gradient without the fix
