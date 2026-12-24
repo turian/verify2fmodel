@@ -11,6 +11,12 @@ on:
         default: 0
 permissions:
   contents: read
+
+# A new push to a pull request cancels the older run. Every other event runs in full.
+concurrency:
+  group: boundaries-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   boundaries:
     runs-on: ubuntu-24.04
