@@ -149,7 +149,8 @@ cross-repo prerequisites in three steps, strictly in order.
    [odaq.yml](../.github/workflows/odaq.yml), keeping `0.9.0` for verify2fmodel’s
    historical controls and `0.9.5` for its published autograd and metric control.
    We also update the [GPU wheel version](../scripts/gpu_sweep/capabilities.rs)
-   and review the CPU layout. If step 1 updated the observers, we pin the `observers`
+   and review the CPU layout. The dependency rule for split Torch requirements
+   applies only to `CANDIDATE`, so we extend it to keep 0.9.6 readable. If step 1 updated the observers, we pin the `observers`
    checkout in both workflows to that reviewed torch2fmodel commit. We merge that
    reviewed PR to verify2fmodel `main` before bumping `Cargo.toml`,
    `lakefile.toml`, or `CITATION.cff`.
@@ -184,6 +185,11 @@ requiring populated local-header CRC and size fields keeps local and central
 headers directly comparable. If a future wheel build backend starts streaming
 entries with data descriptors, qualification fails closed with
 `artifact members: unsupported or mismatched ZIP flags`.
+
+At each release, once the files are on PyPI, we add the new wheel and source archive to
+`PUBLISHED` in [bundle.rs](../adapters/release/bundle.rs), raise the expected counts in
+`every_published_archive_passes`, and add the version to the download loop in
+[verify-candidate.yml](../.github/workflows/verify-candidate.yml).
 
 We also validate distribution dependency metadata in [bundle.rs](../adapters/release/bundle.rs)
 for both wheel `METADATA` and sdist `PKG-INFO`, `pyproject.toml`, and `pyproject.toml.orig`.
