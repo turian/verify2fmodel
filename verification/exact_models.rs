@@ -16,7 +16,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::{collections::BTreeMap, env, fs, io::Write, path::{Path, PathBuf},
+use std::{collections::BTreeMap, env, fs, io::{Read, Write}, path::{Path, PathBuf},
           process::{Command, ExitCode, Stdio}};
 
 mod float_bits;
@@ -359,12 +359,12 @@ const LEAN_MISTAKES: &[(&str, &str, &str, &str)] = &[
      "| \"reset\", _ => answer true m.state", "reset: sum"),
     ("a gradient about zero", "WeightedMean.weightGrad xi mean whole h",
      "WeightedMean.weightGrad xi Frac.zero whole h", "weighted-pair: gradient[0]"),
-    ("the overlap rule for frames",
-     "decide (l ≤ Verification.halfEnd k ∧ Verification.halfEnd k ≤ u)",
-     "decide (1024 * k ≤ u ∧ l < 1024 * k + 2048)", "frames-sum-201: retained frames"),
     ("swapped score features", "Verification.rawScore (exact x) (exact d)",
      "Verification.rawScore (exact d) (exact x)", "score-interior: raw"),
-    // These two no longer match the theorems, so the examples fail to compile.
+    // These three no longer match the theorems, so the examples fail to compile.
+    ("the overlap rule for frames",
+     "decide (l ≤ Verification.halfEnd k ∧ Verification.halfEnd k ≤ u)",
+     "decide (1024 * k ≤ u ∧ l < 1024 * k + 2048)", "error:"),
     ("a stricter count limit", "decide (current ≤ MetricState.int64Max - added)",
      "decide (current < MetricState.int64Max - added)", "error:"),
     ("a stricter limit over ranks", "decide (counts.sum ≤ MetricState.int64Max)",
@@ -384,6 +384,43 @@ fn caught(name: &str, result: Result<Vec<String>>, reason: &str) -> Result<()> {
     Ok(())
 }
 
+/// Require the installed package to hold the wheel's files and no other source, byte for
+/// byte. Two builds can share a version number, so the version cannot tell them apart.
+fn installed_from(package: &Path, wheel: &Path) -> Result<usize> {
+    let io = |e: std::io::Error| format!("installed package: {e}");
+    let mut archive = zip::ZipArchive::new(fs::File::open(wheel).map_err(io)?)
+        .map_err(|e| format!("wheel: {e}"))?;
+    let mut shipped = BTreeMap::new();
+    for i in 0..archive.len() {
+        let mut entry = archive.by_index(i).map_err(|e| format!("wheel: {e}"))?;
+        let name = entry.name().map_err(|e| format!("wheel: {e}"))?;
+        let Some(name) = name.strip_prefix("torch2fmodel/").map(str::to_owned) else { continue };
+        if entry.is_dir() { continue; }
+        let mut bytes = Vec::new();
+        entry.read_to_end(&mut bytes).map_err(io)?;
+        shipped.insert(name, bytes);
+    }
+    let mut folders = vec![package.to_owned()];
+    let mut seen = 0;
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(&folder).map_err(io)? {
+            let path = entry.map_err(io)?.path();
+            if path.file_name().is_some_and(|name| name == "__pycache__") { continue; }
+            if path.is_dir() { folders.push(path); continue; }
+            let name = path.strip_prefix(package).map_err(|e| e.to_string())?;
+            let name = name.to_str().ok_or("installed package: a name that is not UTF-8")?;
+            if shipped.get(name) != Some(&fs::read(&path).map_err(io)?) {
+                return Err(format!("installed {name} is not the wheel's file"));
+            }
+            seen += 1;
+        }
+    }
+    if seen == 0 || seen != shipped.len() {
+        return Err(format!("installed {seen} of the wheel's {} files", shipped.len()));
+    }
+    Ok(seen)
+}
+
 fn replay(args: &[String]) -> Result<()> {
     let [python, observer, wheel] = args else {
         return Err("usage: exact-model-claims replay PYTHON OBSERVER WHEEL".into());
@@ -397,6 +434,10 @@ fn replay(args: &[String]) -> Result<()> {
     ] {
         equal(label, &want, &observation_input::sha256_file(&path)?.as_str())?;
     }
+    let package = run(Command::new(python).args(["-Ic",
+        "import importlib.util as u; print(u.find_spec('torch2fmodel').submodule_search_locations[0])"]), b"")?;
+    let package = Path::new(package.trim());
+    installed_from(package, wheel)?;
     let io = |e: std::io::Error| e.to_string();
     let work = env::temp_dir().join(format!("exact-models-{}", std::process::id()));
     fs::create_dir(&work).map_err(io)?;
@@ -418,10 +459,8 @@ fn replay(args: &[String]) -> Result<()> {
         let result = evaluate(&planted, &inputs).and_then(|model| compare(&model, &good));
         caught(name, result, reason)?;
     }
-    let package = run(Command::new(python).args(["-Ic",
-        "import importlib.util as u; print(u.find_spec('torch2fmodel').submodule_search_locations[0])"]), b"")?;
     for (name, file, old, new, reason) in WHEEL_MISTAKES {
-        let path = Path::new(package.trim()).join(file);
+        let path = package.join(file);
         let original = fs::read_to_string(&path).map_err(io)?;
         let mutant = change(&original, old, new).map_err(|e| format!("{file}: {e}"))?;
         // Unlink first: uv can hard-link an installed file to its cache.
@@ -431,6 +470,7 @@ fn replay(args: &[String]) -> Result<()> {
         write(&original)?;
         caught(name, result, reason)?;
     }
+    installed_from(package, wheel)?;
     let failures = compare(&model, &observe(python, observer, wheel)?)?;
     if !failures.is_empty() {
         return Err(format!("the restored package disagrees:\n{}", failures.join("\n")));
@@ -504,6 +544,49 @@ mod tests {
         assert!(parse_model(&format!("{all}reset x\n")).is_err());
     }
 
+    /// `source` without its comments and, unless `strings`, without the text of its strings.
+    fn code(source: &str, strings: bool) -> String {
+        let chars: Vec<char> = source.chars().collect();
+        let at = |i: usize| chars.get(i).copied().unwrap_or('\0');
+        let (mut out, mut i) = (String::new(), 0);
+        while i < chars.len() {
+            let start = i;
+            let word_before = i > 0 && (chars[i - 1].is_alphanumeric() || chars[i - 1] == '_');
+            let hashes = (i + 1..).take_while(|&j| at(j) == '#').count();
+            if at(i) == '/' && at(i + 1) == '/' {
+                while i < chars.len() && at(i) != '\n' { i += 1; }
+                continue;
+            } else if at(i) == '/' && at(i + 1) == '*' {
+                let mut depth = 0;
+                while i < chars.len() {
+                    if at(i) == '/' && at(i + 1) == '*' { depth += 1; i += 2; }
+                    else if at(i) == '*' && at(i + 1) == '/' { depth -= 1; i += 2; }
+                    else { i += 1; }
+                    if depth == 0 { break; }
+                }
+                out.push(' ');
+                continue;
+            } else if at(i) == 'r' && at(i + 1 + hashes) == '"' && (!word_before || chars[i - 1] == 'b') {
+                i += hashes + 2;
+                while i < chars.len() && !(at(i) == '"' && (1..=hashes).all(|k| at(i + k) == '#')) { i += 1; }
+                i += hashes + 1;
+            } else if at(i) == '"' {
+                i += 1;
+                while i < chars.len() && at(i) != '"' { i += if at(i) == '\\' { 2 } else { 1 }; }
+                i += 1;
+            } else if at(i) == '\'' && (at(i + 1) == '\\' || at(i + 2) == '\'') {
+                i += 3;
+                while i < chars.len() && at(i - 1) != '\'' { i += 1; }
+            } else {
+                out.push(at(i));
+                i += 1;
+                continue;
+            }
+            if strings { out.extend(&chars[start..i.min(chars.len())]); } else { out.push_str("\"\""); }
+        }
+        out
+    }
+
     /// The module name under which `source` compiles the Rust that extraction.yml proves.
     fn proved_module<'a>(source: &'a str, path: &str) -> Option<&'a str> {
         let (_, rest) = source.split_once(&format!("#[path = \"{path}\"]\nmod "))?;
@@ -514,9 +597,10 @@ mod tests {
     fn shipped_checks_call_the_rust_we_proved() {
         // The extraction workflow does not run when only these callers change.
         let calls = |source: &str, path: &str, functions: &[&str]| {
-            proved_module(source, path).is_some_and(|name| {
+            let bare = code(source, false);
+            proved_module(&code(source, true), path).is_some_and(|name| {
                 functions.iter().all(|f| {
-                    source.contains(&format!("{name}::{f}(")) && !source.contains(&format!("fn {f}("))
+                    bare.contains(&format!("{name}::{f}(")) && !bare.contains(&format!("fn {f}("))
                 })
             })
         };
@@ -528,9 +612,45 @@ mod tests {
         ] {
             assert!(calls(source, path, functions));
             assert!(!calls(&source.replace(path, "copy.rs"), path, functions));
-            let own = source.replace(&format!("::{}(", functions[0]), "::own(");
+            let call = format!("::{}(", functions[0]);
+            let own = source.replace(&call, "::own(");
             assert!(!calls(&own, path, functions));
+            // A call that survives only in a comment or a string is not a call.
+            for hidden in [
+                format!("{own}\n// proved{call})"),
+                format!("{own}\n/* /* */ proved{call}) */"),
+                format!("{own}\nconst A: (char, &str) = ('\"', \"proved{call})\");"),
+                format!("{own}\nconst B: &str = r#\"\" proved{call})\"#;"),
+            ] {
+                assert!(!calls(&hidden, path, functions), "{hidden}");
+            }
         }
+    }
+
+    #[test]
+    fn a_changed_installation_is_not_the_wheel() {
+        let dir = env::temp_dir().join(format!("installed-from-{}", std::process::id()));
+        let package = dir.join("torch2fmodel");
+        fs::create_dir_all(package.join("__pycache__")).unwrap();
+        let wheel = dir.join("w.whl");
+        let mut archive = zip::ZipWriter::new(fs::File::create(&wheel).unwrap());
+        for (name, text) in [("torch2fmodel/score.py", "a = 1\n"), ("torch2fmodel-1.dist-info/RECORD", "")] {
+            archive.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+            archive.write_all(text.as_bytes()).unwrap();
+        }
+        archive.finish().unwrap();
+        let score = package.join("score.py");
+        fs::write(package.join("__pycache__/score.pyc"), "cache").unwrap();
+        assert!(installed_from(&package, &wheel).is_err(), "nothing installed");
+        fs::write(&score, "a = 1\n").unwrap();
+        assert_eq!(installed_from(&package, &wheel).unwrap(), 1);
+        // Another build of the same version.
+        fs::write(&score, "a = 2\n").unwrap();
+        assert!(installed_from(&package, &wheel).unwrap_err().contains("score.py"));
+        fs::write(&score, "a = 1\n").unwrap();
+        fs::write(package.join("extra.py"), "").unwrap();
+        assert!(installed_from(&package, &wheel).unwrap_err().contains("extra.py"));
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
