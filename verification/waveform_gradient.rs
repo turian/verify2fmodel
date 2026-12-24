@@ -90,6 +90,8 @@ fn is_lower_hex_sha256(s: &str) -> bool {
 
 #[path = "observation_input.rs"]
 mod observation_input;
+#[path = "records.rs"]
+mod records;
 use observation_input::sha256_file;
 
 pub fn read_observation(input: impl io::Read) -> io::Result<String> {
@@ -2641,7 +2643,7 @@ pub fn check_observation_json(
     pin_policy: PinPolicy,
 ) -> Result<String, String> {
     let obs: WaveformGradientObservation =
-        serde_json::from_str(raw_json).map_err(|err| format!("parse observation JSON: {err}"))?;
+        records::decode(raw_json.as_bytes()).map_err(|err| format!("parse observation JSON: {err}"))?;
     if obs.schema != OBSERVATION_SCHEMA {
         return Err(format!(
             "observation schema mismatch: expected {OBSERVATION_SCHEMA:?}, observed {:?}",
@@ -4275,6 +4277,40 @@ mod tests {
         decomp.clipped_score = zero;
         decomp.avg_mod_diff_1b = bad;
         assert!(verify(&decomp).is_err());
+    }
+
+    #[test]
+    fn a_positional_score_inside_a_tagged_case_is_not_evidence() {
+        // We have no complete offline observation, so the good one stops at the case count.
+        let good = serde_json::to_string(&WaveformGradientObservation {
+            schema: OBSERVATION_SCHEMA.into(),
+            recipe_sha256: canonical_recipe_sha256(),
+            python: "3.12".into(),
+            torch: "test".into(),
+            torch2fmodel_version: PINNED_VERSION.into(),
+            wheel_sha256: None,
+            observer_sha256: None,
+            results: vec![CaseObs::IsolationVjp(IsolationVjpObs {
+                id: "test".into(),
+                output_shape: vec![1],
+                scores: vec![F64Obs::from_f64(0.0)],
+                active_frames: vec![1],
+                seeded_vjps: Vec::new(),
+            })],
+        })
+        .unwrap();
+        let check = |json: &str| {
+            check_observation_json(json, &ProvenanceInput::default(), PinPolicy::CandidateFormat)
+                .unwrap_err()
+        };
+        let err = check(&good);
+        assert!(err.contains("expected 9 observation cases"), "{err}");
+        let bad = records::positional::<WaveformGradientObservation>(
+            &good,
+            "/results/0/scores/0",
+            &["value", "bits", "kind"],
+        );
+        assert!(check(&bad).contains("named fields"));
     }
 
     #[test]

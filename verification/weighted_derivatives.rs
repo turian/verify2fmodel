@@ -48,7 +48,7 @@ pub(super) fn recipe() -> Vec<u8> {
     bytes
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Derivatives {
     id: String,
@@ -109,7 +109,7 @@ pub(super) fn check(opts: &CheckCliOptions, buf: &str) -> Result<String, String>
         return Err("weighted-check requires the pinned release wheel and observer".into());
     }
     let obs: AutogradEdgesObservation<Derivatives> =
-        serde_json::from_str(buf).map_err(|e| format!("invalid derivative observation: {e}"))?;
+        records::decode(buf.as_bytes()).map_err(|e| format!("invalid derivative observation: {e}"))?;
     let sha = format!("{:x}", Sha256::digest(recipe()));
     if obs.schema != OBSERVATION_SCHEMA || obs.recipe_sha256 != sha {
         return Err(format!(
@@ -185,21 +185,57 @@ mod tests {
         );
     }
 
+    fn expected_row(spec: &WeightedCaseSpec) -> Derivatives {
+        let (f, gm, gw) = weighted_mean_vjp_oracle(&spec.m, &spec.w);
+        let (_, jvp, _, _) = weighted_mean_jvp_oracle(&spec.m, &spec.w, &spec.vm, &spec.vw);
+        Derivatives {
+            id: spec.id.into(),
+            kind: KIND.into(),
+            forward: F64Obs::from_f64(f),
+            grad_m: encode_mat(&gm),
+            grad_w: encode_mat(&gw),
+            jvp: F64Obs::from_f64(jvp),
+            hessian: (spec.hessian_check == HessianCheckMode::FullFinite)
+                .then(|| encode_mat(&weighted_mean_hessian_oracle(&spec.m, &spec.w))),
+        }
+    }
+
+    #[test]
+    fn a_positional_derivative_is_not_evidence() {
+        let good = serde_json::to_string(&AutogradEdgesObservation {
+            schema: OBSERVATION_SCHEMA.into(),
+            recipe_sha256: format!("{:x}", Sha256::digest(recipe())),
+            python: "3.12".into(),
+            torch: "test".into(),
+            torch2fmodel_version: VERSION.into(),
+            wheel_sha256: None,
+            observer_sha256: None,
+            results: weighted_case_specs().iter().map(expected_row).collect(),
+        })
+        .unwrap();
+        let mut opts = parse_check_args(&[
+            "--wheel-sha256",
+            WHEEL,
+            "--observer-sha256",
+            OBSERVER,
+            "--installation-sha256",
+            PINNED_INSTALLATION_HELPER_SHA256,
+        ])
+        .unwrap();
+        opts.pin_policy = PinPolicy::WeightedRelease;
+        check(&opts, &good).unwrap();
+        let bad = records::positional::<AutogradEdgesObservation<Derivatives>>(
+            &good,
+            "/results/0/jvp",
+            &["value", "bits", "kind"],
+        );
+        assert!(check(&opts, &bad).unwrap_err().contains("named fields"));
+    }
+
     #[test]
     fn check_actual_derivative_fields_and_ulp_asymmetry() {
         for spec in weighted_case_specs() {
-            let (f, gm, gw) = weighted_mean_vjp_oracle(&spec.m, &spec.w);
-            let (_, jvp, _, _) = weighted_mean_jvp_oracle(&spec.m, &spec.w, &spec.vm, &spec.vw);
-            let mut row = Derivatives {
-                id: spec.id.into(),
-                kind: KIND.into(),
-                forward: F64Obs::from_f64(f),
-                grad_m: encode_mat(&gm),
-                grad_w: encode_mat(&gw),
-                jvp: F64Obs::from_f64(jvp),
-                hessian: (spec.hessian_check == HessianCheckMode::FullFinite)
-                    .then(|| encode_mat(&weighted_mean_hessian_oracle(&spec.m, &spec.w))),
-            };
+            let mut row = expected_row(&spec);
             verify_row(&row, &spec).unwrap();
             if let Some(h) = &mut row.hessian {
                 let entry = &mut h[0][spec.m[0].len()];

@@ -41,7 +41,8 @@
 //!   (<https://github.com/turian/verify2fmodel/issues/294#issuecomment-7837554029>).
 
 mod l4_replay;
-use serde::Deserialize;
+mod records;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -1713,7 +1714,7 @@ enum PinPolicy {
     CandidateFormat,
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct WitnessObs {
     flat_index: usize,
@@ -1723,7 +1724,7 @@ struct WitnessObs {
     i64: Option<i64>,
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct TableObservation {
     name: String,
@@ -1739,7 +1740,7 @@ struct TableObservation {
     witnesses: Vec<WitnessObs>,
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct ConstantTablesObservation {
     schema: String,
@@ -2400,7 +2401,7 @@ fn run_check_cli(args: &[&str], stdin_json: &str) -> Result<String, String> {
         PinPolicy::PinnedRelease
     };
     let obs: ConstantTablesObservation =
-        serde_json::from_str(stdin_json).map_err(|err| format!("invalid observation JSON: {err}"))?;
+        records::decode(stdin_json.as_bytes()).map_err(|err| format!("invalid observation JSON: {err}"))?;
     let sha = canonical_recipe_sha256();
     let specs = pinned_table_specs();
     verify_observation_against_specs(&obs, &specs, &sha, mode, pin_policy)?;
@@ -2523,6 +2524,27 @@ mod tests {
             );
             assert_eq!(computed.digest(spec.name).unwrap(), orig);
         }
+    }
+
+    #[test]
+    fn a_positional_table_is_not_evidence() {
+        let receipt = std::str::from_utf8(EMBEDDED_RECEIPT_BYTES).unwrap();
+        run_check_cli(&[], receipt).unwrap();
+        let bad = records::positional::<ConstantTablesObservation>(
+            receipt,
+            "/tables/0",
+            &[
+                "name",
+                "shape",
+                "dtype",
+                "cpu_sha256",
+                "cuda_sha256",
+                "cuda_mismatches",
+                "cuda_max_ulp",
+                "witnesses",
+            ],
+        );
+        assert!(run_check_cli(&[], &bad).unwrap_err().contains("named fields"));
     }
 
     #[test]

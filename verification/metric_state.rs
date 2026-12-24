@@ -254,6 +254,7 @@ fn is_lower_hex_sha256(s: &str) -> bool {
 }
 
 mod observation_input;
+mod records;
 use observation_input::sha256_file;
 
 fn check_digest_pair(
@@ -2385,7 +2386,7 @@ fn run_check_with_options(opts: &CheckCliOptions, stdin_json: &str) -> Result<St
         .ok_or_else(|| "missing or non-string observation schema".to_owned())?;
     match schema {
         OBSERVATION_SCHEMA => {
-            let obs: MetricStateObservation = serde_json::from_str(stdin_json)
+            let obs: MetricStateObservation = records::decode(stdin_json.as_bytes())
                 .map_err(|err| format!("invalid observation JSON: {err}"))?;
             let sha = canonical_recipe_sha256();
             let prov = verify_observation(&obs, &sha, &cli_prov, opts.pin_policy)?;
@@ -2409,7 +2410,7 @@ fn run_check_with_options(opts: &CheckCliOptions, stdin_json: &str) -> Result<St
             ))
         }
         CONTRACT_V2_OBSERVATION_SCHEMA => {
-            let obs: ContractV2Observation = serde_json::from_str(stdin_json)
+            let obs: ContractV2Observation = records::decode(stdin_json.as_bytes())
                 .map_err(|err| format!("invalid observation JSON: {err}"))?;
             let sha = canonical_contract_v2_recipe_sha256();
             let prov = verify_contract_v2_observation(&obs, &sha, &cli_prov, opts.pin_policy)?;
@@ -3575,6 +3576,27 @@ mod tests {
             sha,
             "1c1257578c8605a624a455a1864b02ff05aa51b5b9455045204bbd9a6d5d8335"
         );
+    }
+
+    #[test]
+    fn a_positional_state_is_not_evidence_in_either_contract() {
+        let v1 = serde_json::to_string(&synthetic_passing_observation()).unwrap();
+        let v2 = serde_json::to_string(&synthetic_passing_contract_v2_observation()).unwrap();
+        let bad_v1 = records::positional::<MetricStateObservation>(
+            &v1,
+            "/results/0/pre_load",
+            &["sum_score_dtype", "total_dtype", "sum_score", "total", "compute"],
+        );
+        let bad_v2 = records::positional::<ContractV2Observation>(
+            &v2,
+            "/merge_state_validation/0/merge",
+            &["rejected", "error"],
+        );
+        for (good, bad) in [(v1, bad_v1), (v2, bad_v2)] {
+            run_check_cli(&["--allow-candidate-pins"], &good).unwrap();
+            let err = run_check_cli(&["--allow-candidate-pins"], &bad).unwrap_err();
+            assert!(err.contains("named fields"), "{err}");
+        }
     }
 
     #[test]

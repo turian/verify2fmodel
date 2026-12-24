@@ -2,7 +2,10 @@
 //! summary gate, regenerable unequal-length / DataBounds witness checks, and
 //! band-probability guard unit checks (<https://github.com/turian/verify2fmodel/issues/259>).
 
-use serde::Deserialize;
+#[path = "../../verification/records.rs"]
+mod records;
+
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::Path;
@@ -334,12 +337,12 @@ struct TorchMirrorLane {
     total_rejected_cases: usize,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 struct QualificationRecord {
     runtime: QualificationRuntime,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 struct QualificationRuntime {
     mcgill_archive_sha256: String,
     octave: String,
@@ -471,7 +474,7 @@ fn load_newest_odaq_record(results_dir: &Path) -> Result<(SemVer, QualificationR
         }
         let bytes = fs::read(&odaq_path).map_err(|_| "cannot read ODAQ release record")?;
         let record: QualificationRecord =
-            serde_json::from_slice(&bytes).map_err(|_| "invalid ODAQ release record")?;
+            records::decode(&bytes).map_err(|_| "invalid ODAQ release record")?;
         if newest.as_ref().is_none_or(|(cur, _)| ver > *cur) {
             newest = Some((ver, record));
         }
@@ -1379,6 +1382,26 @@ mod tests {
         ));
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn a_positional_release_runtime_is_not_evidence() {
+        let good = fs::read_to_string(default_results_dir().join("0.9.2/odaq.json")).unwrap();
+        let bad = records::positional::<QualificationRecord>(
+            &good,
+            "/runtime",
+            &["mcgill_archive_sha256", "octave", "ffmpeg"],
+        );
+        let dir = make_temp_results_dir("positional");
+        fs::create_dir(dir.join("0.9.2")).unwrap();
+        let path = dir.join("0.9.2/odaq.json");
+        fs::write(&path, good).unwrap();
+        let accepted = load_newest_odaq_record(&dir).map(|_| ());
+        fs::write(&path, bad).unwrap();
+        let planted = load_newest_odaq_record(&dir).map(|_| ());
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(accepted, Ok(()));
+        assert_eq!(planted, Err("invalid ODAQ release record"));
     }
 
     #[test]
