@@ -1,6 +1,8 @@
 //! Perturb the rounding of the last scoring stages this repository computes: the
 //! channel-weighted modulation mean, the detection step mean and its log10, the
 //! calibration and the clip. No code here computes a score from audio.
+//! Verrou also perturbs the generation of the synthetic frames, which happens in
+//! the same process, so a perturbed run does not reduce the same input words.
 //! Build with rustc alone. `compute` prints words; no argument runs Verrou.
 use std::env;
 use std::fs;
@@ -21,13 +23,14 @@ const BUDGETS: [f64; 4] = [1e-9, 1e-8, 4e-8, 4e-8];
 const FIELDS: [&str; 4] = ["ADB", "AvgModDiff1B", "raw", "clipped"];
 
 /// Frame count, warmup, modulation scale, step scale, detection probability floor.
-const CASES: [(usize, usize, f64, f64, f64); 6] = [
+const CASES: [(usize, usize, f64, f64, f64); 7] = [
     (30, 0, 40.0, 3.0, 0.0),
     (469, 3, 25.0, 80.0, 0.0),
     (6000, 30, 60.0, 500.0, 0.0),
     (6000, 0, 2000.0, 1.0, 0.0),
     (469, 24, 1.0e-3, 1.0e-3, 0.5),
     (469, 0, 900.0, 2000.0, 0.45),
+    (469, 0, 2000.0, 5000.0, 0.45),
 ];
 
 fn rows(frames: usize, modulation: f64, step: f64, floor: f64) -> Vec<[f64; 6]> {
@@ -63,7 +66,8 @@ fn unstable() -> f64 {
 fn compute() -> Result<(), String> {
     for (frames, warmup, modulation, step, floor) in CASES {
         let rows = black_box(rows(frames, modulation, step, floor));
-        let words = replay::reduce(&rows, black_box(warmup))?.map(|v| format!("{:016x}", v.to_bits()));
+        let words =
+            replay::reduce(&rows, black_box(warmup))?.map(|v| format!("{:016x}", v.to_bits()));
         println!("{}", words.join(" "));
     }
     println!("{:016x}", unstable().to_bits());
@@ -105,7 +109,11 @@ fn sweep() -> Result<(), String> {
     let libm = maps
         .lines()
         .filter_map(|line| line.split_ascii_whitespace().nth(5))
-        .find(|path| path.rsplit('/').next().is_some_and(|name| name.starts_with("libm.")))
+        .find(|path| {
+            path.rsplit('/')
+                .next()
+                .is_some_and(|name| name.starts_with("libm."))
+        })
         .ok_or("libm is not mapped")?;
     let exclude = program.with_extension("exclude");
     fs::write(&exclude, format!("*\t{libm}\n")).map_err(|e| e.to_string())?;
@@ -126,6 +134,9 @@ fn sweep() -> Result<(), String> {
         return Err("Verrou's nearest mode disagrees with the native run".into());
     }
     let (expected, control) = parse(&native)?;
+    if !expected.iter().any(|row| row[2] <= 0.0) || !expected.iter().any(|row| row[2] >= 100.0) {
+        return Err("the cases do not reach both ends of the clip".into());
+    }
     let (mut largest, mut moved, mut control_moved) = ([0.0_f64; 4], 0, false);
     for seed in 1..=SEEDS {
         let (scores, perturbed_control) = parse(&verrou("random", seed)?)?;
@@ -152,7 +163,10 @@ fn sweep() -> Result<(), String> {
     }
     println!("{SEEDS} seeds, {} cases, {moved} words moved.", CASES.len());
     for i in 0..4 {
-        println!("{}: largest change {:e}, budget {:e}", FIELDS[i], largest[i], BUDGETS[i]);
+        println!(
+            "{}: largest change {:e}, budget {:e}",
+            FIELDS[i], largest[i], BUDGETS[i]
+        );
     }
     println!("No score is computed from audio here. log10 was not perturbed.");
     Ok(())

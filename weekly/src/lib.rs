@@ -8,16 +8,16 @@ extern crate self as verify2fmodel;
 mod calibration;
 #[cfg(feature = "readers")]
 pub use calibration::april_2020_raw;
-#[cfg(feature = "readers")]
-#[allow(dead_code)]
-pub mod readers;
-#[allow(dead_code)]
-#[path = "../../formal/rust/src/lib.rs"]
-mod model;
 #[cfg(test)]
 #[allow(dead_code)]
 #[path = "../../adapters/margins/check.rs"]
 mod margins;
+#[allow(dead_code)]
+#[path = "../../formal/rust/src/lib.rs"]
+mod model;
+#[cfg(feature = "readers")]
+#[allow(dead_code)]
+pub mod readers;
 
 fn magnitude(samples: &[i16]) -> u64 {
     samples.iter().map(|&x| u64::from(x.unsigned_abs())).sum()
@@ -40,7 +40,10 @@ pub fn check_mcgill(left: &[i16], right: &[i16]) {
             let [left_start, right_start] = found.map(|hit| hit.filter(|k| k / 2044 == block));
             let sample = left_start.max(right_start).unwrap();
             model::McGillStart::Hit {
-                start: model::Start { sample, frame: sample / 1024 },
+                start: model::Start {
+                    sample,
+                    frame: sample / 1024,
+                },
                 block_start: block * 2044,
                 left_start,
                 right_start,
@@ -59,13 +62,21 @@ pub fn check(input: [i16; 5], offset: u16) {
     channel.extend(input);
     let other = vec![0; channel.len()];
     let starts = channel.windows(5).enumerate().filter_map(|(k, window)| {
-        (window.iter().map(|&x| u64::from(x.unsigned_abs())).sum::<u64>() > 200).then_some(k)
+        (window
+            .iter()
+            .map(|&x| u64::from(x.unsigned_abs()))
+            .sum::<u64>()
+            > 200)
+            .then_some(k)
     });
     let first = starts.clone().next();
     let end = starts.last().map(|k| k + 4);
     for (l, r) in [(&channel, &other), (&other, &channel)] {
         let hit = model::publications_start(l, r).unwrap();
-        assert_eq!(hit.map(|h| (h.sample, h.frame)), first.map(|k| (k, (k / 1024).saturating_sub(1))));
+        assert_eq!(
+            hit.map(|h| (h.sample, h.frame)),
+            first.map(|k| (k, (k / 1024).saturating_sub(1)))
+        );
     }
     channel.reverse();
     for (l, r) in [(&channel, &other), (&other, &channel)] {
@@ -76,8 +87,8 @@ pub fn check(input: [i16; 5], offset: u16) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use proptest::prelude::*;
     use proptest::array::uniform5;
+    use proptest::prelude::*;
 
     #[test]
     fn distinguishes_an_inclusive_threshold() {

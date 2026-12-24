@@ -29,8 +29,16 @@ pub const PLANTED: &[Planted] = &[
 macro_rules! archived {
     ($version:literal) => {
         (
-            include_str!(concat!("../../../results/torch2fmodel/", $version, "/odaq.json")),
-            include_str!(concat!("../../../results/torch2fmodel/", $version, "/odaq.sha256")),
+            include_str!(concat!(
+                "../../../results/torch2fmodel/",
+                $version,
+                "/odaq.json"
+            )),
+            include_str!(concat!(
+                "../../../results/torch2fmodel/",
+                $version,
+                "/odaq.sha256"
+            )),
         )
     };
 }
@@ -42,10 +50,20 @@ const ARCHIVED: [(&str, &str); 5] = [
     archived!("0.9.5"),
     archived!("0.9.6"),
 ];
-const CONDITIONS: [(&str, u64); 6] =
-    [("DE", 70), ("LP", 28), ("PE", 28), ("SH", 28), ("TM", 28), ("UN", 28)];
-const LIMITS: [(&str, f64); 4] =
-    [("avg_mod_diff_1b", 1e-8), ("adb_b", 1e-9), ("raw", 4e-8), ("clipped", 4e-8)];
+const CONDITIONS: [(&str, u64); 6] = [
+    ("DE", 70),
+    ("LP", 28),
+    ("PE", 28),
+    ("SH", 28),
+    ("TM", 28),
+    ("UN", 28),
+];
+const LIMITS: [(&str, f64); 4] = [
+    ("avg_mod_diff_1b", 1e-8),
+    ("adb_b", 1e-9),
+    ("raw", 4e-8),
+    ("clipped", 4e-8),
+];
 const OPTIONAL: [&str; 5] = [
     "artifact_digest",
     "artifact_id",
@@ -54,12 +72,47 @@ const OPTIONAL: [&str; 5] = [
     "run_id",
 ];
 const MARKERS: [&str; 41] = [
-    "/home/", "/users/", "/tmp/", "/var/folders/", "/var/tmp/", "/private/tmp/",
-    "/private/var/", "/root/", "/dev/shm/", "/volumes/", "/mnt/", "/media/", "/srv/",
-    "/opt/", "/etc/", "/proc/", "/sys/", "/run/", "/runner/", "/work/", "/workspace/",
-    "/workspaces/", "/github/", "/data/", "/scratch/", "~/", "~\\", "file://", "$home",
-    "${home}", "$tmpdir", "${tmpdir}", "$user", "${user}", "%userprofile%", "%temp%",
-    "%tmp%", "%appdata%", "\\users\\", "\\temp\\", "\\appdata\\",
+    "/home/",
+    "/users/",
+    "/tmp/",
+    "/var/folders/",
+    "/var/tmp/",
+    "/private/tmp/",
+    "/private/var/",
+    "/root/",
+    "/dev/shm/",
+    "/volumes/",
+    "/mnt/",
+    "/media/",
+    "/srv/",
+    "/opt/",
+    "/etc/",
+    "/proc/",
+    "/sys/",
+    "/run/",
+    "/runner/",
+    "/work/",
+    "/workspace/",
+    "/workspaces/",
+    "/github/",
+    "/data/",
+    "/scratch/",
+    "~/",
+    "~\\",
+    "file://",
+    "$home",
+    "${home}",
+    "$tmpdir",
+    "${tmpdir}",
+    "$user",
+    "${user}",
+    "%userprofile%",
+    "%temp%",
+    "%tmp%",
+    "%appdata%",
+    "\\users\\",
+    "\\temp\\",
+    "\\appdata\\",
 ];
 
 /// Index of the first release recorded under the current observer and product pins.
@@ -99,7 +152,9 @@ impl Case {
         let digest_holds = self.digest.as_deref().is_none_or(|text| {
             let line = match planted {
                 Some(Planted::CarriageReturn) => text.lines().next(),
-                _ => text.strip_suffix('\n').filter(|l| !l.contains(['\r', '\n'])),
+                _ => text
+                    .strip_suffix('\n')
+                    .filter(|l| !l.contains(['\r', '\n'])),
             };
             line.and_then(|l| l.strip_prefix(&sha256_hex(&self.bytes)))
                 .and_then(|l| l.strip_prefix("  "))
@@ -129,7 +184,10 @@ fn encode(value: &Value) -> String {
             format!("{{{}}}", body.join(","))
         }
         Value::Array(items) => {
-            format!("[{}]", items.iter().map(encode).collect::<Vec<_>>().join(","))
+            format!(
+                "[{}]",
+                items.iter().map(encode).collect::<Vec<_>>().join(",")
+            )
         }
         Value::Number(n) if n.is_f64() => float_repr(n.as_f64().unwrap()),
         other => other.to_string(),
@@ -143,7 +201,11 @@ fn float_repr(x: f64) -> String {
     let exponent: i32 = exponent.parse().unwrap();
     if (-4..16).contains(&exponent) {
         let text = x.to_string();
-        if text.contains('.') { text } else { text + ".0" }
+        if text.contains('.') {
+            text
+        } else {
+            text + ".0"
+        }
     } else {
         let sign = if exponent < 0 { '-' } else { '+' };
         format!("{mantissa}e{sign}{:02}", exponent.abs())
@@ -161,9 +223,9 @@ fn exact<'a>(value: &'a Value, keys: &[&str]) -> Option<&'a Map<String, Value>> 
 }
 
 fn hex(value: &Value, length: usize) -> bool {
-    value.as_str().is_some_and(|s| {
-        s.len() == length && s.chars().all(|c| "0123456789abcdef".contains(c))
-    })
+    value
+        .as_str()
+        .is_some_and(|s| s.len() == length && s.chars().all(|c| "0123456789abcdef".contains(c)))
 }
 
 fn decimal(part: &str) -> bool {
@@ -196,14 +258,30 @@ fn receipt_holds(value: &Value, planted: Option<Planted>) -> Option<()> {
     let top = exact(
         value,
         &[
-            "budgets", "candidate", "distinct_pcm_pairs", "historical_product_sha",
-            "manifest_sha256", "maximum_absolute_error_between_cpu_modes",
+            "budgets",
+            "candidate",
+            "distinct_pcm_pairs",
+            "historical_product_sha",
+            "manifest_sha256",
+            "maximum_absolute_error_between_cpu_modes",
             "maximum_absolute_error_between_cpu_modes_by_condition",
             "maximum_absolute_error_from_original",
-            "maximum_absolute_error_from_original_by_condition", "mcgill", "observer_sha",
-            "odaq_source", "profile", "references", "retained_frames", "runtime",
-            "schema_version", "source_sha", "study", "timings_s", "trials",
-            "trials_by_condition", "verdict", "verifier_sha",
+            "maximum_absolute_error_from_original_by_condition",
+            "mcgill",
+            "observer_sha",
+            "odaq_source",
+            "profile",
+            "references",
+            "retained_frames",
+            "runtime",
+            "schema_version",
+            "source_sha",
+            "study",
+            "timings_s",
+            "trials",
+            "trials_by_condition",
+            "verdict",
+            "verifier_sha",
         ],
     )?;
     for (field, count) in [
@@ -229,15 +307,30 @@ fn receipt_holds(value: &Value, planted: Option<Planted>) -> Option<()> {
 
     let candidate = top["candidate"].as_object()?;
     let required = [
-        "distribution", "mode", "repository", "sdist_filename", "sdist_sha256", "source_sha",
-        "verifier_sha", "version", "wheel_filename", "wheel_sha256",
+        "distribution",
+        "mode",
+        "repository",
+        "sdist_filename",
+        "sdist_sha256",
+        "source_sha",
+        "verifier_sha",
+        "version",
+        "wheel_filename",
+        "wheel_sha256",
     ];
     require(required.iter().all(|k| candidate.contains_key(*k)))?;
-    require(candidate.keys().all(|k| required.contains(&&**k) || OPTIONAL.contains(&&**k)))?;
+    require(
+        candidate
+            .keys()
+            .all(|k| required.contains(&&**k) || OPTIONAL.contains(&&**k)),
+    )?;
     let version = candidate["version"].as_str()?;
     let parts: Vec<_> = version.split('.').collect();
     require(
-        parts.len() == 3 && parts.iter().all(|p| decimal(p) && (*p == "0" || !p.starts_with('0'))),
+        parts.len() == 3
+            && parts
+                .iter()
+                .all(|p| decimal(p) && (*p == "0" || !p.starts_with('0'))),
     )?;
     require(
         candidate["repository"] == "turian/torch2fmodel"
@@ -258,11 +351,21 @@ fn receipt_holds(value: &Value, planted: Option<Planted>) -> Option<()> {
     }
     if let Some(digest) = candidate.get("artifact_digest") {
         let digest = digest.as_str()?;
-        require(hex(&digest.strip_prefix("sha256:").unwrap_or(digest).into(), 64))?;
+        require(hex(
+            &digest.strip_prefix("sha256:").unwrap_or(digest).into(),
+            64,
+        ))?;
     }
-    require(candidate.get("qualification_verifier_sha").is_none_or(|s| hex(s, 40)))?;
+    require(
+        candidate
+            .get("qualification_verifier_sha")
+            .is_none_or(|s| hex(s, 40)),
+    )?;
 
-    let odaq = exact(&top["odaq_source"], &["dataset", "manifest_sha256", "revision"])?;
+    let odaq = exact(
+        &top["odaq_source"],
+        &["dataset", "manifest_sha256", "revision"],
+    )?;
     let (dataset, revision) = (odaq["dataset"].as_str()?, &odaq["revision"]);
     require(
         odaq["manifest_sha256"] == PINNED_MANIFEST_SHA256
@@ -273,9 +376,18 @@ fn receipt_holds(value: &Value, planted: Option<Planted>) -> Option<()> {
 
     let mcgill = exact(
         &top["mcgill"],
-        &["answers_sha256", "archive_sha256", "fresh_pairs", "provenance", "reused_pairs"],
+        &[
+            "answers_sha256",
+            "archive_sha256",
+            "fresh_pairs",
+            "provenance",
+            "reused_pairs",
+        ],
     )?;
-    let pairs = (mcgill["fresh_pairs"].as_u64()?, mcgill["reused_pairs"].as_u64()?);
+    let pairs = (
+        mcgill["fresh_pairs"].as_u64()?,
+        mcgill["reused_pairs"].as_u64()?,
+    );
     let answers = &mcgill["answers_sha256"];
     require(
         mcgill["archive_sha256"] == PINNED_MCGILL_SHA256
@@ -288,8 +400,18 @@ fn receipt_holds(value: &Value, planted: Option<Planted>) -> Option<()> {
     let runtime = exact(
         &top["runtime"],
         &[
-            "arch", "cpu_cores", "cpu_model", "ffmpeg", "mcgill_archive_sha256",
-            "observer_revision", "octave", "os", "python", "thread_limits", "torch", "workers",
+            "arch",
+            "cpu_cores",
+            "cpu_model",
+            "ffmpeg",
+            "mcgill_archive_sha256",
+            "observer_revision",
+            "octave",
+            "os",
+            "python",
+            "thread_limits",
+            "torch",
+            "workers",
         ],
     )?;
     require([4, 16, 24, 32].contains(&runtime["workers"].as_u64()?))?;
@@ -321,7 +443,11 @@ fn receipt_holds(value: &Value, planted: Option<Planted>) -> Option<()> {
     }
 
     let by_condition = exact(&top["trials_by_condition"], &CONDITIONS.map(|(k, _)| k))?;
-    require(CONDITIONS.iter().all(|&(k, n)| by_condition[k].as_u64() == Some(n)))?;
+    require(
+        CONDITIONS
+            .iter()
+            .all(|&(k, n)| by_condition[k].as_u64() == Some(n)),
+    )?;
     let budgets = exact(&top["budgets"], &LIMITS.map(|(k, _)| k))?;
     require(
         LIMITS
@@ -333,7 +459,10 @@ fn receipt_holds(value: &Value, planted: Option<Planted>) -> Option<()> {
         "maximum_absolute_error_between_cpu_modes",
     ] {
         let overall = maxima(&top[name])?;
-        let groups = exact(&top[&format!("{name}_by_condition")], &CONDITIONS.map(|(k, _)| k))?;
+        let groups = exact(
+            &top[&format!("{name}_by_condition")],
+            &CONDITIONS.map(|(k, _)| k),
+        )?;
         let mut peaks = [0.0_f64; 4];
         for group in groups.values() {
             for (peak, found) in peaks.iter_mut().zip(maxima(group)?) {
@@ -345,9 +474,20 @@ fn receipt_holds(value: &Value, planted: Option<Planted>) -> Option<()> {
 
     let timings = exact(
         &top["timings_s"],
-        &["acquire_s", "cpu_s", "mcgill_s", "replay_s", "setup_s", "total_s"],
+        &[
+            "acquire_s",
+            "cpu_s",
+            "mcgill_s",
+            "replay_s",
+            "setup_s",
+            "total_s",
+        ],
     )?;
-    require(timings.values().all(|t| t.as_f64().is_some_and(f64::is_sign_positive)))?;
+    require(
+        timings
+            .values()
+            .all(|t| t.as_f64().is_some_and(f64::is_sign_positive)),
+    )?;
     require(timings["total_s"].as_f64()? + 1e-6 >= timings["replay_s"].as_f64()?)
 }
 
@@ -374,7 +514,12 @@ fn text(u: &mut Unstructured, old: &str) -> String {
         2 if at < chars.len() => chars[at] = choose(u, &CHARS),
         3 => return old.to_ascii_uppercase(),
         4 => return choose(u, &MARKERS).to_owned() + old,
-        5 => return format!("{old} {}", choose(u, &["c:/x", "/x", "~x", "x=/y", "a/b", "1:/"])),
+        5 => {
+            return format!(
+                "{old} {}",
+                choose(u, &["c:/x", "/x", "~x", "x=/y", "a/b", "1:/"])
+            );
+        }
         6 => return "a".repeat(choose(u, &[1, 39, 40, 41, 63, 64, 65, 128, 129, 256, 257])),
         _ => return choose(u, &["", "0", "1", "01", "0.9.7", "1.0", "unknown", "PASS"]).into(),
     }
@@ -386,11 +531,32 @@ fn leaf(u: &mut Unstructured, old: &Value) -> Value {
         return choose(
             u,
             &[
-                &json!(null), &json!(true), &json!(0), &json!(1), &json!(-1), &json!(4),
-                &json!(16), &json!(17), &json!(194), &json!(190), &json!(210.0), &json!(0.0),
-                &json!(-0.0), &json!(1e-9), &json!(1e-8), &json!(4e-8), &json!(5e-8),
-                &json!(1e-5), &json!(1e16), &json!(u64::MAX), &json!(""), &json!("fresh"),
-                &json!("reused"), &json!("private"), &json!({}), &json!([]),
+                &json!(null),
+                &json!(true),
+                &json!(0),
+                &json!(1),
+                &json!(-1),
+                &json!(4),
+                &json!(16),
+                &json!(17),
+                &json!(194),
+                &json!(190),
+                &json!(210.0),
+                &json!(0.0),
+                &json!(-0.0),
+                &json!(1e-9),
+                &json!(1e-8),
+                &json!(4e-8),
+                &json!(5e-8),
+                &json!(1e-5),
+                &json!(1e16),
+                &json!(u64::MAX),
+                &json!(""),
+                &json!("fresh"),
+                &json!("reused"),
+                &json!("private"),
+                &json!({}),
+                &json!([]),
             ],
         )
         .clone();
@@ -399,14 +565,26 @@ fn leaf(u: &mut Unstructured, old: &Value) -> Value {
         Value::String(s) => text(u, s).into(),
         Value::Number(n) => {
             if let Some(i) = n.as_u64() {
-                [json!(i + 1), json!(i.saturating_sub(1)), json!(i as f64)][pick(u, 3)].clone()
+                let near = [i.saturating_add(1), i.saturating_sub(1)];
+                [json!(near[0]), json!(near[1]), json!(i as f64)][pick(u, 3)].clone()
             } else {
                 let x = n.as_f64().unwrap();
-                json!(choose(u, &[x.next_up(), x.next_down(), -x, x * 2.0, x / 1e3, x * 1e18]))
+                json!(choose(
+                    u,
+                    &[x.next_up(), x.next_down(), -x, x * 2.0, x / 1e3, x * 1e18]
+                ))
             }
         }
         other => other.clone(),
     }
+}
+
+/// An edit may meet the `u64::MAX` it inserted earlier. libFuzzer builds check
+/// overflow, and random cases seldom get there.
+pub fn editing_the_largest_integer_does_not_overflow() {
+    // Skip the replacement list, then take the first neighbor of the old value.
+    let edited = leaf(&mut Unstructured::new(&[1, 0, 0, 0]), &json!(u64::MAX));
+    assert_eq!(edited, json!(u64::MAX));
 }
 
 fn pointers(value: &Value, at: &str, found: &mut Vec<String>) {
@@ -457,12 +635,16 @@ fn relink(u: &mut Unstructured, receipt: &mut Value) {
             receipt["candidate"]["version"] = version.into();
             receipt["candidate"]["wheel_filename"] =
                 format!("torch2fmodel-{version}-py3-none-any.whl").into();
-            receipt["candidate"]["sdist_filename"] = format!("torch2fmodel-{version}.tar.gz").into();
+            receipt["candidate"]["sdist_filename"] =
+                format!("torch2fmodel-{version}.tar.gz").into();
         }
         1 => {
             let name = choose(
                 u,
-                &["maximum_absolute_error_from_original", "maximum_absolute_error_between_cpu_modes"],
+                &[
+                    "maximum_absolute_error_from_original",
+                    "maximum_absolute_error_between_cpu_modes",
+                ],
             );
             let (field, limit) = choose(u, &LIMITS);
             let value = choose(u, &[0.0, limit / 3.0, limit, 5e-324, limit.next_up()]);
@@ -479,7 +661,18 @@ fn relink(u: &mut Unstructured, receipt: &mut Value) {
             }
         }
         2 => {
-            let field = choose(u, &["python", "torch", "octave", "ffmpeg", "cpu_model", "os", "arch"]);
+            let field = choose(
+                u,
+                &[
+                    "python",
+                    "torch",
+                    "octave",
+                    "ffmpeg",
+                    "cpu_model",
+                    "os",
+                    "arch",
+                ],
+            );
             let old = receipt["runtime"][field].as_str().unwrap_or("x").to_owned();
             receipt["runtime"][field] = text(u, &old).into();
         }
@@ -488,8 +681,11 @@ fn relink(u: &mut Unstructured, receipt: &mut Value) {
             receipt["mcgill"]["provenance"] = if fresh { "fresh" } else { "reused" }.into();
             receipt["mcgill"]["fresh_pairs"] = if fresh { 194 } else { 4 }.into();
             receipt["mcgill"]["reused_pairs"] = if fresh { 0 } else { 190 }.into();
-            receipt["mcgill"]["answers_sha256"] =
-                if pick(u, 2) == 0 { Value::Null } else { "d".repeat(64).into() };
+            receipt["mcgill"]["answers_sha256"] = if pick(u, 2) == 0 {
+                Value::Null
+            } else {
+                "d".repeat(64).into()
+            };
         }
     }
 }
@@ -535,6 +731,18 @@ pub fn case(u: &mut Unstructured) -> Case {
         }
         _ => Some(exact),
     };
-    let name = choose(u, &[Some("odaq.json"), Some("odaq.json"), None, Some("other.json")]);
-    Case { bytes, digest, name }
+    let name = choose(
+        u,
+        &[
+            Some("odaq.json"),
+            Some("odaq.json"),
+            None,
+            Some("other.json"),
+        ],
+    );
+    Case {
+        bytes,
+        digest,
+        name,
+    }
 }

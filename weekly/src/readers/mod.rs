@@ -1,5 +1,6 @@
 //! Differential checks of the production ODAQ receipt and clipped-score readers.
-//! We restate their rules here. The pins they compare against stay shared.
+//! We restate their rules here. The pins they compare against stay shared, as do
+//! the reader's `sha256_hex` and the `serde_json` parser.
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 #[path = "../../../adapters/odaq/candidate.rs"]
@@ -22,13 +23,21 @@ use arbitrary::Unstructured;
 pub fn receipt_case(data: &[u8]) {
     let case = receipt_rule::case(&mut Unstructured::new(data));
     let observed = case.observe();
-    assert_eq!(observed, case.expected(None), "receipt reader disagrees: {case:?}");
+    assert_eq!(
+        observed,
+        case.expected(None),
+        "receipt reader disagrees: {case:?}"
+    );
 }
 
 pub fn score_case(data: &[u8]) {
     let case = score_rule::case(&mut Unstructured::new(data));
     let observed = case.observe();
-    assert_eq!(observed, case.expected(None), "score reader disagrees: {case:?}");
+    assert_eq!(
+        observed,
+        case.expected(None),
+        "score reader disagrees: {case:?}"
+    );
 }
 
 /// Fixed pseudo-random inputs, so a run is repeatable without libFuzzer.
@@ -51,6 +60,7 @@ fn inputs(count: u64, length: usize) -> impl Iterator<Item = Vec<u8>> {
 /// for every planted wrong rule on the same inputs.
 pub fn controls() {
     receipt_rule::archived_receipts_get_the_expected_verdict();
+    receipt_rule::editing_the_largest_integer_does_not_overflow();
     let cases: Vec<_> = inputs(20_000, 512)
         .map(|data| receipt_rule::case(&mut Unstructured::new(&data)))
         .map(|case| (case.observe(), case))
@@ -74,10 +84,17 @@ fn report<C: std::fmt::Debug, P: Copy + std::fmt::Debug>(
     expected: impl Fn(&C, Option<P>) -> bool,
 ) {
     for (observed, case) in cases {
-        assert_eq!(*observed, expected(case, None), "{name} reader disagrees: {case:?}");
+        assert_eq!(
+            *observed,
+            expected(case, None),
+            "{name} reader disagrees: {case:?}"
+        );
     }
     let accepted = cases.iter().filter(|(observed, _)| *observed).count();
-    assert!(accepted > 0 && accepted < cases.len(), "{name}: one verdict only");
+    assert!(
+        accepted > 0 && accepted < cases.len(),
+        "{name}: one verdict only"
+    );
     println!("{name}: {} cases agree, {accepted} accepted", cases.len());
     for &wrong in planted {
         let caught = cases

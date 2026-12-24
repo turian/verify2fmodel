@@ -1,6 +1,3 @@
 /target/
 /formal/rust/target/
 /.lake/
-/weekly/artifacts/
-/weekly/corpus/
-/weekly/target/

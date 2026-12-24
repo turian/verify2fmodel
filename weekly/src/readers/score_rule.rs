@@ -14,7 +14,11 @@ pub enum Planted {
     NoCeiling,
 }
 
-pub const PLANTED: &[Planted] = &[Planted::SignedZero, Planted::WideCalibration, Planted::NoCeiling];
+pub const PLANTED: &[Planted] = &[
+    Planted::SignedZero,
+    Planted::WideCalibration,
+    Planted::NoCeiling,
+];
 
 #[derive(Debug)]
 pub struct Case {
@@ -128,7 +132,8 @@ pub fn case(u: &mut Unstructured) -> Case {
     });
     if pick(u, 32) == 0 {
         let field = ["avg_mod_diff_1b", "adb_b", "raw", "clipped"][usize::from(pick(u, 4))];
-        row[field] = [Value::Null, json!("0"), json!(0), json!(100)][usize::from(pick(u, 4))].clone();
+        row[field] =
+            [Value::Null, json!("0"), json!(0), json!(100)][usize::from(pick(u, 4))].clone();
     }
     Case { row }
 }

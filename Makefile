@@ -72,7 +72,12 @@ FUZZ_RUNS ?= 1000000
 FUZZ_SEED ?= 1
 FUZZ := cargo +$(FUZZ_NIGHTLY) fuzz
 FUZZ_FLAGS := --fuzz-dir weekly --features readers
+# rustc links with cc.
+NEED_CC = command -v cc >/dev/null 2>&1 || { echo "BLOCKED make $@ requires a C compiler (cc)" >&2; exit 2; }
 fuzz fuzz-controls rounding lean-proof: export RUSTUP_AUTO_INSTALL := 0
+# libFuzzer builds check overflow and debug assertions, so the controls do too.
+fuzz-controls: export CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS := true
+fuzz-controls: export CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS := true
 
 .PHONY: verification-help fuzz fuzz-controls rounding lean-proof
 help: verification-help
@@ -92,13 +97,17 @@ fuzz:
 
 fuzz-controls:
 	@command -v cargo >/dev/null 2>&1 || { echo "BLOCKED make fuzz-controls requires cargo" >&2; exit 2; }
-	@cargo fetch --locked && cargo fetch --locked --manifest-path weekly/Cargo.toml || { echo "BLOCKED make fuzz-controls could not fetch the locked crates" >&2; exit 2; }
+	@$(NEED_CC)
+	@command -v c++ >/dev/null 2>&1 || { echo "BLOCKED make fuzz-controls requires a C++ compiler (c++)" >&2; exit 2; }
+	@cargo fetch --locked
+	@cargo fetch --locked --manifest-path weekly/Cargo.toml
 	@cargo run --release --locked --manifest-path weekly/Cargo.toml --features readers --bin reader-controls
 
 VALGRIND ?= valgrind
 rounding:
 	@$(VALGRIND) --version 2>/dev/null | grep -qx 'valgrind-3.26.0' && $(VALGRIND) --quiet --tool=verrou true || { echo "BLOCKED make rounding requires Verrou 2.7.0 on valgrind 3.26.0" >&2; exit 2; }
 	@$(RUSTC) --version >/dev/null 2>&1 || { echo "BLOCKED make rounding requires rustc" >&2; exit 2; }
+	@$(NEED_CC)
 	@mkdir -p target
 	@$(RUSTC) --edition=2024 -O weekly/scores.rs -o target/rounding-scores
 	@VALGRIND="$(VALGRIND)" target/rounding-scores
@@ -108,6 +117,7 @@ lean-proof:
 	@lean --version 2>/dev/null | grep -qF 'version $(LEAN_VERSION),' || { echo "BLOCKED make lean-proof requires Lean $(LEAN_VERSION)" >&2; exit 2; }
 	@bwrap --unshare-user --unshare-net --ro-bind / / true || { echo "BLOCKED make lean-proof requires a bubblewrap that can isolate the network" >&2; exit 2; }
 	@cargo --version >/dev/null 2>&1 || { echo "BLOCKED make lean-proof requires cargo" >&2; exit 2; }
+	@$(NEED_CC)
 	@cargo build --locked --bin check_lake --bin check_axioms --bin check_statement
 	@lake build Model Challenge StatementChecks
 	@target/debug/check_lake
