@@ -406,6 +406,37 @@ fn read_bounded_line(reader: &mut impl BufRead, limit: u64) -> Result<String> {
     String::from_utf8(line).map_err(|_| "missing or malformed observer response".into())
 }
 
+fn observer_command(
+    python: &Path,
+    product: &Path,
+    wheel: &Path,
+    octave_shim: Option<&guards::OctaveShimDir>,
+) -> Command {
+    let mut cmd = if cfg!(target_os = "linux") {
+        let mut wrapped = Command::new("prlimit");
+        wrapped
+            .arg(format!("--as={}", guards::OBSERVER_RLIMIT_AS_BYTES))
+            .arg("--")
+            .arg(python);
+        wrapped
+    } else {
+        Command::new(python)
+    };
+    cmd.arg("-I")
+        .arg(observer_root().join("experiments/verification/odaq.py"))
+        .arg(product)
+        .arg(wheel)
+        .envs(guards::PINNED_RUNTIME_ENV)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    if let Some(shim) = octave_shim {
+        cmd.env("PATH", shim.prepended_path())
+            .env(guards::REAL_OCTAVE_ENV, shim.real_octave());
+    }
+    cmd
+}
+
 impl Observer {
     fn from_child(mut child: Child, octave_shim: Option<guards::OctaveShimDir>) -> Result<Self> {
         let stdout = child.stdout.take().ok_or("observer stdout")?;
@@ -443,40 +474,16 @@ impl Observer {
     }
 
     fn start(product: &Path, wheel: &Path) -> Result<Self> {
+        guards::require_x86_64(guards::FmaHostProbe::detect())?;
         guards::verify_fma_canary()?;
-        guards::validate_pinned_runtime_env(
-            &guards::PINNED_RUNTIME_ENV,
-            guards::FFTW_THREADS,
-            guards::FFTW_PLANNER,
-        )?;
         let octave_shim = guards::OctaveShimDir::prepare()?;
         let python = env::var_os("PYTHON")
             .filter(|v| !v.is_empty())
             .map(PathBuf::from)
             .or_else(|| env::var_os("RUNNER_TEMP").map(|p| PathBuf::from(p).join("env/bin/python")))
             .unwrap_or_else(|| "env/bin/python".into());
-        let mut cmd = if cfg!(target_os = "linux") {
-            let mut wrapped = Command::new("prlimit");
-            wrapped
-                .arg(format!("--as={}", guards::OBSERVER_RLIMIT_AS_BYTES))
-                .arg("--")
-                .arg(&python);
-            wrapped
-        } else {
-            Command::new(&python)
-        };
-        cmd.arg("-I")
-            .arg(observer_root().join("experiments/verification/odaq.py"))
-            .arg(product)
-            .arg(wheel)
-            .envs(guards::PINNED_RUNTIME_ENV)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
-        if let Some(ref shim) = octave_shim {
-            cmd.env("PATH", shim.prepended_path())
-                .env(guards::REAL_OCTAVE_ENV, shim.real_octave());
-        }
+        let mut cmd = observer_command(&python, product, wheel, octave_shim.as_ref());
+        guards::validate_child_env(&cmd)?;
         let child = cmd.spawn().map_err(|_| "cannot launch isolated observer")?;
         Self::from_child(child, octave_shim)
     }
@@ -530,8 +537,7 @@ impl Observer {
                     Ok(Err(msg)) => Err(msg.into()),
                     Err(mpsc::RecvTimeoutError::Disconnected) => Ok(String::new()),
                     Err(mpsc::RecvTimeoutError::Timeout) => {
-                        let _ = child.kill();
-                        let _ = child.wait();
+                        guards::kill_tree(child);
                         *finished = true;
                         Err("observer batch timed out".into())
                     }
@@ -562,8 +568,7 @@ impl Observer {
                     Ok(Ok(_)) => return Err("extra observer output".into()),
                     Ok(Err(msg)) => return Err(msg.into()),
                     Err(mpsc::RecvTimeoutError::Timeout) => {
-                        let _ = child.kill();
-                        let _ = child.wait();
+                        guards::kill_tree(child);
                         *finished = true;
                         return Err("observer batch timed out".into());
                     }
@@ -577,16 +582,14 @@ impl Observer {
                         }
                         Ok(None) => {
                             if start.elapsed() >= guards::OBSERVER_FINISH_TIMEOUT {
-                                let _ = child.kill();
-                                let _ = child.wait();
+                                guards::kill_tree(child);
                                 *finished = true;
                                 return Err("observer batch timed out".into());
                             }
                             thread::sleep(Duration::from_millis(5));
                         }
                         Err(_) => {
-                            let _ = child.kill();
-                            let _ = child.wait();
+                            guards::kill_tree(child);
                             *finished = true;
                             return Err("observer failed".into());
                         }
@@ -632,8 +635,7 @@ impl Drop for Observer {
                         thread::sleep(Duration::from_millis(5));
                     }
                     _ => {
-                        let _ = child.kill();
-                        let _ = child.wait();
+                        guards::kill_tree(child);
                         break;
                     }
                 }
@@ -1830,6 +1832,25 @@ mod tests {
         for (i, pair) in groups.iter().flatten().enumerate() {
             assert_eq!(pair["id"], i);
         }
+    }
+
+    #[test]
+    fn observer_command_sets_every_numeric_pin() {
+        let cmd = observer_command(
+            Path::new("python"),
+            Path::new("product"),
+            Path::new("wheel"),
+            None,
+        );
+        // The command's own settings, so that an inherited variable cannot hide a gap.
+        for (key, value) in guards::PINNED_RUNTIME_ENV {
+            assert!(
+                cmd.get_envs()
+                    .any(|(k, v)| k == key && v.is_some_and(|v| v == value)),
+                "observer command lacks {key}={value}"
+            );
+        }
+        guards::validate_child_env(&cmd).unwrap();
     }
 
     #[test]
