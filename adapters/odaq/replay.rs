@@ -1250,6 +1250,7 @@ fn load_stage_manifest(stage: &Path, expected_pin: &str) -> Result<Vec<Value>> {
 
 struct ReplayEnv {
     verifier_root: PathBuf,
+    build_commit: String,
     observers_root: PathBuf,
     expected_observer_sha: String,
     expected_product_sha: String,
@@ -1279,6 +1280,7 @@ impl ReplayEnv {
     fn live() -> Self {
         Self {
             verifier_root: PathBuf::from(env!("CARGO_MANIFEST_DIR")),
+            build_commit: env!("VERIFY2FMODEL_BUILD_COMMIT").to_owned(),
             observers_root: observer_root(),
             expected_observer_sha: candidate::PINNED_OBSERVER_SHA.to_owned(),
             expected_product_sha: candidate::PINNED_HISTORICAL_PRODUCT_SHA.to_owned(),
@@ -1417,7 +1419,9 @@ fn study(
 ) -> Result<Option<answers::Trial>> {
     let replay_start = Instant::now();
     let initial_provenance = if args.receipt_out.is_some() {
-        Some(env.observe_provenance(&args.product)?)
+        let observed = env.observe_provenance(&args.product)?;
+        candidate::check_build_commit(&env.build_commit, &observed.0)?;
+        Some(observed)
     } else {
         None
     };

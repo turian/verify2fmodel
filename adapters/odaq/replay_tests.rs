@@ -2317,6 +2317,7 @@ fn study_enforces_toctou_checkout_stability_and_writes_verified_release_receipt(
         acquire_seconds: 2.5,
     };
     let mut env = ReplayEnv::live();
+    env.build_commit = candidate::observe_verifier_sha(&verifier).unwrap();
     env.verifier_root = verifier.clone();
     env.observers_root = observers.clone();
     env.expected_observer_sha = obs_head.clone();
@@ -2346,6 +2347,24 @@ fn study_enforces_toctou_checkout_stability_and_writes_verified_release_receipt(
     pinned_env.provenance_hook = Some(Box::new(|| {
         Ok(("3".repeat(40), candidate::PINNED_OBSERVER_SHA.to_owned()))
     }));
+    // A binary built from another commit must not sign this checkout's name.
+    pinned_env.build_commit = "4".repeat(40);
+    let (rows_stale, expected_stale) = build_study_fixture(true);
+    let stale_obs = fake_study_observer(
+        None,
+        rows_stale,
+        expected_stale,
+        candidate::PINNED_HISTORICAL_PRODUCT_SHA.to_owned(),
+        PINNED_MCGILL.to_owned(),
+        || {},
+    );
+    let err = study(&args, None, stale_obs, &wheel_sha, Some(&cand), &pinned_env)
+        .err()
+        .expect("stale binary emitted a receipt")
+        .to_string();
+    assert!(err.contains("binary was built from"), "{err}");
+    assert!(!receipt_out.exists());
+    pinned_env.build_commit = "3".repeat(40);
     study(&args, None, full_obs, &wheel_sha, Some(&cand), &pinned_env).unwrap();
     let (digest, verified_doc) =
         receipt::verify_release_receipt_files(&receipt_out, Some(&sha_out)).unwrap();
