@@ -2065,6 +2065,57 @@ mod tests {
     }
 
     #[test]
+    fn a_passing_manual_run_cannot_hide_the_push_run() {
+        let (mut options, mut run, page) = fixture(&EXTRACTION);
+        run["event"] = json!("workflow_dispatch");
+        let mut pushed = run.clone();
+        pushed["id"] = json!(8);
+        pushed["event"] = json!("push");
+        let mut pushed_page = page.clone();
+        pushed_page["jobs"][0]["run_id"] = json!(8);
+        // The manual run is the newest. GitHub lists the push run only when asked for it.
+        let verdict = |options: &Options<'_>, pushed: Option<&Value>| {
+            let list = |id: Option<u64>| {
+                let runs: Vec<_> = id.into_iter().map(|id| json!({"id":id})).collect();
+                json!({ "workflow_runs": runs }).to_string()
+            };
+            check(options, |path, _| {
+                Ok(match path {
+                    "runs/7" => run.to_string(),
+                    "runs/7/attempts/2/jobs?per_page=100" => page.to_string(),
+                    "runs/8" => pushed.expect("no push run").to_string(),
+                    "runs/8/attempts/2/jobs?per_page=100" => pushed_page.to_string(),
+                    _ if path.starts_with("workflows/extraction.yml/runs?") => {
+                        match path.contains("&event=push&") {
+                            true => list(pushed.map(|_| 8)),
+                            false => list(Some(7)),
+                        }
+                    }
+                    _ => panic!("unexpected API path {path}"),
+                })
+            })
+            .unwrap()
+            .0
+        };
+        // Named with --run, as in the release runbook, or discovered.
+        for named in [Some(7), None] {
+            options.run = named;
+            assert_eq!(verdict(&options, None), PASS, "no push run, --run {named:?}");
+            assert_eq!(verdict(&options, Some(&pushed)), PASS, "--run {named:?}");
+            for (status, conclusion, expected) in [
+                ("completed", json!("failure"), FAIL),
+                ("completed", json!("cancelled"), BLOCKED),
+                ("in_progress", Value::Null, PENDING),
+            ] {
+                let mut pushed = pushed.clone();
+                pushed["status"] = json!(status);
+                pushed["conclusion"] = conclusion;
+                assert_eq!(verdict(&options, Some(&pushed)), expected, "{status} --run {named:?}");
+            }
+        }
+    }
+
+    #[test]
     fn extraction_requires_merged_revision_attempt_and_restoration() {
         let (mut options, mut run, mut page) = fixture(&EXTRACTION);
         assert_eq!(read(&options, &run, &page, None), PASS);
