@@ -11,7 +11,7 @@ frozen statements independently of these probes.
   identifier. We guard both single-letter and multi-letter misspelled names with
   `#guard_msgs` so re-enabling `autoImplicit` (or both options, as under Lean's
   defaults) fails elaboration; setting `relaxedAutoImplicit = true` alone has no
-  effect when `autoImplicit = false`, while `check_lakefile_at` still rejects it.
+  effect when `autoImplicit = false`, while `check_lake` still rejects it.
 * Hypothesis satisfiability and necessity: an inhabitant of each hypothesis and
   a counterexample without it (bound definitionally to the model statement via
   `propOf ... := rfl`).
