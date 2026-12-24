@@ -245,11 +245,12 @@ mod tests {
     fn nonfinite_bits_labelled_finite_are_rejected() {
         for x in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
             let planted = F64Obs {
-                value: None,
+                value: Some(x),
                 bits: format!("{:016x}", x.to_bits()),
                 kind: "finite".into(),
             };
-            assert!(planted.decode("planted").is_err(), "accepted {x} as finite");
+            let error = planted.decode("planted").expect_err("accepted as finite");
+            assert!(error.contains("disagrees with bits"), "{error}");
             let right = F64Obs::from_f64(x).decode("right").unwrap();
             assert_eq!(right.to_bits(), x.to_bits());
         }
