@@ -1157,6 +1157,18 @@ pub fn validate_f32le_pcm_bytes(
     Ok((min_s, max_s))
 }
 
+/// Receipt key for a WAV path relative to the stage root. The receipt is keyed by this string, so
+/// a name that is not UTF-8 is refused: converting it lossily can give two files the same key.
+pub(crate) fn stage_key(rel: &Path) -> Result<String, WavError> {
+    rel.components()
+        .map(|c| c.as_os_str().to_str())
+        .collect::<Option<Vec<_>>>()
+        .map(|parts| parts.join("/"))
+        .ok_or(WavError::InvalidStage {
+            reason: "WAV path is not valid UTF-8",
+        })
+}
+
 fn collect_wav_files(
     root: &Path,
     dir: &Path,
@@ -1194,12 +1206,7 @@ fn collect_wav_files(
                 .map_err(|_| WavError::InvalidStage {
                     reason: "path escaped stage root",
                 })?;
-            let rel_str = rel
-                .components()
-                .map(|c| c.as_os_str().to_string_lossy())
-                .collect::<Vec<_>>()
-                .join("/");
-            out.push((rel_str, path));
+            out.push((stage_key(rel)?, path));
         }
     }
     Ok(())
