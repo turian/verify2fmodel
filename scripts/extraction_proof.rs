@@ -285,7 +285,7 @@ fn prove() -> Result {
 
 /// A new folder's path outside the checkout: below it, Cargo takes a copy of
 /// `formal/rust` for a member of this workspace and refuses to build it.
-fn working_folder() -> Result<PathBuf, Failure> {
+fn working_folder() -> Result<PathBuf> {
     Ok(env::temp_dir()
         .canonicalize()
         .map_err(failed)?
