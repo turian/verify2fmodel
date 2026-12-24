@@ -289,7 +289,7 @@ The results are silently wrong, so we rate this critical, although the sequences
 ### torch2fmodel passes a gradient through a flat score at full scale
 
 - **Reference probe:** not applicable, because the McGill code has no derivatives.
-- **Effect (`MEASURED`, CPU):** we round predictions to PCM16, so every sample above `32767/32768` gives the same score. Releases `0.9.4` to `0.9.6` return an inward gradient there. The fixed version returns zero, the derivative of the score. At exactly `32767/32768` the score does change toward zero, and both versions return that slope.
+- **Effect (`MEASURED`, CPU):** we clamp predictions at the largest PCM16 value, so every sample above `32767/32768` gives the same score. Releases `0.9.4` to `0.9.6` return an inward gradient there. The fixed version returns zero, the derivative of the score. At exactly `32767/32768` the score does change toward zero, and both versions return that slope.
 - **Check:** [`later-derivative-claims`](../verification/later_derivatives.rs) requires both on the fixed version, with a planted mistake for each. The waveform-gradient check [selects the verdict by version](waveform-gradient.md#five-tracked-non-smooth-and-ste-surfaces).
 
 ### What changes when we include silence?
