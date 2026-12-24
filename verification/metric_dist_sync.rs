@@ -6,7 +6,7 @@ use super::*;
 pub(super) const VERSION: &str = "0.9.6";
 pub(super) const WHEEL: &str = "7fea34e7aa0f0e4c7074a2c9ff05ed06b271ae646525ae1cc4cdcc6f9e5ac12f";
 pub(super) const OBSERVER: &str =
-    "1b5e08178a5d86f1284bba3c011818e051b945db4bba72925ffe3e0289ed0b34";
+    "bb06000d4573dbbbb8c28fdb0505685bd895ac7e33babdf8807b8cb8fa82b00f";
 const RECIPE: &str = "metric-dist-sync-recipe-v1";
 pub(super) const OBSERVATION: &str = "metric-dist-sync-observation-v1";
 /// The releases whose wrong results we measured.
@@ -37,6 +37,9 @@ struct Rank {
     rejected: Option<String>,
     steps: [Outcome; 2],
     compute: Outcome,
+    /// A step, then rank 0's next step against rank 1's `compute()` after its
+    /// next batch was rejected. Both ranks have then made two `forward()` calls.
+    last: [Outcome; 2],
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
@@ -67,12 +70,11 @@ pub(super) fn recipe() -> Vec<u8> {
 }
 
 /// The means that the two ranks' scores give: both first batches, both second
-/// batches and all four.
-fn means(scores: &[[f64; 2]; 2]) -> Result<[f64; 3], String> {
+/// batches, all four, and rank 0's second batch with rank 1's first.
+fn means(scores: &[[f64; 2]; 2]) -> Result<[f64; 4], String> {
     let [[a0, a1], [b0, b1]] = *scores;
-    let means = [(a0 + b0) / 2.0, (a1 + b1) / 2.0, (a0 + a1 + b0 + b1) / 4.0];
-    let apart = |x: f64, y: f64| (x - y).abs() > APART;
-    if !(apart(means[0], means[1]) && apart(means[0], means[2]) && apart(means[1], means[2])) {
+    let means = [(a0 + b0) / 2.0, (a1 + b1) / 2.0, (a0 + a1 + b0 + b1) / 4.0, (a1 + b0) / 2.0];
+    if (0..4).any(|i| means[..i].iter().any(|other| (means[i] - other).abs() <= APART)) {
         return Err(format!(
             "scores: the means {means:?} are too close to tell apart"
         ));
@@ -109,7 +111,7 @@ fn refused(label: &str, seen: &Outcome) -> Result<(), String> {
 
 fn verdict(version: &str, seen: &Observed) -> Result<String, String> {
     let known = PUBLISHED.contains(&version);
-    let [first, second, all] = means(&seen.scores)?;
+    let [first, second, all, crossed] = means(&seen.scores)?;
     for (rank, observed) in seen.ranks.iter().enumerate() {
         // Without right matching calls, a broken probe could look like either result.
         for outcome in &observed.matched {
@@ -134,6 +136,14 @@ fn verdict(version: &str, seen: &Observed) -> Result<String, String> {
             refused(&labels[0], one)?;
             refused(&labels[1], two)?;
             refused(&labels[2], &observed.compute)?;
+        }
+        let [before, after] = &observed.last;
+        mean(&format!("rank {rank} step before the last batch"), before, first)?;
+        let label = format!("rank {rank} last call");
+        if known {
+            mean(&label, after, crossed)?;
+        } else {
+            refused(&label, after)?;
         }
     }
     Ok(if known {
@@ -172,7 +182,7 @@ pub(super) fn check(opts: &CheckCliOptions, buf: &str) -> Result<String, String>
     ))
 }
 
-/// Made-up scores with exact means: 20 for the first batches, 40 for the second.
+/// Made-up scores with exact means: 20 for the first batches, 55 for the second.
 fn planted_observed(known: bool) -> Observed {
     let value = |value: f64| Outcome {
         value: Some(value),
@@ -188,14 +198,18 @@ fn planted_observed(known: bool) -> Observed {
         matched: [value(20.0), value(20.0)],
         rejected: rejected.map(String::from),
         steps: if known {
-            [value(20.0), value(40.0)]
+            [value(20.0), value(55.0)]
         } else {
             [refusal.clone(), refusal.clone()]
         },
-        compute: if known { value(30.0) } else { refusal.clone() },
+        compute: if known { value(37.5) } else { refusal.clone() },
+        last: [
+            value(20.0),
+            if known { value(40.0) } else { refusal.clone() },
+        ],
     };
     Observed {
-        scores: [[10.0, 50.0], [30.0, 30.0]],
+        scores: [[10.0, 50.0], [30.0, 60.0]],
         ranks: [rank(None), rank(Some("ValueError"))],
     }
 }
@@ -240,6 +254,16 @@ pub(super) fn controls() -> Result<usize, String> {
             LATER,
             change(&|seen| seen.ranks[0].compute = wrong.ranks[0].compute.clone()),
             "rank 0 compute:",
+        ),
+        (
+            "a check that counts forward() calls alone",
+            LATER,
+            change(&|seen| {
+                for (rank, wrong) in seen.ranks.iter_mut().zip(&wrong.ranks) {
+                    rank.last = wrong.last.clone();
+                }
+            }),
+            "rank 0 last call:",
         ),
         (
             "a timeout in place of the refusal",
@@ -288,6 +312,6 @@ mod tests {
 
     #[test]
     fn planted_mistakes_are_rejected() {
-        assert_eq!(controls().unwrap(), 9);
+        assert_eq!(controls().unwrap(), 10);
     }
 }
