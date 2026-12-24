@@ -10,6 +10,7 @@ use std::process::ExitCode;
 
 mod capabilities;
 mod inputs;
+mod isolation;
 mod observations;
 mod scores;
 use Problem::*;
@@ -83,6 +84,7 @@ impl Index {
 struct Coverage {
     policy: Policy,
     seen: BTreeSet<String>,
+    isolated: bool,
     warnings: Vec<String>,
 }
 
@@ -92,6 +94,7 @@ impl Coverage {
             // JSON syntax is the portable subset of the shared YAML policy.
             policy: serde_json::from_str(include_str!("gpu-matrix.yaml")).expect("checked matrix"),
             seen: BTreeSet::new(),
+            isolated: false,
             warnings: Vec::new(),
         }
     }
@@ -199,8 +202,13 @@ fn run(args: &[String]) -> Check<()> {
     if !observations_only {
         // Neither product currently emits the remaining bound observations.
         // A successful partial replay must never silently open the release gate.
+        let devices = if coverage.isolated {
+            ""
+        } else {
+            "two L40S devices, "
+        };
         return Err(Blocked(format!(
-            "{} Full sweep requires a bound run, L40S ODAQ and sanitizer evidence, two L40S devices, old-runtime and driver-580 controls. Reuse unsupported.",
+            "{} Full sweep requires a bound run, L40S ODAQ and sanitizer evidence, {devices}old-runtime and driver-580 controls. Reuse unsupported.",
             observations::LIMIT
         )));
     }
