@@ -47,6 +47,11 @@ permissions:
   contents: read
   actions: read
 
+# A new push to a pull request cancels the older run. Every other event runs in full.
+concurrency:
+  group: verify-candidate-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 env:
   # A runner builds each tree once: skip incremental state, keep line tables for backtraces.
   CARGO_INCREMENTAL: "0"

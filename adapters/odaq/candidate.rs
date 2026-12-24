@@ -199,6 +199,17 @@ pub fn observe_verifier_sha(verifier_root: &Path) -> Result<String> {
     clean_git_head(verifier_root, "verify2fmodel")
 }
 
+/// The checkout names a receipt only when these binaries were built from it, cleanly.
+pub fn check_build_commit(built: &str, observed: &str) -> Result<()> {
+    if built != observed {
+        return Err(format!(
+            "binary was built from {built}, but the checkout is at {observed}; rebuild from a clean checkout"
+        )
+        .into());
+    }
+    Ok(())
+}
+
 pub fn observe_pinned_checkout(dir: &Path, expected_sha: &str, label: &str) -> Result<String> {
     let observed = clean_git_head(dir, label)?;
     if observed != expected_sha {

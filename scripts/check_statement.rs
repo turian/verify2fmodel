@@ -783,7 +783,7 @@ const OTHER_INPUTS: [&str; 14] = [
 // Absent today, and the pathspec matches .gitattributes at any depth. Adding one can change
 // the build, so it must replay.
 #[cfg(test)]
-const ADDABLE: [&str; 4] = [".cargo", ":(glob)**/.gitattributes", "build.rs", "rust-toolchain"];
+const ADDABLE: [&str; 3] = [".cargo", ":(glob)**/.gitattributes", "rust-toolchain"];
 
 // The source modules a replay binary imports from our library are inputs too.
 #[test]

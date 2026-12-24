@@ -46,7 +46,10 @@ retained frame we check the pooled probability Pc against 0.5. Only
 the first such frame. For the nearest nonzero distance on each side
 we report `k@frame`, with the first frame winning equal distances.
 A dash means no observation on that side. The distance in binary64
-lies in [2^k, 2^(k+1)). We use the same buckets for `d0` and `d100`,
+lies in [2^k, 2^(k+1)). It is the **rounded** `|Pc - 0.5|`: binary64 values
+just below 0.5 are 2⁻⁵⁴ apart, so for every `Pc ≤ 2⁻⁵⁵` the subtraction
+rounds to 0.5 and the row shares bucket −1 with `Pc = 0`. The replay requires
+its six rows to equal those [recorded here](records.rs). We use the same buckets for `d0` and `d100`,
 in score points, from the archived AudioLabs raw calibration to each
 clipping endpoint. Equality appears as `tie`.
 
