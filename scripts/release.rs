@@ -1989,7 +1989,7 @@ mod tests {
     }
 
     #[test]
-    fn the_boundary_workflow_runs_every_claim_binary() {
+    fn a_workflow_runs_every_claim_binary() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         let manifest: toml::Table = toml::from_str(include_str!("../Cargo.toml")).unwrap();
         let declared = manifest["bin"].as_array().unwrap().iter();
@@ -1997,11 +1997,15 @@ mod tests {
         let found = std::fs::read_dir(root.join("src/bin")).unwrap();
         let found = found
             .map(|file| file.unwrap().path().file_stem().unwrap().to_string_lossy().into_owned());
-        let workflow = include_str!("../.github/workflows/boundaries.yml");
+        // Claims that need a published wheel run in the pinned-claims workflow.
+        let workflows = [
+            include_str!("../.github/workflows/boundaries.yml"),
+            include_str!("../.github/workflows/pinned-claims.yml"),
+        ]
+        .concat();
         for name in declared.chain(found).filter(|name| name.ends_with("claims")) {
-            let command = format!("target/debug/{name}");
-            let runs = |line: &str| line.split_whitespace().next() == Some(command.as_str());
-            assert!(workflow.lines().any(runs), "boundaries.yml does not run {name}");
+            let path = format!("target/debug/{name}");
+            assert!(workflows.contains(&path), "no workflow runs {name}");
         }
     }
 
