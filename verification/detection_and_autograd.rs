@@ -49,6 +49,7 @@ const PINNED_INSTALLATION_HELPER_SHA256: &str =
 enum PinPolicy {
     PinnedRelease,
     WeightedRelease,
+    BatchedRelease,
     CandidateFormat,
 }
 
@@ -164,6 +165,11 @@ fn verify_provenance(
                 weighted_derivatives::VERSION,
                 weighted_derivatives::WHEEL,
                 weighted_derivatives::OBSERVER,
+            ),
+            PinPolicy::BatchedRelease => (
+                batched_derivatives::VERSION,
+                batched_derivatives::WHEEL,
+                batched_derivatives::OBSERVER,
             ),
             PinPolicy::PinnedRelease => (PINNED_VERSION, PINNED_WHEEL_SHA256, PINNED_OBSERVER_SHA256),
             PinPolicy::CandidateFormat => unreachable!(),
@@ -1137,6 +1143,7 @@ struct WeightedCaseSpec {
     expect_exact_zero: bool,
 }
 
+mod batched_derivatives;
 mod weighted_derivatives;
 
 impl WeightedCaseSpec {
@@ -4166,15 +4173,15 @@ fn run_weighted_mean_subnormal_controls() -> Result<usize, String> {
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
-        Some("inputs" | "weighted-inputs") => {
+        Some("inputs" | "weighted-inputs" | "batched-inputs") => {
             if args.len() != 1 {
                 eprintln!("Usage: detection-autograd-claims {}", args[0]);
                 return ExitCode::FAILURE;
             }
-            let bytes = if args[0] == "weighted-inputs" {
-                weighted_derivatives::recipe()
-            } else {
-                canonical_recipe_bytes()
+            let bytes = match args[0].as_str() {
+                "weighted-inputs" => weighted_derivatives::recipe(),
+                "batched-inputs" => batched_derivatives::recipe(),
+                _ => canonical_recipe_bytes(),
             };
             let stdout = io::stdout();
             let mut lock = stdout.lock();
@@ -4184,7 +4191,7 @@ fn main() -> ExitCode {
             }
             ExitCode::SUCCESS
         }
-        Some("check" | "weighted-check") => {
+        Some("check" | "weighted-check" | "batched-check") => {
             let flags: Vec<&str> = args[1..].iter().map(String::as_str).collect();
             let opts = match parse_check_args(&flags) {
                 Ok(parsed) => parsed,
@@ -4200,10 +4207,10 @@ fn main() -> ExitCode {
                     return ExitCode::FAILURE;
                 }
             };
-            let result = if args[0] == "weighted-check" {
-                weighted_derivatives::check(&opts, &buf)
-            } else {
-                run_check_with_options(&opts, &buf)
+            let result = match args[0].as_str() {
+                "weighted-check" => weighted_derivatives::check(&opts, &buf),
+                "batched-check" => batched_derivatives::check(&opts, &buf),
+                _ => run_check_with_options(&opts, &buf),
             };
             match result {
                 Ok(msg) => {
@@ -4221,7 +4228,9 @@ fn main() -> ExitCode {
                 eprintln!("Usage: detection-autograd-claims --controls");
                 return ExitCode::FAILURE;
             }
-            match run_planted_controls() {
+            let count = run_planted_controls()
+                .and_then(|count| Ok(count + batched_derivatives::controls()?));
+            match count {
                 Ok(count) => {
                     println!(
                         "PASS detection-autograd-claims baseline and {count} planted negative controls passed"
@@ -4236,7 +4245,7 @@ fn main() -> ExitCode {
         }
         _ => {
             eprintln!(
-                "Usage: detection-autograd-claims <inputs|check [--wheel <path>|--wheel-sha256 <hex>] [--observer <path>|--observer-sha256 <hex> --installation-sha256 <hex>] [--allow-candidate-pins]|weighted-inputs|weighted-check --wheel <path> --observer <path>|--controls>"
+                "Usage: detection-autograd-claims <inputs|check [--wheel <path>|--wheel-sha256 <hex>] [--observer <path>|--observer-sha256 <hex> --installation-sha256 <hex>] [--allow-candidate-pins]|weighted-inputs|weighted-check --wheel <path> --observer <path>|batched-inputs|batched-check --wheel <path> --observer <path>|--controls>"
             );
             ExitCode::FAILURE
         }

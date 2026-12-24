@@ -9,6 +9,7 @@ on:
       - rust-toolchain.toml
       - verification/detection_and_autograd.rs
       - verification/weighted_derivatives.rs
+      - verification/batched_derivatives.rs
       - verification/metric_state.rs
       - verification/observation_input.rs
       - verification/records.rs
@@ -239,3 +240,38 @@ jobs:
           "$verifier" inputs |
           env/bin/python -I "$observer" --wheel "$wheel" |
           "$verifier" check --wheel "$wheel" --observer "$observer"
+      - name: Get the separately pinned batched-derivative observer
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: turian/torch2fmodel
+          ref: 059c102508a4492e29ddb7880c50f245fa772dd3
+          path: batched-observer
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /experiments/verification/batched_derivatives.py
+            /experiments/verification/installation.py
+          persist-credentials: false
+      - name: Check the published 0.9.6 wheel and the batched-derivative observer
+        working-directory: ${{ runner.temp }}
+        run: >-
+          curl --proto '=https' --proto-redir '=https' -fsS --retry 2 -o wheel/torch2fmodel-0.9.6-py3-none-any.whl https://files.pythonhosted.org/packages/e8/f0/2374019866d681cf9299f2434d2a605d72f42a65fdf19a66af97dea31d73/torch2fmodel-0.9.6-py3-none-any.whl &&
+          echo '7fea34e7aa0f0e4c7074a2c9ff05ed06b271ae646525ae1cc4cdcc6f9e5ac12f  wheel/torch2fmodel-0.9.6-py3-none-any.whl' | sha256sum --strict --check &&
+          cd "$GITHUB_WORKSPACE/batched-observer" &&
+          printf '%s\n'
+          '67b85574437f2a0ca4f654de2f81aea10149e58232cd2109116c8bc1bee4c65d  experiments/verification/batched_derivatives.py'
+          'de559a0d4ebe18dd8a2679a06103b7219a89e2d330f520d08c79266810608b5b  experiments/verification/installation.py' |
+          sha256sum --strict --check &&
+          cd "$RUNNER_TEMP" &&
+          uv pip install --python env/bin/python --no-deps --no-index --reinstall wheel/torch2fmodel-0.9.6-py3-none-any.whl
+      - name: Replay second derivatives with a batched backward, a known failure in 0.9.6
+        working-directory: ${{ runner.temp }}
+        env:
+          TORCH2FMODEL_EXPECTED_VERSION: "0.9.6"
+        run: >-
+          set -o pipefail &&
+          wheel="wheel/torch2fmodel-0.9.6-py3-none-any.whl" &&
+          observer="$GITHUB_WORKSPACE/batched-observer/experiments/verification/batched_derivatives.py" &&
+          verifier="$GITHUB_WORKSPACE/verifier/target/debug/detection-autograd-claims" &&
+          "$verifier" batched-inputs |
+          env/bin/python -I "$observer" --wheel "$wheel" |
+          "$verifier" batched-check --wheel "$wheel" --observer "$observer"
