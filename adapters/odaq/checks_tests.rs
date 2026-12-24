@@ -518,7 +518,20 @@ fn calibration_rejects_matching_inconsistent_scores_and_bounds_rounding() {
         "calibration"
     );
 
-    // Binary64 rounding allowance: 5e-13 <= CALIBRATION_TOLERANCE passes; 2e-12 > 1e-12 fails.
+    // The allowance is exclusive. At R(M, A) = 0 the difference is the raw score itself.
+    let at_zero = |raw: f64| {
+        json!({"avg_mod_diff_1b": EXACT_ZERO_MOD, "adb_b": EXACT_ZERO_ADB,
+               "raw": raw, "clipped": raw})
+    };
+    check_score_calibration(&at_zero(CALIBRATION_TOLERANCE.next_down())).unwrap();
+    assert_eq!(
+        check_score_calibration(&at_zero(CALIBRATION_TOLERANCE))
+            .unwrap_err()
+            .to_string(),
+        "calibration"
+    );
+
+    // Binary64 rounding allowance: 5e-13 passes and 2e-12 fails.
     let within_rounding = row(
         pair,
         &json!({
@@ -689,6 +702,24 @@ fn physical_schedule_validation_rejects_impossible_schedules() {
             &reads_2,
             1024,
             &json!(detected_578),
+        )
+        .unwrap_err()
+        .to_string(),
+        "physical bounds"
+    );
+
+    // Consistent operands that retain no frame: warmup and stop are both 1.
+    assert_eq!(
+        validate_physical_schedule(
+            4096,
+            Some(&json!([2, 4096])),
+            &json!([1024, 2046]),
+            &json!(1),
+            &json!([]),
+            Some(&json!(1)),
+            &json!([[0, 0, -1]]),
+            0,
+            &json!([]),
         )
         .unwrap_err()
         .to_string(),
@@ -907,21 +938,21 @@ fn calibration_rejects_overflow_hidden_by_the_quotient() {
 
 #[test]
 fn physical_schedule_rejects_a_start_after_the_end() {
-    // Both bounds give warmup 1 and stop 1, so every other field agrees.
-    let check = |bounds: Value| {
-        validate_physical_schedule(
-            2048,
-            None,
-            &bounds,
-            &json!(1),
-            &json!([]),
-            Some(&json!(1)),
-            &json!([[0, 0, -1]]),
-            0,
-            &json!([]),
-        )
-    };
-    check(json!([1024, 2046])).unwrap();
-    let error = check(json!([2047, 1023])).unwrap_err();
+    // Reversed bounds also retain no frame. The witness shows which rule fired.
+    let bounds = json!([2047, 1023]);
+    let error = validate_physical_schedule(
+        2048,
+        None,
+        &bounds,
+        &json!(1),
+        &json!([]),
+        Some(&json!(1)),
+        &json!([[0, 0, -1]]),
+        0,
+        &json!([]),
+    )
+    .unwrap_err();
     assert_eq!(error.to_string(), "physical bounds");
+    let witness = error.downcast_ref::<Divergence>().unwrap();
+    assert_eq!(witness._operands, (json!(2047), bounds));
 }

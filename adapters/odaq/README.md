@@ -15,6 +15,8 @@ For a synthetic check without recordings we dispatch the
 `noncommercial_research=false` and `extend=false`. We run the Rust driver
 [`replay_odaq`](replay.rs) with `--check-wheel-only` to check the installation,
 scalar and batch calls, regrouping and rejection of altered observations.
+The synthetic check has no stage manifest, so it checks each schedule against
+the sample counts that the observer reports.
 On verifier PRs touching the installed replay or ODAQ code, the [archive
 job](../../.github/workflows/verify-candidate.yml) runs the same synthetic
 controls on the restored development wheel. This step needs no ODAQ audio.
