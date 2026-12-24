@@ -108,21 +108,41 @@ fn norm(v: impl Iterator<Item = f64>) -> f64 {
     v.map(|x| x * x).sum::<f64>().sqrt()
 }
 
+/// How a claim failed: the message, and the size of the error. A NaN has no size, so we
+/// count the NaN values instead. A probe that raised has no size at all.
+#[derive(Debug)]
+struct Wrong {
+    reason: String,
+    size: Option<f64>,
+}
+
+impl From<String> for Wrong {
+    fn from(reason: String) -> Self {
+        Wrong { reason, size: None }
+    }
+}
+
+fn sized(got: &[f64], size: f64, reason: String) -> Wrong {
+    let nan = got.iter().filter(|x| x.is_nan()).count();
+    Wrong { reason, size: Some(if nan == 0 { size } else { nan as f64 }) }
+}
+
 /// Reject NaN, a relative error above `limit`, and a comparison with nothing to see.
-fn near(got: &[f64], want: &[f64], limit: f64) -> Result<()> {
+fn near(got: &[f64], want: &[f64], limit: f64) -> std::result::Result<(), Wrong> {
     let size = norm(want.iter().copied());
     let error = norm(got.iter().zip(want).map(|(a, b)| a - b)) / size;
     if got.len() == want.len() && size > 1e-3 && error <= limit {
         return Ok(());
     }
-    Err(format!("expected {want:?}, observed {got:?}, relative error {error:.1e}"))
+    Err(sized(got, error, format!("expected {want:?}, observed {got:?}, relative error {error:.1e}")))
 }
 
-fn exactly(got: &[f64], want: &[f64]) -> Result<()> {
+fn exactly(got: &[f64], want: &[f64]) -> std::result::Result<(), Wrong> {
     if got.len() == want.len() && got.iter().zip(want).all(|(a, b)| (a - b).abs() <= 1e-12) {
         return Ok(());
     }
-    Err(format!("expected {want:?}, observed {got:?}"))
+    let largest = got.iter().zip(want).fold(0.0_f64, |m, (a, b)| m.max((a - b).abs()));
+    Err(sized(got, largest, format!("expected {want:?}, observed {got:?}")))
 }
 
 fn slope(plus: &[f64], minus: &[f64]) -> Vec<f64> {
@@ -173,28 +193,38 @@ const LOUDER: &str = "detection, reverse over forward";
 const EXTREME: &str = "detection at extreme excitations";
 const FULL_SCALE: &str = "full-scale gradients";
 
-/// Each claim and part of the message that 0.9.6 must give.
-const CLAIMS: [(&str, &str); 12] = [
-    (JVP, "relative error"),
-    (REVERSE, "relative error"),
-    (FORWARD, "relative error"),
-    (FIRST, "raised level.has_value()"),
-    (THIRDS[0], "expected"),
-    (THIRDS[1], "expected"),
-    (THIRDS[2], "expected"),
-    (MINIMUM, "expected"),
-    (POWER_MINIMUM, "relative error"),
-    (LOUDER, "NaN"),
-    (EXTREME, "NaN"),
-    (FULL_SCALE, "expected a zero gradient"),
+/// Each claim, part of the message that 0.9.6 must give, and the size of its error as we
+/// measured it on CPU. See `Wrong` for what a size counts.
+const CLAIMS: [(&str, &str, Option<f64>); 12] = [
+    (JVP, "relative error", Some(3.6e-2)),
+    (REVERSE, "relative error", Some(1.4e-2)),
+    (FORWARD, "relative error", Some(1.7e-1)),
+    (FIRST, "raised level.has_value()", None),
+    (THIRDS[0], "expected", Some(12.0)),
+    (THIRDS[1], "expected", Some(12.0)),
+    (THIRDS[2], "expected", Some(12.0)),
+    (MINIMUM, "expected", Some(173.05)),
+    (POWER_MINIMUM, "relative error", Some(4.8e-2)),
+    (LOUDER, "NaN", Some(2.0)),
+    (EXTREME, "NaN", Some(2.0)),
+    (FULL_SCALE, "expected a zero gradient", Some(8.85754575563314e-3)),
 ];
+
+/// The measured sizes have two or more digits. Allow them to move by 5%.
+fn same_size(seen: Option<f64>, measured: Option<f64>) -> bool {
+    match (seen, measured) {
+        (Some(seen), Some(measured)) => (seen - measured).abs() <= 0.05 * measured,
+        (None, None) => true,
+        _ => false,
+    }
+}
 
 /// Values that were right in 0.9.6 too. A broken probe must not look like a known failure.
 fn sound(r: &Results) -> Result<()> {
     let gradients = rows(r, "score gradients", 2, 3)?;
     let products = rows(r, "score products", 6, 3)?;
     near(&middle(&products), &slope(&gradients[0], &gradients[1]), NEAR)
-        .map_err(|e| format!("ordinary second derivative: {e}"))?;
+        .map_err(|e| format!("ordinary second derivative: {}", e.reason))?;
     let scores = rows(r, "full-scale scores", 2, 3)?;
     if scores[0].iter().any(|s| *s != scores[0][0]) {
         return Err(format!("the score is not flat above the largest PCM16 value: {:?}", scores[0]));
@@ -204,7 +234,7 @@ fn sound(r: &Results) -> Result<()> {
     let [at, one, two] = scores[1][..] else { unreachable!() };
     let inward = (3.0 * at - 4.0 * one + two) / (2.0 * FULL_SCALE_STEP);
     near(&rows(r, FULL_SCALE, 1, 2)?[0][1..], &[inward], 1e-5)
-        .map_err(|e| format!("gradient at the largest PCM16 value: {e}"))
+        .map_err(|e| format!("gradient at the largest PCM16 value: {}", e.reason))
 }
 
 /// The Hessian times v at the central point, from the six points around it.
@@ -212,7 +242,7 @@ fn middle(products: &[Vec<f64>]) -> Vec<f64> {
     products[0].iter().zip(&products[1]).map(|(a, b)| (a + b) / 2.0).collect()
 }
 
-fn claim(name: &str, r: &Results) -> Result<()> {
+fn claim(name: &str, r: &Results) -> std::result::Result<(), Wrong> {
     let products = rows(r, "score products", 6, 3)?;
     match name {
         JVP => {
@@ -257,7 +287,8 @@ fn claim(name: &str, r: &Results) -> Result<()> {
         FULL_SCALE => {
             let clamped = rows(r, name, 1, 2)?[0][0];
             if clamped == 0.0 { return Ok(()); }
-            Err(format!("expected a zero gradient where the score is flat, observed {clamped}"))
+            let reason = format!("expected a zero gradient where the score is flat, observed {clamped}");
+            Err(sized(&[clamped], clamped.abs(), reason))
         }
         _ => {
             let want: Vec<f64> =
@@ -269,14 +300,18 @@ fn claim(name: &str, r: &Results) -> Result<()> {
 
 fn verdict(known_wrong: bool, results: &Results) -> Result<()> {
     sound(results)?;
-    for (name, symptom) in CLAIMS {
+    for (name, symptom, measured) in CLAIMS {
         match (known_wrong, claim(name, results)) {
             (false, Ok(())) => {}
-            (true, Err(reason)) if reason.contains(symptom) => {
+            (true, Err(Wrong { reason, size }))
+                if reason.contains(symptom) && same_size(size, measured) =>
+            {
                 println!("known failure, {name}: {}", reason.chars().take(200).collect::<String>());
             }
-            (false, Err(reason)) => return Err(format!("{name}: {reason}")),
-            (true, Err(reason)) => return Err(format!("{name}: failed in a new way: {reason}")),
+            (false, Err(Wrong { reason, .. })) => return Err(format!("{name}: {reason}")),
+            (true, Err(Wrong { reason, size })) => {
+                return Err(format!("{name}: failed in a new way, size {size:?}: {reason}"));
+            }
             (true, Ok(())) => return Err(format!("{name}: 0.9.6 no longer shows its known failure")),
         }
     }
@@ -400,6 +435,21 @@ mod tests {
         assert!(near(&[0.0], &[0.0], NEAR).is_err());
         assert!(near(&[f64::NAN], &[1.0], NEAR).is_err());
         assert!(exactly(&[f64::NAN], &[0.0]).is_err());
+    }
+
+    #[test]
+    fn a_known_failure_keeps_its_size() {
+        // The same kind of message at twice the error is a new failure.
+        let measured = near(&[1.036], &[1.0], NEAR).unwrap_err();
+        assert!(same_size(measured.size, Some(3.6e-2)));
+        let worse = near(&[1.072], &[1.0], NEAR).unwrap_err();
+        assert!(worse.reason.contains("relative error"));
+        assert!(!same_size(worse.size, Some(3.6e-2)));
+        let thirds = exactly(&[0.0, -14.0], &[0.0, -2.0]).unwrap_err();
+        assert!(same_size(thirds.size, Some(12.0)) && !same_size(thirds.size, Some(101.0)));
+        let one = near(&[f64::NAN, 1.0], &[1.0, 1.0], NEAR).unwrap_err();
+        assert!(same_size(one.size, Some(1.0)) && !same_size(one.size, Some(2.0)));
+        assert!(!same_size(None, Some(2.0)) && !same_size(Some(2.0), None));
     }
 
     #[test]
