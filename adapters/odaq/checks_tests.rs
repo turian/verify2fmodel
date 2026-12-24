@@ -851,3 +851,77 @@ fn physical_schedule_validation_rejects_impossible_schedules() {
         "physical detected"
     );
 }
+
+#[test]
+fn inventory_rejects_a_missing_digest_and_each_wrong_distinct_count() {
+    let pairs = pairs();
+    let pilot = [0, 5, 90, 193].map(|i| pairs[i].clone());
+    replay_plan(&pairs, &pilot, false).unwrap();
+    // Trials 1 and 195 share PCM. Each change breaks exactly one inventory rule.
+    for (field, value, trials) in [
+        ("estimate_sha256", Value::Null, vec![1, 195]), // still 194 pairs, 22 references
+        ("estimate_sha256", json!("extra"), vec![195]), // 195 pairs, 22 references
+        ("reference_sha256", json!("extra"), vec![1, 195]), // 194 pairs, 23 references
+    ] {
+        let mut changed = pairs.clone();
+        for i in trials {
+            changed[i][field] = value.clone();
+        }
+        let error = replay_plan(&changed, &pilot, false).unwrap_err();
+        assert_eq!(error.to_string(), "unexpected PCM inventory", "{field}={value}");
+    }
+}
+
+#[test]
+fn negative_controls_require_the_intended_rejection() {
+    let pairs = pairs();
+    let scores = calibrated_scores(1.5, 2.5);
+    let mut first = row(&pairs[0], &scores);
+    // Without bounds, the shortened frame list is rejected for the wrong reason.
+    first.as_object_mut().unwrap().remove("bounds");
+    let error = controls(&first, &row(&pairs[1], &scores)).unwrap_err();
+    assert_eq!(error.to_string(), "wrong negative control");
+}
+
+#[test]
+fn clip_branch_is_checked_in_both_directions_at_100() {
+    let pair = &pairs()[0];
+    let at = row(pair, &calibrated_scores(EXACT_HUNDRED_MOD, EXACT_HUNDRED_ADB));
+    let below = row(pair, &calibrated_scores(EXACT_HUNDRED_MOD, EXACT_HUNDRED_ADB + 1e-12));
+    compare(&at, &at).unwrap();
+    for (expected, actual) in [(&at, &below), (&below, &at)] {
+        assert_eq!(compare(expected, actual).unwrap_err().to_string(), "clip branch");
+    }
+}
+
+#[test]
+fn calibration_rejects_overflow_hidden_by_the_quotient() {
+    // The squared offset overflows, yet 56.1345 / infinity leaves a finite score.
+    assert!((0.0282_f64 * 1e200).is_finite());
+    assert_eq!(april_2020_raw(1e200, 2.5), None);
+    let raw = 86.3515 - 27.1451 * 2.5;
+    let scores = json!({"avg_mod_diff_1b": 1e200, "adb_b": 2.5, "raw": raw, "clipped": raw});
+    let error = check_score_calibration(&scores).unwrap_err();
+    assert_eq!(error.to_string(), "calibration");
+}
+
+#[test]
+fn physical_schedule_rejects_a_start_after_the_end() {
+    // Both bounds give warmup 1 and stop 1, so every other field agrees.
+    let check = |bounds: Value| {
+        validate_physical_schedule(
+            2048,
+            None,
+            &bounds,
+            &json!(1),
+            &json!([]),
+            Some(&json!(1)),
+            &json!([[0, 0, -1]]),
+            0,
+            &json!([]),
+        )
+    };
+    check(json!([1024, 2046])).unwrap();
+    let error = check(json!([2047, 1023])).unwrap_err();
+    assert_eq!(error.to_string(), "physical bounds");
+}
