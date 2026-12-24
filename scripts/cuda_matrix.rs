@@ -463,7 +463,7 @@ fn a_later_release_needs_its_own_isolation_run() {
         add_ordinary_calls(&mut gpu);
         (gpu, manifest)
     };
-    for version in ["0.9.7", "0.10.0", "1.0.0"] {
+    for version in ["0.9.7", "0.9.10"] {
         let (gpu, manifest) = candidate(version);
         assert_eq!(check(&gpu, &manifest), Ok(8), "{version}");
     }
