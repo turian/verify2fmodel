@@ -91,6 +91,20 @@ jobs:
       - name: Test the archive reader
         working-directory: verifier
         run: cargo test --locked --bin bundle
+      - name: Check the archive reader on every published archive
+        if: github.repository == 'turian/verify2fmodel'
+        working-directory: verifier
+        env:
+          PUBLISHED_ARCHIVES: ${{ runner.temp }}/published
+        run: |
+          for version in 0.9.{0..6}; do
+            base=https://files.pythonhosted.org/packages
+            curl --proto '=https' --proto-redir '=https' -fsSL --retry 2 --output-dir "$PUBLISHED_ARCHIVES" --create-dirs \
+              -O "$base/py3/t/torch2fmodel/torch2fmodel-$version-py3-none-any.whl" \
+              -O "$base/source/t/torch2fmodel/torch2fmodel-$version.tar.gz"
+          done
+          cargo test --locked --bin bundle -- --ignored --exact tests::every_published_archive_passes | tee "$RUNNER_TEMP/published.log"
+          grep -F "1 passed" "$RUNNER_TEMP/published.log"
       - name: Stage the portable checker for offline replay
         run: install -D -t "$RUNNER_TEMP/replay" verifier/target/debug/portable-check
       - name: Compile the installed-wheel reader

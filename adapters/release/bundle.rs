@@ -11,6 +11,7 @@ pub(crate) fn validate_cpu_evidence(evidence: &serde_json::Value) -> std::result
     cpu_evidence::validate(&evidence["reference_cpu"])
 }
 
+use flate2::bufread::DeflateDecoder;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -702,7 +703,7 @@ fn check_eocd_tail(data: &[u8], cd_start: usize, cd_end: usize, require_eof: boo
             .and_then(|end| data.get(cd_end..end))
             .ok_or(invalid)?;
         let eocd64_size = usize::try_from(le_u64(eocd64, 4)).map_err(|_| invalid)?;
-        if eocd64_size < 44 {
+        if eocd64_size != 44 {
             return Err(invalid.into());
         }
         let eocd64_cd_size = le_u64(eocd64, 40);
@@ -785,6 +786,14 @@ fn check_headers(zip: &mut Archive<'_>, data: &[u8]) -> Result<()> {
 
 fn check_wheel_headers(zip: &mut Archive<'_>, data: &[u8]) -> Result<()> {
     check_archive_headers(zip, data, true)
+}
+
+/// Whether `raw` is exactly one Deflate stream that expands to `size` bytes.
+fn deflate_fills(raw: &[u8], size: u64) -> bool {
+    let mut stream = DeflateDecoder::new(raw);
+    std::io::copy(&mut stream.by_ref().take(size.saturating_add(1)), &mut std::io::sink())
+        .is_ok_and(|written| written == size)
+        && stream.total_in() == raw.len() as u64
 }
 
 fn check_archive_headers(zip: &mut Archive<'_>, data: &[u8], strict_wheel: bool) -> Result<()> {
@@ -894,10 +903,14 @@ fn check_archive_headers(zip: &mut Archive<'_>, data: &[u8], strict_wheel: bool)
                 return Err("artifact members: mismatched local and central ZIP headers".into());
             }
             let comp_len = usize::try_from(member.compressed_size())?;
-            local_pos = local_extra_start
+            let data_start = local_extra_start
                 .checked_add(local_extra_len)
-                .and_then(|n| n.checked_add(comp_len))
                 .ok_or(invalid)?;
+            local_pos = data_start.checked_add(comp_len).ok_or(invalid)?;
+            let stream = data.get(data_start..local_pos).ok_or(invalid)?;
+            if local_method == 8 && !deflate_fills(stream, member.size()) {
+                return Err("artifact members: Deflate stream does not fill its entry".into());
+            }
         }
         cd_pos = central_extra_start
             .checked_add(central_extra_len)
@@ -2998,6 +3011,15 @@ metrics = ["torchmetrics>=1.7"]
             "duplicate or inconsistent ZIP entry",
         );
 
+        // Our producers write only the fixed 44-byte form of this record.
+        let mut extended = zip64.clone();
+        extended.splice(cd_end + 56..cd_end + 56, *b"hidden");
+        extended[cd_end + 4..cd_end + 12].copy_from_slice(&50_u64.to_le_bytes());
+        rejected(
+            check_eocd_tail(&extended, cd_start, cd_end, true),
+            "duplicate or inconsistent ZIP entry",
+        );
+
         // Trailing bytes after a ZIP64 EOCD32 record are rejected.
         let mut trailing = zip64;
         trailing.extend_from_slice(b"TAIL");
@@ -3015,6 +3037,75 @@ metrics = ["torchmetrics>=1.7"]
             CANDIDATE.check_wheel(wheel_path, &fake_sentinel),
             "duplicate or inconsistent ZIP entry",
         );
+        Ok(())
+    }
+
+    #[test]
+    fn wheel_requires_each_deflate_stream_to_fill_its_entry() -> Result<()> {
+        let base = custom_wheel(&[], &[("torch2fmodel/mod.py", b"x = 1\n")], None)?;
+        CANDIDATE.check_wheel(Path::new(WHEEL), &base)?;
+        let last = {
+            let mut zip = ZipArchive::new(Cursor::new(&base))?;
+            let member = zip.by_index_raw(zip.len() - 1)?;
+            (
+                usize::try_from(member.header_start())?,
+                usize::try_from(member.central_header_start())?,
+            )
+        };
+        for hidden in [&b"x"[..], b"hidden"] {
+            // Extend the last entry over the inserted bytes in both of its headers.
+            let mut wheel = insert_gap_before_cd(&base, hidden)?;
+            for at in [last.0 + 18, last.1 + hidden.len() + 20] {
+                let size = le_u32(&wheel, at) + u32::try_from(hidden.len())?;
+                wheel[at..at + 4].copy_from_slice(&size.to_le_bytes());
+            }
+            // Isolate our span check from the ZIP library's own checks.
+            let mut zip = ZipArchive::new(Cursor::new(&wheel))?;
+            zip.validate_header_consistency()?;
+            std::io::copy(&mut zip.by_index(zip.len() - 1)?, &mut std::io::sink())?;
+            rejected(
+                CANDIDATE.check_wheel(Path::new(WHEEL), &wheel),
+                "Deflate stream does not fill its entry",
+            );
+        }
+        Ok(())
+    }
+
+    const PUBLISHED: &str = "\
+391fed8fa1bcb22439f8a30185ad85dbd3b9905523fa1c79abef211e6c847da3  torch2fmodel-0.9.0-py3-none-any.whl
+051fba38d0fe7a51f2e591411d7d7477cc75ae368a9059ebc7f1a915af916751  torch2fmodel-0.9.0.tar.gz
+1d6c42bcde8a061b7a1b1e256d34a9f75c0db0b31b5e5367ce8e32d588b4e6bd  torch2fmodel-0.9.1-py3-none-any.whl
+7c4f0070fb6d06f4da0d9d0f5a269a4bcc7456f1943681425284ddfe60b99767  torch2fmodel-0.9.1.tar.gz
+125929cfc4f46159ed3c1b617e8fc21ddd361c491398169fc177af84ed03485c  torch2fmodel-0.9.2-py3-none-any.whl
+6f153c30e9e031589e1aeea479c63450274a6f773907b0f46665e3795e108a8b  torch2fmodel-0.9.2.tar.gz
+7736d69ba44db47e79dc892a689c0ed859e793ab695ab39cba74f3a30252fc46  torch2fmodel-0.9.3-py3-none-any.whl
+0695d445c6e61994c63d5feccdec92ba256fee6602ba649e5d6cf8321f5bfe72  torch2fmodel-0.9.3.tar.gz
+f018d40a87f03df919d33bddb0cec54a3fdb2ea3399ac9ef06c9a7a0d6193d6c  torch2fmodel-0.9.4-py3-none-any.whl
+58c8241d45970b82fe8b81d8e1d06dc1712d9f46f8037f74e5880e63545fb0f7  torch2fmodel-0.9.4.tar.gz
+2989e0cf7995253ff23c9b40abcc4ab5854bfa5f2ab65affb3e8aefc470c93f2  torch2fmodel-0.9.5-py3-none-any.whl
+b115c17eaefba544a23b1c4dd56211476ca86916ec1c81766a822bf35e7aab5c  torch2fmodel-0.9.5.tar.gz
+7fea34e7aa0f0e4c7074a2c9ff05ed06b271ae646525ae1cc4cdcc6f9e5ac12f  torch2fmodel-0.9.6-py3-none-any.whl
+262ea57f54d0012d49f16189daa9c216b90b572f4b60e7fb4960e97dc905e869  torch2fmodel-0.9.6.tar.gz";
+
+    // verify-candidate.yml downloads these files. Rejecting one would block a release.
+    #[test]
+    #[ignore = "needs PUBLISHED_ARCHIVES, a directory holding every published archive"]
+    fn every_published_archive_passes() -> Result<()> {
+        let dir = env::var_os("PUBLISHED_ARCHIVES").ok_or("PUBLISHED_ARCHIVES is unset")?;
+        for line in PUBLISHED.lines() {
+            let (pin, name) = line.split_once("  ").ok_or("invalid pin")?;
+            let raw = fs::read(Path::new(&dir).join(name))?;
+            expect_sha(name, &raw, pin)?;
+            let version = name.split('-').nth(1).ok_or("missing version")?;
+            if name.ends_with(".whl") {
+                Release(version)
+                    .check_wheel(Path::new(name), &raw)
+                    .map_err(|error| format!("{name}: {error}"))?;
+            } else if name == SDIST {
+                // The source archive reader admits only the current version.
+                check_sdist(&raw)?;
+            }
+        }
         Ok(())
     }
 
