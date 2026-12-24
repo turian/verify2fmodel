@@ -14,7 +14,13 @@ For a synthetic check without recordings we dispatch the
 [ODAQ workflow](../../.github/workflows/odaq.yml) with `wheel_only=true`,
 `noncommercial_research=false` and `extend=false`. We run the Rust driver
 [`replay_odaq`](replay.rs) with `--check-wheel-only` to check the installation,
-scalar and batch calls, regrouping and rejection of altered observations.
+scalar and batch calls, synthetic regrouping and rejection of altered observations.
+The regrouping scores two lanes, then the third, and compares scalar with scalar
+and batch with batch. It is our own grouping of three fixtures of one length,
+so it says nothing about the study's batches or about mixed lengths.
+A rejected comparison keeps its row position and both operands in the worker's
+memory. Only the field name is printed. We write neither operand to disk or logs,
+and they are gone when the process exits.
 The synthetic check has no stage manifest, so it checks each schedule against
 the sample counts that the observer reports.
 On verifier PRs touching the installed replay or ODAQ code, the [archive
