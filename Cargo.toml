@@ -104,6 +104,10 @@ name = "metric-state-claims"
 path = "verification/metric_state.rs"
 
 [[bin]]
+name = "metric-merge-transform-claims"
+path = "verification/metric_merge_transforms.rs"
+
+[[bin]]
 name = "constant-table-claims"
 path = "verification/constant_tables.rs"
 

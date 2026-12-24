@@ -1,0 +1,88 @@
+name: Replay subclass merge and torch.func metric claims
+on:
+  workflow_dispatch:
+  pull_request:
+    paths: &inputs
+      - .github/workflows/metric-merge-transforms.yml
+      - Cargo.toml
+      - Cargo.lock
+      - rust-toolchain.toml
+      - verification/metric_merge_transforms.rs
+      - verification/observation_input.rs
+      - verification/records.rs
+  push:
+    branches: [main]
+    paths: *inputs
+permissions:
+  contents: read
+concurrency:
+  group: "${{ github.workflow }}-${{ github.ref }}"
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+jobs:
+  metric-merge-transforms:
+    name: Replay subclass merge and torch.func metric claims
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
+    env:
+      RUSTUP_AUTO_INSTALL: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: verifier
+          persist-credentials: false
+      - name: Get the separately pinned observer and lockfile
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: turian/torch2fmodel
+          ref: 9355fb61ba9561da7e9dc834137f8931322a5d1e
+          path: observers
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /PACKAGE.md
+            /pyproject.toml
+            /uv.lock
+            /experiments/verification/metric_subclass_transforms.py
+            /experiments/verification/installation.py
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.10"
+          checksum: bf65ac1a0af10f92c522d91ac096c7c0a39657647b155577e7836c2cbbb4526c
+          enable-cache: false
+      - name: Install and verify the pinned Rust compiler
+        working-directory: verifier
+        run: >-
+          rust=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml) &&
+          [[ "$rust" =~ ^[0-9]+[.][0-9]+[.][0-9]+$ ]] &&
+          rustup toolchain install "$rust" --profile minimal --no-self-update &&
+          rustc --version --verbose | grep -Fx "release: $rust"
+      - name: Build the claim and run its planted mistakes
+        working-directory: verifier
+        run: >-
+          cargo build --locked --bin metric-merge-transform-claims &&
+          target/debug/metric-merge-transform-claims --controls
+      - name: Install the locked CPU runtime and the published 0.9.6 wheel
+        working-directory: observers
+        env:
+          UV_PROJECT_ENVIRONMENT: ${{ runner.temp }}/env
+        run: >-
+          uv sync --locked --extra metrics --no-default-groups --no-install-project --python 3.12.12 &&
+          mkdir -p "$RUNNER_TEMP/wheel" &&
+          curl --proto '=https' --proto-redir '=https' -fsS --retry 2 -o "$RUNNER_TEMP/wheel/torch2fmodel-0.9.6-py3-none-any.whl" https://files.pythonhosted.org/packages/e8/f0/2374019866d681cf9299f2434d2a605d72f42a65fdf19a66af97dea31d73/torch2fmodel-0.9.6-py3-none-any.whl &&
+          echo "7fea34e7aa0f0e4c7074a2c9ff05ed06b271ae646525ae1cc4cdcc6f9e5ac12f  $RUNNER_TEMP/wheel/torch2fmodel-0.9.6-py3-none-any.whl" | sha256sum --strict --check &&
+          uv pip install --python "$RUNNER_TEMP/env/bin/python" --no-deps --no-index "$RUNNER_TEMP/wheel/torch2fmodel-0.9.6-py3-none-any.whl"
+      - name: Replay both claims, known failures in 0.9.6
+        working-directory: ${{ runner.temp }}
+        env:
+          TORCH2FMODEL_EXPECTED_VERSION: "0.9.6"
+        run: >-
+          set -o pipefail &&
+          wheel="wheel/torch2fmodel-0.9.6-py3-none-any.whl" &&
+          observer="$GITHUB_WORKSPACE/observers/experiments/verification/metric_subclass_transforms.py" &&
+          claims="$GITHUB_WORKSPACE/verifier/target/debug/metric-merge-transform-claims" &&
+          "$claims" inputs |
+          env/bin/python -I "$observer" --wheel "$wheel" |
+          "$claims" check --wheel "$wheel" --observer "$observer"
