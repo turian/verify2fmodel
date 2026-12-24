@@ -100,7 +100,9 @@ into `formal/`. Neither needs a product checkout, external audio or Torch.
 | [Rust extraction](https://github.com/turian/verify2fmodel/actions/runs/49517757849/job/152448821485) | The [five-sample gate](#the-extracted-five-sample-gate), including a fresh translation after changing the Rust comparison | `make verify-extraction` |
 
 On pull requests the [boundary workflow](../.github/workflows/boundaries.yml)
-checks the proposed merge. The [extraction workflow](../.github/workflows/extraction.yml)
+checks the proposed merge. A pull request into main that changes none of the
+replay's inputs skips the [independent statement check](#independent-statement-check),
+and GitHub records that step as skipped. The [extraction workflow](../.github/workflows/extraction.yml)
 checks the head commit when its inputs change. We can also dispatch it manually.
 On the [control change](https://github.com/turian/verify2fmodel/pull/69),
 the boundary job took 5 minutes 13 seconds and extraction took 2 minutes
@@ -112,6 +114,8 @@ and independent consumer check](../scripts/check_lake.rs). We run the
 For maintainers with Rust, `bakery` and GitHub access, `make verify`, `make test` and `make check`
 build the [receipt reader](../src/bin/suite.rs) at `target/suite` on first use.
 It checks the clean checkout, repository, run URL, commit, status and every required boundary step (including the Lake metadata and consumer import check).
+It accepts a skipped statement replay on a pull request run only and prints
+`replay: SKIPPED`, so a PASS there does not say the replay ran. Main pushes replay.
 It reports PASS (0), FAIL (1), BLOCKED (2) or PENDING (3). Make returns
 2 for a failed recipe. Use `make verify-extraction` for the separately named extraction workflow.
 
