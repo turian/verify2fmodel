@@ -2,7 +2,8 @@
 //!
 //! Each slice maps source files to the binaries whose unit tests must notice a change.
 //! We fail on a survivor that `verification/mutants-expected.txt` does not list, on a
-//! listed one that no longer survives, and on any mutant without a result.
+//! listed one that no longer survives, on any mutant without a result, and when more
+//! than a tenth of a slice does not compile.
 use std::collections::BTreeMap;
 use std::error::Error;
 use std::process::{Command, ExitCode};
@@ -26,7 +27,12 @@ const fn slice(
     files: &'static [&'static str],
     bins: &'static [&'static str],
 ) -> Slice {
-    Slice { name, files, bins, only: "" }
+    Slice {
+        name,
+        files,
+        bins,
+        only: "",
+    }
 }
 
 const SLICES: &[Slice] = &[
@@ -35,19 +41,47 @@ const SLICES: &[Slice] = &[
         &["verification/compare.rs", "verification/check.rs"],
         &["portable-check"],
     ),
-    slice("release-scores", &["adapters/release/check.rs"], &["release_check"]),
-    slice("release-gate", &["adapters/release/gate.rs"], &["release_gate"]),
-    slice("wheel-verdicts", &["adapters/release/portable.rs"], &["replay_gate"]),
-    slice("cpu-receipt", &["adapters/release/cpu_evidence.rs"], &["bundle"]),
-    slice("odaq-scores", &["adapters/odaq/checks.rs"], &["replay_odaq"]),
+    slice(
+        "release-scores",
+        &["adapters/release/check.rs"],
+        &["release_check"],
+    ),
+    slice(
+        "release-gate",
+        &["adapters/release/gate.rs"],
+        &["release_gate"],
+    ),
+    slice(
+        "wheel-verdicts",
+        &["adapters/release/portable.rs"],
+        &["replay_gate"],
+    ),
+    slice(
+        "cpu-receipt",
+        &["adapters/release/cpu_evidence.rs"],
+        &["bundle"],
+    ),
+    slice(
+        "odaq-scores",
+        &["adapters/odaq/checks.rs"],
+        &["replay_odaq"],
+    ),
     slice(
         "odaq-receipt",
         &["adapters/odaq/receipt.rs"],
         &["replay_odaq", "odaq_release"],
     ),
-    slice("odaq-stage", &["adapters/odaq/check_stage.rs"], &["check_stage"]),
+    slice(
+        "odaq-stage",
+        &["adapters/odaq/check_stage.rs"],
+        &["check_stage"],
+    ),
     slice("margins", &["adapters/margins/check.rs"], &["margins"]),
-    slice("gpu-receipt", &["verification/multigpu_receipt.rs"], &["multigpu-receipt-claims"]),
+    slice(
+        "gpu-receipt",
+        &["verification/multigpu_receipt.rs"],
+        &["multigpu-receipt-claims"],
+    ),
     slice("evidence-reader", &["src/bin/suite.rs"], &["suite"]),
     Slice {
         name: "statement-verdicts",
@@ -75,7 +109,9 @@ fn key(name: &str) -> Result<String> {
 /// One `path: change` per line. Repeat a line once for each surviving occurrence.
 fn expected(text: &str) -> Result<Vec<&str>> {
     let lines = text.lines().map(str::trim_end);
-    let lines: Vec<_> = lines.filter(|l| !l.is_empty() && !l.starts_with('#')).collect();
+    let lines: Vec<_> = lines
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .collect();
     for line in &lines {
         if !SLICES.iter().any(|s| belongs(line, s)) {
             return Err(format!("{EXPECTED}: no slice covers: {line}").into());
@@ -85,7 +121,8 @@ fn expected(text: &str) -> Result<Vec<&str>> {
 }
 
 fn belongs(key: &str, slice: &Slice) -> bool {
-    key.split_once(':').is_some_and(|(file, _)| slice.files.contains(&file))
+    key.split_once(':')
+        .is_some_and(|(file, _)| slice.files.contains(&file))
 }
 
 #[derive(Default)]
@@ -119,6 +156,12 @@ fn judge(listed: &str, out: &Outcomes, slice: &Slice, expected: &[&str]) -> Resu
     }
     if out.caught.trim().is_empty() {
         problems.push("the tests caught no mutant".into());
+    }
+    // cargo-mutants reports any failed build as unviable, including a killed compiler.
+    // Healthy slices have stayed under 7%.
+    let (unviable, total) = (out.unviable.lines().count(), listed.lines().count());
+    if unviable * 10 > total {
+        problems.push(format!("{unviable} of {total} mutants did not compile"));
     }
     let mut survivors = BTreeMap::<String, i64>::new();
     for name in out.missed.lines().chain(out.timeout.lines()) {
@@ -192,6 +235,9 @@ fn run_slice(slice: &Slice, jobs: &str, expected: &[&str]) -> Result<Vec<String>
         out.timeout.lines().count(),
         out.unviable.lines().count(),
     );
+    for name in out.unviable.lines() {
+        println!("{}: unviable: {name}", slice.name);
+    }
     judge(&listed, &out, slice, expected)
 }
 
@@ -228,10 +274,11 @@ fn run() -> Result<bool> {
 }
 
 fn main() -> ExitCode {
-    let version = Command::new("cargo").args(["mutants", "--version"]).output();
-    let found = version.is_ok_and(|v| {
-        v.status.success() && String::from_utf8_lossy(&v.stdout).trim() == VERSION
-    });
+    let version = Command::new("cargo")
+        .args(["mutants", "--version"])
+        .output();
+    let found = version
+        .is_ok_and(|v| v.status.success() && String::from_utf8_lossy(&v.stdout).trim() == VERSION);
     if !found {
         eprintln!("BLOCKED make mutants needs {VERSION} on PATH; we do not install it");
         return ExitCode::from(2);
@@ -288,7 +335,28 @@ mod tests {
             verdict(&[0, 1], &[], &[]),
             ["UNTESTED or unlisted: verification/check.rs:5:6: replace e with g in h"]
         );
-        assert_eq!(verdict(&[], &[0, 1, 2], &[])[0], "the tests caught no mutant");
+        assert_eq!(
+            verdict(&[], &[0, 1, 2], &[])[0],
+            "the tests caught no mutant"
+        );
+    }
+
+    #[test]
+    fn mostly_uncompiled_slices_fail() {
+        let rows: Vec<_> = (1..=20)
+            .map(|line| format!("verification/compare.rs:{line}:1: replace a with b in f\n"))
+            .chain(["verification/check.rs:1:1: replace e with g in h\n".into()])
+            .collect();
+        let verdict = |unviable: usize| {
+            let out = Outcomes {
+                unviable: rows[..unviable].concat(),
+                caught: rows[unviable..].concat(),
+                ..Default::default()
+            };
+            judge(&rows.concat(), &out, &SLICES[0], &[]).unwrap()
+        };
+        assert!(verdict(2).is_empty());
+        assert_eq!(verdict(3), ["3 of 21 mutants did not compile"]);
     }
 
     #[test]
