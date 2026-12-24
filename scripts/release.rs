@@ -10,6 +10,7 @@ use verify2fmodel::json::parse_unique_str;
 
 mod cuda_matrix;
 mod required_steps;
+mod record_check;
 
 const REPO: &str = "turian/verify2fmodel";
 const PASS: u8 = 0;
@@ -1262,10 +1263,12 @@ fn check_cuda_files(path: &str, require_passing: bool) -> Result<String, String>
 
 fn run_cuda_cli(args: &[String]) -> Option<ExitCode> {
     let flag = args.first().map(String::as_str)?;
-    if !matches!(flag, "--cuda-extract" | "--cuda-apply" | "--cuda-check") {
+    if !matches!(flag, "--cuda-extract" | "--cuda-apply" | "--cuda-check" | "--record-check") {
         return None;
     }
     let result: Result<String, String> = match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+        ["--record-check", folder] => record_check::check(std::path::Path::new(folder))
+            .map(|()| format!("All attachments present and name this candidate, CUDA verdicts not judged: {folder}")),
         ["--cuda-extract", log_path] => evidence_file(log_path, true)
             .map_err(|e| format!("read {log_path}: {e}"))
             .and_then(|log| extract_cuda_structured_evidence(&log))
@@ -1304,7 +1307,7 @@ fn run_cuda_cli(args: &[String]) -> Option<ExitCode> {
         ["--cuda-check", path, "--require-structured"] => check_cuda_files(path, false),
         ["--cuda-check", path, "--require-structured", "--require-passing"] => check_cuda_files(path, true),
         _ => Err(
-            "usage: release --cuda-extract <LOG> | --cuda-apply <ENTRY_JSON> <LOG> | --cuda-check <CUDA_JSON> [--require-structured [--require-passing]]".into(),
+            "usage: release --cuda-extract <LOG> | --cuda-apply <ENTRY_JSON> <LOG> | --cuda-check <CUDA_JSON> [--require-structured [--require-passing]] | --record-check <DIR>".into(),
         ),
     };
     match result {
