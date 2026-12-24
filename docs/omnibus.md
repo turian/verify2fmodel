@@ -339,9 +339,11 @@ an executable comparison on the inputs we list, never a proof.
 | The rest of `Model`, `PcmSaturation` and `BoundsSpec` | No running code | Only the proof | Whether the code follows the model |
 
 For the wheel comparison, [`WheelModel.lean`](../formal/replay/WheelModel.lean)
-evaluates the definitions that the theorems name and copies none of them. Two
-conditions in `MetricState` have no name of their own. There we derive the program's
-rule from the theorem. The inputs are exact binary64 values. Lean computes with exact
+evaluates the definitions that the theorems name and copies none of them. Three
+conditions have no name of their own. For the two in `MetricState`, we derive the
+program's rule from the theorem. We typed the third, the retained-frame condition,
+again from `retained_frames`, and no proof ties our copy to that theorem. The inputs
+are exact binary64 values. Lean computes with exact
 fractions and rounds once at the end. We count the rounded operations in the wheel to
 bound the difference, and require an exact zero or an overflow to match in every bit.
 We then plant seven mistakes in the Lean program and eight in the installed wheel,
