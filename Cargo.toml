@@ -132,6 +132,10 @@ name = "traced-scoring-claims"
 path = "verification/traced_scoring.rs"
 
 [[bin]]
+name = "draft-export-first-claims"
+path = "verification/draft_export_first.rs"
+
+[[bin]]
 name = "constant-table-claims"
 path = "verification/constant_tables.rs"
 
