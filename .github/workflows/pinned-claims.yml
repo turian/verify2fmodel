@@ -21,6 +21,7 @@ on:
       - src/bin/waveform-gradient-claims.rs
       - verification/exact_models.rs
       - verification/later_derivatives.rs
+      - verification/missing_rows.rs
       - verification/waveform_invariants.rs
       - src/calibration.rs
       - formal/rust/src/lib.rs
@@ -104,7 +105,7 @@ jobs:
           rustc --version --verbose | grep -Fx "release: $rust"
       - name: Build the claim binaries
         working-directory: verifier
-        run: cargo build --locked --bin detection-autograd-claims --bin metric-state-claims --bin waveform-gradient-claims --bin exact-model-claims --bin later-derivative-claims --bin invariant-claims --bin toolchains
+        run: cargo build --locked --bin detection-autograd-claims --bin metric-state-claims --bin waveform-gradient-claims --bin exact-model-claims --bin later-derivative-claims --bin missing-row-claims --bin invariant-claims --bin toolchains
       - name: Run planted negative controls for all claim binaries
         working-directory: verifier
         run: >-
@@ -260,7 +261,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: turian/torch2fmodel
-          ref: 2acffd6ca651a6767b505bbf473684d8aeaebd45
+          ref: 7d8eafbea1cf9302f2abdcd6a16e9f3eb5067510
           path: batched-observer
           sparse-checkout-cone-mode: false
           sparse-checkout: |
@@ -318,7 +319,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: turian/torch2fmodel
-          ref: 2acffd6ca651a6767b505bbf473684d8aeaebd45
+          ref: 7d8eafbea1cf9302f2abdcd6a16e9f3eb5067510
           path: sync-observer
           sparse-checkout-cone-mode: false
           sparse-checkout: |
@@ -443,3 +444,50 @@ jobs:
           "$verifier" inputs |
           env/bin/python -IB "$observer" --wheel "$wheel" |
           "$verifier" check "$wheel" "$observer"
+      - name: Get the separately pinned missing-row observer
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: turian/torch2fmodel
+          ref: 7d8eafbea1cf9302f2abdcd6a16e9f3eb5067510
+          path: missing-observer
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /experiments/verification/missing_rows.py
+            /experiments/verification/installation.py
+          persist-credentials: false
+      # No release has score_or_nan. When one does, replace these builds with its wheel.
+      - name: Get the torch2fmodel source without the missing-row fix
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: turian/torch2fmodel
+          ref: 734e01556dfafa728765dd49ebf2c9b8b4267851
+          path: before-missing-fix
+          persist-credentials: false
+      - name: Get the torch2fmodel source with the missing-row fix
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: turian/torch2fmodel
+          ref: 76c2463991db27b47ceef1b3e9be444ac6ed7513
+          path: missing-product
+          persist-credentials: false
+      - name: Require NaN derivatives of a missing score, and the zero gradient without the fix
+        working-directory: ${{ runner.temp }}
+        env:
+          TORCH2FMODEL_EXPECTED_VERSION: "0.9.6"
+        run: |
+          set -euo pipefail
+          observer="$GITHUB_WORKSPACE/missing-observer/experiments/verification/missing_rows.py"
+          verifier="$GITHUB_WORKSPACE/verifier/target/debug/missing-row-claims"
+          for build in before-missing-fix missing-product; do
+            (cd "$GITHUB_WORKSPACE/$build" && uv build --no-sources --wheel --out-dir "$RUNNER_TEMP/$build")
+            wheel="$build/torch2fmodel-0.9.6-py3-none-any.whl"
+            sha256sum "$wheel"
+            uv pip install --python env/bin/python --no-deps --no-index --reinstall "$wheel"
+            "$verifier" inputs | env/bin/python -IB "$observer" --wheel "$wheel" > "$build.json"
+          done
+          "$verifier" check-before-fix before-missing-fix/torch2fmodel-0.9.6-py3-none-any.whl "$observer" < before-missing-fix.json
+          if "$verifier" check before-missing-fix/torch2fmodel-0.9.6-py3-none-any.whl "$observer" < before-missing-fix.json; then
+            echo "FAIL the check accepted the build without the fix" >&2
+            exit 1
+          fi
+          "$verifier" check missing-product/torch2fmodel-0.9.6-py3-none-any.whl "$observer" < missing-product.json

@@ -124,6 +124,10 @@ name = "later-derivative-claims"
 path = "verification/later_derivatives.rs"
 
 [[bin]]
+name = "missing-row-claims"
+path = "verification/missing_rows.rs"
+
+[[bin]]
 name = "constant-table-claims"
 path = "verification/constant_tables.rs"
 

@@ -1,4 +1,5 @@
-//! Totals and means of `TwoFModel` around a manual sync and an interrupted reset.
+//! Totals and means of `TwoFModel` around a manual sync and an interrupted reset,
+//! and the thread's modes after an interrupted call.
 //! See "torch2fmodel returns a cached mean after a manual sync" in docs/reference-bugs.md.
 use super::*;
 
@@ -18,6 +19,10 @@ const LOCAL_SUM: f64 = 20.0;
 const OTHER_SUM: f64 = 70.0;
 const LOCAL_MEAN: f64 = 10.0;
 const GLOBAL_MEAN: f64 = 30.0;
+
+/// Which of the interrupted calls (construct, reset, update) left the thread in the
+/// wrong modes on 0.9.6.
+const WRONG_SWEEPS: [bool; 3] = [FILL_CONSTRUCT, FILL_RESET, FILL_UPDATE];
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -59,9 +64,42 @@ struct WhileSynced {
     load_state_dict: Change,
 }
 
+/// One call inside `inference_mode`, interrupted at each traced line in turn. The
+/// last three count the stops that left the thread in the wrong modes.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Sweep {
+    stops: u64,
+    interrupted: u64,
+    wrong_inside: u64,
+    wrong_after_block: u64,
+    wrong_after_release: u64,
+}
+
+impl Sweep {
+    fn leaks(&self) -> bool {
+        self.wrong_inside + self.wrong_after_block + self.wrong_after_release > 0
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Sweeps {
+    construct: Sweep,
+    reset: Sweep,
+    update: Sweep,
+}
+
+impl Sweeps {
+    fn named(&self) -> [(&'static str, &Sweep); 3] {
+        [("construct", &self.construct), ("reset", &self.reset), ("update", &self.update)]
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Observed {
+    interrupted_modes: Sweeps,
     automatic: Vec<f64>,
     local_first: Means,
     synced_first: SyncedFirst,
@@ -101,8 +139,19 @@ fn while_synced(error: Option<&str>) -> WhileSynced {
     WhileSynced { update: change.clone(), merge_state: change.clone(), load_state_dict: change }
 }
 
+/// A sweep that leaves every mode right. The stop count depends on the Python
+/// version and the source lines, so the verdict does not pin it.
+fn clean() -> Sweep {
+    Sweep { stops: 5, interrupted: 5, wrong_inside: 0, wrong_after_block: 0, wrong_after_release: 0 }
+}
+
+fn leaky() -> Sweep {
+    Sweep { wrong_after_release: 1, ..clean() }
+}
+
 fn right() -> Observed {
     Observed {
+        interrupted_modes: Sweeps { construct: clean(), reset: clean(), update: clean() },
         automatic: vec![GLOBAL_MEAN; 2],
         local_first: Means { local: LOCAL_MEAN, synced: GLOBAL_MEAN },
         synced_first: SyncedFirst {
@@ -121,6 +170,11 @@ fn right() -> Observed {
 /// error. The automatic sync is right.
 fn wrong() -> Observed {
     Observed {
+        interrupted_modes: Sweeps {
+            construct: WRONG_SWEEPS[0].then(leaky).unwrap_or_else(clean),
+            reset: WRONG_SWEEPS[1].then(leaky).unwrap_or_else(clean),
+            update: WRONG_SWEEPS[2].then(leaky).unwrap_or_else(clean),
+        },
         local_first: Means { local: LOCAL_MEAN, synced: LOCAL_MEAN },
         synced_first: SyncedFirst {
             synced: vec![GLOBAL_MEAN; 2],
@@ -142,6 +196,20 @@ fn same<T: PartialEq + std::fmt::Debug>(label: &str, seen: &T, want: &T) -> Resu
     Err(format!("{label}: expected {want:?}, observed {seen:?}"))
 }
 
+/// Every sweep must have run. Without the fix, the sweeps in `WRONG_SWEEPS` leave
+/// the thread in the wrong modes and the others do not.
+fn interrupted_verdict(known: bool, sweeps: &Sweeps) -> Result<(), String> {
+    for ((name, sweep), wrong) in sweeps.named().into_iter().zip(WRONG_SWEEPS) {
+        if sweep.stops == 0 || sweep.interrupted != sweep.stops {
+            return Err(format!("interrupted {name}: the sweep did not run, {sweep:?}"));
+        }
+        if sweep.leaks() != (known && wrong) {
+            return Err(format!("interrupted {name}: wrong modes {}, {sweep:?}", sweep.leaks()));
+        }
+    }
+    Ok(())
+}
+
 fn verdict(version: &str, seen: &Observed) -> Result<String, String> {
     let known = PUBLISHED.contains(&version);
     let want = if known { wrong() } else { right() };
@@ -154,12 +222,13 @@ fn verdict(version: &str, seen: &Observed) -> Result<String, String> {
     same("update while synced", &seen.while_synced.update, &want.while_synced.update)?;
     same("merge while synced", &seen.while_synced.merge_state, &want.while_synced.merge_state)?;
     same("load while synced", &seen.while_synced.load_state_dict, &want.while_synced.load_state_dict)?;
+    interrupted_verdict(known, &seen.interrupted_modes)?;
     Ok(if known {
         format!(
-            "KNOWN FAILURE in torch2fmodel {version}: a cached mean after a manual sync, changes lost while synced, and mixed totals after an interrupt"
+            "KNOWN FAILURE in torch2fmodel {version}: a cached mean after a manual sync, changes lost while synced, mixed totals after an interrupt, and wrong modes after an interrupted call"
         )
     } else {
-        format!("PASS torch2fmodel {version}, manual sync and interrupted reset")
+        format!("PASS torch2fmodel {version}, manual sync, interrupted reset and interrupted calls")
     })
 }
 
@@ -260,6 +329,33 @@ pub(super) fn controls() -> Result<usize, String> {
             "automatic sync:",
         ),
         ("right results from a published release", VERSION, right(), "compute, then sync:"),
+        (
+            "wrong modes after an interrupted update",
+            LATER,
+            Observed {
+                interrupted_modes: Sweeps { update: leaky(), ..right().interrupted_modes },
+                ..right()
+            },
+            "interrupted update:",
+        ),
+        (
+            "a sweep that never ran",
+            LATER,
+            Observed {
+                interrupted_modes: Sweeps {
+                    construct: Sweep { stops: 0, interrupted: 0, ..clean() },
+                    ..right().interrupted_modes
+                },
+                ..right()
+            },
+            "interrupted construct:",
+        ),
+        (
+            "right modes from a published release",
+            VERSION,
+            Observed { interrupted_modes: right().interrupted_modes, ..wrong() },
+            "interrupted ",
+        ),
     ];
     for (name, version, seen, reason) in &planted {
         match verdict(version, seen) {
@@ -277,6 +373,6 @@ mod tests {
 
     #[test]
     fn planted_mistakes_are_rejected() {
-        assert_eq!(controls().unwrap(), 10);
+        assert_eq!(controls().unwrap(), 13);
     }
 }
