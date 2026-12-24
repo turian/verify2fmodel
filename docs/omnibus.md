@@ -263,7 +263,7 @@ The two-impulse onset grid includes a separate negative control for the
 start, end and reverse `upper` columns.
 
 Lake builds every library with `autoImplicit` and `relaxedAutoImplicit` off.
-[`check-boundaries.rs`](../.github/check-boundaries.rs) verifies that
+[`check_lake.rs`](../scripts/check_lake.rs) verifies that
 [`lakefile.toml`](../lakefile.toml) disables both at package scope with no
 per-library override. A misspelled name in a statement is therefore an error
 and cannot silently become a new variable. By inference from Lean’s elaborator,

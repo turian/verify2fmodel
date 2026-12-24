@@ -2046,6 +2046,28 @@ mod tests {
     }
 
     #[test]
+    fn a_workflow_runs_every_claim_binary() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let manifest: toml::Table = toml::from_str(include_str!("../Cargo.toml")).unwrap();
+        let declared = manifest["bin"].as_array().unwrap().iter();
+        let declared = declared.map(|bin| bin["name"].as_str().unwrap().to_owned());
+        let found = std::fs::read_dir(root.join("src/bin")).unwrap();
+        let found = found
+            .map(|file| file.unwrap().path().file_stem().unwrap().to_string_lossy().into_owned());
+        // Claims that need a published wheel run in the pinned-claims workflow or their own.
+        let workflows = [
+            include_str!("../.github/workflows/boundaries.yml"),
+            include_str!("../.github/workflows/pinned-claims.yml"),
+            include_str!("../.github/workflows/metric-merge-transforms.yml"),
+        ]
+        .concat();
+        for name in declared.chain(found).filter(|name| name.ends_with("claims")) {
+            let path = format!("target/debug/{name}");
+            assert!(workflows.contains(&path), "no workflow runs {name}");
+        }
+    }
+
+    #[test]
     fn each_required_step_must_succeed_exactly_once() {
         let revisions = required_steps::RELEASES.map(|(_, sha)| sha);
         for workflow in [&SUITE, &EXTRACTION] {
