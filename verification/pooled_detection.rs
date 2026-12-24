@@ -43,7 +43,7 @@ const TINY_TOLERANCE: f64 = 1e-10;
 
 /// Which entries are NaN, per pair of `TINY` and method. `N` marks NaN among
 /// the entries [0][0], [0][1], [1][0] and [1][1].
-type Masks = [[&str; 5]; 5];
+type Masks = [[&'static str; 5]; 5];
 const NONE: [&str; 5] = ["....", "....", "....", "....", "...."];
 /// The documented limit. A later release may return NaN or the right value here.
 const LIMIT: Masks = [
