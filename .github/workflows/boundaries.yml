@@ -52,6 +52,11 @@ jobs:
           target/debug/metric-state-claims --controls
           target/debug/constant-table-claims --controls
           target/debug/waveform-gradient-claims --controls
+          target/debug/pcm16-saturation-claims --controls
+          target/debug/multigpu-receipt-claims --controls
+          target/debug/modulation-subnormal-claims --controls
+          target/debug/mcgill_claims
+          target/debug/causal-ablation-receipt-claims --controls
           target/debug/release --help
       - name: Check the software citation and update policy
         env:
