@@ -64,6 +64,10 @@ name = "mutants"
 path = "scripts/mutants.rs"
 
 [[bin]]
+name = "kani_gate"
+path = "scripts/kani_gate.rs"
+
+[[bin]]
 name = "source-visibility"
 path = ".github/source-visibility.rs"
 
