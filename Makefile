@@ -24,7 +24,7 @@ odaq-release:
 	@WORKERS="$(WORKERS)" ODAQ_SOURCE="$(ODAQ_SOURCE)" CANDIDATE_DIR="$(CANDIDATE_DIR)" OUT_DIR="$(OUT_DIR)" target/debug/odaq_release
 
 RUSTC ?= rustc
-target/suite: src/bin/suite.rs rust-toolchain.toml
+target/suite: src/bin/suite.rs scripts/required_steps.rs rust-toolchain.toml
 	@mkdir -p "$(@D)"
 	@$(RUSTC) --edition=2024 "$<" -o "$@"
 
