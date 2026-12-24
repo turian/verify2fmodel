@@ -336,6 +336,7 @@ struct TorchMirrorLane {
 
 #[derive(Debug, Deserialize)]
 struct QualificationRecord {
+    manifest_sha256: String,
     runtime: QualificationRuntime,
 }
 
@@ -349,14 +350,42 @@ struct QualificationRuntime {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct SemVer(u64, u64, u64);
 
-/// The one release record allowed to predate the runtime in pins.json, with its
-/// exact Octave and ffmpeg banners. A later record must match the pins. When we
-/// re-pin ahead of a release, we name the newest existing record here.
-const RECORD_BEFORE_PINS: (SemVer, &str, &str) = (
-    SemVer(0, 9, 6),
-    "GNU Octave, version 9.4.0",
-    "ffmpeg version 6.1.1-3ubuntu5 Copyright (c) 2000-2023 the FFmpeg developers",
-);
+/// The ffmpeg that decoded the pinned ODAQ stage. A record copies this banner from
+/// the stage manifest, whose digest covers it, so every replay of that manifest
+/// reports it whatever ffmpeg the worker has.
+const STAGED_FFMPEG: &str =
+    "ffmpeg version 6.1.1-3ubuntu5 Copyright (c) 2000-2023 the FFmpeg developers";
+
+/// The newest release and its Octave banner, only while we re-pin a newer Octave
+/// ahead of the next release. Otherwise the newest record must match the pin.
+const OCTAVE_BEFORE_PINS: Option<(SemVer, &str)> = None;
+
+/// Refuse a record whose tools are older than the pins without a stated reason.
+fn check_older_runtime(
+    release: SemVer,
+    record: &QualificationRecord,
+    pins_octave: SemVer,
+    pins_ffmpeg: SemVer,
+    declared_octave: Option<(SemVer, &str)>,
+) -> Result<(), &'static str> {
+    let octave = parse_octave_banner_version(&record.runtime.octave)
+        .ok_or("invalid Octave banner in newest ODAQ release record")?;
+    let ffmpeg = parse_ffmpeg_banner_version(&record.runtime.ffmpeg)
+        .ok_or("invalid ffmpeg banner in newest ODAQ release record")?;
+    if octave < pins_octave && declared_octave != Some((release, record.runtime.octave.as_str())) {
+        return Err(
+            "newest ODAQ release record uses an older Octave runtime than adapters/mcgill/pins.json",
+        );
+    }
+    let staged = record.manifest_sha256 == PINNED_ODAQ_MANIFEST_SHA256
+        && record.runtime.ffmpeg == STAGED_FFMPEG;
+    if ffmpeg < pins_ffmpeg && !staged {
+        return Err(
+            "newest ODAQ release record uses an older ffmpeg runtime than adapters/mcgill/pins.json",
+        );
+    }
+    Ok(())
+}
 
 fn is_lower_hex(value: &str, width: usize) -> bool {
     value.len() == width
@@ -697,8 +726,7 @@ fn check_pin_summary(
     // Cross-check the newest results/torch2fmodel/*/odaq.json release record.
     // A newer release record with an updated Octave/ffmpeg runtime fails until
     // pins.json and characterization-summary.json are re-pinned. A record with an
-    // older runtime fails too, unless RECORD_BEFORE_PINS names it exactly, so an
-    // honest forward re-pin ahead of the next release still succeeds.
+    // older runtime fails too, unless check_older_runtime knows why it is older.
     let (newest_ver, newest_record) = load_newest_odaq_record(results_dir)?;
     if newest_record.runtime.mcgill_archive_sha256 != pins.mcgill_archive.sha256 {
         return Err(
@@ -731,22 +759,13 @@ fn check_pin_summary(
             "newest ODAQ release record ffmpeg banner disagrees with adapters/mcgill/pins.json",
         );
     }
-    let predates_pins = RECORD_BEFORE_PINS
-        == (
-            newest_ver,
-            newest_record.runtime.octave.as_str(),
-            newest_record.runtime.ffmpeg.as_str(),
-        );
-    if pins_octave_ver > newest_octave_ver && !predates_pins {
-        return Err(
-            "newest ODAQ release record uses an older Octave runtime than adapters/mcgill/pins.json",
-        );
-    }
-    if pins_ffmpeg_ver > newest_ffmpeg_ver && !predates_pins {
-        return Err(
-            "newest ODAQ release record uses an older ffmpeg runtime than adapters/mcgill/pins.json",
-        );
-    }
+    check_older_runtime(
+        newest_ver,
+        &newest_record,
+        pins_octave_ver,
+        pins_ffmpeg_ver,
+        OCTAVE_BEFORE_PINS,
+    )?;
 
     // Retain the environment of the original measurements separately from
     // the replay that qualifies the current reference tools.
@@ -1472,8 +1491,9 @@ mod tests {
 
         // Negative control 3a + positive re-pin control 3b:
         // Re-pinning Octave/ffmpeg in pins.json alone fails, while updating BOTH
-        // pins.json and characterization-summary.json succeeds cleanly against the
-        // frozen historical 0.9.0/0.9.1/0.9.2 release records.
+        // pins.json and characterization-summary.json succeeds with a record made
+        // by the re-pinned Octave. We use our own record so that a new release
+        // cannot change this control.
         let current_oct = parse_octave_banner_version(&checked.octave_banner).unwrap();
         let current_ff = parse_ffmpeg_banner_version(&checked.ffmpeg_banner).unwrap();
         let next_oct_banner = format!("GNU Octave, version {}.4.0", current_oct.0 + 1);
@@ -1501,14 +1521,26 @@ mod tests {
         repinned_summary["pins_sha256"] =
             json!(format!("{:x}", Sha256::digest(&repinned_pins_bytes)));
         let repinned_summary_bytes = serde_json::to_vec_pretty(&repinned_summary).unwrap();
-        check_pin_summary(
+        let repinned_results = make_temp_results_dir("repinned");
+        let mut repinned_record: Value =
+            serde_json::from_slice(&fs::read(results_dir.join("0.9.6/odaq.json")).unwrap())
+                .unwrap();
+        repinned_record["runtime"]["octave"] = json!(next_oct_banner);
+        fs::create_dir(repinned_results.join("0.9.6")).unwrap();
+        fs::write(
+            repinned_results.join("0.9.6/odaq.json"),
+            serde_json::to_vec(&repinned_record).unwrap(),
+        )
+        .unwrap();
+        let repinned = check_pin_summary(
             &repinned_pins_bytes,
             &repinned_summary_bytes,
             ODAQ_RECEIPT_RS,
             ODAQ_REPLAY_RS,
-            &results_dir,
-        )
-        .expect("honest forward re-pin of pins.json and summary must succeed");
+            &repinned_results,
+        );
+        fs::remove_dir_all(&repinned_results).unwrap();
+        repinned.expect("honest forward re-pin of pins.json and summary must succeed");
 
         // Negative control 4: adding a newer 0.9.3 release record with a newer
         // Octave/ffmpeg runtime than pins.json fails immediately.
@@ -1655,26 +1687,35 @@ mod tests {
     }
 
     #[test]
-    fn newest_record_must_match_the_pinned_runtime_unless_declared() {
+    fn the_next_record_passes_and_an_unexplained_older_runtime_fails() {
         let committed = fs::read(default_results_dir().join("0.9.6/odaq.json")).unwrap();
         let committed: Value = serde_json::from_slice(&committed).unwrap();
         let pins: Value = serde_json::from_slice(PINS_BYTES).unwrap();
         let octave = pins["runtime"]["octave_banner"].as_str().unwrap();
         let ffmpeg = pins["runtime"]["ffmpeg_banner"].as_str().unwrap();
         let old_octave = "GNU Octave, version 8.4.0";
-        let old_ffmpeg = RECORD_BEFORE_PINS.2;
         let octave_error =
             "newest ODAQ release record uses an older Octave runtime than adapters/mcgill/pins.json";
         let ffmpeg_error =
             "newest ODAQ release record uses an older ffmpeg runtime than adapters/mcgill/pins.json";
 
-        let results = make_temp_results_dir("older-record");
-        let check = |version: &str, octave: &str, ffmpeg: &str| {
+        // Simulate a later release, so neither a new record nor a declaration changes this test.
+        let results = make_temp_results_dir("next-record");
+        let dir = results.join("999.0.0");
+        fs::create_dir(&dir).unwrap();
+        let other_manifest = "a".repeat(64);
+        let mut outcomes = Vec::new();
+        for (octave, ffmpeg, manifest, expected) in [
+            (octave, STAGED_FFMPEG, PINNED_ODAQ_MANIFEST_SHA256, Ok(())),
+            (octave, ffmpeg, other_manifest.as_str(), Ok(())),
+            (old_octave, STAGED_FFMPEG, PINNED_ODAQ_MANIFEST_SHA256, Err(octave_error)),
+            (octave, "ffmpeg version 6.1.0", PINNED_ODAQ_MANIFEST_SHA256, Err(ffmpeg_error)),
+            (octave, STAGED_FFMPEG, other_manifest.as_str(), Err(ffmpeg_error)),
+        ] {
             let mut record = committed.clone();
             record["runtime"]["octave"] = json!(octave);
             record["runtime"]["ffmpeg"] = json!(ffmpeg);
-            let dir = results.join(version);
-            fs::create_dir_all(&dir).unwrap();
+            record["manifest_sha256"] = json!(manifest);
             fs::write(dir.join("odaq.json"), serde_json::to_vec(&record).unwrap()).unwrap();
             let verdict = check_pin_summary(
                 PINS_BYTES,
@@ -1683,22 +1724,26 @@ mod tests {
                 ODAQ_REPLAY_RS,
                 &results,
             );
-            fs::remove_dir_all(dir).unwrap();
-            verdict.map(|_| ())
-        };
-        let outcomes = [
-            // The declared record passes, but only with its exact banners.
-            (check("0.9.6", RECORD_BEFORE_PINS.1, old_ffmpeg), Ok(())),
-            (check("0.9.6", old_octave, old_ffmpeg), Err(octave_error)),
-            (check("0.9.6", octave, "ffmpeg version 6.1.0"), Err(ffmpeg_error)),
-            // The next release must use the pinned runtime.
-            (check("0.9.7", octave, ffmpeg), Ok(())),
-            (check("0.9.7", old_octave, ffmpeg), Err(octave_error)),
-            (check("0.9.7", octave, old_ffmpeg), Err(ffmpeg_error)),
-        ];
+            outcomes.push((verdict.map(|_| ()), expected));
+        }
         fs::remove_dir_all(&results).unwrap();
         for (i, (observed, expected)) in outcomes.into_iter().enumerate() {
             assert_eq!(observed, expected, "case {i}");
+        }
+
+        // Re-pinning Octave ahead of a release excuses one exact record.
+        let mut record: QualificationRecord = serde_json::from_value(committed).unwrap();
+        record.runtime.octave = old_octave.to_owned();
+        let release = SemVer(0, 9, 6);
+        for (declared, expected) in [
+            (Some((release, old_octave)), Ok(())),
+            (None, Err(octave_error)),
+            (Some((SemVer(0, 9, 5), old_octave)), Err(octave_error)),
+            (Some((release, "GNU Octave, version 8.4.1")), Err(octave_error)),
+        ] {
+            let pins = (SemVer(9, 4, 0), SemVer(7, 1, 6));
+            let observed = check_older_runtime(release, &record, pins.0, pins.1, declared);
+            assert_eq!(observed, expected, "{declared:?}");
         }
     }
 

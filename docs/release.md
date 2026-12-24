@@ -45,7 +45,7 @@ On the proposed branch we set `tag` to the planned `vX.Y.Z` and run
 `gh workflow run check-release.yml --ref "$(git branch --show-current)" -f tag="$tag"`.
 We match the run titled `Rehearse $tag at $ref` to the pushed commit
 (`ref=$(git rev-parse HEAD)`). We check the citation and install the Git
-revision in fresh Cargo and Lake projects. We test the two window rows,
+revision in fresh Cargo and Lake projects. We test the six window rows,
 the changed start and both Lean examples. We run the pinned Lake update in a
 clean source archive and require an unchanged root `lake-manifest.json`.
 We keep the historical manifest
@@ -385,6 +385,18 @@ Release preflight verifies `odaq.json` directly since
 [torch2fmodel#396](https://github.com/turian/torch2fmodel/pull/396) (merged,
 tracked in [torch2fmodel#395](https://github.com/turian/torch2fmodel/issues/395)
 and [torch2fmodel#393](https://github.com/turian/torch2fmodel/issues/393)).
+
+### Check the tool versions before a long replay
+
+We run `octave --version` on the worker first. It must match the
+[McGill pins](../adapters/mcgill/pins.json), now 9.4.0. Ubuntu 24.04, including
+the hosted workflow, installs 8.4.0. The replay itself accepts that version, so
+the boundary job would reject the record only after the full comparison.
+
+The receipt's FFmpeg version names the build that decoded the stage, not the one
+on the worker. The pinned manifest digest covers it, so every stage we accept
+reports 6.1.1. Decoding again with another FFmpeg changes the digest, and we
+refuse that stage before the replay. A new decoder needs a new manifest pin.
 
 ### Stage the inputs for a devbox replay
 

@@ -39,10 +39,13 @@ or `ffmpeg` runtime, and on any bump to `pins.json` without a matching update to
 and `characterization-summary.json` passes.
 
 We also reject a newest record made with an older Octave or `ffmpeg` than the
-pins. `RECORD_BEFORE_PINS` in [claims.rs](claims.rs) names the one exception by
-version and exact banners. Today it is 0.9.6, which records FFmpeg 6.1.1. The
-next record must report the pinned runtime. When we re-pin ahead of a release,
-we name the newest existing record there.
+pins, with two exact exceptions in [claims.rs](claims.rs).
+
+- `STAGED_FFMPEG` names FFmpeg 6.1.1, which decoded the pinned ODAQ stage. The
+  record copies that banner from the stage manifest, so we accept it only
+  together with the pinned manifest digest.
+- `OCTAVE_BEFORE_PINS` is empty. When we re-pin Octave ahead of a release, we
+  name the newest existing record and its Octave banner there.
 
 ## Unequal-length witness and `PQopt.DataBounds`
 
