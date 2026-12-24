@@ -116,6 +116,10 @@ name = "later-derivative-claims"
 path = "verification/later_derivatives.rs"
 
 [[bin]]
+name = "draft-export-first-claims"
+path = "verification/draft_export_first.rs"
+
+[[bin]]
 name = "constant-table-claims"
 path = "verification/constant_tables.rs"
 
