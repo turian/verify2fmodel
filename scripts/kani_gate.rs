@@ -14,6 +14,25 @@ const VERSION: &str = "0.68.0";
 const HARNESS: &str = "formal/kani/scan.rs";
 const SOURCES: [&str; 3] = [HARNESS, "formal/rust/src/lib.rs", "verification/observe.rs"];
 
+/// A devbox has no `kani-verifier` launcher. Its `kani` is this script, without the
+/// comments, from turian-2027/devbox `provision/files/kani-launcher`. It only runs the
+/// bundle's driver, so it cannot download anything.
+const DEVBOX_BUNDLE: &str = "/usr/local/lib/devbox-verification/kani-0.68.0";
+const DEVBOX_LAUNCHER: [&str; 5] = [
+    "#!/bin/bash",
+    "kani=/usr/local/lib/devbox-verification/kani-0.68.0",
+    r#"export PATH="$kani/bin:$PATH" RUSTUP_TOOLCHAIN=nightly-2026-08-21-x86_64-unknown-linux-gnu"#,
+    "unset RUSTC RUSTDOC RUSTC_WRAPPER",
+    r#"exec -a "${0##*/}" "$kani/bin/kani-driver" "$@""#,
+];
+
+fn devbox_launcher(script: &str) -> bool {
+    let code = script
+        .lines()
+        .filter(|line| line.starts_with("#!") || !line.starts_with('#'));
+    code.eq(DEVBOX_LAUNCHER)
+}
+
 /// File, original text, mistake, harness that must fail and its failed assertion.
 const MISTAKES: [(&str, &str, &str, &str, &str); 2] = [
     (
@@ -83,7 +102,9 @@ fn kani(program: &Path, directory: &Path, arguments: &[&str]) -> Result<(bool, S
 }
 
 fn run(program: &Path) -> Result {
-    let harnesses = fs::read_to_string(HARNESS)?.matches("#[kani::proof]").count();
+    let harnesses = fs::read_to_string(HARNESS)?
+        .matches("#[kani::proof]")
+        .count();
     let (success, output) = kani(program, Path::new("."), &[])?;
     if !success {
         return Err("Kani failed on the unchanged sources".into());
@@ -94,7 +115,11 @@ fn run(program: &Path) -> Result {
         let copy = Path::new("target/kani-mistakes").join(number.to_string());
         for source in SOURCES {
             let text = fs::read_to_string(source)?;
-            let text = if source == file { plant(&text, old, new)? } else { text };
+            let text = if source == file {
+                plant(&text, old, new)?
+            } else {
+                text
+            };
             let path = copy.join(source);
             fs::create_dir_all(path.parent().ok_or("source without a directory")?)?;
             fs::write(path, text)?;
@@ -105,20 +130,33 @@ fn run(program: &Path) -> Result {
         }
         println!("Planted mistake rejected: `{new}` in {file}.");
     }
-    println!("kani: {harnesses} harnesses verified, {} planted mistakes rejected.", MISTAKES.len());
+    println!(
+        "kani: {harnesses} harnesses verified, {} planted mistakes rejected.",
+        MISTAKES.len()
+    );
     Ok(())
 }
 
 /// The `kani` to run, found without running it. The launcher installs its own
 /// version's bundle on any run, `--version` included, when that bundle is missing.
 /// So we read its version from Cargo's install record and look for the bundle.
-fn pinned_kani(path: &OsStr, kani_home: &Path) -> Result<PathBuf> {
+/// A devbox's script needs only its driver.
+fn pinned_kani(path: &OsStr, kani_home: &Path, devbox_bundle: &Path) -> Result<PathBuf> {
     let program = env::split_paths(path)
         .map(|directory| directory.join("kani"))
         .find(|candidate| candidate.is_file())
         .ok_or("no kani on PATH")?
         .canonicalize()?;
-    let record = program.ancestors().nth(2).ok_or("kani without an install root")?;
+    if fs::read_to_string(&program).is_ok_and(|text| devbox_launcher(&text)) {
+        if !devbox_bundle.join("bin/kani-driver").is_file() {
+            return Err(format!("no kani-driver in {}", devbox_bundle.display()).into());
+        }
+        return Ok(program);
+    }
+    let record = program
+        .ancestors()
+        .nth(2)
+        .ok_or("kani without an install root")?;
     let package = format!("\"kani-verifier {VERSION} ");
     if !fs::read_to_string(record.join(".crates.toml"))
         .is_ok_and(|text| text.lines().any(|line| line.starts_with(&package)))
@@ -131,7 +169,9 @@ fn pinned_kani(path: &OsStr, kani_home: &Path) -> Result<PathBuf> {
     }
     // A relative home would name another place from the planted copies.
     if !kani_home.is_absolute() || !kani_home.join(format!("kani-{VERSION}")).is_dir() {
-        return Err(format!("no bundle at an absolute KANI_HOME or ~/.kani, kani-{VERSION}").into());
+        return Err(
+            format!("no bundle at an absolute KANI_HOME or ~/.kani, kani-{VERSION}").into(),
+        );
     }
     Ok(program)
 }
@@ -141,7 +181,8 @@ fn main() -> ExitCode {
         .map(PathBuf::from)
         .or_else(|| env::var_os("HOME").map(|home| Path::new(&home).join(".kani")))
         .unwrap_or_default();
-    let program = match pinned_kani(&env::var_os("PATH").unwrap_or_default(), &kani_home) {
+    let path = env::var_os("PATH").unwrap_or_default();
+    let program = match pinned_kani(&path, &kani_home, Path::new(DEVBOX_BUNDLE)) {
         Ok(program) => program,
         Err(why) => {
             eprintln!("BLOCKED make kani needs Kani {VERSION} staged: {why}");
@@ -177,7 +218,10 @@ mod tests {
         let output = "Failed Checks: \"historical end differs\"\nVERIFICATION:- FAILED\n";
         assert!(rejected(output, "historical end differs"));
         assert!(!rejected(output, "frame list differs"));
-        assert!(!rejected("error: could not compile", "historical end differs"));
+        assert!(!rejected(
+            "error: could not compile",
+            "historical end differs"
+        ));
     }
 
     #[test]
@@ -190,7 +234,8 @@ mod tests {
             let line = format!("\"kani-verifier {version} (registry+x)\" = [\"kani\"]\n");
             fs::write(root.join(".crates.toml"), format!("[v1]\n{line}")).unwrap();
         };
-        let found = || pinned_kani(bin.as_os_str(), &home).is_ok();
+        let bundle = root.join("devbox-bundle");
+        let found = || pinned_kani(bin.as_os_str(), &home, &bundle).is_ok();
 
         record(VERSION);
         assert!(!found(), "without a bundle the launcher would download one");
@@ -201,6 +246,22 @@ mod tests {
         assert!(!found());
         fs::remove_file(root.join(".crates.toml")).unwrap();
         assert!(!found());
+
+        // A devbox's script, which needs no record, but only its exact commands.
+        let script = format!("# a comment\n{}\n", DEVBOX_LAUNCHER.join("\n"));
+        fs::write(bin.join("kani"), &script).unwrap();
+        assert!(!found(), "without its driver");
+        fs::create_dir_all(bundle.join("bin")).unwrap();
+        fs::write(bundle.join("bin/kani-driver"), "").unwrap();
+        assert!(found());
+        for other in [
+            format!("{script}curl example.org\n"),
+            script.replace("kani-driver", "kani"),
+            script.replace("kani-0.68.0", "kani-0.67.0"),
+        ] {
+            fs::write(bin.join("kani"), other).unwrap();
+            assert!(!found());
+        }
         fs::remove_dir_all(&root).unwrap();
     }
 
