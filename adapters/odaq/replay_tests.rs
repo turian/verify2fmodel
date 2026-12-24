@@ -3551,3 +3551,34 @@ fn runtime_provenance_is_validated_before_logging_and_aliased_receipt_paths_are_
 
     fs::remove_dir_all(&root).unwrap();
 }
+
+// Each batch value agrees with its own scalar call, yet the two batch groupings differ.
+// Only the direct comparison between batches can see this.
+#[test]
+fn synthetic_regrouping_compares_batch_with_batch() {
+    // Measurement 11 is the full batch and 12 the first regrouped batch.
+    let observer = |drift: f64| {
+        let mut inner = fake_synthetic_observer(synthetic_pairs(), None, false);
+        let mut measured = 0;
+        Observer::fake(Vec::new(), move |req| {
+            let measure = req.get("indices").is_some();
+            inner.send(req)?;
+            let mut response: Value = serde_json::from_str(&inner.read_line()?)?;
+            measured += usize::from(measure);
+            if measure && (measured == 11 || measured == 12) {
+                let sign = if measured == 11 { 1.0 } else { -1.0 };
+                for row in response["observation"]["rows"].as_array_mut().unwrap() {
+                    let batch = &mut row["batch"];
+                    let adb_b = batch["adb_b"].as_f64().unwrap() + sign * drift;
+                    let raw = checks::april_2020_raw(1.5, adb_b).unwrap();
+                    batch["adb_b"] = json!(adb_b);
+                    batch["raw"] = json!(raw);
+                    batch["clipped"] = json!(raw.clamp(0.0, 100.0));
+                }
+            }
+            Ok(vec![response.to_string()])
+        })
+    };
+    synthetic(observer(4e-10)).unwrap();
+    assert_eq!(synthetic(observer(6e-10)).unwrap_err().to_string(), "adb_b");
+}
