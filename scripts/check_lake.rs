@@ -449,11 +449,16 @@ fn check_reservoir_config(text: &str, summary: &MetadataSummary) -> Result {
     Ok(())
 }
 
-// Lake turns both options on by default, so no proof source may turn them back on.
+// Lean turns both options on by default, so no proof source may turn them back on.
 fn check_no_inline_auto_implicit(source: &str, label: &str) -> Result {
     let tokens: Vec<&str> = source.split_whitespace().collect();
     for pair in tokens.windows(2) {
-        if pair[0] == "set_option" && ["autoImplicit", "relaxedAutoImplicit"].contains(&pair[1]) {
+        // A substring match also rejects `«autoImplicit»` and `autoImplicit/- x -/`.
+        if pair[0] == "set_option"
+            && ["autoImplicit", "relaxedAutoImplicit"]
+                .iter()
+                .any(|option| pair[1].contains(option))
+        {
             return Err(format!("{label} must not override {} inline", pair[1]).into());
         }
     }
@@ -1473,6 +1478,8 @@ mod tests {
         for (file, option) in [
             ("formal/lean/Model.lean", "set_option autoImplicit true\n"),
             ("Challenge.lean", "set_option\n  relaxedAutoImplicit true\n"),
+            ("formal/lean/Model.lean", "set_option «autoImplicit» true\n"),
+            ("Challenge.lean", "set_option autoImplicit/- x -/ true\n"),
         ] {
             fs::write(scratch.path().join(file), option).unwrap();
             let err = check_metadata_dir(scratch.path()).unwrap_err().to_string();
