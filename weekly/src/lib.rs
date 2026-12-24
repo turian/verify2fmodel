@@ -1,5 +1,16 @@
 //! Compare the actual discrete decision to an independently ordered oracle.
 #![forbid(unsafe_code)]
+// The readers name the verifier crate. We give them the same calibration source.
+#[cfg(feature = "readers")]
+extern crate self as verify2fmodel;
+#[cfg(feature = "readers")]
+#[path = "../../src/calibration.rs"]
+mod calibration;
+#[cfg(feature = "readers")]
+pub use calibration::april_2020_raw;
+#[cfg(feature = "readers")]
+#[allow(dead_code)]
+pub mod readers;
 #[allow(dead_code)]
 #[path = "../../formal/rust/src/lib.rs"]
 mod model;

@@ -64,3 +64,44 @@ check-deps:
 
 audit:
 	@cargo run --quiet --locked --bin dependencies -- --audit
+
+# Targets for a verification devbox. They never install a tool. A missing or
+# wrong-version tool prints BLOCKED and exits 2.
+FUZZ_NIGHTLY := nightly-2026-11-25
+FUZZ_RUNS ?= 1000000
+FUZZ_SEED ?= 1
+FUZZ := cargo +$(FUZZ_NIGHTLY) fuzz
+FUZZ_FLAGS := --fuzz-dir weekly --features readers
+export RUSTUP_AUTO_INSTALL := 0
+
+.PHONY: verification-help fuzz rounding lean-proof
+help: verification-help
+verification-help:
+	@echo "make fuzz compares the ODAQ receipt and clipped-score readers with restated rules (FUZZ_RUNS, FUZZ_SEED)."
+	@echo "make rounding perturbs, with Verrou, the score reducers, calibration and clip. Nothing here scores audio."
+	@echo "make lean-proof builds the Lean model and runs check_lake, check_axioms and check_statement. No Aeneas."
+
+fuzz:
+	@rustup toolchain list 2>/dev/null | grep -q '^$(FUZZ_NIGHTLY)' || { echo "BLOCKED make fuzz requires the $(FUZZ_NIGHTLY) toolchain" >&2; exit 2; }
+	@$(FUZZ) --version 2>/dev/null | grep -qx 'cargo-fuzz 0.13.2' || { echo "BLOCKED make fuzz requires cargo-fuzz 0.13.2" >&2; exit 2; }
+	@mkdir -p target
+	@cargo run --release --locked --manifest-path weekly/Cargo.toml --features readers --bin reader-controls
+	@for spec in receipt:4096 score:64; do name=$${spec%:*}; log=target/fuzz-$$name.log; $(FUZZ) run $(FUZZ_FLAGS) $$name -- -runs=$(FUZZ_RUNS) -seed=$(FUZZ_SEED) -max_len=$${spec#*:} -print_final_stats=1 >$$log 2>&1 || { tail -n 60 $$log >&2; exit 1; }; grep -E '^stat::number_of_executed_units:[[:space:]]+$(FUZZ_RUNS)$$' $$log || { echo "$$name did not run $(FUZZ_RUNS) cases" >&2; exit 1; }; done
+	@git diff --exit-code -- weekly/Cargo.lock
+
+VALGRIND ?= valgrind
+rounding:
+	@$(VALGRIND) --version 2>/dev/null | grep -qx 'valgrind-3.26.0' && $(VALGRIND) --quiet --tool=verrou true || { echo "BLOCKED make rounding requires Verrou 2.7.0 on valgrind 3.26.0" >&2; exit 2; }
+	@mkdir -p target
+	@$(RUSTC) --edition=2024 -O weekly/scores.rs -o target/rounding-scores
+	@VALGRIND="$(VALGRIND)" target/rounding-scores
+
+LEAN_VERSION = $(shell cut -d: -f2 lean-toolchain | tr -d v)
+lean-proof:
+	@lean --version 2>/dev/null | grep -qF 'version $(LEAN_VERSION),' || { echo "BLOCKED make lean-proof requires Lean $(LEAN_VERSION)" >&2; exit 2; }
+	@bwrap --unshare-user --unshare-net --ro-bind / / true || { echo "BLOCKED make lean-proof requires a bubblewrap that can isolate the network" >&2; exit 2; }
+	@cargo build --locked --bin check_lake --bin check_axioms --bin check_statement
+	@lake build Model Challenge StatementChecks
+	@target/debug/check_lake
+	@target/debug/check_axioms
+	@target/debug/check_statement
