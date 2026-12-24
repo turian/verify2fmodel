@@ -92,6 +92,7 @@ fuzz:
 
 fuzz-controls:
 	@command -v cargo >/dev/null 2>&1 || { echo "BLOCKED make fuzz-controls requires cargo" >&2; exit 2; }
+	@cargo fetch --locked && cargo fetch --locked --manifest-path weekly/Cargo.toml || { echo "BLOCKED make fuzz-controls could not fetch the locked crates" >&2; exit 2; }
 	@cargo run --release --locked --manifest-path weekly/Cargo.toml --features readers --bin reader-controls
 
 VALGRIND ?= valgrind
