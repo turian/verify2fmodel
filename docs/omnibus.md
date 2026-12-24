@@ -184,6 +184,9 @@ original proofs across all six kernels. We then introduce provable weakenings
 and an undeclared axiom one at a time. Comparator must reject each change with
 the expected error. The checker replays the restored proofs across all six
 kernels and reports how many of the following weakenings it rejected.
+It runs three lanes at once, each in its own fresh directory: the original
+proofs, the first weakening with its own `lake check`, and the remaining
+changes in turn with the restored replay.
 
 - `a = b` added to `fiveMagnitudeSum_le` (`PcmBounds`).
 - `r ≠ []` added to `bounds_exchange` (`PcmBounds`).
@@ -342,14 +345,16 @@ an executable comparison on the inputs we list, never a proof.
 
 For the wheel comparison, [`WheelModel.lean`](../formal/replay/WheelModel.lean)
 evaluates the definitions that the theorems name and copies none of them. Three
-conditions have no name of their own. For the two in `MetricState`, we derive the
-program's rule from the theorem. We typed the third, the retained-frame condition,
-again from `retained_frames`, and no proof ties our copy to that theorem. The inputs
-are exact binary64 values. Lean computes with exact
+conditions have no name of their own: two in `MetricState` and the retained-frame
+condition in `retained_frames`. We type each as a rule and derive its meaning from
+the theorem. The inputs are exact binary64 values. Lean computes with exact
 fractions and rounds once at the end. We count the rounded operations in the wheel to
 bound the difference, and require an exact zero or an overflow to match in every bit.
 We then plant seven mistakes in the Lean program and eight in the installed wheel,
-such as the mean of the ranks' means. Each must fail at the case that we name.
+such as the mean of the ranks' means. Twelve must fail at the case that we name. The
+other three change one of those rules, and Lean must refuse to compile them. Before
+and after, the installed package must hold the wheel's files byte for byte, because a
+development build can carry a release's version number.
 
 A theorem about exact numbers says nothing about rounding. For example,
 `constant_weightGrad_zero` proves a zero gradient for exact fractions, and the

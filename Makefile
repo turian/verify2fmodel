@@ -64,3 +64,23 @@ check-deps:
 
 audit:
 	@cargo run --quiet --locked --bin dependencies -- --audit
+
+.PHONY: kani kani-help
+help: kani-help
+kani-help:
+	@echo "make kani checks the boundary scanner on short inputs, and the historical frame list, with Kani 0.68.0; BLOCKED without it."
+
+kani:
+	@mkdir -p target
+	@$(RUSTC) --edition=2024 scripts/kani_gate.rs -o target/kani_gate
+	@target/kani_gate
+
+.PHONY: extraction-proof extraction-help
+help: extraction-help
+extraction-help:
+	@echo "make extraction-proof extracts the five-sample gate with Charon and Aeneas, checks it in Lean and runs its mutation control; tools come from PATH."
+
+extraction-proof:
+	@command -v cargo >/dev/null 2>&1 || { echo "BLOCKED make extraction-proof: cargo is not on PATH" >&2; exit 2; }
+	@cargo build --quiet --locked --bin extraction_proof
+	@target/debug/extraction_proof
