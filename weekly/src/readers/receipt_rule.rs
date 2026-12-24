@@ -15,15 +15,15 @@ pub enum Planted {
     CarriageReturn,
     /// Let a condition maximum exceed the overall maximum.
     UnrelatedMaxima,
-    /// Accept a drive letter in a runtime string.
-    DriveLetter,
+    /// Forget that a token may start an absolute or home-relative path.
+    PathToken,
 }
 
 pub const PLANTED: &[Planted] = &[
     Planted::AnyEncoding,
     Planted::CarriageReturn,
     Planted::UnrelatedMaxima,
-    Planted::DriveLetter,
+    Planted::PathToken,
 ];
 
 macro_rules! archived {
@@ -62,14 +62,24 @@ const MARKERS: [&str; 41] = [
     "%tmp%", "%appdata%", "\\users\\", "\\temp\\", "\\appdata\\",
 ];
 
-pub fn archived_receipts_are_accepted() {
-    for (receipt, digest) in ARCHIVED {
+/// Index of the first release recorded under the current observer and product pins.
+const CURRENT: usize = 3;
+
+/// The reader takes receipts for its own pins only, so it refuses releases
+/// 0.9.2 to 0.9.4. The rule must give the same verdict on all five.
+pub fn archived_receipts_get_the_expected_verdict() {
+    for (release, (receipt, digest)) in ARCHIVED.into_iter().enumerate() {
         let case = Case {
             bytes: receipt.into(),
             digest: Some(digest.into()),
             name: Some("odaq.json"),
         };
-        assert!(case.observe() && case.expected(None), "archived receipt refused");
+        let current = release >= CURRENT;
+        assert_eq!(
+            (case.observe(), case.expected(None)),
+            (current, current),
+            "archived receipt {release} (reader, rule)"
+        );
     }
 }
 
@@ -160,19 +170,16 @@ fn decimal(part: &str) -> bool {
     !part.is_empty() && part.chars().all(|c| c.is_ascii_digit())
 }
 
+// The reader's drive-letter test is implied: splitting at ':' leaves a token
+// that starts with '/', and a backslash is refused outright.
 fn private(text: &str, planted: Option<Planted>) -> bool {
     let lower = text.to_ascii_lowercase();
-    let drive = !matches!(planted, Some(Planted::DriveLetter))
-        && lower
-            .as_bytes()
-            .windows(3)
-            .any(|w| w[0].is_ascii_lowercase() && w[1] == b':' && w[2] == b'/');
     text.contains('\\')
-        || drive
         || MARKERS.iter().any(|m| lower.contains(m))
-        || text
-            .split(|c: char| c.is_whitespace() || "=()[]:,\"';".contains(c))
-            .any(|token| token.starts_with('/') || token.starts_with('~'))
+        || !matches!(planted, Some(Planted::PathToken))
+            && text
+                .split(|c: char| c.is_whitespace() || "=()[]:,\"';".contains(c))
+                .any(|token| token.starts_with('/') || token.starts_with('~'))
 }
 
 fn maxima(value: &Value) -> Option<[f64; 4]> {
@@ -488,7 +495,8 @@ fn relink(u: &mut Unstructured, receipt: &mut Value) {
 }
 
 pub fn case(u: &mut Unstructured) -> Case {
-    let (archived, _) = choose(u, &ARCHIVED);
+    // Seed from acceptable receipts, so edits probe both verdicts.
+    let (archived, _) = choose(u, &ARCHIVED[CURRENT..]);
     let mut receipt: Value = serde_json::from_str(archived).expect("archived receipt");
     for _ in 0..pick(u, 3) {
         relink(u, &mut receipt);

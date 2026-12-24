@@ -87,10 +87,11 @@ fuzz:
 	@$(FUZZ) --version 2>/dev/null | grep -qx 'cargo-fuzz 0.13.2' || { echo "BLOCKED make fuzz requires cargo-fuzz 0.13.2" >&2; exit 2; }
 	@mkdir -p target
 	@$(MAKE) --no-print-directory fuzz-controls
-	@for spec in receipt:4096 score:64; do name=$${spec%:*}; log=target/fuzz-$$name.log; $(FUZZ) run $(FUZZ_FLAGS) $$name -- -runs=$(FUZZ_RUNS) -seed=$(FUZZ_SEED) -max_len=$${spec#*:} -print_final_stats=1 >$$log 2>&1 || { tail -n 60 $$log >&2; exit 1; }; grep -E '^stat::number_of_executed_units:[[:space:]]+$(FUZZ_RUNS)$$' $$log || { echo "$$name did not run $(FUZZ_RUNS) cases" >&2; exit 1; }; done
+	@for spec in receipt:4096 score:64; do name=$${spec%:*}; log=target/fuzz-$$name.log; $(FUZZ) run $(FUZZ_FLAGS) $$name -- -runs=$(FUZZ_RUNS) -seed=$(FUZZ_SEED) -max_len=$${spec#*:} -len_control=0 -print_final_stats=1 >$$log 2>&1 || { tail -n 60 $$log >&2; exit 1; }; grep -E '^stat::number_of_executed_units:[[:space:]]+$(FUZZ_RUNS)$$' $$log || { echo "$$name did not run $(FUZZ_RUNS) cases" >&2; exit 1; }; done
 	@git diff --exit-code -- weekly/Cargo.lock
 
 fuzz-controls:
+	@command -v cargo >/dev/null 2>&1 || { echo "BLOCKED make fuzz-controls requires cargo" >&2; exit 2; }
 	@cargo run --release --locked --manifest-path weekly/Cargo.toml --features readers --bin reader-controls
 
 VALGRIND ?= valgrind

@@ -50,7 +50,7 @@ fn inputs(count: u64, length: usize) -> impl Iterator<Item = Vec<u8>> {
 /// Require agreement with each rule, both verdicts, and a visible disagreement
 /// for every planted wrong rule on the same inputs.
 pub fn controls() {
-    receipt_rule::archived_receipts_are_accepted();
+    receipt_rule::archived_receipts_get_the_expected_verdict();
     let cases: Vec<_> = inputs(20_000, 512)
         .map(|data| receipt_rule::case(&mut Unstructured::new(&data)))
         .map(|case| (case.observe(), case))
