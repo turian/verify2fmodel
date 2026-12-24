@@ -13,7 +13,7 @@ pub enum Planted {
     AnyEncoding,
     /// Read the digest line with `str::lines`, which drops a carriage return.
     CarriageReturn,
-    /// Let a condition maximum exceed the overall maximum.
+    /// Do not relate the condition maxima to the overall maximum.
     UnrelatedMaxima,
     /// Forget that a token may start an absolute or home-relative path.
     PathToken,
