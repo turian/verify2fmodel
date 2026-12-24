@@ -185,3 +185,89 @@ Only a count taken at the saturation records it.
 
 We call no scorer here. Retained frames, raw and clipped scores, the effect of
 added leakage and the installed wheel's preparation remain unmeasured.
+
+## Stereo starts, lengths and waveform invariants
+
+We ask where four scorers start on one stereo recording, what happens when the
+two recordings differ in length, and which waveform changes leave a score
+alone. Indices are zero-based, amplitudes are PCM16 counts and the sample rate
+is 48 kHz.
+
+### Four start rules
+
+With 33,792 samples per channel, the left channel is 400 at sample 1,504 and on
+[8192, 32768), the right is 400 on [4096, 32768) and every other sample is zero.
+We predicted the starts and first retained frames in
+[the study's statement](https://github.com/turian/verify2fmodel/issues/126)
+before measuring, and each held in both channel orders.
+
+| Rule | Start sample | First retained frame | How we observed it |
+| --- | ---: | ---: | --- |
+| Publication reading | 1,500 | 0 | Our [Rust scanner](../formal/rust/src/lib.rs) |
+| McGill v1r0 | 1,500 | 1 | The driver under GNU Octave 9.4.0, our Rust scanner and torch2fmodel 0.9.6's read plan |
+| [audioeval-rs `bc70c427`](https://github.com/valadaptive/audioeval-rs/tree/bc70c427edd30b88ae4ff166aed37781fc072e0b) | 4,092 | 3 | The crate with print statements at its bounds and retained frames |
+| [PyEvalAudio `f6850b20`](https://github.com/peladeaucome/PyEvalAudio/tree/f6850b207a15d5722ae988b1eb169e2f8a7ba68e) | 8,188 | 7 | Its `compute_2fmodel_from_waveform` log, with `Amax=1` |
+
+The publication reading has its own overlap rule: keep the first frame whose
+2,048 samples hold the onset. Frames 0 and 1 both hold sample 1,500.
+
+A square wave of 600 counts added to the estimate's first 1,024 samples shows
+why the rules matter. McGill and torch2fmodel score it 49.79, audioeval-rs
+scores it 69.01 and PyEvalAudio scores it 100, as it does the unchanged pair.
+The same wave over the whole file scores 29.34, 29.35 and 29.38.
+
+With 32,773 samples, a left channel at 400 throughout and a right channel
+silent but for its last sample, McGill and torch2fmodel retain frames 0 to 31
+whether that sample is 200 or 201. audioeval-rs returns the identity result at
+200 and `TooFewSamples` at 201. PyEvalAudio raises `ValueError` at both, because
+it starts after its own last frame. The shortest length that keeps a delayed
+modulation average, 25,605 samples, shows the same outcomes with frames 0 to 24.
+
+We measured audioeval-rs and PyEvalAudio once. No check here replays them, and
+we did not record their ear-model warm-up, feature arrays per frame or
+absolute reads.
+
+### Unequal lengths and offsets
+
+McGill prints that it uses the shorter length. It takes the length of the
+reference. It reads the estimate past the reference's end to fill the last
+frame, and reads zeros where the estimate is shorter. On a 32,768-sample pair
+whose raw score is 62.46, appending 1,024 samples of noise to the estimate
+alone gives 51.28, and cutting its last 768 samples gives 40.13. Appending
+zeros instead of noise changes nothing. torch2fmodel 0.9.6 rejects unequal
+lengths with `ValueError`. Zero-extending both signals by hand reproduces
+McGill's values.
+
+`StartS` shifts each file's frames. Its features equal those of the trimmed,
+zero-extended signals for offsets of 1,024 in both files and 512 in either.
+`EndS` has no effect: `[16000, 16000]` and `[32767, 100]` give the result
+without it, because the driver passes the argument to `PQ_Bounds` and never
+reads it. torch2fmodel has neither argument.
+
+### Waveform relations
+
+Through torch2fmodel 0.9.6's scalar call on CPU, these leave both features and
+the raw score within 1e-9: exchanging channels in both signals, negating one or
+all channels of both, negating one channel of the estimate alone, duplicating a
+mono pair into stereo and appending 1,024 zeros to both signals. Estimate
+samples past the last read leave identical bits. A, B, A calls repeat
+identically, and four batch lanes match the scalar calls with tiles of 1, 3, 16
+and 64 frames and in a second order. `TwoFModel` returns the mean of two
+updates and, after `reset`, the next score alone.
+
+These change the raw score on our pair, so we assume none of them: swapping
+reference and estimate, halving both signals, 512 samples of leading silence,
+downmixing to mono and estimate changes after the reference falls silent but
+within its last read.
+
+[`invariant-claims`](../verification/waveform_invariants.rs) checks each of
+these relations and the McGill values, and rejects a planted mistake in each.
+The McGill values are recorded numbers. We replay them against the pinned
+archive on request:
+
+```sh
+cargo run --locked --bin invariant-claims -- mcgill PQevalAudio-v1r0.tar.gz
+```
+
+The relations hold for one pair of noise signals and a few constructed ones.
+They are no proof for other audio, CUDA, derivatives or listeners.
