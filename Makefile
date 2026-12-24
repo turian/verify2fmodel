@@ -72,7 +72,7 @@ FUZZ_RUNS ?= 1000000
 FUZZ_SEED ?= 1
 FUZZ := cargo +$(FUZZ_NIGHTLY) fuzz
 FUZZ_FLAGS := --fuzz-dir weekly --features readers
-export RUSTUP_AUTO_INSTALL := 0
+fuzz fuzz-controls rounding lean-proof: export RUSTUP_AUTO_INSTALL := 0
 
 .PHONY: verification-help fuzz fuzz-controls rounding lean-proof
 help: verification-help
@@ -97,6 +97,7 @@ fuzz-controls:
 VALGRIND ?= valgrind
 rounding:
 	@$(VALGRIND) --version 2>/dev/null | grep -qx 'valgrind-3.26.0' && $(VALGRIND) --quiet --tool=verrou true || { echo "BLOCKED make rounding requires Verrou 2.7.0 on valgrind 3.26.0" >&2; exit 2; }
+	@$(RUSTC) --version >/dev/null 2>&1 || { echo "BLOCKED make rounding requires rustc" >&2; exit 2; }
 	@mkdir -p target
 	@$(RUSTC) --edition=2024 -O weekly/scores.rs -o target/rounding-scores
 	@VALGRIND="$(VALGRIND)" target/rounding-scores
@@ -105,6 +106,7 @@ LEAN_VERSION = $(shell cut -d: -f2 lean-toolchain | tr -d v)
 lean-proof:
 	@lean --version 2>/dev/null | grep -qF 'version $(LEAN_VERSION),' || { echo "BLOCKED make lean-proof requires Lean $(LEAN_VERSION)" >&2; exit 2; }
 	@bwrap --unshare-user --unshare-net --ro-bind / / true || { echo "BLOCKED make lean-proof requires a bubblewrap that can isolate the network" >&2; exit 2; }
+	@cargo --version >/dev/null 2>&1 || { echo "BLOCKED make lean-proof requires cargo" >&2; exit 2; }
 	@cargo build --locked --bin check_lake --bin check_axioms --bin check_statement
 	@lake build Model Challenge StatementChecks
 	@target/debug/check_lake
