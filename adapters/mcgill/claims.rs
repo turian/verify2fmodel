@@ -1401,7 +1401,10 @@ fn default_results_dir() -> std::path::PathBuf {
 
 fn main() -> ExitCode {
     let mut arguments = std::env::args_os().skip(1);
-    if arguments.next().is_some_and(|a| a == "--write-preference-wavs") {
+    if arguments
+        .next()
+        .is_some_and(|a| a == "--write-preference-wavs")
+    {
         return match arguments
             .next()
             .map(|d| reference_preference::write_wavs(Path::new(&d)))
