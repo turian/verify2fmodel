@@ -103,16 +103,24 @@ Signed quantities, including raw scores, audio samples and derivatives,
 retain their own comparison rules. For example, we can observe a raw
 score of `-0.0` and require a clipped score of `+0.0`.
 
-For [strict WAV decoding](wav.rs) we give FFmpeg 120 seconds and capture
+For [strict WAV decoding](wav.rs) we give FFmpeg 120 seconds, for the decode
+and again for its `-version` probe, and capture
 at most 64 KiB on each output stream. On Unix we stop the decoder's process
 group on timeout or overflow, including descendants holding a pipe after
 the leader exits. We allow one second for the pipes to close and report a
 cleanup failure if they remain open. We require success and empty stdout
 and stderr, including no whitespace. Before replacing the destination we
 validate the staged WAV and check the requested codec, sample rate and any
-requested channel count. With `wav-guard decode-strict --odaq` we require
+requested channel count. We never ask FFmpeg to resample, so `wav-guard
+decode-strict` refuses an input that is not 48 kHz, including one that changes
+rate or layout partway. With `--odaq` we also require
 stereo without asking FFmpeg to upmix mono. The same guard runs in
 [verifyzimtohrli](https://github.com/turian/verifyzimtohrli/pull/433).
+
+The decoding receipt records the FFmpeg executable's SHA-256 and its full
+`-version` output. The digest does not cover shared libraries or anything a
+wrapper script launches, and we assume the file does not change between hashing
+and running it.
 
 ## Construct the inputs
 
