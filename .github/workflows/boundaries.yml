@@ -14,7 +14,7 @@ permissions:
 jobs:
   boundaries:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 35
     defaults:
       run:
         shell: bash
@@ -52,6 +52,11 @@ jobs:
           target/debug/metric-state-claims --controls
           target/debug/constant-table-claims --controls
           target/debug/waveform-gradient-claims --controls
+          target/debug/pcm16-saturation-claims --controls
+          target/debug/multigpu-receipt-claims --controls
+          target/debug/modulation-subnormal-claims --controls
+          target/debug/mcgill_claims
+          target/debug/causal-ablation-receipt-claims --controls
           target/debug/release --help
       - name: Check the software citation and update policy
         env:
@@ -82,8 +87,6 @@ jobs:
           target/debug/stage-bubblewrap
           target/debug/toolchains lean
       - name: Check Lake package metadata and independent consumer import
-        env:
-          CARGO_NET_OFFLINE: "true"
         run: target/debug/check_lake
       - name: Install 32-bit multilib support from signed Ubuntu sources
         run: >-
@@ -98,6 +101,9 @@ jobs:
           make help
           lean --version
           target/debug/check-boundaries
+          # check-boundaries covers only formal/rust on optimized and 32-bit builds.
+          CARGO_NET_OFFLINE=true RUSTFLAGS="-C overflow-checks=yes" cargo test --release --locked --lib --bins
+          CARGO_NET_OFFLINE=true cargo test --target i686-unknown-linux-gnu --locked --lib --bins
       - name: Audit Lean axioms, escapes, comparator policy and theorem inventory
         run: target/debug/check_axioms
       - name: Replay the model and reject a weaker theorem in a clean sandbox

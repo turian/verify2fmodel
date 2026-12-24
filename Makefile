@@ -74,3 +74,13 @@ kani:
 	@mkdir -p target
 	@$(RUSTC) --edition=2024 scripts/kani_gate.rs -o target/kani_gate
 	@target/kani_gate
+
+.PHONY: extraction-proof extraction-help
+help: extraction-help
+extraction-help:
+	@echo "make extraction-proof extracts the five-sample gate with Charon and Aeneas, checks it in Lean and runs its mutation control; tools come from PATH."
+
+extraction-proof:
+	@command -v cargo >/dev/null 2>&1 || { echo "BLOCKED make extraction-proof: cargo is not on PATH" >&2; exit 2; }
+	@cargo build --quiet --locked --bin extraction_proof
+	@target/debug/extraction_proof
