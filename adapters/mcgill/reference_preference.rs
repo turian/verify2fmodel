@@ -206,7 +206,7 @@ fn off_grid() -> Vec<i32> {
         .collect()
 }
 
-/// torch2fmodel 0.9.6 at commit `1fe53a1`, PyTorch 2.13.0 CPU, float32 and
+/// torch2fmodel at development commit `1fe53a1`, PyTorch 2.13.0 CPU, float32 and
 /// float64 alike, with the off-grid waveform `x` as the reference. Each row is
 /// the prediction, `AvgModDiff1B` and the raw score. `ADBB` is zero throughout.
 /// The interface rounds the reference alone, so McGill, which reads PCM16, has
