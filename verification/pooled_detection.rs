@@ -272,12 +272,7 @@ fn check_case(
     Ok(())
 }
 
-fn verdict(
-    version: &str,
-    pooled: &Case,
-    detected: &Case,
-    tiny: &[Tiny],
-) -> Result<String, String> {
+fn verdict(version: &str, pooled: &Case, detected: &Case, tiny: &[Tiny]) -> Result<String, String> {
     let known = (version == WRONG_VERSION).then(known_failure);
     let (wrong_pooled, wrong_detected) = known.as_ref().map(|(p, d)| (p, d)).unzip();
     check_case("pool_detection", pooled, &pooled_hessian(), wrong_pooled)?;
@@ -386,10 +381,7 @@ pub(super) fn controls() -> Result<usize, String> {
         },
     };
     let (wrong_pooled, wrong_detected) = known_failure();
-    let good = [
-        case(&pooled_hessian(), None),
-        case(&DETECTED_HESSIAN, None),
-    ];
+    let good = [case(&pooled_hessian(), None), case(&DETECTED_HESSIAN, None)];
     let wrong = [
         case(&pooled_hessian(), Some(&wrong_pooled)),
         case(&DETECTED_HESSIAN, Some(&wrong_detected)),
@@ -461,9 +453,21 @@ pub(super) fn controls() -> Result<usize, String> {
     let mut nan_in_range = limit.clone();
     nan_in_range[0].reverse_over_forward[0][0] = F64Obs::from_f64(f64::NAN);
     let planted_tiny = [
-        ("a finite wrong value at the limit", &wrong_at_limit, "excitations 2.3e-308"),
-        ("a zero for an infinite value", &zero_at_limit, "excitations 2.3e-308"),
-        ("a finite wrong value in range", &wrong_in_range, "excitations 1e-150"),
+        (
+            "a finite wrong value at the limit",
+            &wrong_at_limit,
+            "excitations 2.3e-308",
+        ),
+        (
+            "a zero for an infinite value",
+            &zero_at_limit,
+            "excitations 2.3e-308",
+        ),
+        (
+            "a finite wrong value in range",
+            &wrong_in_range,
+            "excitations 1e-150",
+        ),
         ("a NaN in range", &nan_in_range, "excitations 1e-150"),
     ];
     for (name, tiny, reason) in &planted_tiny {
