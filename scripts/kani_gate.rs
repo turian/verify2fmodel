@@ -262,6 +262,10 @@ mod tests {
             fs::write(bin.join("kani"), other).unwrap();
             assert!(!found());
         }
+        // A record does not vouch for a script someone put where Cargo's binary was.
+        record(VERSION);
+        fs::write(bin.join("kani"), format!("{script}curl example.org\n")).unwrap();
+        assert!(!found(), "a script with an extra command");
         fs::remove_dir_all(&root).unwrap();
     }
 
