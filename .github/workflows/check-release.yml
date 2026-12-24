@@ -46,7 +46,7 @@ jobs:
         name: Check the citation, README, release notes, Cargo and Lake versions
         run: target/debug/citation --check --tag "$TAG"
       - name: Require the paired qualification manifest
-        run: cd "results/torch2fmodel/${TAG#v}" && sha256sum --strict --check record.sha256
+        run: target/debug/release --record-check "results/torch2fmodel/${TAG#v}"
       - name: Check the structured CUDA sweep and report failed configurations
         run: target/debug/release --cuda-check "results/torch2fmodel/${TAG#v}/cuda.json" --require-structured
       - name: Confirm the matching scorer tag exists

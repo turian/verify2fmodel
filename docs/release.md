@@ -25,7 +25,8 @@ and the [original 0.9.0 qualification](release-0.9.0.md).
    archive hashes, verifier SHA, observer revision when applicable and input
    coverage. A changed wheel needs fresh qualification. We check both the
    new and historical manifests from their respective directories with
-   `sha256sum --strict --check record.sha256`.
+   `release --record-check results/torch2fmodel/X.Y.Z`, which also requires
+   every attachment and binds each to the manifest's candidate.
 3. We compare the new CPU batch order, chunk sizes and frozen frame schedule
    with the [reviewed inputs](../adapters/release/cpu_evidence.rs). We update
    `LAYOUT_REVIEWED_FOR` with the candidate version even when we keep the same
