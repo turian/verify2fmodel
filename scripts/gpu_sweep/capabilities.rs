@@ -27,11 +27,14 @@ pub(crate) const MODULES: &[&str] = &[
 ];
 /// Modules that first ship in a release after the named one. torch2fmodel 0.9.6 lacks
 /// them, and every later wheel must carry them.
-const ADDED: &[(&str, [u32; 3])] = &[("experimental.py", [0, 9, 6])];
+const ADDED: &[(&str, [u32; 3])] = &[
+    ("_compile.py", [0, 9, 6]),
+    ("experimental.py", [0, 9, 6]),
+];
 
 /// The exact modules of one release. A version that is not three plain numbers
 /// gets no later module.
-pub(crate) fn modules(version: &str) -> impl Iterator<Item = &'static str> {
+pub(crate) fn modules(version: &str) -> impl Iterator<Item = &'static str> + Clone {
     let parts = version
         .split('.')
         .map(|part| part.parse::<u32>().ok().filter(|n| n.to_string() == part))
@@ -210,24 +213,26 @@ fn wheel_controls() {
 
 #[test]
 fn later_modules_follow_the_reviewed_version() {
-    let module = format!("{PACKAGE}/experimental.py");
-    let added = |files: &mut std::collections::BTreeMap<String, String>| {
-        files.insert(module.clone(), "# fixture".into());
-    };
-    assert_eq!(
-        check(&fixture(added)),
-        Err("unexpected GPU wheel member"),
-        "{VERSION} never shipped experimental.py"
-    );
-    for later in ["0.9.7", "0.10.0", "1.0.0"] {
-        check_version(&fixture_version(later, |_| {}), later).unwrap();
-        let missing = fixture_version(later, |files| {
-            assert!(files.remove(&module).is_some());
-        });
+    for (name, _) in ADDED {
+        let module = format!("{PACKAGE}/{name}");
+        let added = |files: &mut std::collections::BTreeMap<String, String>| {
+            files.insert(module.clone(), "# fixture".into());
+        };
         assert_eq!(
-            check_version(&missing, later),
-            Err("incomplete GPU wheel inventory")
+            check(&fixture(added)),
+            Err("unexpected GPU wheel member"),
+            "{VERSION} never shipped {name}"
         );
+        for later in ["0.9.7", "0.10.0", "1.0.0"] {
+            check_version(&fixture_version(later, |_| {}), later).unwrap();
+            let missing = fixture_version(later, |files| {
+                assert!(files.remove(&module).is_some());
+            });
+            assert_eq!(
+                check_version(&missing, later),
+                Err("incomplete GPU wheel inventory")
+            );
+        }
     }
     for odd in ["0.9.6", "0.9.5", "1.0.0rc1", "0.9.07", "1.0"] {
         assert!(modules(odd).eq(MODULES.iter().copied()), "{odd}");
