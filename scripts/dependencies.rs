@@ -81,23 +81,50 @@ fn full_commit(reference: &str) -> bool {
             .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-// A called workflow checks out the candidate its caller names. The `bundle` reader
-// later refuses a `source_sha` other than the full commit of the calling run.
-// A fallback for other events must itself be a full commit.
-fn candidate_ref(step: &Value, on: &Value) -> bool {
-    on["workflow_call"]["inputs"].get("source_sha").is_some()
-        && step["with"]["repository"] == "turian/torch2fmodel"
-        && step["with"]["ref"]
-            .as_str()
-            .and_then(|s| s.strip_prefix("${{ inputs.source_sha"))
-            .and_then(|s| s.strip_suffix(" }}"))
-            .is_some_and(|rest| {
-                rest.is_empty()
-                    || rest
-                        .strip_prefix(" || '")
-                        .and_then(|s| s.strip_suffix('\''))
-                        .is_some_and(full_commit)
-            })
+// A called workflow may check out the candidate its caller names. We accept that only
+// where the caller must name one, no other event can supply it, and the same job runs
+// the `bundle` reader for torch2fmodel. That reader refuses a `source_sha` other than
+// the full commit of the calling run.
+fn candidate_ref(step: &Value, job: &Value, on: &Value) -> bool {
+    const PRODUCT: &str = "github.repository == 'turian/torch2fmodel'";
+    let source = &on["workflow_call"]["inputs"]["source_sha"];
+    let dispatched = on["workflow_dispatch"]["inputs"]
+        .as_object()
+        .is_some_and(|inputs| inputs.keys().any(|k| k.eq_ignore_ascii_case("source_sha")));
+    if source["required"] != true
+        || source.get("default").is_some()
+        || dispatched
+        || step["with"]["repository"] != "turian/torch2fmodel"
+    {
+        return false;
+    }
+    let bundled = job["steps"].as_array().is_some_and(|steps| {
+        steps.iter().any(|step| {
+            step["if"] == PRODUCT
+                && step.get("continue-on-error").is_none()
+                && step["env"]["CANDIDATE"] == "${{ toJSON(inputs) }}"
+                && step["run"].as_str().is_some_and(|run| {
+                    run.trim_end_matches('"').ends_with("/target/debug/bundle")
+                })
+        })
+    });
+    let Some(rest) = step["with"]["ref"]
+        .as_str()
+        .and_then(|s| s.strip_prefix("${{ inputs.source_sha"))
+        .and_then(|s| s.strip_suffix(" }}"))
+    else {
+        return false;
+    };
+    let only_called = on.as_object().is_some_and(|events| events.len() == 1);
+    // On any other event the input is empty, and an empty ref follows the default branch.
+    bundled
+        && if rest.is_empty() {
+            only_called || step["if"] == PRODUCT
+        } else {
+            rest.strip_prefix(" || '")
+                .and_then(|s| s.strip_suffix('\''))
+                .is_some_and(full_commit)
+        }
 }
 
 fn check_policy(text: &str, expected: &Coverage) -> Result<()> {
@@ -541,10 +568,18 @@ impl Inventory {
             if let Some(steps) = job.get("steps") {
                 for step in array(steps)? {
                     self.action(step, job)?;
+                    // GitHub ignores the case of input names; the checks below do not.
+                    if checkout(step)
+                        && step["with"].as_object().is_some_and(|inputs| {
+                            inputs.keys().any(|k| k.bytes().any(|b| b.is_ascii_uppercase()))
+                        })
+                    {
+                        return Err("checkout input names must be lowercase".into());
+                    }
                     if checkout(step)
                         && !workspace_checkout(step)
                         && !pinned_ref(step, job, &doc)
-                        && !candidate_ref(step, on)
+                        && !candidate_ref(step, job, on)
                     {
                         return Err("another repository's checkout must name a full commit".into());
                     }
@@ -1158,26 +1193,64 @@ mod tests {
 
     #[test]
     fn only_a_called_workflow_checks_out_the_named_candidate() {
-        let candidate = "${{ inputs.source_sha }}";
-        let fallback = format!("${{{{ inputs.source_sha || '{SHA}' }}}}");
-        let workflow = format!(
-            "on:\n  workflow_call:\n    inputs:\n      source_sha: {{type: string, required: true}}\njobs:\n  check:\n    steps:\n      - uses: actions/checkout@{SHA}\n        with:\n          repository: turian/torch2fmodel\n          ref: {candidate}\n"
-        );
-        let with_fallback = workflow.replace(candidate, &fallback);
-        for good in [&workflow, &with_fallback] {
+        const CALLED: &str = include_str!("../.github/workflows/verify-candidate.yml");
+        const ODAQ: &str = include_str!("../.github/workflows/odaq.yml");
+        const INPUT: &str = "source_sha: {type: string, required: true}";
+        let refused = |good: &str, from: &str, to: &str| {
+            assert!(good.contains(from), "nothing to plant: {from}");
+            let error = Inventory::default()
+                .workflow(&good.replacen(from, to, 1))
+                .unwrap_err();
+            assert!(error.to_string().contains("full commit"), "{from} -> {to}");
+        };
+        for good in [CALLED, ODAQ] {
             Inventory::default().workflow(good).unwrap();
+            refused(good, INPUT, "source_sha: {type: string}");
+            refused(good, INPUT, "source_sha: {type: string, required: false}");
+            refused(
+                good,
+                INPUT,
+                "source_sha: {type: string, required: true, default: main}",
+            );
+            refused(good, "CANDIDATE: ${{ toJSON(inputs) }}", "CANDIDATE: '{}'");
+            refused(good, "target/debug/bundle\"\n", "target/debug/other\"\n");
         }
-        let quoted = format!("'{SHA}'");
-        for planted in [
-            workflow.replace("workflow_call", "workflow_dispatch"),
-            workflow.replace("source_sha: {", "other: {"),
-            workflow.replace("turian/torch2fmodel", "other/observer"),
-            workflow.replace("inputs.source_sha", "inputs.ref"),
-            with_fallback.replace(&quoted, "'main'"),
-            with_fallback.replace(&quoted, "github.ref"),
+        // Only here is the command a plain YAML scalar that can take a suffix.
+        refused(CALLED, "target/debug/bundle\"\n", "target/debug/bundle\" || true\n");
+        for input in ["source_sha", "Source_SHA"] {
+            refused(
+                ODAQ,
+                "  workflow_dispatch:\n    inputs:\n",
+                &format!(
+                    "  workflow_dispatch:\n    inputs:\n      {input}: {{type: string, default: main}}\n"
+                ),
+            );
+        }
+        let start = CALLED.find("${{ inputs.source_sha || '").unwrap();
+        let fallback = CALLED[start..].lines().next().unwrap();
+        for bad in [
+            "${{ inputs.source_sha }}",
+            "${{ inputs.source_sha || 'main' }}",
+            "${{ inputs.source_sha || github.ref }}",
+            "${{ inputs.ref }}",
         ] {
-            let error = Inventory::default().workflow(&planted).unwrap_err();
-            assert!(error.to_string().contains("full commit"), "{planted}");
+            refused(CALLED, fallback, bad);
+        }
+        let conditional = "        if: *candidate\n        uses: actions/checkout@";
+        refused(ODAQ, conditional, "        uses: actions/checkout@");
+        refused(ODAQ, conditional, "        if: always()\n        uses: actions/checkout@");
+        let product = "repository: turian/torch2fmodel\n          ref: ${{ inputs.";
+        refused(ODAQ, product, &product.replace("torch2fmodel", "other"));
+    }
+
+    #[test]
+    fn checkout_inputs_are_lowercase() {
+        for key in ["Repository", "REF"] {
+            let workflow = format!(
+                "jobs:\n  check:\n    steps:\n      - uses: actions/checkout@{SHA}\n        with: {{{key}: other/observer}}\n"
+            );
+            let error = Inventory::default().workflow(&workflow).unwrap_err();
+            assert!(error.to_string().contains("lowercase"), "{key}");
         }
     }
 
