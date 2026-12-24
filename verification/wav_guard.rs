@@ -877,6 +877,33 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn stage_keys_never_merge_two_paths_and_a_lossy_key_is_caught() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+
+        // The claim: two different paths never get the same receipt key.
+        fn merges(key: fn(&Path) -> Result<String, WavError>, a: &[u8], b: &[u8]) -> bool {
+            let of = |bytes| key(Path::new(OsStr::from_bytes(bytes)));
+            matches!((of(a), of(b)), (Ok(a), Ok(b)) if a == b)
+        }
+        // The planted mistake: convert each name lossily.
+        fn lossy(rel: &Path) -> Result<String, WavError> {
+            Ok(rel.to_string_lossy().into_owned())
+        }
+
+        for (a, b) in [
+            (&b"a\xfe.wav"[..], &b"a\xff.wav"[..]),
+            ("a\u{fffd}.wav".as_bytes(), b"a\xff.wav"),
+            (b"d\xfe/x.wav", b"d\xff/x.wav"),
+        ] {
+            assert!(!merges(stage_key, a, b), "{a:?} and {b:?} share a key");
+            assert!(merges(lossy, a, b), "the control missed {a:?} and {b:?}");
+        }
+        assert_eq!(stage_key(Path::new("trial/x.wav")), Ok("trial/x.wav".to_owned()));
+    }
+
     #[test]
     fn f32le_payload_validation_rejects_nan_inf_and_out_of_range() {
         let valid: Vec<u8> = [-1.0_f32, 0.0, 0.5, 1.0]
