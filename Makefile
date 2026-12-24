@@ -65,6 +65,16 @@ check-deps:
 audit:
 	@cargo run --quiet --locked --bin dependencies -- --audit
 
+.PHONY: extraction-proof extraction-help
+help: extraction-help
+extraction-help:
+	@echo "make extraction-proof extracts the five-sample gate with Charon and Aeneas, checks it in Lean and runs its mutation control; tools come from PATH."
+
+extraction-proof:
+	@command -v cargo >/dev/null 2>&1 || { echo "BLOCKED make extraction-proof: cargo is not on PATH" >&2; exit 2; }
+	@cargo build --quiet --locked --bin extraction_proof
+	@target/debug/extraction_proof
+
 # Targets for a verification devbox. They never install a tool. A missing or
 # wrong-version tool prints BLOCKED and exits 2.
 FUZZ_NIGHTLY := nightly-2026-11-25
