@@ -694,8 +694,8 @@ const FILE_SPECS: [FileSpec; 40] = [
 
 // Each word bypasses the kernel, hides an implementation, adds an axiom, reopens
 // auto-bound names, adds a Lean token or invokes metaprogramming commands or
-// attributes. `_parser` covers every parser attribute, such as `term_parser`.
-const ESCAPES: [&str; 49] = [
+// attributes. With the option `doc.verso`, Lean runs code blocks in comments.
+const ESCAPES: [&str; 54] = [
     "notation",
     "notation3",
     "infix",
@@ -705,6 +705,11 @@ const ESCAPES: [&str; 49] = [
     "postfix",
     "binder_predicate",
     "_parser",
+    "verso",
+    "simproc",
+    "grind_propagator",
+    "postprocess_traces",
+    "idbg",
     "partial",
     "unsafe",
     "implemented_by",
@@ -746,6 +751,13 @@ const ESCAPES: [&str; 49] = [
     "init",
     "builtin_init",
 ];
+
+// We refuse these as part of any word, such as `term_parser` or `dsimproc_decl`.
+const ESCAPE_PARTS: [&str; 3] = ["_parser", "simproc", "grind_propagator"];
+
+// Many Lean attributes register code that later runs, so we list what we use.
+const ALLOWED_ATTRIBUTES: [&str; 3] = ["simp", "step", "local step"];
+const ATTRIBUTE_ERROR: &str = "attribute outside the reviewed list";
 
 type Audit<T> = Result<T, String>;
 
@@ -1274,6 +1286,24 @@ fn has_hash_eval(code: &str) -> bool {
     false
 }
 
+fn attributes_allowed(code: &str) -> bool {
+    let inline = code.match_indices("@[").map(|(i, _)| &code[i + 1..]);
+    let commands = code
+        .match_indices("attribute")
+        .filter(|&(i, word)| is_keyword(code, i, word.len()))
+        .map(|(i, word)| code[i + word.len()..].trim_start());
+    inline.chain(commands).all(|list| {
+        list.strip_prefix('[')
+            .and_then(|rest| rest.split_once(']'))
+            .is_some_and(|(names, _)| {
+                names.split(',').all(|name| {
+                    let words: Vec<_> = name.split_whitespace().collect();
+                    ALLOWED_ATTRIBUTES.contains(&words.join(" ").as_str())
+                })
+            })
+    })
+}
+
 const DECL_KEYWORDS: [&str; 17] = [
     "theorem",
     "def",
@@ -1430,13 +1460,16 @@ fn escape_free_with_challenge_theorems(
         }
         if code
             .match_indices(escape)
-            .any(|(i, _)| escape == "_parser" || is_keyword(&code, i, escape.len()))
+            .any(|(i, _)| ESCAPE_PARTS.contains(&escape) || is_keyword(&code, i, escape.len()))
         {
             return Err(format!("{name}: uses {escape}"));
         }
     }
     if has_hash_eval(&code) {
         return Err(format!("{name}: uses #eval"));
+    }
+    if !attributes_allowed(&code) {
+        return Err(format!("{name}: {ATTRIBUTE_ERROR}"));
     }
     Ok(())
 }
@@ -2289,6 +2322,54 @@ mod tests {
             "t: uses notation3",
         )
         .unwrap();
+    }
+
+    #[test]
+    fn reject_code_that_runs_from_a_verso_comment() {
+        // Lean 4.36.0 runs the block in either comment, and `#eval` can write files.
+        for open in ["/--", "/-!"] {
+            let source = format!(
+                "set_option doc.verso true\n{open}\n```lean\nunsafe def _b := 0\n\
+                 #eval IO.println \"x\"\n```\n-/\ndef _a := 0\n"
+            );
+            // Only the ban on the option can refuse the source.
+            let code = strip_noncode(&source, false).unwrap();
+            assert!(!code.contains("unsafe") && !code.contains("#eval"), "{code:?}");
+            require_rejection(escape_free("t", &source), "t: uses verso").unwrap();
+            let quoted = source.replace("doc.verso", "«doc».«verso»");
+            require_rejection(escape_free("t", &quoted), "t: uses verso").unwrap();
+        }
+    }
+
+    #[test]
+    fn reject_code_registered_to_run_later() {
+        for (source, escape) in [
+            ("simproc _s (_f _) := fun _ => _g", "simproc"),
+            ("simproc_decl _s (_f _) := fun _ => _g", "simproc"),
+            ("dsimproc _s (_f _) := fun _ => _g", "simproc"),
+            ("dsimproc_decl _s (_f _) := fun _ => _g", "simproc"),
+            ("cbv_simproc ↓ _s (_f _) := fun _ => _g", "simproc"),
+            ("attribute [simproc] _s", "simproc"),
+            ("grind_propagator ↑_p (And) := fun _ => _g", "grind_propagator"),
+            ("builtin_grind_propagator _p ↑And := fun _ => _g", "grind_propagator"),
+            ("postprocess_traces _g in\ndef _a := 0", "postprocess_traces"),
+            ("def _a := idbg 0", "idbg"),
+        ] {
+            require_rejection(escape_free("t", source), &format!("t: uses {escape}")).unwrap();
+        }
+        for source in [
+            "@[command_code_action] def _a := _g",
+            "@[try_suggestion] def _a := _g",
+            "@[simp, delab app._f] def _a := _g",
+            "@[«delab» app._f] def _a := _g",
+            "attribute [local delab app._f] _a",
+            "attribute\n [try_suggestion] _a",
+            "attribute _a",
+            "@[simp",
+        ] {
+            require_rejection(escape_free("t", source), &format!("t: {ATTRIBUTE_ERROR}")).unwrap();
+        }
+        escape_free("t", "@[simp, step] def _a := 0\nattribute [local step] _a").unwrap();
     }
 
     #[test]
