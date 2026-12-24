@@ -11,6 +11,7 @@ on:
       - verification/weighted_derivatives.rs
       - verification/batched_derivatives.rs
       - verification/nested_forward.rs
+      - verification/huge_modulation.rs
       - verification/metric_state.rs
       - verification/observation_input.rs
       - verification/records.rs
@@ -299,3 +300,26 @@ jobs:
           "$verifier" nested-inputs |
           env/bin/python -I "$observer" --wheel "$wheel" |
           "$verifier" nested-check --wheel "$wheel" --observer "$observer"
+      - name: Get the separately pinned huge-modulation observer
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: turian/torch2fmodel
+          ref: d8ecfe9bc9ad24f188166be91930ce877347681e
+          path: huge-observer
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /experiments/verification/huge_modulation.py
+            /experiments/verification/installation.py
+          persist-credentials: false
+      - name: Replay derivatives by a huge AvgModDiff1B, a known failure in 0.9.6
+        working-directory: ${{ runner.temp }}
+        env:
+          TORCH2FMODEL_EXPECTED_VERSION: "0.9.6"
+        run: >-
+          set -o pipefail &&
+          wheel="wheel/torch2fmodel-0.9.6-py3-none-any.whl" &&
+          observer="$GITHUB_WORKSPACE/huge-observer/experiments/verification/huge_modulation.py" &&
+          verifier="$GITHUB_WORKSPACE/verifier/target/debug/detection-autograd-claims" &&
+          "$verifier" huge-inputs |
+          env/bin/python -I "$observer" --wheel "$wheel" |
+          "$verifier" huge-check --wheel "$wheel" --observer "$observer"
