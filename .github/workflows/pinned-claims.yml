@@ -20,6 +20,10 @@ on:
       - src/bin/waveform-gradient-claims.rs
       - verification/exact_models.rs
       - verification/later_derivatives.rs
+      - verification/waveform_invariants.rs
+      - src/calibration.rs
+      - formal/rust/src/lib.rs
+      - adapters/mcgill/pins.json
       - verification/float_bits.rs
       - scripts/toolchains.rs
       - extraction.toml
@@ -99,7 +103,7 @@ jobs:
           rustc --version --verbose | grep -Fx "release: $rust"
       - name: Build the claim binaries
         working-directory: verifier
-        run: cargo build --locked --bin detection-autograd-claims --bin metric-state-claims --bin waveform-gradient-claims --bin exact-model-claims --bin later-derivative-claims --bin toolchains
+        run: cargo build --locked --bin detection-autograd-claims --bin metric-state-claims --bin waveform-gradient-claims --bin exact-model-claims --bin later-derivative-claims --bin invariant-claims --bin toolchains
       - name: Run planted negative controls for all claim binaries
         working-directory: verifier
         run: >-
@@ -353,6 +357,29 @@ jobs:
           wheel="wheel/torch2fmodel-0.9.6-py3-none-any.whl" &&
           observer="$GITHUB_WORKSPACE/model-observer/experiments/verification/later_derivatives.py" &&
           verifier="$GITHUB_WORKSPACE/verifier/target/debug/later-derivative-claims" &&
+          "$verifier" inputs |
+          env/bin/python -IB "$observer" --wheel "$wheel" |
+          "$verifier" check "$wheel" "$observer"
+      - name: Get the separately pinned waveform-invariant observer
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: turian/torch2fmodel
+          ref: 04159bb0f244c5a33e1dbf367f5b4710931a92b2
+          path: invariant-observer
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /experiments/verification/waveform_invariants.py
+            /experiments/verification/installation.py
+          persist-credentials: false
+      - name: Replay stereo starts, lengths and waveform invariants on the published 0.9.6 wheel
+        working-directory: ${{ runner.temp }}
+        env:
+          TORCH2FMODEL_EXPECTED_VERSION: "0.9.6"
+        run: >-
+          set -o pipefail &&
+          wheel="wheel/torch2fmodel-0.9.6-py3-none-any.whl" &&
+          observer="$GITHUB_WORKSPACE/invariant-observer/experiments/verification/waveform_invariants.py" &&
+          verifier="$GITHUB_WORKSPACE/verifier/target/debug/invariant-claims" &&
           "$verifier" inputs |
           env/bin/python -IB "$observer" --wheel "$wheel" |
           "$verifier" check "$wheel" "$observer"
