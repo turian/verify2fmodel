@@ -42,7 +42,7 @@ const PROBABILITY_TOLERANCE: f64 = 1e-9;
 const THREADS: [&str; 3] = ["OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"];
 const USAGE: &str = "replay_odaq PRODUCT [--candidate-dir DIR] [--check-wheel-only | --stage DIR] [--workers 4|16|24|32] [--timing-only | --compare-reuse | --save-answers | --reuse-answers SHA256] [--receipt-out PATH [--receipt-sha256-out PATH] [--setup-seconds SECS] [--acquire-seconds SECS]]";
 const VERIFY_RECEIPT_USAGE: &str =
-    "replay_odaq --verify-receipt PATH [--receipt-sha256 PATH] [--expected-sha256 HASH] [--expected-wheel-sha256 HASH] [--expected-source-sha COMMIT] [--expected-verifier-sha COMMIT]";
+    "replay_odaq --verify-receipt PATH [--receipt-sha256 PATH] [--expected-version VERSION] [--expected-sha256 HASH] [--expected-wheel-sha256 HASH] [--expected-source-sha COMMIT] [--expected-verifier-sha COMMIT]";
 const PILOT: [(&str, usize); 4] = [
     ("DE_ElephantsDream_LD0/", 0),
     ("LP_11_guitar/", 2),
@@ -1640,6 +1640,7 @@ fn run(args: Options, env: &mut ReplayEnv) -> Result<()> {
 
 #[derive(Default)]
 struct ReceiptPins<'a> {
+    version: Option<&'a str>,
     receipt: Option<&'a str>,
     wheel: Option<&'a str>,
     source: Option<&'a str>,
@@ -1649,6 +1650,7 @@ struct ReceiptPins<'a> {
 impl ReceiptPins<'_> {
     fn check(&self, digest: &str, doc: &Value) -> Result<&'static str> {
         let checks = [
+            (self.version, doc["candidate"]["version"].as_str(), "release version"),
             (self.receipt, Some(digest), "receipt SHA-256"),
             (self.wheel, doc["candidate"]["wheel_sha256"].as_str(), "wheel SHA-256"),
             (self.source, doc["source_sha"].as_str(), "source commit"),
@@ -1685,6 +1687,13 @@ fn receipt_options(args: &[OsString]) -> Option<(PathBuf, Option<PathBuf>, Recei
         let (slot, len) = match arg.to_str()? {
             "--receipt-sha256" if sha256_path.is_none() => {
                 sha256_path = Some(PathBuf::from(value));
+                continue;
+            }
+            "--expected-version" => {
+                let version = value.to_str().filter(|v| candidate::is_release_version(v))?;
+                if pins.version.replace(version).is_some() {
+                    return None;
+                }
                 continue;
             }
             "--expected-sha256" => (&mut pins.receipt, 64),

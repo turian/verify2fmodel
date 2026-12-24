@@ -352,15 +352,20 @@ provenance, we obtain the expected values independently from the reviewed
 release record and the trusted record of the qualification run.
 
 ```sh
-replay_odaq --verify-receipt odaq.json --receipt-sha256 odaq.sha256 --expected-sha256 "$RECEIPT_SHA256" --expected-wheel-sha256 "$WHEEL_SHA256" --expected-source-sha "$SOURCE_SHA" --expected-verifier-sha "$VERIFIER_SHA"
+replay_odaq --verify-receipt odaq.json --receipt-sha256 odaq.sha256 --expected-version "$VERSION" --expected-sha256 "$RECEIPT_SHA256" --expected-wheel-sha256 "$WHEEL_SHA256" --expected-source-sha "$SOURCE_SHA" --expected-verifier-sha "$VERIFIER_SHA"
 ```
 
 We reject every mismatched pin, even when the receipt and sidecar agree.
-We print `MATCHED ALL PINS` only with all four comparisons. Fewer pins
+We print `MATCHED ALL PINS` only with all five comparisons. Fewer pins
 still give `VALID RECEIPT` on success. We use the verifier commit observed
 during replay. A build workflow can reference a different verifier commit
 in `candidate.qualification_verifier_sha`. Neither outcome authorizes
 publication. The product checks its own release requirements separately.
+
+A receipt relabelled consistently to another version is still a `VALID RECEIPT`
+unless we give `--expected-version`. The boundary job compares each committed
+schema 2 receipt with the version in its directory name. It runs this reader on
+receipts made with the current observer and driver, starting with 0.9.5.
 
 With `--receipt-out`, `--save-answers` and `--reuse-answers <SHA256>` runs can
 emit a standalone `schema_version: 2` release receipt. `make odaq-release` does
