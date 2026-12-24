@@ -548,8 +548,11 @@ fn run_lean_strict(path: &Path) -> Result<std::process::Output> {
         .output()?)
 }
 
+/// Whether the only Lean error is `decide` refuting `edge_witnesses`. Any other
+/// error would fail a mutated copy without testing the witness rows.
 fn rejects_edge_witnesses(log: &str) -> bool {
-    log.contains("error:")
+    log.matches("error:").count() == 1
+        && log.contains("error: Tactic `decide` proved that the proposition\n  edgeRows = ")
 }
 
 fn verify_band_edges_controls(work: &Path) -> Result<()> {
@@ -1384,6 +1387,7 @@ fn band_edges_control_requires_the_witness_theorem_to_fail() {
     ] {
         assert!(!rejects_edge_witnesses(unrelated), "{unrelated}");
     }
-    let second = format!("{refuted}BandGeometry.lean:30:2: error: omega could not prove the goal\n");
+    let second =
+        format!("{refuted}BandGeometry.lean:30:2: error: omega could not prove the goal\n");
     assert!(!rejects_edge_witnesses(&second));
 }
