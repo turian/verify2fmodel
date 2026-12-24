@@ -1,5 +1,5 @@
-//! Require every attachment of a paired record and bind each one to the
-//! manifest. `sha256sum --check record.sha256` accepts whatever the list names,
+//! Require every attachment of a paired record and that each names the
+//! manifest's candidate. This does not judge whether an attachment is complete. `sha256sum --check record.sha256` accepts whatever the list names,
 //! so a list that omits files, or a study copied from an older release, passes it.
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -84,6 +84,13 @@ pub fn check(folder: &Path) -> Result<(), String> {
         "matrix.json installed another candidate",
     )?;
 
+    // The other fields and the verdicts of this file belong to `--cuda-check`.
+    let gpu = record("cuda.json")?;
+    require(
+        gpu["runtime"]["wheel"] == wheel.as_str() && gpu["runtime"]["sha256"] == wheel_sha,
+        "cuda.json ran another wheel",
+    )?;
+
     let study = record("odaq.json")?;
     if !early {
         require(
@@ -145,6 +152,7 @@ fn a_complete_record_of_this_candidate_is_required() {
 
     // Each older attachment keeps a consistent list of digests.
     for (name, reason) in [
+        ("cuda.json", "cuda.json ran another wheel"),
         ("evidence.json", "evidence.json"),
         ("independent.json", "independent.json"),
         ("matrix.json", "matrix.json"),
@@ -163,6 +171,63 @@ fn a_complete_record_of_this_candidate_is_required() {
     std::fs::write(folder.join("odaq.sha256"), listed).unwrap();
     relist();
     rejects("not a passing study");
+
+    restore();
+    std::fs::write(folder.join("cuda.json"), "{}").unwrap();
+    relist();
+    rejects("cuda.json ran another wheel");
+
+    // Change one field and keep every digest of the changed file consistent,
+    // so only the named condition can reject the record.
+    let digest = |name: &str| {
+        format!("{:x}", Sha256::digest(std::fs::read(folder.join(name)).unwrap()))
+    };
+    let load = |name: &str| -> serde_json::Value {
+        serde_json::from_slice(&std::fs::read(folder.join(name)).unwrap()).unwrap()
+    };
+    let save = |name: &str, value: &serde_json::Value| {
+        std::fs::write(folder.join(name), serde_json::to_vec(value).unwrap()).unwrap();
+    };
+    let manifest = "names another version or mode";
+    let cpu = "evidence.json does not record";
+    let replay = "independent.json replayed another";
+    let matrix = "matrix.json installed another";
+    let study = "not a passing study";
+    let gpu = "cuda.json ran another wheel";
+    for (name, field, reason) in [
+        ("qualification.json", "/version", manifest),
+        ("qualification.json", "/mode", manifest),
+        ("qualification.json", "/evidence_sha256", cpu),
+        ("evidence.json", "/version", cpu),
+        ("evidence.json", "/commit", cpu),
+        ("evidence.json", "/artifacts/torch2fmodel-0.9.6.tar.gz", cpu),
+        ("evidence.json", "/reference_cpu/status", cpu),
+        ("independent.json", "/candidate/source_sha", replay),
+        ("independent.json", "/candidate/wheel_sha256", replay),
+        ("independent.json", "/candidate/sdist_sha256", replay),
+        ("matrix.json", "/source_sha", matrix),
+        ("matrix.json", "/wheel_sha256", matrix),
+        ("odaq.json", "/verdict", study),
+        ("odaq.json", "/candidate/version", study),
+        ("odaq.json", "/candidate/source_sha", study),
+        ("odaq.json", "/candidate/wheel_sha256", study),
+        ("cuda.json", "/runtime/wheel", gpu),
+        ("cuda.json", "/runtime/sha256", gpu),
+    ] {
+        restore();
+        let mut value = load(name);
+        *value.pointer_mut(field).unwrap() = json!("FAIL");
+        save(name, &value);
+        if name == "evidence.json" {
+            let mut bound = load("qualification.json");
+            bound["evidence_sha256"] = json!(digest(name));
+            save("qualification.json", &bound);
+        }
+        let listed = format!("{}  odaq.json\n", digest("odaq.json"));
+        std::fs::write(folder.join("odaq.sha256"), listed).unwrap();
+        relist();
+        rejects(reason);
+    }
 
     std::fs::remove_dir_all(temp).unwrap();
 }

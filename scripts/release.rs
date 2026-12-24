@@ -1268,7 +1268,7 @@ fn run_cuda_cli(args: &[String]) -> Option<ExitCode> {
     }
     let result: Result<String, String> = match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
         ["--record-check", folder] => record_check::check(std::path::Path::new(folder))
-            .map(|()| format!("Complete record bound to its candidate, CUDA verdicts not judged: {folder}")),
+            .map(|()| format!("All attachments present and name this candidate, CUDA verdicts not judged: {folder}")),
         ["--cuda-extract", log_path] => evidence_file(log_path, true)
             .map_err(|e| format!("read {log_path}: {e}"))
             .and_then(|log| extract_cuda_structured_evidence(&log))

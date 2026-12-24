@@ -23,10 +23,11 @@ and the [original 0.9.0 qualification](release-0.9.0.md).
    paragraph or list item, preserving code and intentional line breaks.
 2. We keep each qualification under `results/torch2fmodel/X.Y.Z/` with its
    archive hashes, verifier SHA, observer revision when applicable and input
-   coverage. A changed wheel needs fresh qualification. We check both the
-   new and historical manifests from their respective directories with
-   `release --record-check results/torch2fmodel/X.Y.Z`, which also requires
-   every attachment and binds each to the manifest's candidate.
+   coverage. A changed wheel needs fresh qualification. From the repository
+   root we check the new and each historical record with
+   `release --record-check results/torch2fmodel/X.Y.Z`. It verifies the listed
+   digests, requires every attachment and requires each to name the manifest's
+   candidate. It does not judge CUDA verdicts or whether a study is complete.
 3. We compare the new CPU batch order, chunk sizes and frozen frame schedule
    with the [reviewed inputs](../adapters/release/cpu_evidence.rs). We update
    `LAYOUT_REVIEWED_FOR` with the candidate version even when we keep the same
