@@ -40,15 +40,64 @@ fn yaml(text: &str) -> Result<Value> {
     Ok(serde_json::to_value(document)?)
 }
 
-// Separate product and observer checkouts keep their own pins.
-fn workspace_checkout(step: &Value) -> bool {
-    const REPO: &str = concat!("turian/", env!("CARGO_PKG_NAME"));
+fn checkout(step: &Value) -> bool {
     step["uses"]
         .as_str()
         .is_some_and(|s| s.to_ascii_lowercase().starts_with("actions/checkout@"))
+}
+
+// Separate product and observer checkouts keep their own pins.
+fn workspace_checkout(step: &Value) -> bool {
+    const REPO: &str = concat!("turian/", env!("CARGO_PKG_NAME"));
+    checkout(step)
         && step["with"]["repository"].as_str().is_none_or(|repo| {
             repo == "${{ github.repository }}" || repo.eq_ignore_ascii_case(REPO)
         })
+}
+
+// Without a full commit, another repository's checkout follows a branch or tag.
+// A ref may name one `env` entry; the innermost definition wins.
+fn pinned_ref(step: &Value, job: &Value, document: &Value) -> bool {
+    let Some(mut reference) = step["with"]["ref"].as_str() else {
+        return false;
+    };
+    if let Some(name) = reference
+        .strip_prefix("${{ env.")
+        .and_then(|s| s.strip_suffix(" }}"))
+    {
+        reference = [step, job, document]
+            .iter()
+            .find_map(|scope| scope["env"].get(name))
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+    }
+    full_commit(reference)
+}
+
+fn full_commit(reference: &str) -> bool {
+    reference.len() == 40
+        && reference
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+// A called workflow checks out the candidate its caller names. The `bundle` reader
+// later refuses a `source_sha` other than the full commit of the calling run.
+// A fallback for other events must itself be a full commit.
+fn candidate_ref(step: &Value, on: &Value) -> bool {
+    on["workflow_call"]["inputs"].get("source_sha").is_some()
+        && step["with"]["repository"] == "turian/torch2fmodel"
+        && step["with"]["ref"]
+            .as_str()
+            .and_then(|s| s.strip_prefix("${{ inputs.source_sha"))
+            .and_then(|s| s.strip_suffix(" }}"))
+            .is_some_and(|rest| {
+                rest.is_empty()
+                    || rest
+                        .strip_prefix(" || '")
+                        .and_then(|s| s.strip_suffix('\''))
+                        .is_some_and(full_commit)
+            })
 }
 
 fn check_policy(text: &str, expected: &Coverage) -> Result<()> {
@@ -492,6 +541,13 @@ impl Inventory {
             if let Some(steps) = job.get("steps") {
                 for step in array(steps)? {
                     self.action(step, job)?;
+                    if checkout(step)
+                        && !workspace_checkout(step)
+                        && !pinned_ref(step, job, &doc)
+                        && !candidate_ref(step, on)
+                    {
+                        return Err("another repository's checkout must name a full commit".into());
+                    }
                     if tests_pull_request
                         && workspace_checkout(step)
                         && let Some(reference) = step["with"].get("ref")
@@ -1072,6 +1128,56 @@ mod tests {
             let bad = override_ref.replace("[pull_request, push]", trigger);
             let err = inventory.workflow(&bad).unwrap_err();
             assert!(err.to_string().contains("merge commit"));
+        }
+    }
+
+    #[test]
+    fn other_repository_checkouts_name_a_commit() {
+        let workflow = format!(
+            "env: {{PIN: main}}\njobs:\n  check:\n    env: {{PIN: {SHA}}}\n    steps:\n      - uses: actions/checkout@{SHA}\n        with:\n          repository: other/observer\n          ref: {SHA}\n"
+        );
+        let literal = format!("ref: {SHA}");
+        let named = workflow.replace(&literal, "ref: ${{ env.PIN }}");
+        for good in [&workflow, &named] {
+            Inventory::default().workflow(good).unwrap();
+        }
+        for planted in [
+            workflow.replace(&format!("          {literal}\n"), ""),
+            workflow.replace(&literal, "ref: main"),
+            workflow.replace(&literal, "ref: v1.2.3"),
+            workflow.replace(&literal, &format!("ref: {}", &SHA[..12])),
+            workflow.replace(&literal, "ref: ${{ inputs.ref }}"),
+            named.replace("env.PIN", "env.ABSENT"),
+            // Without the job's value, the workflow's branch name applies.
+            named.replace(&format!("    env: {{PIN: {SHA}}}\n"), ""),
+        ] {
+            let error = Inventory::default().workflow(&planted).unwrap_err();
+            assert!(error.to_string().contains("full commit"), "{planted}");
+        }
+    }
+
+    #[test]
+    fn only_a_called_workflow_checks_out_the_named_candidate() {
+        let candidate = "${{ inputs.source_sha }}";
+        let fallback = format!("${{{{ inputs.source_sha || '{SHA}' }}}}");
+        let workflow = format!(
+            "on:\n  workflow_call:\n    inputs:\n      source_sha: {{type: string, required: true}}\njobs:\n  check:\n    steps:\n      - uses: actions/checkout@{SHA}\n        with:\n          repository: turian/torch2fmodel\n          ref: {candidate}\n"
+        );
+        let with_fallback = workflow.replace(candidate, &fallback);
+        for good in [&workflow, &with_fallback] {
+            Inventory::default().workflow(good).unwrap();
+        }
+        let quoted = format!("'{SHA}'");
+        for planted in [
+            workflow.replace("workflow_call", "workflow_dispatch"),
+            workflow.replace("source_sha: {", "other: {"),
+            workflow.replace("turian/torch2fmodel", "other/observer"),
+            workflow.replace("inputs.source_sha", "inputs.ref"),
+            with_fallback.replace(&quoted, "'main'"),
+            with_fallback.replace(&quoted, "github.ref"),
+        ] {
+            let error = Inventory::default().workflow(&planted).unwrap_err();
+            assert!(error.to_string().contains("full commit"), "{planted}");
         }
     }
 

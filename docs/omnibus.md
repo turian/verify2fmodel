@@ -478,6 +478,9 @@ We run `make check-deps` in CI to check weekly Dependabot coverage, the
 14-day cooldown for routine proposals and consistent GitHub Action pins.
 It also rejects a lockfile source outside a registry, and in workflows a uv `--with`
 package without an exact version or a requirements file passed with `--with-requirements`.
+We also reject a checkout of another repository that names no full commit. The one
+exception is the torch2fmodel candidate that a caller names in `source_sha`: the
+`bundle` reader later requires that value to be the full commit of the calling run.
 We review security updates separately.
 
 Run `make audit` in a trusted checkout with uv and curl. We look
