@@ -332,8 +332,10 @@ On an approved research worker we keep saved answers in private storage
 and export only the cleared receipt and digest.
 
 Each standalone `odaq.json` receipt observes `verifier_sha`, `observer_sha`,
-and `historical_product_sha` strictly from clean git checkouts. We refuse to run when the
-binaries were built from another commit or from a modified tree. Caller-supplied
+and `historical_product_sha` strictly from clean git checkouts. `odaq_release`, and
+`replay_odaq` with `--receipt-out`, refuse to run when they were built from another commit
+or from a modified tree. `check_stage` does not check its own build commit, so we rebuild
+all three together. Caller-supplied
 overrides and `qualification.json` fallbacks are never used. The receipt
 contains no private audio, per-trial predictions, or host paths. It binds the
 following values.
