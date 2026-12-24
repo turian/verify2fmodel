@@ -74,10 +74,11 @@ FUZZ := cargo +$(FUZZ_NIGHTLY) fuzz
 FUZZ_FLAGS := --fuzz-dir weekly --features readers
 export RUSTUP_AUTO_INSTALL := 0
 
-.PHONY: verification-help fuzz rounding lean-proof
+.PHONY: verification-help fuzz fuzz-controls rounding lean-proof
 help: verification-help
 verification-help:
 	@echo "make fuzz compares the ODAQ receipt and clipped-score readers with restated rules (FUZZ_RUNS, FUZZ_SEED)."
+	@echo "make fuzz-controls runs the same comparison on fixed inputs with planted wrong rules, on stable Rust."
 	@echo "make rounding perturbs, with Verrou, the score reducers, calibration and clip. Nothing here scores audio."
 	@echo "make lean-proof builds the Lean model and runs check_lake, check_axioms and check_statement. No Aeneas."
 
@@ -85,9 +86,12 @@ fuzz:
 	@rustup toolchain list 2>/dev/null | grep -q '^$(FUZZ_NIGHTLY)' || { echo "BLOCKED make fuzz requires the $(FUZZ_NIGHTLY) toolchain" >&2; exit 2; }
 	@$(FUZZ) --version 2>/dev/null | grep -qx 'cargo-fuzz 0.13.2' || { echo "BLOCKED make fuzz requires cargo-fuzz 0.13.2" >&2; exit 2; }
 	@mkdir -p target
-	@cargo run --release --locked --manifest-path weekly/Cargo.toml --features readers --bin reader-controls
+	@$(MAKE) --no-print-directory fuzz-controls
 	@for spec in receipt:4096 score:64; do name=$${spec%:*}; log=target/fuzz-$$name.log; $(FUZZ) run $(FUZZ_FLAGS) $$name -- -runs=$(FUZZ_RUNS) -seed=$(FUZZ_SEED) -max_len=$${spec#*:} -print_final_stats=1 >$$log 2>&1 || { tail -n 60 $$log >&2; exit 1; }; grep -E '^stat::number_of_executed_units:[[:space:]]+$(FUZZ_RUNS)$$' $$log || { echo "$$name did not run $(FUZZ_RUNS) cases" >&2; exit 1; }; done
 	@git diff --exit-code -- weekly/Cargo.lock
+
+fuzz-controls:
+	@cargo run --release --locked --manifest-path weekly/Cargo.toml --features readers --bin reader-controls
 
 VALGRIND ?= valgrind
 rounding:
