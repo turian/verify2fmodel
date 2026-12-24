@@ -80,6 +80,9 @@ We wait for both proofs. If extraction was filtered out, we dispatch
 We save each URL and set `suite_run` and `suite_attempt` from the boundary
 push's `databaseId` and `attempt`, and `extraction_run` and `extraction_attempt`
 from extraction. A missing or pending result leaves the release on hold.
+When extraction also has a push run on this revision, the reader requires it to
+pass too, even if `--run` names a manual run. We rerun a failed push run; a new
+manual run does not replace it.
 
 ```sh
 (
