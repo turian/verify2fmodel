@@ -99,7 +99,8 @@ jobs:
         run: |
           for version in 0.9.{0..6}; do
             base=https://files.pythonhosted.org/packages
-            curl --proto '=https' --proto-redir '=https' -fsSL --retry 2 --output-dir "$PUBLISHED_ARCHIVES" --create-dirs \
+            curl --proto '=https' --proto-redir '=https' -fsSL --retry 2 --connect-timeout 10 --max-time 60 --max-filesize 1048576 \
+              --output-dir "$PUBLISHED_ARCHIVES" --create-dirs \
               -O "$base/py3/t/torch2fmodel/torch2fmodel-$version-py3-none-any.whl" \
               -O "$base/source/t/torch2fmodel/torch2fmodel-$version.tar.gz"
           done
