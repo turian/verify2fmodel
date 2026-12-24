@@ -80,6 +80,9 @@ We wait for both proofs. If extraction was filtered out, we dispatch
 We save each URL and set `suite_run` and `suite_attempt` from the boundary
 push's `databaseId` and `attempt`, and `extraction_run` and `extraction_attempt`
 from extraction. A missing or pending result leaves the release on hold.
+When extraction also has a push run on this revision, the reader requires it to
+pass too, even if `--run` names a manual run. We rerun a failed push run; a new
+manual run does not replace it.
 
 ```sh
 (
@@ -217,6 +220,13 @@ cargo run --locked --bin release -- --cuda-apply "$entry" "$log" > "$updated_ent
 
 The [gradient probe](https://github.com/turian/torch2fmodel/blob/2c4e9a1ecf5352f378223ea4f9bbc333f62b4cc1/experiments/batch/probe_gradients.py#L39-L48) reports two different pairs of samples. We store the pair with the largest absolute error in the ADBB receipt. The pair with the largest excess over tolerance stays in the log, along with the two absolute peaks. When the log contains these diagnostics we require all three and check that the peaks bound the reported samples.
 
+Each of the three gradient rows in the log also needs
+[`ordinary_call`](https://github.com/turian/torch2fmodel/blob/86660056d37c7fd16ca0481d51e7c532dec83378/experiments/batch/gradients.md):
+one call with no stage replaced must give the observed score and gradient, and the
+CUDA control that cuts the state between tiles must change the asymmetric gradients.
+An older probe prints no such field and can still exit as expected, so we refuse its
+log. The archived 0.9.5 and 0.9.6 records predate the field.
+
 We keep `qualification.json` from the independently verified distribution beside
 `cuda.json`. We run the same check as the [tag workflow](../.github/workflows/check-release.yml)
 after combining the entries. For 1.0.0 we require the structured fields on
@@ -332,7 +342,10 @@ On an approved research worker we keep saved answers in private storage
 and export only the cleared receipt and digest.
 
 Each standalone `odaq.json` receipt observes `verifier_sha`, `observer_sha`,
-and `historical_product_sha` strictly from clean git checkouts. Caller-supplied
+and `historical_product_sha` strictly from clean git checkouts. `odaq_release`, and
+`replay_odaq` with `--receipt-out`, refuse to run when they were built from another commit
+or from a modified tree. `check_stage` does not check its own build commit, so we rebuild
+all three together. Caller-supplied
 overrides and `qualification.json` fallbacks are never used. The receipt
 contains no private audio, per-trial predictions, or host paths. It binds the
 following values.

@@ -52,8 +52,16 @@ name = "toolchains"
 path = "scripts/toolchains.rs"
 
 [[bin]]
+name = "extraction_proof"
+path = "scripts/extraction_proof.rs"
+
+[[bin]]
 name = "rust_tests"
 path = "scripts/rust_tests.rs"
+
+[[bin]]
+name = "kani_gate"
+path = "scripts/kani_gate.rs"
 
 [[bin]]
 name = "source-visibility"
@@ -174,3 +182,7 @@ path = "adapters/mcgill/claims.rs"
 [[bin]]
 name = "odaq_release"
 path = "adapters/odaq/odaq_release.rs"
+
+[[bin]]
+name = "invariant-claims"
+path = "verification/waveform_invariants.rs"

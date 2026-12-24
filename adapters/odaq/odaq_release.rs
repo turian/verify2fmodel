@@ -59,6 +59,7 @@ const STRIPPED_ENV: [&str; 8] = [
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Pins<'a> {
+    build_commit: &'a str,
     observer_sha: &'a str,
     product_sha: &'a str,
     reader_sha256: &'a str,
@@ -68,6 +69,7 @@ struct Pins<'a> {
 }
 
 const DEFAULT_PINS: Pins<'static> = Pins {
+    build_commit: env!("VERIFY2FMODEL_BUILD_COMMIT"),
     observer_sha: candidate::PINNED_OBSERVER_SHA,
     product_sha: candidate::PINNED_HISTORICAL_PRODUCT_SHA,
     reader_sha256: PINNED_READER_SHA256,
@@ -1005,6 +1007,8 @@ fn run_release_with(
     // Strictly observe all three checkouts directly from clean git repositories.
     let verifier_sha =
         candidate::observe_verifier_sha(verifier_root).map_err(|e| (BLOCKED, e.to_string()))?;
+    candidate::check_build_commit(pins.build_commit, &verifier_sha)
+        .map_err(|e| (BLOCKED, e.to_string()))?;
     if !is_dir_no_symlink(&config.product_dir) {
         return Err((
             BLOCKED,
@@ -1727,6 +1731,7 @@ mod tests {
         let prepare_sha = candidate::sha256_hex(prepare_bytes);
 
         let pins = Pins {
+            build_commit: &v_head,
             observer_sha: &o_head,
             product_sha: &p_head,
             reader_sha256: &reader_sha,
@@ -1760,6 +1765,19 @@ mod tests {
         assert_eq!(code, FAIL);
         assert!(msg.contains("candidate verification failed"), "{msg}");
         fs::write(&wheel_path, orig_wheel).unwrap();
+
+        // A binary built from another commit is refused before any replay.
+        for built in [o_old.as_str(), "unknown"] {
+            let stale_pins = Pins {
+                build_commit: built,
+                ..pins
+            };
+            let (code, msg) =
+                run_release_with(&cfg, &verifier, &root.0, "linux", &stale_pins, &valid_runner)
+                    .unwrap_err();
+            assert_eq!(code, BLOCKED, "{msg}");
+            assert!(msg.contains("binary was built from"), "{msg}");
+        }
 
         // 1. Wrong observers HEAD rejected.
         let wrong_obs_pins = Pins {
@@ -2218,6 +2236,7 @@ mod tests {
             hosted: false,
         };
         let pins = Pins {
+            build_commit: &v_head,
             observer_sha: &o_head,
             product_sha: &p_head,
             reader_sha256: &reader_sha,
@@ -2225,7 +2244,7 @@ mod tests {
             collection_sha256: "",
             prepare_sha256: "",
         };
-        let runner = StubRunner::new(v_head, ReplayAction::WriteNothing);
+        let runner = StubRunner::new(v_head.clone(), ReplayAction::WriteNothing);
         let _ = run_release_with(&raw_rel_cfg, &verifier, &caller, "linux", &pins, &runner);
         let rec = runner.record.lock().unwrap();
         assert_eq!(rec.preflight_paths.len(), 1);
@@ -2275,6 +2294,7 @@ mod tests {
         let collection_sha = candidate::sha256_hex(collection_bytes);
         let prepare_sha = candidate::sha256_hex(prepare_bytes);
         let pins = Pins {
+            build_commit: &v_head,
             observer_sha: &o_head,
             product_sha: &p_head,
             reader_sha256: &reader_sha,
@@ -2371,7 +2391,7 @@ mod tests {
 
         // Positive control: when STAGE_DIR is not set explicitly and no DEVBOX_DATA_DIR/stage
         // exists, Hub acquisition runs as expected.
-        let hub_runner = StubRunner::new(v_head, ReplayAction::WriteNothing);
+        let hub_runner = StubRunner::new(v_head.clone(), ReplayAction::WriteNothing);
         let _ = run_release_with(
             &make_cfg(None, false),
             &verifier,
