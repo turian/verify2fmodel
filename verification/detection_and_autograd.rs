@@ -50,6 +50,7 @@ enum PinPolicy {
     PinnedRelease,
     WeightedRelease,
     BatchedRelease,
+    NestedRelease,
     CandidateFormat,
 }
 
@@ -170,6 +171,11 @@ fn verify_provenance(
                 batched_derivatives::VERSION,
                 batched_derivatives::WHEEL,
                 batched_derivatives::OBSERVER,
+            ),
+            PinPolicy::NestedRelease => (
+                nested_forward::VERSION,
+                nested_forward::WHEEL,
+                nested_forward::OBSERVER,
             ),
             PinPolicy::PinnedRelease => (PINNED_VERSION, PINNED_WHEEL_SHA256, PINNED_OBSERVER_SHA256),
             PinPolicy::CandidateFormat => unreachable!(),
@@ -1144,6 +1150,7 @@ struct WeightedCaseSpec {
 }
 
 mod batched_derivatives;
+mod nested_forward;
 mod weighted_derivatives;
 
 impl WeightedCaseSpec {
@@ -4173,7 +4180,7 @@ fn run_weighted_mean_subnormal_controls() -> Result<usize, String> {
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
-        Some("inputs" | "weighted-inputs" | "batched-inputs") => {
+        Some("inputs" | "weighted-inputs" | "batched-inputs" | "nested-inputs") => {
             if args.len() != 1 {
                 eprintln!("Usage: detection-autograd-claims {}", args[0]);
                 return ExitCode::FAILURE;
@@ -4181,6 +4188,7 @@ fn main() -> ExitCode {
             let bytes = match args[0].as_str() {
                 "weighted-inputs" => weighted_derivatives::recipe(),
                 "batched-inputs" => batched_derivatives::recipe(),
+                "nested-inputs" => nested_forward::recipe(),
                 _ => canonical_recipe_bytes(),
             };
             let stdout = io::stdout();
@@ -4191,7 +4199,7 @@ fn main() -> ExitCode {
             }
             ExitCode::SUCCESS
         }
-        Some("check" | "weighted-check" | "batched-check") => {
+        Some("check" | "weighted-check" | "batched-check" | "nested-check") => {
             let flags: Vec<&str> = args[1..].iter().map(String::as_str).collect();
             let opts = match parse_check_args(&flags) {
                 Ok(parsed) => parsed,
@@ -4210,6 +4218,7 @@ fn main() -> ExitCode {
             let result = match args[0].as_str() {
                 "weighted-check" => weighted_derivatives::check(&opts, &buf),
                 "batched-check" => batched_derivatives::check(&opts, &buf),
+                "nested-check" => nested_forward::check(&opts, &buf),
                 _ => run_check_with_options(&opts, &buf),
             };
             match result {
@@ -4228,8 +4237,9 @@ fn main() -> ExitCode {
                 eprintln!("Usage: detection-autograd-claims --controls");
                 return ExitCode::FAILURE;
             }
-            let count = run_planted_controls()
-                .and_then(|count| Ok(count + batched_derivatives::controls()?));
+            let count = run_planted_controls().and_then(|count| {
+                Ok(count + batched_derivatives::controls()? + nested_forward::controls()?)
+            });
             match count {
                 Ok(count) => {
                     println!(
@@ -4245,7 +4255,7 @@ fn main() -> ExitCode {
         }
         _ => {
             eprintln!(
-                "Usage: detection-autograd-claims <inputs|check [--wheel <path>|--wheel-sha256 <hex>] [--observer <path>|--observer-sha256 <hex> --installation-sha256 <hex>] [--allow-candidate-pins]|weighted-inputs|weighted-check --wheel <path> --observer <path>|batched-inputs|batched-check --wheel <path> --observer <path>|--controls>"
+                "Usage: detection-autograd-claims <inputs|check [--wheel <path>|--wheel-sha256 <hex>] [--observer <path>|--observer-sha256 <hex> --installation-sha256 <hex>] [--allow-candidate-pins]|weighted-inputs|weighted-check --wheel <path> --observer <path>|batched-inputs|batched-check --wheel <path> --observer <path>|nested-inputs|nested-check --wheel <path> --observer <path>|--controls>"
             );
             ExitCode::FAILURE
         }
