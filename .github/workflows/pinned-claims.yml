@@ -314,14 +314,14 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: turian/torch2fmodel
-          ref: 2858d3a2d9eba4ebd6e38615b23623a18c27f307
+          ref: 12f22ecf78154af9340e2615499e6f836979885c
           path: pooled-observer
           sparse-checkout-cone-mode: false
           sparse-checkout: |
             /experiments/verification/pooled_detection.py
             /experiments/verification/installation.py
           persist-credentials: false
-      - name: Replay Hessians of pooled detection at a band probability of 1, a known failure in 0.9.6
+      - name: Replay Hessians of detection at a band probability of 1 and tiny excitations, known failures in 0.9.6
         working-directory: ${{ runner.temp }}
         env:
           TORCH2FMODEL_EXPECTED_VERSION: "0.9.6"
