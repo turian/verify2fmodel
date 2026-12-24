@@ -14,7 +14,7 @@ permissions:
 jobs:
   boundaries:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 35
     defaults:
       run:
         shell: bash
@@ -98,6 +98,9 @@ jobs:
           make help
           lean --version
           target/debug/check-boundaries
+          # check-boundaries covers only formal/rust on optimized and 32-bit builds.
+          CARGO_NET_OFFLINE=true RUSTFLAGS="-C overflow-checks=yes" cargo test --release --locked --lib --bins
+          CARGO_NET_OFFLINE=true cargo test --target i686-unknown-linux-gnu --locked --lib --bins
       - name: Audit Lean axioms, escapes, comparator policy and theorem inventory
         run: target/debug/check_axioms
       - name: Replay the model and reject a weaker theorem in a clean sandbox

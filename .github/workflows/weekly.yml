@@ -8,6 +8,7 @@ on:
       - .github/workflows/weekly.yml
       - weekly/**
       - src/calibration.rs
+      - src/bin/mutation-audit.rs
 
 permissions:
   contents: read
@@ -59,9 +60,22 @@ jobs:
           kani weekly/bounds.rs --harness decision
 
   mutations:
-    name: Mutation audit with nextest
+    name: Mutation audit with nextest (${{ matrix.scope }})
     runs-on: ubuntu-24.04
     timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        # Each name in `functions` needs a mutant that compiles. `survivors` lists
+        # the changes the tests are known to miss. Any other survivor fails the
+        # job. See src/bin/mutation-audit.rs.
+        include:
+          - scope: boundary gate
+            select: -f src/lib.rs -F pcm_magnitude|five_sample_hit
+            functions: pcm_magnitude five_sample_hit
+            # Equivalent: the two comparisons differ only at zero, where -0 is 0.
+            survivors: |
+              src/lib.rs: replace < with <= in pcm_magnitude
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -78,12 +92,19 @@ jobs:
           echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
       - name: Audit a focused decision and distinguish survivors from execution failures
         working-directory: formal/rust
+        env:
+          SELECT: ${{ matrix.select }}
+          FUNCTIONS: ${{ matrix.functions }}
+          SURVIVORS: ${{ matrix.survivors }}
         run: |
+          read -ra select <<< "$SELECT"
           cargo nextest run --locked
           status=0
-          cargo mutants --test-tool nextest --minimum-test-timeout 20 --cargo-arg=--locked -f src/lib.rs -F 'pcm_magnitude|five_sample_hit' || status=$?
-          jq -e 'select(.caught > 0 and .timeout == 0 and .total_mutants == (.caught + .missed + .unviable)) | {total_mutants,caught,missed,unviable,timeout}' mutants.out/outcomes.json
-          if [ "$status" -eq 2 ] && jq -e '.missed > 0' mutants.out/outcomes.json; then echo "::warning::Review surviving mutations in this job"; else exit "$status"; fi
+          cargo mutants --test-tool nextest --minimum-test-timeout 20 --cargo-arg=--locked "${select[@]}" || status=$?
+          cat mutants.out/missed.txt mutants.out/timeout.txt
+          # 2 means missed changes and 3 timeouts, which the reader judges.
+          case "$status" in 0|2|3) ;; *) exit "$status" ;; esac
+          cargo run --locked --manifest-path ../../Cargo.toml --bin mutation-audit -- mutants.out/outcomes.json
 
   sensitivity:
     name: Verrou rounding sensitivity
