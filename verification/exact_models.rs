@@ -616,11 +616,12 @@ mod tests {
             let own = source.replace(&call, "::own(");
             assert!(!calls(&own, path, functions));
             // A call that survives only in a comment or a string is not a call.
+            let name = proved_module(source, path).unwrap();
             for hidden in [
-                format!("{own}\n// proved{call})"),
-                format!("{own}\n/* /* */ proved{call}) */"),
-                format!("{own}\nconst A: (char, &str) = ('\"', \"proved{call})\");"),
-                format!("{own}\nconst B: &str = r#\"\" proved{call})\"#;"),
+                format!("{own}\n// {name}{call})"),
+                format!("{own}\n/* /* */ {name}{call}) */"),
+                format!("{own}\nconst A: (char, &str) = ('\"', \"{name}{call})\");"),
+                format!("{own}\nconst B: &str = r#\"\" {name}{call})\"#;"),
             ] {
                 assert!(!calls(&hidden, path, functions), "{hidden}");
             }
