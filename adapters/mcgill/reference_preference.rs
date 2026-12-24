@@ -8,12 +8,12 @@
 //! score is 100 for both, so it cannot rank them.
 //!
 //! The features below are observations of McGill under GNU Octave 9.4.0 on the
-//! WAV files this program generates, bound to their SHA-256 digests. This
-//! program regenerates the inputs and recomputes the calibrated scores. It does
-//! not rerun McGill. With a directory argument it writes the WAV files there.
+//! WAV files this module generates, bound to their SHA-256 digests. This
+//! module regenerates the inputs and recomputes the calibrated scores. It does
+//! not rerun McGill; `mcgill_claims --write-preference-wavs DIR` writes the
+//! files for a replay.
 
 use sha2::{Digest, Sha256};
-use std::process::ExitCode;
 use verify2fmodel::april_2020_raw;
 
 /// Raw score of identical PCM16 inputs: both features zero.
@@ -244,35 +244,21 @@ fn check_off_grid() -> Result<(), String> {
     Ok(())
 }
 
-fn run() -> Result<(), String> {
+pub fn run() -> Result<(), String> {
     check_inputs()?;
     check(april_2020_raw)?;
     controls()?;
     check_off_grid()
 }
 
-fn main() -> ExitCode {
-    if let Some(directory) = std::env::args_os().nth(1) {
-        let reference = reference();
-        for row in &MCGILL {
-            let path = std::path::Path::new(&directory).join(format!("{}.wav", row.name));
-            if let Err(error) = std::fs::write(&path, wav(&scaled(&reference, row.percent))) {
-                eprintln!("FAIL {}: {error}", path.display());
-                return ExitCode::FAILURE;
-            }
-        }
-        return ExitCode::SUCCESS;
+/// Write the PCM16 inputs for a McGill replay; `identity.wav` is the reference.
+pub fn write_wavs(directory: &std::path::Path) -> std::io::Result<()> {
+    let reference = reference();
+    for row in &MCGILL {
+        let path = directory.join(format!("{}.wav", row.name));
+        std::fs::write(path, wav(&scaled(&reference, row.percent)))?;
     }
-    match run() {
-        Ok(()) => {
-            println!("PASS changed predictions beat the reference, on the grid and off it");
-            ExitCode::SUCCESS
-        }
-        Err(reason) => {
-            eprintln!("FAIL {reason}");
-            ExitCode::FAILURE
-        }
-    }
+    Ok(())
 }
 
 #[cfg(test)]
