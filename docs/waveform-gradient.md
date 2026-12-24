@@ -64,8 +64,13 @@ non-smooth or straight-through surfaces of `torch2fmodel`.
 1. **Positive PCM16 straight-through clamp** (`torch2fmodel/functional.py`): sorted
    sample indices where `preds * 32768 > 32767` and minimum normalized margin to
    `32767`. On `(32767/32768, 1]`, the forward score is locally constant (`slope = 0`)
-   while the straight-through estimator passes the unclamped identity derivative. The
-   verifier explicitly witnesses this as `MISMATCH` when probing a clamped sample.
+   while releases 0.9.2 to 0.9.6 pass an inward gradient. We require the verdict
+   `MISMATCH` for them when we probe a clamped sample. Later releases return the
+   derivative of the score, which is zero
+   ([change](https://github.com/turian/torch2fmodel/pull/579)), so we require
+   `AGREEMENT` and a gradient of exactly zero. At exactly `32767/32768` every version
+   must pass the inward gradient, which
+   [`later-derivative-claims`](../verification/later_derivatives.rs) checks.
 2. **Integer dB truncation** (`torch2fmodel/detection.py`): exact integer
    `trunc(signed_db)` across retained frames, channels, and all 109 Basic bands, with
    minimum margin of `signed_db` to nonzero integer jump points `±1, ±2, ...`.
