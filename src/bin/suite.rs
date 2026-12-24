@@ -165,6 +165,14 @@ fn details(workflow: &str, id: &str) -> Option<String> {
     String::from_utf8(output.stdout).ok()
 }
 
+// Exactly one replay row, and GitHub recorded it as skipped.
+fn skipped_replay(view: &str) -> bool {
+    let prefix = format!("step\t{}\t", required_steps::REPLAY);
+    view.lines()
+        .filter_map(|line| line.strip_prefix(&prefix))
+        .eq(["completed\tskipped"])
+}
+
 fn step_status(
     workflow: &str,
     id: &str,
@@ -196,6 +204,7 @@ fn step_status(
     if matches!(*conclusion, "failure" | "timed_out") {
         return FAIL;
     }
+    let pull_request = *event == "pull_request";
     // Preserve duplicates. One successful row cannot mask another occurrence.
     let exactly_one = |prefix: &str| {
         let mut states = lines.clone().filter_map(|line| line.strip_prefix(prefix));
@@ -214,7 +223,8 @@ fn step_status(
     }
     for step in required(workflow).steps_at(head) {
         let result = exactly_one(&format!("step\t{step}\t"));
-        if result != 0 {
+        let unaffected = pull_request && step == required_steps::REPLAY && skipped_replay(view);
+        if result != 0 && !unaffected {
             return result;
         }
     }
@@ -260,13 +270,15 @@ fn receipt(
     if snapshot().as_deref() != Some(&head) {
         return Err("checkout changed while waiting for CI");
     }
+    let skipped = checked == 0 && view.as_deref().is_some_and(skipped_replay);
     let reported = if attempt.is_some() || checked != status as u8 {
         let label = LABELS[checked as usize];
         format!("steps: {label} {checked} run={RUNS}{evidence} sha={head}")
     } else {
         line.to_owned()
     };
-    Ok((checked, reported))
+    let note = format!("replay: SKIPPED, no input changed, run={RUNS}{evidence} sha={head}\n");
+    Ok((checked, if skipped { note + &reported } else { reported }))
 }
 
 fn main() -> ExitCode {
@@ -434,6 +446,34 @@ mod tests {
                 Err("missing or inconsistent CI receipt"),
                 "exit {code}, output {output:?}"
             );
+        }
+    }
+
+    #[test]
+    fn a_skipped_replay_is_reported_and_only_a_pull_request_may_skip() {
+        let row = format!("step\t{}\tcompleted\tsuccess\n", required_steps::REPLAY);
+        let skip = |view: &str| view.replace(&row, &row.replace("success", "skipped"));
+        let push = finished(BOUNDARIES, "12").unwrap();
+        let pull = push.replace("push\tmain", "pull_request\tfeature");
+        let line = format!("test-full: PASS 0 run={RUNS}12 sha={HEAD}");
+        let note = format!("replay: SKIPPED, no input changed, run={RUNS}12 sha={HEAD}\n{line}");
+        for (view, expected) in [
+            (skip(&pull), Some(note)),
+            (pull.clone(), Some(line.clone())),
+            (skip(&push), None),
+            (format!("{}{row}", skip(&pull)), None),
+        ] {
+            let result = receipt(
+                "verify",
+                clean,
+                |_| Some((0, line.clone())),
+                |_, _| Some(view.clone()),
+                unexpected_push,
+            );
+            match expected {
+                Some(output) => assert_eq!(result, Ok((0, output))),
+                None => assert_eq!(result.map(|(code, _)| code), Ok(BLOCKED), "{view}"),
+            }
         }
     }
 

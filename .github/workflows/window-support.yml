@@ -28,6 +28,11 @@ concurrency:
   group: window-support-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: true
 
+env:
+  # A runner builds each tree once: skip incremental state, keep line tables for backtraces.
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
 jobs:
   observe:
     runs-on: ubuntu-24.04
