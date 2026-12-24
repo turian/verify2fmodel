@@ -2636,6 +2636,23 @@ mod tests {
             err.contains("expected 4 witness rows"),
             "unexpected error: {err}"
         );
+
+        // Each row below is consistent with both band tables, yet bins 197 and
+        // 198 are no longer witnessed.
+        let first = BAND_EDGES_TSV.lines().next().unwrap();
+        let repeated = [first; 4].join("\n");
+        let err = verify_band_edges_tsv(
+            &repeated,
+            &BANDS_HZ,
+            &BS1387_TABLE6_HZ,
+            &mcgill_overlap,
+            &itu_overlap,
+        )
+        .expect_err("repeating one row in band-edges.tsv must fail");
+        assert!(
+            err.contains("expected bin 164 band 66"),
+            "unexpected error: {err}"
+        );
     }
 
     #[test]

@@ -548,6 +548,10 @@ fn run_lean_strict(path: &Path) -> Result<std::process::Output> {
         .output()?)
 }
 
+fn rejects_edge_witnesses(log: &str) -> bool {
+    log.contains("error:")
+}
+
 fn verify_band_edges_controls(work: &Path) -> Result<()> {
     let dir = work.join("band-edges-control");
     fs::create_dir(&dir)?;
@@ -561,7 +565,7 @@ fn verify_band_edges_controls(work: &Path) -> Result<()> {
     fs::write(&tsv_path, mutate_band_edges_tsv(&tsv_src)?)?;
     let tsv_out = run_lean_strict(&lean_path)?;
     let tsv_log = String::from_utf8([tsv_out.stdout, tsv_out.stderr].concat())?;
-    if tsv_out.status.success() || !tsv_log.contains("error:") {
+    if tsv_out.status.success() || !rejects_edge_witnesses(&tsv_log) {
         return Err(format!(
             "mutated band-edges.tsv unexpectedly passed Lean check:\n{tsv_log}"
         )
@@ -573,7 +577,7 @@ fn verify_band_edges_controls(work: &Path) -> Result<()> {
     fs::write(&lean_path, mutate_band_geometry_edge(&lean_src)?)?;
     let edge_out = run_lean_strict(&lean_path)?;
     let edge_log = String::from_utf8([edge_out.stdout, edge_out.stderr].concat())?;
-    if edge_out.status.success() || !edge_log.contains("error:") {
+    if edge_out.status.success() || !rejects_edge_witnesses(&edge_log) {
         return Err(format!(
             "moved band edge unexpectedly passed Lean check:\n{edge_log}"
         )
@@ -1365,4 +1369,21 @@ fn band_edges_control_mutations_match_uniquely() {
         lean
     );
     assert!(mutate_band_geometry_edge("").is_err());
+}
+
+#[test]
+fn band_edges_control_requires_the_witness_theorem_to_fail() {
+    // Lean 4.36.0 output for a flipped numerator, without the axiom report.
+    let refuted = "BandGeometry.lean:57:2: error: Tactic `decide` proved that the proposition\n  edgeRows = \"40\\t28\\t29328\\t29351\\n\"\nis false\n";
+    assert!(rejects_edge_witnesses(refuted));
+    for unrelated in [
+        "BandGeometry.lean:57:51: error: no such file or directory (error code: 2)\n",
+        "BandGeometry.lean:12:0: error: unexpected identifier; expected command\n",
+        "BandGeometry.lean:20:2: error: Tactic `decide` proved that the proposition\n  1 = 2\nis false\n",
+        "",
+    ] {
+        assert!(!rejects_edge_witnesses(unrelated), "{unrelated}");
+    }
+    let second = format!("{refuted}BandGeometry.lean:30:2: error: omega could not prove the goal\n");
+    assert!(!rejects_edge_witnesses(&second));
 }
