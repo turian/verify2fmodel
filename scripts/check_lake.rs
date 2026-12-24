@@ -10,6 +10,7 @@ use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::process::{self, Command, ExitCode, Output, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
+use verify2fmodel::json::parse_unique_str;
 
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -242,7 +243,7 @@ fn parse_yaml(text: &str) -> Result<Value> {
 }
 
 fn check_root_manifest(text: &str) -> Result {
-    let manifest: Value = serde_json::from_str(text)?;
+    let manifest = parse_unique_str(text)?;
     if manifest["name"].as_str() != Some(PACKAGE) {
         return Err(format!("lake-manifest.json package name must be {PACKAGE}").into());
     }
@@ -495,7 +496,7 @@ name = \"Consumer\"\n"
 }
 
 fn check_consumer_manifest(text: &str, expected_rev: &str) -> Result {
-    let manifest: Value = serde_json::from_str(text)?;
+    let manifest = parse_unique_str(text)?;
     let packages = manifest["packages"]
         .as_array()
         .ok_or("consumer lake-manifest.json missing packages array")?;
@@ -1092,6 +1093,16 @@ mod tests {
             .replace("\"packages\": []", "\"packages\": [{\"name\": \"extra\"}]");
         assert!(check_metadata(&bad_manifest).is_err());
 
+        let mut repeated = repo_inputs();
+        repeated.lake_manifest = replace_once(
+            &repeated.lake_manifest,
+            "\"packages\": []",
+            "\"packages\": [], \"packages\": []",
+        )
+        .unwrap();
+        let err = check_metadata(&repeated).unwrap_err().to_string();
+        assert!(err.contains("duplicate JSON key"), "{err}");
+
         let mut bad_toolchain = repo_inputs();
         bad_toolchain.lean_toolchain = "leanprover/lean4:v4.0.0\n".into();
         assert!(check_metadata(&bad_toolchain).is_err());
@@ -1351,6 +1362,11 @@ mod tests {
         check_consumer_manifest(&good_manifest, rev).unwrap();
         assert!(check_consumer_manifest(&good_manifest, &"f".repeat(40)).is_err());
         assert!(check_consumer_manifest(r#"{"version":"1.3.0","packages":[]}"#, rev).is_err());
+        let repeated = replace_once(&good_manifest, "\"rev\"", "\"rev\":\"\",\"rev\"").unwrap();
+        let err = check_consumer_manifest(&repeated, rev)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("duplicate JSON key"), "{err}");
 
         let rejected = Output {
             status: ExitStatus::from_raw(1 << 8),

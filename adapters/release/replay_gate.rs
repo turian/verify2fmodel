@@ -1,18 +1,20 @@
 //! Exercise the installed selector against the independent four-window PCM gate.
 #[allow(dead_code)]
 mod bundle;
+mod feed;
 #[allow(dead_code)]
 #[path = "../../verification/fixtures.rs"]
 mod fixtures;
 mod portable;
 
 use bundle::{Replay, sha256};
+use feed::feed;
 use serde_json::{Value, json};
 use std::env;
 use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
+use std::io::Write;
 use std::path::Path;
-use std::process::{Command, ExitStatus, Output, Stdio};
+use std::process::{Command, Stdio};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -39,28 +41,6 @@ fn run(cmd: &mut Command) -> Result<()> {
     Ok(())
 }
 
-fn check_stdin_write(written: io::Result<()>, status: ExitStatus) -> Result<()> {
-    match written {
-        Ok(()) => Ok(()),
-        // A child that rejects early with a non-zero exit status may close stdin
-        // before write_all completes; let the caller's stderr and exit-status
-        // checks decide. Exiting 0 before reading all of stdin is always a fault.
-        Err(err) if err.kind() == io::ErrorKind::BrokenPipe && !status.success() => Ok(()),
-        Err(err) if err.kind() == io::ErrorKind::BrokenPipe => {
-            Err("gate exited 0 before reading all of stdin".into())
-        }
-        Err(err) => Err(err.into()),
-    }
-}
-
-fn feed(cmd: &mut Command, bytes: &[u8]) -> Result<Output> {
-    let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
-    let written = child.stdin.take().unwrap().write_all(bytes);
-    let output = child.wait_with_output()?;
-    check_stdin_write(written, output.status)?;
-    Ok(output)
-}
-
 fn observe(python: &Path, wheel: &Path, input: &[u8], portable: bool) -> Result<Vec<u8>> {
     let mut cmd = Command::new(python);
     cmd.arg("-IB")
@@ -68,7 +48,8 @@ fn observe(python: &Path, wheel: &Path, input: &[u8], portable: bool) -> Result<
             Path::new(&env::var("GITHUB_WORKSPACE")?)
                 .join("observers/experiments/verification/observe_gate.py"),
         )
-        .arg(wheel);
+        .arg(wheel)
+        .stdout(Stdio::piped());
     if portable {
         cmd.arg("--portable");
     }
@@ -94,7 +75,9 @@ fn install(uv: &Path, python: &Path, wheel: &Path, approved: &str) -> Result<()>
 fn verdict(gate: &[&str], values: &[String], error: &str) -> Result<()> {
     let input = values.join("\n") + "\n";
     let mut cmd = Command::new(gate[0]);
-    cmd.args(&gate[1..]).stderr(Stdio::piped());
+    cmd.args(&gate[1..])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     let output = feed(&mut cmd, input.as_bytes())?;
     let actual = String::from_utf8(output.stderr)?;
     if actual != error {
@@ -353,6 +336,8 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::feed::check_stdin_write;
+    use std::io;
 
     #[test]
     fn sorted_receipt_includes_one_lf_and_escaped_module_path() {
@@ -523,13 +508,13 @@ mod tests {
             verdict(&["sh", "-c", "exit 0"], &large_values, "")
                 .unwrap_err()
                 .to_string(),
-            "gate exited 0 before reading all of stdin"
+            "child exited 0 before reading all of stdin"
         );
         assert_eq!(
             verdict(&["sh", "-c", "head -c 1000 >/dev/null"], &large_values, "")
                 .unwrap_err()
                 .to_string(),
-            "gate exited 0 before reading all of stdin"
+            "child exited 0 before reading all of stdin"
         );
         verdict(&["sh", "-c", "cat >/dev/null"], &large_values, "")?;
 
@@ -541,7 +526,7 @@ mod tests {
             check_stdin_write(Err(io::Error::from(io::ErrorKind::BrokenPipe)), status_ok)
                 .unwrap_err()
                 .to_string(),
-            "gate exited 0 before reading all of stdin"
+            "child exited 0 before reading all of stdin"
         );
         let non_pipe = check_stdin_write(
             Err(io::Error::new(
@@ -613,6 +598,24 @@ mod tests {
         );
 
         fs::remove_dir_all(&dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn feed_drains_output_while_the_child_has_not_read_its_input() -> Result<()> {
+        // Both directions exceed the pipe buffer. Writing all of stdin before
+        // reading stdout deadlocks here, and `timeout` turns that into a failure.
+        let mut cmd = Command::new("timeout");
+        cmd.args([
+            "30",
+            "sh",
+            "-c",
+            "head -c 1048576 /dev/zero; cat >/dev/null",
+        ])
+        .stdout(Stdio::piped());
+        let output = feed(&mut cmd, &vec![0; 1 << 20])?;
+        assert!(output.status.success(), "{}", output.status);
+        assert_eq!(output.stdout.len(), 1 << 20);
         Ok(())
     }
 

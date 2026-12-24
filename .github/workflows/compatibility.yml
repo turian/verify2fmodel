@@ -7,6 +7,7 @@ on:
       - Cargo.toml
       - Cargo.lock
       - src/lib.rs
+      - src/calibration.rs
       - verification/**
       - adapters/margins/**
       - formal/rust/src/lib.rs

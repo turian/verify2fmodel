@@ -22,6 +22,7 @@ on:
       - Cargo.toml
       - Cargo.lock
       - src/lib.rs
+      - src/calibration.rs
       - adapters/odaq/**/*.rs
       - adapters/release/**
       - scripts/gpu_sweep/capabilities.rs

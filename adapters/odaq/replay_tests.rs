@@ -2863,7 +2863,7 @@ fn pinned_fftw_and_openblas_env_rejects_wrong_values_and_rewrites_octave_args() 
 }
 
 #[test]
-#[ignore]
+#[ignore = "another test starts it as a child process"]
 fn planted_allocate_until_fail_child() {
     if std::env::var_os("VERIFY2FMODEL_ALLOC_CANARY").is_none() {
         return;

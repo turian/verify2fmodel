@@ -166,9 +166,9 @@ fn run_cli(args: &[OsString]) -> (u8, String, String) {
                 return (2, String::new(), USAGE.to_owned());
             }
             let policy = policy_for(odaq);
-            // Do not pass `-ac 2` on `--odaq` so non-WAV inputs (such as a mono FLAC)
-            // cannot be silently upmixed to stereo; `odaq_stereo_48k()` enforces 2 channels
-            // fail-closed on the decoded output.
+            // Do not ask FFmpeg for a channel count or sample rate, so non-WAV inputs (such as a
+            // mono or 44.1 kHz FLAC) cannot be silently upmixed or resampled; the policy refuses
+            // them on the decoded output.
             let channels = None;
             match strict_ffmpeg_decode(
                 &ffmpeg_bin,
@@ -899,7 +899,7 @@ mod tests {
 
         // Verify the exact literal strict FFmpeg argument vector (independent of STRICT_FFMPEG_INPUT_FLAGS).
         let abs_staged = tmp.0.join("staged_decoded.wav");
-        let args = strict_ffmpeg_args(&abs_staged, 48_000, Some(2), FfmpegOutputCodec::PcmS16Le)
+        let args = strict_ffmpeg_args(&abs_staged, Some(2), FfmpegOutputCodec::PcmS16Le)
             .expect("absolute staged path must build strict args");
         let arg_strs: Vec<String> = args
             .iter()
@@ -916,6 +916,8 @@ mod tests {
                 "+crccheck+bitstream+buffer+explode",
                 "-nostdin",
                 "-hide_banner",
+                "-reinit_filter",
+                "0",
                 "-protocol_whitelist",
                 "pipe",
                 "-i",
@@ -927,8 +929,6 @@ mod tests {
                 "pcm_s16le",
                 "-f",
                 "wav",
-                "-ar",
-                "48000",
                 "-ac",
                 "2",
                 expected_output_uri.as_str(),
@@ -937,7 +937,6 @@ mod tests {
         assert!(matches!(
             strict_ffmpeg_args(
                 Path::new("relative_out.wav"),
-                48_000,
                 Some(2),
                 FfmpegOutputCodec::PcmS16Le,
             ),
@@ -1708,7 +1707,7 @@ mod tests {
             let early_exit_0 = write_script(
                 "fake_ffmpeg_early_exit_0.sh",
                 &format!(
-                    "#!/bin/sh\nexec <&-; for a in \"$@\"; do last=\"$a\"; done; cp '{valid_src_str}' \"${{last#file:}}\" || exit 99; exit 0\n"
+                    "#!/bin/sh\n[ \"$1\" = -version ] && exec echo ffmpeg version fake\nexec <&-; for a in \"$@\"; do last=\"$a\"; done; cp '{valid_src_str}' \"${{last#file:}}\" || exit 99; exit 0\n"
                 ),
             );
             let out_0 = tmp.0.join("out_early_0.wav");
@@ -1735,7 +1734,7 @@ mod tests {
             //    must ignore BrokenPipe and surface the child's NonZeroExit status and stderr.
             let early_exit_nonzero = write_script(
                 "fake_ffmpeg_early_exit_183.sh",
-                "#!/bin/sh\nexec <&-; printf 'simulated early decode error\\n' >&2; exit 183\n",
+                "#!/bin/sh\n[ \"$1\" = -version ] && exec echo ffmpeg version fake\nexec <&-; printf 'simulated early decode error\\n' >&2; exit 183\n",
             );
             let out_183 = tmp.0.join("out_early_183.wav");
             let err_183 = strict_ffmpeg_decode(
@@ -1762,7 +1761,7 @@ mod tests {
             let consume_all_ok = write_script(
                 "fake_ffmpeg_consume_ok.sh",
                 &format!(
-                    "#!/bin/sh\ncat >/dev/null; for a in \"$@\"; do last=\"$a\"; done; cp '{valid_src_str}' \"${{last#file:}}\" || exit 99; exit 0\n"
+                    "#!/bin/sh\n[ \"$1\" = -version ] && exec echo ffmpeg version fake\ncat >/dev/null; for a in \"$@\"; do last=\"$a\"; done; cp '{valid_src_str}' \"${{last#file:}}\" || exit 99; exit 0\n"
                 ),
             );
             let out_ok = tmp.0.join("out_consume_ok.wav");
@@ -1778,6 +1777,13 @@ mod tests {
             )
             .unwrap();
             assert_eq!(receipt.input_sha256, sha256_hex(&large_flac));
+            assert_eq!(
+                receipt.ffmpeg,
+                Some(FfmpegIdentity {
+                    executable_sha256: sha256_hex(&fs::read(&consume_all_ok).unwrap()),
+                    version: "ffmpeg version fake\n".to_owned(),
+                })
+            );
             assert_eq!(receipt.output.file_sha256, sha256_hex(&valid_wav));
             assert_eq!(fs::read(&out_ok).unwrap(), valid_wav);
         }
@@ -1892,7 +1898,7 @@ mod tests {
         // `odaq_stereo_48k()` must reject it fail-closed.
         fs::write(
             &fake_ffmpeg,
-            "#!/bin/sh\ncat >/dev/null && for a do [ \"$a\" = -ac ] && exit 88; last=$a; done; exec cp \"${0%/*}/mono_template.wav\" \"${last#file:}\"\n",
+            "#!/bin/sh\n[ \"$1\" = -version ] && exec echo ffmpeg version fake\ncat >/dev/null && for a do [ \"$a\" = -ac ] && exit 88; last=$a; done; exec cp \"${0%/*}/mono_template.wav\" \"${last#file:}\"\n",
         )
         .unwrap();
         fs::set_permissions(&fake_ffmpeg, fs::Permissions::from_mode(0o755)).unwrap();
@@ -1914,5 +1920,45 @@ mod tests {
             "expected UnsupportedChannels(1), got stderr={stderr}"
         );
         assert!(!out_wav.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn decode_strict_refuses_a_44100_hz_flac_instead_of_resampling() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = TempDir::new("no_resample");
+        let fake_flac = tmp.0.join("native_44100.flac");
+        let out_wav = tmp.0.join("out.wav");
+        fs::write(&fake_flac, b"fLaCmock").unwrap();
+        for (name, rate) in [("native.wav", 44_100), ("resampled.wav", 48_000)] {
+            let wav = build_wav_bytes(SampleFormat::Pcm16, 2, rate, &[0_u8; 16], &[], &[], false);
+            fs::write(tmp.0.join(name), wav).unwrap();
+        }
+        // Like FFmpeg, resample only when asked with `-ar`.
+        let fake_ffmpeg = tmp.0.join("fake_ffmpeg_resamples_on_ar.sh");
+        fs::write(
+            &fake_ffmpeg,
+            "#!/bin/sh\n[ \"$1\" = -version ] && exec echo ffmpeg version fake\ncat >/dev/null; src=native.wav; for a do [ \"$a\" = -ar ] && src=resampled.wav; last=$a; done; exec cp \"${0%/*}/$src\" \"${last#file:}\"\n",
+        )
+        .unwrap();
+        fs::set_permissions(&fake_ffmpeg, fs::Permissions::from_mode(0o755)).unwrap();
+
+        for odaq in [true, false] {
+            let mut args = vec![
+                OsString::from("decode-strict"),
+                OsString::from("--ffmpeg"),
+                fake_ffmpeg.as_os_str().to_owned(),
+                fake_flac.as_os_str().to_owned(),
+                out_wav.as_os_str().to_owned(),
+            ];
+            if odaq {
+                args.push(OsString::from("--odaq"));
+            }
+            let (code, stdout, stderr) = run_cli(&args);
+            assert_eq!(code, 1, "odaq={odaq} stdout={stdout}");
+            assert!(stderr.contains("44100"), "odaq={odaq} stderr={stderr}");
+            assert!(!out_wav.exists());
+        }
     }
 }
