@@ -349,6 +349,15 @@ struct QualificationRuntime {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct SemVer(u64, u64, u64);
 
+/// The one release record allowed to predate the runtime in pins.json, with its
+/// exact Octave and ffmpeg banners. A later record must match the pins. When we
+/// re-pin ahead of a release, we name the newest existing record here.
+const RECORD_BEFORE_PINS: (SemVer, &str, &str) = (
+    SemVer(0, 9, 6),
+    "GNU Octave, version 9.4.0",
+    "ffmpeg version 6.1.1-3ubuntu5 Copyright (c) 2000-2023 the FFmpeg developers",
+);
+
 fn is_lower_hex(value: &str, width: usize) -> bool {
     value.len() == width
         && value
@@ -687,10 +696,10 @@ fn check_pin_summary(
 
     // Cross-check the newest results/torch2fmodel/*/odaq.json release record.
     // A newer release record with an updated Octave/ffmpeg runtime fails until
-    // pins.json and characterization-summary.json are re-pinned, whereas an
-    // honest forward re-pin of pins.json + summary ahead of the next release
-    // succeeds cleanly without failing against historical frozen records.
-    let (_newest_ver, newest_record) = load_newest_odaq_record(results_dir)?;
+    // pins.json and characterization-summary.json are re-pinned. A record with an
+    // older runtime fails too, unless RECORD_BEFORE_PINS names it exactly, so an
+    // honest forward re-pin ahead of the next release still succeeds.
+    let (newest_ver, newest_record) = load_newest_odaq_record(results_dir)?;
     if newest_record.runtime.mcgill_archive_sha256 != pins.mcgill_archive.sha256 {
         return Err(
             "newest ODAQ release record McGill archive SHA-256 disagrees with adapters/mcgill/pins.json",
@@ -720,6 +729,22 @@ fn check_pin_summary(
     {
         return Err(
             "newest ODAQ release record ffmpeg banner disagrees with adapters/mcgill/pins.json",
+        );
+    }
+    let predates_pins = RECORD_BEFORE_PINS
+        == (
+            newest_ver,
+            newest_record.runtime.octave.as_str(),
+            newest_record.runtime.ffmpeg.as_str(),
+        );
+    if pins_octave_ver > newest_octave_ver && !predates_pins {
+        return Err(
+            "newest ODAQ release record uses an older Octave runtime than adapters/mcgill/pins.json",
+        );
+    }
+    if pins_ffmpeg_ver > newest_ffmpeg_ver && !predates_pins {
+        return Err(
+            "newest ODAQ release record uses an older ffmpeg runtime than adapters/mcgill/pins.json",
         );
     }
 
@@ -1627,6 +1652,54 @@ mod tests {
             .unwrap_err(),
             "combined qualification band-probability summary disagrees with corpora"
         );
+    }
+
+    #[test]
+    fn newest_record_must_match_the_pinned_runtime_unless_declared() {
+        let committed = fs::read(default_results_dir().join("0.9.6/odaq.json")).unwrap();
+        let committed: Value = serde_json::from_slice(&committed).unwrap();
+        let pins: Value = serde_json::from_slice(PINS_BYTES).unwrap();
+        let octave = pins["runtime"]["octave_banner"].as_str().unwrap();
+        let ffmpeg = pins["runtime"]["ffmpeg_banner"].as_str().unwrap();
+        let old_octave = "GNU Octave, version 8.4.0";
+        let old_ffmpeg = RECORD_BEFORE_PINS.2;
+        let octave_error =
+            "newest ODAQ release record uses an older Octave runtime than adapters/mcgill/pins.json";
+        let ffmpeg_error =
+            "newest ODAQ release record uses an older ffmpeg runtime than adapters/mcgill/pins.json";
+
+        let results = make_temp_results_dir("older-record");
+        let check = |version: &str, octave: &str, ffmpeg: &str| {
+            let mut record = committed.clone();
+            record["runtime"]["octave"] = json!(octave);
+            record["runtime"]["ffmpeg"] = json!(ffmpeg);
+            let dir = results.join(version);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("odaq.json"), serde_json::to_vec(&record).unwrap()).unwrap();
+            let verdict = check_pin_summary(
+                PINS_BYTES,
+                SUMMARY_BYTES,
+                ODAQ_RECEIPT_RS,
+                ODAQ_REPLAY_RS,
+                &results,
+            );
+            fs::remove_dir_all(dir).unwrap();
+            verdict.map(|_| ())
+        };
+        let outcomes = [
+            // The declared record passes, but only with its exact banners.
+            (check("0.9.6", RECORD_BEFORE_PINS.1, old_ffmpeg), Ok(())),
+            (check("0.9.6", old_octave, old_ffmpeg), Err(octave_error)),
+            (check("0.9.6", octave, "ffmpeg version 6.1.0"), Err(ffmpeg_error)),
+            // The next release must use the pinned runtime.
+            (check("0.9.7", octave, ffmpeg), Ok(())),
+            (check("0.9.7", old_octave, ffmpeg), Err(octave_error)),
+            (check("0.9.7", octave, old_ffmpeg), Err(ffmpeg_error)),
+        ];
+        fs::remove_dir_all(&results).unwrap();
+        for (i, (observed, expected)) in outcomes.into_iter().enumerate() {
+            assert_eq!(observed, expected, "case {i}");
+        }
     }
 
     #[test]
