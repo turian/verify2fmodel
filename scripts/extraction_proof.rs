@@ -61,7 +61,9 @@ fn on_path(tool: &str) -> Result<PathBuf> {
 
 fn expect(what: &str, actual: &str, wanted: &str) -> Result {
     if !actual.contains(wanted) {
-        return Err(blocked(format!("{what} must report {wanted:?}, got {actual:?}")));
+        return Err(blocked(format!(
+            "{what} must report {wanted:?}, got {actual:?}"
+        )));
     }
     Ok(())
 }
@@ -94,8 +96,14 @@ fn check_components(sysroot: &Path) -> Result {
     });
     for (component, present) in [
         ("rustc-dev", has_rustc_dev),
-        ("rust-src", sysroot.join("lib/rustlib/src/rust/library").is_dir()),
-        ("llvm-tools-preview", host.join("bin/llvm-profdata").is_file()),
+        (
+            "rust-src",
+            sysroot.join("lib/rustlib/src/rust/library").is_dir(),
+        ),
+        (
+            "llvm-tools-preview",
+            host.join("bin/llvm-profdata").is_file(),
+        ),
     ] {
         if !present {
             return Err(blocked(format!(
@@ -151,7 +159,14 @@ fn prove() -> Result {
     }
 
     run(Command::new("cargo").args([
-        "build", "--locked", "--bin", "toolchains", "--bin", "extract", "--bin", "check-refinement",
+        "build",
+        "--locked",
+        "--bin",
+        "toolchains",
+        "--bin",
+        "extract",
+        "--bin",
+        "check-refinement",
     ]))?;
     let helpers = env::current_exe()
         .map_err(failed)?
@@ -190,21 +205,21 @@ fn prove() -> Result {
     expect("the compiler's sysroot", &sysroot, nightly)?;
     check_components(Path::new(&sysroot))?;
     probe(with_pins(toolchains.as_os_str()).arg("versions"))?;
-    probe(with_pins(toolchains.as_os_str())
-        .arg("backend")
-        .env("AENEAS_BACKEND", &backend))?;
+    probe(
+        with_pins(toolchains.as_os_str())
+            .arg("backend")
+            .env("AENEAS_BACKEND", &backend),
+    )?;
 
     run(Command::new("sha256sum").args(["--strict", "--check", "formal/inputs.sha256"]))?;
 
     // The checks edit the backend and demand this layout, so work on a fresh copy.
-    fs::create_dir_all(root.join("target")).map_err(failed)?;
-    let temp = root
-        .join("target")
-        .canonicalize()
-        .map_err(failed)?
-        .join(format!("extraction-proof-{}", process::id()));
+    let temp = working_folder()?;
     fs::create_dir(&temp).map_err(failed)?;
-    println!("Working in {}; we keep it if a check fails.", temp.display());
+    println!(
+        "Working in {}; we keep it if a check fails.",
+        temp.display()
+    );
     let copy = temp.join("aeneas-release/backends/lean");
     fs::create_dir_all(temp.join("aeneas-release/backends")).map_err(failed)?;
     run(Command::new("cp")
@@ -268,6 +283,15 @@ fn prove() -> Result {
     Ok(())
 }
 
+/// A new folder's path outside the checkout: below it, Cargo takes a copy of
+/// `formal/rust` for a member of this workspace and refuses to build it.
+fn working_folder() -> Result<PathBuf, Failure> {
+    Ok(env::temp_dir()
+        .canonicalize()
+        .map_err(failed)?
+        .join(format!("extraction-proof-{}", process::id())))
+}
+
 fn main() -> ExitCode {
     match prove() {
         Ok(()) => {
@@ -314,5 +338,25 @@ mod tests {
         assert!(expect("lean", "version 4.36.0,", "version 4.36.0,").is_ok());
         let old = expect("lean", "version 4.35.0,", "version 4.36.0,");
         assert!(matches!(old, Err(Stop::Blocked(_))));
+    }
+
+    #[test]
+    fn cargo_accepts_a_crate_copied_into_the_working_folder() {
+        let folder = working_folder().ok().unwrap();
+        fs::create_dir_all(folder.join("src")).unwrap();
+        fs::write(folder.join("src/lib.rs"), "").unwrap();
+        fs::write(
+            folder.join("Cargo.toml"),
+            "[package]\nname = \"copied\"\nversion = \"0.0.0\"\nedition = \"2021\"\n",
+        )
+        .unwrap();
+        let status = Command::new(env!("CARGO"))
+            .args(["metadata", "--offline", "--format-version=1", "--no-deps"])
+            .current_dir(&folder)
+            .stdout(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        fs::remove_dir_all(&folder).unwrap();
+        assert!(status.success());
     }
 }
