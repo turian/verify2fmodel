@@ -1211,6 +1211,33 @@ fn verify_receipt_subcommand_accepts_valid_and_rejects_tampered() {
     }
     assert_eq!(label(&args), "MATCHED ALL PINS");
 
+    // Planted mistake: nobody ran this receipt, yet all five pins match. The reader says
+    // that no run was checked, and refuses the record of a run that wrote another receipt.
+    let run_line = |args: &[OsString]| {
+        let (_, _, pins) = receipt_options(&args[1..]).unwrap();
+        pins.check_run(&digest, &doc)
+    };
+    assert_eq!(run_line(&args).unwrap(), "devbox run record: NOT CHECKED");
+    let mut recorded = args.clone();
+    recorded.extend(["--devbox-run-receipt".into(), dir.join("run.json").into_os_string()]);
+    for (reported, matches) in [("0".repeat(64), false), (digest.clone(), true)] {
+        let expected = devbox_run::Expected {
+            repository: "turian/verify2fmodel",
+            commit: doc["verifier_sha"].as_str().unwrap(),
+            target: "odaq-release",
+            result_line: &format!("PASS odaq-release {reported}"),
+            window: None,
+            server: None,
+        };
+        devbox_run::fixture::write(&dir, &expected, |_, _| ());
+        let code = if matches { ExitCode::SUCCESS } else { ExitCode::FAILURE };
+        assert_eq!(maybe_verify_receipt(&recorded), Some(code));
+        assert_eq!(run_line(&recorded).is_ok(), matches);
+    }
+    assert!(run_line(&recorded).unwrap().contains("MATCH authenticated=no"));
+    recorded.extend(["--devbox-run-receipt".into(), "run.json".into()]);
+    assert_eq!(maybe_verify_receipt(&recorded), Some(ExitCode::from(2)));
+
     // Replace the receipt and its sidecar together. Without a trusted digest,
     // the file pair is still internally valid, with identical release pins.
     let other = dir.join("other.json");
