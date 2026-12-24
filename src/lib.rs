@@ -1,5 +1,7 @@
 //! Numerical checks shared by the independent verifier binaries.
 
+pub mod json;
+
 /// AudioLabs April 2020 raw score, in points. Callers separately check
 /// feature domains and clipping. Reject intermediate overflow even when
 /// division by an infinite denominator would yield a finite result.
