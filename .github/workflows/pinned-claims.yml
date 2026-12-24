@@ -15,6 +15,7 @@ on:
       - verification/pooled_detection.rs
       - verification/metric_state.rs
       - verification/metric_sync_reset.rs
+      - verification/metric_dist_sync.rs
       - verification/observation_input.rs
       - verification/records.rs
       - verification/waveform_gradient.rs
@@ -366,6 +367,29 @@ jobs:
           observer="$GITHUB_WORKSPACE/sync-observer/experiments/verification/metric_sync_reset.py" &&
           verifier="$GITHUB_WORKSPACE/verifier/target/debug/metric-state-claims" &&
           "$verifier" inputs --contract sync-reset |
+          env/bin/python -I "$observer" --wheel "$wheel" |
+          "$verifier" check --wheel "$wheel" --observer "$observer"
+      - name: Get the separately pinned two-rank observer
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: turian/torch2fmodel
+          ref: 339e891d55d1f0fad1fd99bd0491278a4c6919aa
+          path: dist-observer
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /experiments/verification/metric_dist_sync.py
+            /experiments/verification/installation.py
+          persist-credentials: false
+      - name: Replay a batch rejected on one of two ranks, a known failure in 0.9.6
+        working-directory: ${{ runner.temp }}
+        env:
+          TORCH2FMODEL_EXPECTED_VERSION: "0.9.6"
+        run: >-
+          set -o pipefail &&
+          wheel="wheel/torch2fmodel-0.9.6-py3-none-any.whl" &&
+          observer="$GITHUB_WORKSPACE/dist-observer/experiments/verification/metric_dist_sync.py" &&
+          verifier="$GITHUB_WORKSPACE/verifier/target/debug/metric-state-claims" &&
+          "$verifier" inputs --contract dist-sync |
           env/bin/python -I "$observer" --wheel "$wheel" |
           "$verifier" check --wheel "$wheel" --observer "$observer"
       - name: Get the separately pinned huge-modulation observer

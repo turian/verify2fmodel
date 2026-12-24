@@ -221,6 +221,7 @@ fn parse_unique_json(text: &str) -> Result<Value, String> {
 enum PinPolicy {
     PinnedRelease,
     SyncResetRelease,
+    DistSyncRelease,
     CandidateFormat,
 }
 
@@ -254,6 +255,7 @@ fn is_lower_hex_sha256(s: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
+mod metric_dist_sync;
 mod metric_sync_reset;
 mod observation_input;
 mod records;
@@ -337,6 +339,11 @@ fn verify_provenance(
                 metric_sync_reset::VERSION,
                 metric_sync_reset::WHEEL,
                 metric_sync_reset::OBSERVER,
+            ),
+            PinPolicy::DistSyncRelease => (
+                metric_dist_sync::VERSION,
+                metric_dist_sync::WHEEL,
+                metric_dist_sync::OBSERVER,
             ),
             PinPolicy::PinnedRelease => (PINNED_VERSION, PINNED_WHEEL_SHA256, PINNED_OBSERVER_SHA256),
             PinPolicy::CandidateFormat => unreachable!(),
@@ -2397,6 +2404,7 @@ fn run_check_with_options(opts: &CheckCliOptions, stdin_json: &str) -> Result<St
         .ok_or_else(|| "missing or non-string observation schema".to_owned())?;
     match schema {
         metric_sync_reset::OBSERVATION => metric_sync_reset::check(opts, stdin_json),
+        metric_dist_sync::OBSERVATION => metric_dist_sync::check(opts, stdin_json),
         OBSERVATION_SCHEMA => {
             let obs: MetricStateObservation = records::decode(stdin_json.as_bytes())
                 .map_err(|err| format!("invalid observation JSON: {err}"))?;
@@ -3404,8 +3412,9 @@ fn main() -> ExitCode {
                 [] | ["--contract", "v1"] => canonical_recipe_bytes(),
                 ["--contract", "v2"] => canonical_contract_v2_recipe_bytes(),
                 ["--contract", "sync-reset"] => metric_sync_reset::recipe(),
+                ["--contract", "dist-sync"] => metric_dist_sync::recipe(),
                 _ => {
-                    eprintln!("Usage: metric-state-claims inputs [--contract v1|v2|sync-reset]");
+                    eprintln!("Usage: metric-state-claims inputs [--contract v1|v2|sync-reset|dist-sync]");
                     return ExitCode::FAILURE;
                 }
             };
@@ -3450,7 +3459,8 @@ fn main() -> ExitCode {
                 return ExitCode::FAILURE;
             }
             let count = run_planted_controls()
-                .and_then(|count| Ok(count + metric_sync_reset::controls()?));
+                .and_then(|count| Ok(count + metric_sync_reset::controls()?))
+                .and_then(|count| Ok(count + metric_dist_sync::controls()?));
             match count {
                 Ok(count) => {
                     println!(
@@ -3466,7 +3476,7 @@ fn main() -> ExitCode {
         }
         _ => {
             eprintln!(
-                "Usage: metric-state-claims <inputs [--contract v1|v2|sync-reset]|check [--wheel <path>|--wheel-sha256 <hex>] [--observer <path>|--observer-sha256 <hex> --installation-sha256 <hex>] [--allow-candidate-pins]|--controls>"
+                "Usage: metric-state-claims <inputs [--contract v1|v2|sync-reset|dist-sync]|check [--wheel <path>|--wheel-sha256 <hex>] [--observer <path>|--observer-sha256 <hex> --installation-sha256 <hex>] [--allow-candidate-pins]|--controls>"
             );
             ExitCode::FAILURE
         }
