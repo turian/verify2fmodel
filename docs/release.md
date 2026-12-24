@@ -229,9 +229,9 @@ log. The archived 0.9.5 and 0.9.6 records predate the field.
 
 We keep `qualification.json` from the independently verified distribution beside
 `cuda.json`. We run the same check as the [tag workflow](../.github/workflows/check-release.yml)
-after combining the entries. For 1.0.0 we require the structured fields on
-every worker, including the A100-40GB summary. We bind the source and wheel to
-the manifest and check eight distinct device configurations, the two-L4 smoke
+after combining the entries. For any release after 0.9.6 we require the structured
+fields on every worker, including the A100-40GB summary. We bind the source and
+wheel to the manifest and check eight distinct device configurations, the two-GPU
 test, SASSEC score budgets, six native traces, the frozen mismatch coordinates
 and each sustained and asymmetric gradient trial. We must review any change in
 hardware, environment or observed failure pattern before updating these checks.
@@ -245,9 +245,16 @@ and wheel to their own device records. We observed a 72-SM A10 and two L40S
 devices. The A10 and RTX PRO 6000 exchanged gradient failure counts relative
 to the A10G and RTX PRO 6000 runs in 0.9.5. We check the exact observations
 for each release separately. Both archives fail all eight comparisons.
-On fresh 1.0.0 evidence we accept an A10G with 80 streaming multiprocessors or an
+On a later release we accept an A10G with 80 streaming multiprocessors or an
 A10 with 72, and we reject crossed pairs. A failed sustained gradient must carry
-the counts observed on that model.
+a count observed on that model. The RTX PRO 6000 has two, one from each archive.
+
+We fill `multi_gpu_smoke` for a later release from the
+[isolation probe](https://github.com/turian/torch2fmodel/blob/cd4a7f10062df3f80d324ef8402ac6cecd580112/experiments/cuda/modal_isolation.py),
+which tests the qualified wheel on two L40S devices. We copy its `harness` commit
+and `stray_allocation_rejected`, and set `checks.passing_tests` to its `tests`
+count. We require at least 18 passing tests and none skipped. The probe prints no
+platform, so we check none there.
 
 The command audits evidence and reports the failure count. For example,
 the [0.9.5 archive](../results/torch2fmodel/0.9.5/cuda.json) records **eight
