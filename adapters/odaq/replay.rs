@@ -3,6 +3,8 @@ mod acquire;
 mod answers;
 mod candidate;
 mod checks;
+#[path = "../../scripts/devbox_run.rs"]
+mod devbox_run;
 #[allow(dead_code)]
 #[path = "../../verification/fixtures.rs"]
 mod fixtures;
@@ -42,7 +44,7 @@ const PROBABILITY_TOLERANCE: f64 = 1e-9;
 const THREADS: [&str; 3] = ["OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"];
 const USAGE: &str = "replay_odaq PRODUCT [--candidate-dir DIR] [--check-wheel-only | --stage DIR] [--workers 4|16|24|32] [--timing-only | --compare-reuse | --save-answers | --reuse-answers SHA256] [--receipt-out PATH [--receipt-sha256-out PATH] [--setup-seconds SECS] [--acquire-seconds SECS]]";
 const VERIFY_RECEIPT_USAGE: &str =
-    "replay_odaq --verify-receipt PATH [--receipt-sha256 PATH] [--expected-version VERSION] [--expected-sha256 HASH] [--expected-wheel-sha256 HASH] [--expected-source-sha COMMIT] [--expected-verifier-sha COMMIT]";
+    "replay_odaq --verify-receipt PATH [--receipt-sha256 PATH] [--expected-version VERSION] [--expected-sha256 HASH] [--expected-wheel-sha256 HASH] [--expected-source-sha COMMIT] [--expected-verifier-sha COMMIT] [--devbox-run-receipt PATH]";
 const PILOT: [(&str, usize); 4] = [
     ("DE_ElephantsDream_LD0/", 0),
     ("LP_11_guitar/", 2),
@@ -1671,6 +1673,7 @@ struct ReceiptPins<'a> {
     wheel: Option<&'a str>,
     source: Option<&'a str>,
     verifier: Option<&'a str>,
+    devbox_run: Option<&'a Path>,
 }
 
 impl ReceiptPins<'_> {
@@ -1691,6 +1694,35 @@ impl ReceiptPins<'_> {
             }
         }
         Ok(if complete { "MATCHED ALL PINS" } else { "VALID RECEIPT" })
+    }
+
+    /// The receipt and all five pins can come from one author. Say whether a record that
+    /// devbox saved for the run reports this receipt too. devbox does not sign it.
+    fn check_run(&self, digest: &str, doc: &Value) -> Result<String> {
+        let Some(path) = self.devbox_run else {
+            return Ok("devbox run record: NOT CHECKED".into());
+        };
+        let matched = devbox_run::check(
+            path,
+            &devbox_run::Expected {
+                repository: "turian/verify2fmodel",
+                commit: doc["verifier_sha"].as_str().ok_or("receipt verifier commit")?,
+                target: "odaq-release",
+                // adapters/odaq/odaq_release.rs prints this line after it writes the receipt.
+                result_line: &format!("PASS odaq-release {digest}"),
+                // odaq.json records neither its start and finish times nor its host name.
+                window: None,
+                server: None,
+            },
+            |raw| {
+                let text = std::str::from_utf8(raw).map_err(|e| e.to_string())?;
+                fixtures::parse(text).map_err(|e| e.to_string())
+            },
+        )?;
+        Ok(format!(
+            "devbox run record: MATCH authenticated=no record_sha256={} log_sha256={}",
+            matched.record_sha256, matched.log_sha256
+        ))
     }
 }
 
@@ -1713,6 +1745,12 @@ fn receipt_options(args: &[OsString]) -> Option<(PathBuf, Option<PathBuf>, Recei
         let (slot, len) = match arg.to_str()? {
             "--receipt-sha256" if sha256_path.is_none() => {
                 sha256_path = Some(PathBuf::from(value));
+                continue;
+            }
+            "--devbox-run-receipt" => {
+                if pins.devbox_run.replace(Path::new(value)).is_some() {
+                    return None;
+                }
                 continue;
             }
             "--expected-version" => {
@@ -1749,10 +1787,12 @@ fn maybe_verify_receipt(args: &[OsString]) -> Option<ExitCode> {
         return Some(ExitCode::from(2));
     };
     let result = receipt::verify_release_receipt_files(&receipt_path, sha256_path.as_deref())
-        .and_then(|(digest, doc)| Ok((pins.check(&digest, &doc)?, digest)));
+        .and_then(|(digest, doc)| {
+            Ok((pins.check(&digest, &doc)?, pins.check_run(&digest, &doc)?, digest))
+        });
     match result {
-        Ok((label, digest)) => {
-            println!("{label} {digest}");
+        Ok((label, run, digest)) => {
+            println!("{label} {digest}\n{run}");
             Some(ExitCode::SUCCESS)
         }
         Err(error) => {
