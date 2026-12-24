@@ -157,10 +157,10 @@ statements against separately written statements in
   [the triangle witness](https://github.com/turian/verify2fmodel/issues/162)
   separately from binary64 rounding.
 
-Every public theorem in `Model` is a Comparator target. We execute fixed
-examples in the [Rust tests](../formal/rust/tests) and
-[`StatementChecks.lean`](../formal/lean/StatementChecks.lean) instead of
-listing them as separate theorems.
+Every public theorem in `Model` is a Comparator target. We keep a fixed example
+there when it shows a bound is tight or supports a control. We check the other
+boundary examples in the [Rust tests](../formal/rust/tests) and
+[`StatementChecks.lean`](../formal/lean/StatementChecks.lean).
 
 We use [Rust 1.100.1](../rust-toolchain.toml) for the boundary examples and
 [Lean 4.36.0](../lean-toolchain) for the model. The [hosted script](../scripts/check_statement.rs)
