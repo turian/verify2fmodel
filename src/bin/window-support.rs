@@ -179,6 +179,15 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let mut child = Command::new(python).args(["-IB", &script, &wheel])
         .stdin(File::open(file)?).stdout(Stdio::piped()).spawn()?;
     let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    verify(&cases, &mut lines)?;
+    if !child.wait()?.success() { return Err("worker failure".into()); }
+    Ok(())
+}
+
+/// Check the observer's whole output: its identity, then one observation for each case.
+fn verify(cases: &[Case], lines: &mut impl Iterator<Item = std::io::Result<String>>)
+    -> std::result::Result<(), Box<dyn std::error::Error>>
+{
     let identity = lines.next().ok_or("missing identity")??;
     let header: Header = records::decode(identity.as_bytes())?;
     if header.wheel != WHEEL { return Err("wrong wheel digest".into()); }
@@ -187,7 +196,7 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let mut base = None;
     let mut counts = [0usize; 5];
     let mut smallest = [f64::INFINITY; 3];
-    for c in &cases {
+    for c in cases {
         let mut row: Observation = records::decode(lines.next().ok_or("missing observation")??.as_bytes())?;
         let (all, stored) = check(c, &row).map_err(|e| format!("{}: {e}", c.label))?;
         if c.label == "dense 2048" { controls(c, &mut row)?; }
@@ -221,7 +230,7 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
             println!("{}: {:?}, {:?}", c.label, row.features, row.scores);
         }
     }
-    if lines.next().is_some() || !child.wait()?.success() { return Err("extra row or worker failure".into()); }
+    if lines.next().is_some() { return Err("extra row".into()); }
     println!("Smallest nonzero absolute differences (max feature, raw, clipped): {smallest:?}");
     println!("{} cases. Pulses, weighted, features changed, raw changed, clipped changed: {counts:?}", cases.len());
     Ok(())
@@ -230,6 +239,33 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn whole_output_rejects_repeated_unnamed_or_extra_records() {
+        // The empty waveform needs no reads, so one observation completes this run.
+        let cases = &inputs()[..1];
+        let empty = digest(&[]);
+        let header = json!({"wheel": WHEEL}).to_string();
+        let row = json!({"reads": [], "calls": [], "features": [[0.0, 0.0]],
+            "scores": [0.0, 0.0], "pcm": [empty, empty]}).to_string();
+        let run = |lines: &[&String]| {
+            verify(cases, &mut lines.iter().map(|&line| Ok(line.clone())))
+                .map_err(|e| e.to_string())
+        };
+        run(&[&header, &row]).unwrap();
+
+        // Each repeated key ends in the accepted value.
+        let repeated = header.replacen('{', r#"{"wheel":"a","#, 1);
+        assert!(run(&[&repeated, &row]).unwrap_err().contains("duplicate field"));
+        let repeated = row.replacen('{', r#"{"scores":[1.0,1.0],"#, 1);
+        assert!(run(&[&header, &repeated]).unwrap_err().contains("duplicate field"));
+        let unnamed = json!([WHEEL]).to_string();
+        assert!(run(&[&unnamed, &row]).unwrap_err().contains("positional array"));
+        let unnamed = records::positional::<Observation>(
+            &row, "", &["reads", "calls", "features", "scores", "pcm"]);
+        assert!(run(&[&header, &unnamed]).unwrap_err().contains("positional array"));
+        assert_eq!(run(&[&header, &row, &row]).unwrap_err(), "extra row");
+    }
 
     #[test]
     fn repeated_wheels_and_positional_transforms_are_not_evidence() {

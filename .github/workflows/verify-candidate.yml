@@ -32,6 +32,7 @@ on:
       - verification/compare.rs
       - verification/detection_and_autograd.rs
       - verification/metric_state.rs
+      - verification/records.rs
       - rust-toolchain.toml
       - formal/inputs.sha256
       - formal/rust/src/lib.rs
