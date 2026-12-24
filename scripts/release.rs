@@ -695,36 +695,69 @@ fn validate_gradient_component(
 
 // The worker also reports two absolute peaks and the pair at maximum tolerance
 // excess. The release receipt stores only the pair at maximum absolute error.
-fn worker_adbb(mut value: Value) -> Result<Value, String> {
-    let label = "log gradients.ADBB";
-    let obj = value.as_object_mut().ok_or("ADBB: expected an object")?;
+fn worker_component(label: &str, mut value: Value) -> Result<Value, String> {
+    let obj = value.as_object_mut().ok_or_else(|| format!("{label}: expected an object"))?;
     if ["peak_scalar", "peak_batch", "worst"]
         .iter()
         .any(|key| obj.contains_key(*key))
     {
-        let worst = obj.remove("worst").ok_or("ADBB: missing worst")?;
+        let worst = obj.remove("worst").ok_or_else(|| format!("{label}: missing worst"))?;
         let pair = worst
             .as_array()
             .filter(|v| v.len() == 2)
-            .ok_or("ADBB: expected two values in worst")?;
+            .ok_or_else(|| format!("{label}: expected two values in worst"))?;
         for (i, key) in ["scalar", "batch"].iter().enumerate() {
             let peak = obj
                 .remove(&format!("peak_{key}"))
                 .and_then(|v| v.as_f64())
                 .filter(|x| x.is_finite() && !x.is_sign_negative())
-                .ok_or_else(|| format!("ADBB: invalid or missing peak_{key}"))?;
+                .ok_or_else(|| format!("{label}: invalid or missing peak_{key}"))?;
             for sample in [obj.get(*key), pair.get(i)] {
                 if !sample
                     .and_then(Value::as_f64)
                     .is_some_and(|x| x.abs() <= peak)
                 {
-                    return Err(format!("ADBB: invalid {key} sample or peak"));
+                    return Err(format!("{label}: invalid {key} sample or peak"));
                 }
             }
         }
     }
     validate_gradient_component(label, &value, false)?;
     Ok(value)
+}
+
+/// Releases whose gradient probe predates the `ordinary_call` field.
+fn predates_ordinary_call(version: &str) -> bool {
+    matches!(version, "0.9.5" | "0.9.6")
+}
+
+/// The probe observes decisions by replacing stages of the scorer. `ordinary_call`
+/// compares one call with nothing replaced, and on CUDA its asymmetric rows also
+/// cut the state between tiles and count the gradient errors that this causes.
+/// https://github.com/turian/torch2fmodel/blob/86660056d37c7fd16ca0481d51e7c532dec83378/experiments/batch/probe_gradients.py
+fn ordinary_call(label: &str, value: &Value, fixture: &str) -> Result<Value, String> {
+    let label = format!("{label}.ordinary_call");
+    let detached = fixture == "asymmetric";
+    let obj = value
+        .as_object()
+        .filter(|o| o.len() == 2 + usize::from(detached))
+        .ok_or_else(|| format!("{label}: missing or unexpected fields"))?;
+    if obj.get("score_equal") != Some(&Value::Bool(true)) {
+        return Err(format!("{label}.score_equal: expected true"));
+    }
+    let gradient = obj.get("gradient").cloned().unwrap_or(Value::Null);
+    let gradient = worker_component(&format!("{label}.gradient"), gradient)?;
+    validate_gradient_component(&format!("{label}.gradient"), &gradient, true)?;
+    let mut compact = json!({"score_equal": true, "gradient": gradient});
+    if detached {
+        let failures = obj
+            .get("detached_carry_failures")
+            .and_then(Value::as_u64)
+            .filter(|&n| n > 0)
+            .ok_or_else(|| format!("{label}.detached_carry_failures: expected a positive count"))?;
+        compact["detached_carry_failures"] = json!(failures);
+    }
+    Ok(compact)
 }
 
 fn validate_bilateral_finite_differences(value: &Value) -> Result<(), String> {
@@ -938,6 +971,11 @@ fn validate_cuda_entry_structured_fields(
                 } else if require_structured {
                     return Err(format!("gradients[{i}]: missing structured adbb field"));
                 }
+                // `cuda_matrix::check` requires it for the releases that emit it.
+                if let Some(call) = g.get("ordinary_call") {
+                    let fixture = g.get("fixture").and_then(Value::as_str).unwrap_or_default();
+                    ordinary_call(&format!("gradients[{i}]"), call, fixture)?;
+                }
             }
         }
         None if require_structured => return Err("missing gradients array".into()),
@@ -987,6 +1025,7 @@ fn validate_cuda_receipt(gpu: &Value, require_structured: bool) -> Result<(), St
 
 struct CudaStructuredEvidence {
     adbb_by_fixture: BTreeMap<(String, u64), Value>,
+    ordinary_calls: BTreeMap<(String, u64), Value>,
     bilateral_finite_differences: Value,
     frozen_challenge: Value,
 }
@@ -997,11 +1036,15 @@ impl CudaStructuredEvidence {
             .adbb_by_fixture
             .iter()
             .map(|((fixture, active), metrics)| {
-                json!({
+                let mut row = json!({
                     "fixture": fixture,
                     "active": active,
                     "adbb": metrics,
-                })
+                });
+                if let Some(call) = self.ordinary_calls.get(&(fixture.clone(), *active)) {
+                    row["ordinary_call"] = call.clone();
+                }
+                row
             })
             .collect();
         json!({
@@ -1014,6 +1057,7 @@ impl CudaStructuredEvidence {
 
 fn extract_cuda_structured_evidence(log: &str) -> Result<CudaStructuredEvidence, String> {
     let mut adbb_by_fixture: BTreeMap<(String, u64), Value> = BTreeMap::new();
+    let mut ordinary_calls: BTreeMap<(String, u64), Value> = BTreeMap::new();
     let mut bilateral: Option<Value> = None;
     let mut cases_passed: BTreeSet<String> = BTreeSet::new();
     let mut cases_failed: BTreeSet<String> = BTreeSet::new();
@@ -1034,8 +1078,12 @@ fn extract_cuda_structured_evidence(log: &str) -> Result<CudaStructuredEvidence,
                 obj.get("gradients").and_then(Value::as_object),
             ) && let Some(adbb) = gradients.get("ADBB")
             {
-                let adbb = worker_adbb(adbb.clone())?;
+                let adbb = worker_component("log gradients.ADBB", adbb.clone())?;
                 let key = (fixture.to_owned(), active);
+                if let Some(call) = obj.get("ordinary_call") {
+                    let label = format!("line {}", line_no + 1);
+                    ordinary_calls.insert(key.clone(), ordinary_call(&label, call, fixture)?);
+                }
                 if adbb_by_fixture.insert(key.clone(), adbb).is_some() {
                     return Err(format!(
                         "line {}: duplicate gradient report for fixture {:?} active {}",
@@ -1187,6 +1235,7 @@ fn extract_cuda_structured_evidence(log: &str) -> Result<CudaStructuredEvidence,
 
     Ok(CudaStructuredEvidence {
         adbb_by_fixture,
+        ordinary_calls,
         bilateral_finite_differences,
         frozen_challenge,
     })
@@ -1230,6 +1279,9 @@ fn apply_cuda_structured_evidence(
                 format!("missing ADBB gradient record for fixture {fixture:?} active {active}")
             })?;
         g.insert("adbb".into(), adbb.clone());
+        if let Some(call) = evidence.ordinary_calls.get(&(fixture, active)) {
+            g.insert("ordinary_call".into(), call.clone());
+        }
     }
     obj.insert(
         "bilateral_finite_differences".into(),
@@ -1245,6 +1297,11 @@ fn apply_worker_log(entry: &mut Value, log: &str) -> Result<(), String> {
         return Err("worker log SHA-256 mismatch".into());
     }
     let evidence = extract_cuda_structured_evidence(log)?;
+    // An older probe prints no `ordinary_call`, and the exit status cannot show that.
+    let older = entry["runtime"]["version"].as_str().is_some_and(predates_ordinary_call);
+    if !older && evidence.ordinary_calls.len() != evidence.adbb_by_fixture.len() {
+        return Err("worker log lacks ordinary_call: run the current gradient probe".into());
+    }
     apply_cuda_structured_evidence(entry, &evidence)?;
     validate_cuda_entry_structured_fields(entry, true)
 }
@@ -2471,6 +2528,7 @@ mod tests {
             "peak_scalar": 1.3758702965200657e-7, "peak_batch": 1.3758702965200657e-7,
             "worst": [0.0, 0.0]
         });
+        let worker_adbb = |value| worker_component("log gradients.ADBB", value);
         let compact = worker_adbb(row.clone()).unwrap();
         assert_eq!(compact.as_object().unwrap().len(), 5);
         assert_eq!(worker_adbb(compact.clone()).unwrap(), compact);
@@ -2519,6 +2577,53 @@ mod tests {
         assert!(reason.contains("line 1: invalid JSON object"), "{reason}");
         entry["gradients"][2] = entry["gradients"][1].clone();
         assert!(apply_worker_log(&mut entry, log).unwrap_err().contains("duplicate fixture"));
+    }
+
+    #[test]
+    fn a_log_from_an_older_gradient_probe_is_refused() {
+        use sha2::{Digest, Sha256};
+        let old = include_str!("../verification/cuda-t4-aggregates-0.9.5.txt");
+        let gpu = json(include_str!("../results/torch2fmodel/0.9.5/cuda.json")).unwrap();
+        // Add to the archived 0.9.5 lines the field that the current probe prints.
+        let component = r#"{"failed":0,"max_abs":0.0,"index":[0,0],"scalar":0.0,"batch":0.0,"peak_scalar":1.0,"peak_batch":1.0,"worst":[0.0,0.0]}"#;
+        let current: String = old
+            .lines()
+            .map(|line| {
+                if !line.contains(r#""full_gradient_trial""#) {
+                    return format!("{line}\n");
+                }
+                let detached = if line.contains(r#""fixture": "asymmetric""#) {
+                    r#","detached_carry_failures":7"#
+                } else {
+                    ""
+                };
+                let call = format!(r#"{{"score_equal":true,"gradient":{component}{detached}}}"#);
+                format!("{}, \"ordinary_call\": {call}}}\n", line.strip_suffix('}').unwrap())
+            })
+            .collect();
+        // Claim the next release, and bind the entry to each log.
+        let apply = |version: &str, log: &str| {
+            let mut entry = gpu["modal_sweep"][0].clone();
+            entry["runtime"]["version"] = json!(version);
+            entry["stdout_stderr_sha256"] = json!(format!("{:x}", Sha256::digest(log.as_bytes())));
+            apply_worker_log(&mut entry, log).map(|()| entry)
+        };
+        let applied = apply("1.0.0", &current).unwrap();
+        for row in applied["gradients"].as_array().unwrap() {
+            assert_eq!(row["ordinary_call"]["score_equal"], true);
+        }
+        apply("0.9.5", old).unwrap();
+        for bad in [old.to_owned(), current.replacen(r#","detached_carry_failures":7"#, "", 1)] {
+            assert!(apply("1.0.0", &bad).unwrap_err().contains("ordinary_call"));
+        }
+        for (from, to, reason) in [
+            (r#""score_equal":true"#, r#""score_equal":false"#, "score_equal"),
+            (r#"{"failed":0"#, r#"{"failed":3"#, "expected 0 failed"),
+            (r#""detached_carry_failures":7"#, r#""detached_carry_failures":0"#, "positive count"),
+        ] {
+            let error = apply("1.0.0", &current.replacen(from, to, 1)).unwrap_err();
+            assert!(error.contains(reason), "{reason}: {error}");
+        }
     }
 
     #[test]
