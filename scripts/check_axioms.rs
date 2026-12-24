@@ -693,8 +693,18 @@ const FILE_SPECS: [FileSpec; 40] = [
 ];
 
 // Each word bypasses the kernel, hides an implementation, adds an axiom, reopens
-// auto-bound names or invokes metaprogramming commands or attributes.
-const ESCAPES: [&str; 40] = [
+// auto-bound names, adds a Lean token or invokes metaprogramming commands or
+// attributes. `_parser` covers every parser attribute, such as `term_parser`.
+const ESCAPES: [&str; 49] = [
+    "notation",
+    "notation3",
+    "infix",
+    "infixl",
+    "infixr",
+    "prefix",
+    "postfix",
+    "binder_predicate",
+    "_parser",
     "partial",
     "unsafe",
     "implemented_by",
@@ -741,7 +751,7 @@ type Audit<T> = Result<T, String>;
 
 fn read(path: &Path) -> Audit<String> {
     fs::read_to_string(path)
-        .map(|s| s.replace("\r\n", "\n").replace('\r', "\n"))
+        .map(|s| s.replace("\r\n", "\n"))
         .map_err(|e| format!("{}: {e}", path.display()))
 }
 
@@ -955,17 +965,60 @@ fn name_char(c: char) -> bool {
     word(c) || matches!(c, '.' | '?')
 }
 
+// Whether the word at `i` may be a Lean keyword rather than part of a name.
+// Lean needs no space after a numeral, `⁻¹` or `#where`, so we call it part of
+// a longer name only when plain letters join it to a space or dot.
+fn is_keyword(code: &str, i: usize, len: usize) -> bool {
+    let start = code[..i].trim_end_matches(|c: char| c.is_ascii_alphabetic() || c == '_');
+    let prev = start.chars().next_back();
+    let joined = start.len() < i && prev.is_none_or(|c| c.is_whitespace() || c == '.');
+    let extended = code[i + len..]
+        .starts_with(|c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '\''));
+    !joined && !extended
+}
+
+const AMBIGUOUS_TOKEN: &str = "ambiguous Lean literal or token";
+
+// We do not imitate Lean's token table. Where its reading could differ from
+// ours and hide code, we refuse the source. `prev` is the preceding character.
+fn ambiguous_token(s: &str, prev: Option<char>) -> bool {
+    // A preceding token such as `\/` or `<-` can take the first character of an
+    // apparent comment opener, so a comment must follow whitespace.
+    if s.starts_with("--") || s.starts_with("/-") {
+        return prev.is_some_and(|c| !c.is_whitespace());
+    }
+    if s.starts_with("'\n'") {
+        return true;
+    }
+    // A literal that could open a string, identifier or brace must stand apart.
+    let literal = ["'\"", "'\\\"", "'«", "'{'", "'}'"]
+        .iter()
+        .any(|t| s.starts_with(t))
+        || s.strip_prefix('r')
+            .is_some_and(|rest| rest.trim_start_matches('#').starts_with('"'));
+    literal && !stands_apart(prev)
+}
+
+fn stands_apart(prev: Option<char>) -> bool {
+    prev.is_none_or(|c| c.is_whitespace() || "([{⟨,".contains(c))
+}
+
 // Return the length in bytes of a non-code token at the cursor.
 fn noncode(s: &str, boundary: bool) -> Audit<usize> {
     if s.starts_with("--") {
         return Ok(s.find('\n').unwrap_or(s.len()));
+    }
+    if s.starts_with("/-/") || s.starts_with("/--/") {
+        return Err(AMBIGUOUS_TOKEN.into());
     }
     if s.starts_with("/-") {
         let mut depth = 1;
         let mut end = 2;
         while depth > 0 {
             let rest = &s[end..];
-            if rest.starts_with("/-") {
+            if rest.starts_with("/-/") {
+                return Err(AMBIGUOUS_TOKEN.into());
+            } else if rest.starts_with("/-") {
                 depth += 1;
                 end += 2;
             } else if rest.starts_with("-/") {
@@ -1073,6 +1126,7 @@ fn scan_code<'a>(
 ) -> Audit<&'a str> {
     let mut boundary = true;
     let mut braces = 0usize;
+    let mut prev = None;
     while let Some(c) = text.chars().next() {
         if stop_on_brace {
             if c == '{' {
@@ -1084,6 +1138,9 @@ fn scan_code<'a>(
                 }
                 braces -= 1;
             }
+        }
+        if ambiguous_token(text, prev) {
+            return Err(AMBIGUOUS_TOKEN.into());
         }
         if let Some(rest) = text.strip_prefix('«')
             && let Some(end) = rest.find('»')
@@ -1099,13 +1156,19 @@ fn scan_code<'a>(
                 code.push(' ');
             }
             boundary = true;
+            prev = Some('»');
             text = &rest[end + '»'.len_utf8()..];
             continue;
         }
         let n = noncode(text, boundary)?;
         if n > 0 {
+            // Lean may read a literal found here as part of a name.
+            if text.starts_with(['\'', 'r']) && !stands_apart(prev) {
+                return Err(AMBIGUOUS_TOKEN.into());
+            }
             mask(code, &text[..n]);
             boundary = true;
+            prev = text[..n].chars().next_back();
             text = &text[n..];
         } else if text.starts_with('"') {
             let plain = scan_plain_string(text)?;
@@ -1115,9 +1178,11 @@ fn scan_code<'a>(
             }
             text = interp;
             boundary = true;
+            prev = Some('"');
         } else {
             code.push(c);
             boundary = !word(c);
+            prev = Some(c);
             text = &text[c.len_utf8()..];
         }
     }
@@ -1128,6 +1193,10 @@ fn scan_code<'a>(
 }
 
 fn strip_noncode(text: &str, mask_multiword_guillemets: bool) -> Audit<String> {
+    // We end a line comment at a newline only.
+    if text.replace("\r\n", "\n").contains('\r') {
+        return Err(AMBIGUOUS_TOKEN.into());
+    }
     let mut code = String::with_capacity(text.len());
     scan_code(text, &mut code, false, mask_multiword_guillemets)?;
     Ok(code)
@@ -1166,7 +1235,7 @@ fn inventory(text: &str, public_theorems: &[&str], private_theorems: &[&str]) ->
     let mut declared = Vec::new();
     for (i, keyword) in code.match_indices("theorem") {
         let rest = &code[i + keyword.len()..];
-        if !code[..i].ends_with(word) && !rest.starts_with(word) {
+        if is_keyword(&code, i, keyword.len()) {
             let name = rest.trim_start().split(|c| !name_char(c)).next().unwrap();
             declared.push(name);
         }
@@ -1197,10 +1266,8 @@ fn check_inline_prints(commands: &Commands, inline_prints: &[&str]) -> Audit<()>
 
 fn has_hash_eval(code: &str) -> bool {
     for (i, _) in code.match_indices('#') {
-        let rest = code[i + 1..].trim_start();
-        if let Some(after) = rest.strip_prefix("eval")
-            && !after.starts_with(word)
-        {
+        // Lean reads `#evalfoo` as `#eval foo`.
+        if code[i + 1..].trim_start().starts_with("eval") {
             return true;
         }
     }
@@ -1231,8 +1298,7 @@ fn last_decl_keyword(slice: &str) -> Option<(&'static str, usize)> {
     let mut best: Option<(&'static str, usize)> = None;
     for kw in DECL_KEYWORDS {
         for (idx, _) in slice.match_indices(kw) {
-            if !slice[..idx].ends_with(word)
-                && !slice[idx + kw.len()..].starts_with(word)
+            if is_keyword(slice, idx, kw.len())
                 && best.is_none_or(|(_, prev)| idx > prev)
             {
                 best = Some((kw, idx));
@@ -1299,7 +1365,7 @@ fn check_challenge_sorries(name: &str, code: &str, expected: &[&str]) -> Audit<(
     for (i, _) in code.match_indices("sorry") {
         let before = &code[..i];
         let after = &code[i + "sorry".len()..];
-        if !before.ends_with(word) && !after.starts_with(word) {
+        if is_keyword(code, i, "sorry".len()) {
             let trimmed_before = before.trim_end();
             let Some(before_by) = trimmed_before.strip_suffix("by") else {
                 return Err(format!("{name}: sorry outside challenge theorem stub"));
@@ -1362,9 +1428,10 @@ fn escape_free_with_challenge_theorems(
             check_challenge_sorries(name, &code, expected)?;
             continue;
         }
-        if code.match_indices(escape).any(|(i, _)| {
-            !code[..i].ends_with(word) && !code[i + escape.len()..].starts_with(word)
-        }) {
+        if code
+            .match_indices(escape)
+            .any(|(i, _)| escape == "_parser" || is_keyword(&code, i, escape.len()))
+        {
             return Err(format!("{name}: uses {escape}"));
         }
     }
@@ -2134,6 +2201,106 @@ mod tests {
             assert!(escape_free("t", sample).is_err(), "{sample}");
         }
         assert!(escape_free("t", r#"def x := "plain sorry""#).is_ok());
+    }
+
+    #[test]
+    fn refuse_sources_lean_could_read_differently() {
+        // Lean 4.36.0 can read each differently from a scanner that imitates it.
+        for source in [
+            "def _a := _f!'/'\"'\nunsafe def _b := 0\ndef _c := _f!'/'\"'",
+            "@[deprecated _f!'\"' \" (since := \"x\")] def _a := 0",
+            "@[deprecated _f!r\"\\\"\" (since := \"x\")] def _a := 0",
+            "notation:65r\"\\\" => Nat.zero",
+            "def _a := _p.1.e5'/'\"'",
+            "def _a := _f\u{3f6}'/'\"'",
+            "#check'\"'",
+            "def _a : Id Char := do _u⁻¹'\"'",
+            "def _a := (#[1] : Array Nat)[0]'\"' \"",
+            "def _a := _p.1._'/'«'",
+            "def _a : {x : Int //-1 = x} := sorry",
+            "def _a : Prop := True \\/-1 = (1:Int)\nunsafe def _b := 0\n-- -/",
+            "/-/- x -/\nunsafe def _b := 0\n-- -/",
+            "/- a /-/ b -/",
+            "/--/ \" -/\nunsafe def _b := 0 -- \"",
+            "def _a : Id Int := do let x <--sorry",
+            "def _c := '\n'",
+            "-- comment\runsafe def _b := 0",
+        ] {
+            require_rejection(escape_free("t", source), AMBIGUOUS_TOKEN).unwrap();
+        }
+        for (source, escape) in [
+            ("def _a := 0unsafe def _b := 0", "unsafe"),
+            ("def _a : Rat := 2⁻¹unsafe def _b := 0", "unsafe"),
+            ("#whereunsafe def _b := 0", "unsafe"),
+            ("#versionaxiom _b : False", "axiom"),
+            ("#check0xAunsafe def _b := 0", "unsafe"),
+            // Mathlib has the token `[MOD`.
+            ("example : 0 ≡ 0 [MODsorry] := rfl", "sorry"),
+            ("#eval0", "#eval"),
+            ("def foo := 41\n#evalfoo", "#eval"),
+        ] {
+            require_rejection(escape_free("t", source), &format!("t: uses {escape}")).unwrap();
+        }
+        for source in [
+            "def _a := 0theorem _b : True := trivial",
+            "#wheretheorem _b : True := trivial",
+        ] {
+            require_rejection(inventory(source, &[], &[]), CHANGED).unwrap();
+        }
+        require_rejection(
+            escape_free_with_challenge_theorems("t", "def _a := 0sorry", Some(&[])),
+            "t: sorry outside challenge theorem stub",
+        )
+        .unwrap();
+        // The ordinary forms still pass, including CRLF line ends.
+        escape_free(
+            "t",
+            "def a := ['\"', '{', '}']\r\ndef b := ('\"', r#\"x\"#) -- c\r\ndef c' := r\"\\\"\n",
+        )
+        .unwrap();
+        escape_free("t", "def not_unsafe := 0\ndef unsafe' := A.is_partial").unwrap();
+    }
+
+    #[test]
+    fn reject_custom_tokens_that_hide_unsafe_code() {
+        // Lean 4.36.0 compiles `unsafe def _b` in each source. Its new token
+        // takes the `r` that we read as the start of a raw string.
+        let parser = "@[local term_parser] def _p : Lean.ParserDescr := .node `Lean.Parser.Term.prop \
+                      1024 (.binary `andthen (.symbol \",r\") (.const `str))";
+        let binder = "binder_predicate x \" ,r\" y:term => `($y = $x)";
+        for (declaration, escape, body) in [
+            ("notation:65 \",r\" x => x", "notation", ":= ,r\"\\\" \""),
+            ("prefix:65 \",r\" => id", "prefix", ":= ,r\"\\\" \""),
+            ("infix:65 \" ,r\" => Append.append", "infix", ":= \"\" ,r\"\\\" \""),
+            ("infixl:65 \" ,r\" => Append.append", "infixl", ":= \"\" ,r\"\\\" \""),
+            ("infixr:65 \" ,r\" => Append.append", "infixr", ":= \"\" ,r\"\\\" \""),
+            ("postfix:65 \",r\\\"\" => id", "postfix", ":= 0 ,r\""),
+            (binder, "binder_predicate", ": Prop := ∃ s ,r\"\\\" \", True"),
+            (parser, "_parser", ": Type := ,r\"\\\" \""),
+        ] {
+            let source = format!("{declaration}\ndef _a {body}\nunsafe def _b := 0\n-- \"");
+            // Only the ban on the declaration can refuse the source.
+            let code = strip_noncode(&source, false).unwrap();
+            assert!(!code.contains("unsafe"), "{escape}: {code:?}");
+            require_rejection(escape_free("t", &source), &format!("t: uses {escape}")).unwrap();
+        }
+        require_rejection(
+            escape_free("t", "notation3 \"+r\" x => x"),
+            "t: uses notation3",
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn a_lone_carriage_return_does_not_end_a_comment() {
+        // Lean ends a line comment at a newline only. The file reader must not
+        // turn the carriage return into one, which would open a string here.
+        let scratch = TempDir::new().unwrap();
+        let path = scratch.0.join("t.lean");
+        fs::write(&path, "-- \r\"\nunsafe def _b := 0\n-- \r\"\n").unwrap();
+        require_rejection(escape_free("t", &read(&path).unwrap()), AMBIGUOUS_TOKEN).unwrap();
+        fs::write(&path, "-- \"\r\nunsafe def _b := 0\r\n").unwrap();
+        require_rejection(escape_free("t", &read(&path).unwrap()), "t: uses unsafe").unwrap();
     }
 
     #[test]
