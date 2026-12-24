@@ -955,6 +955,45 @@ fn name_char(c: char) -> bool {
     word(c) || matches!(c, '.' | '?')
 }
 
+// Whether `c` continues a Lean identifier. A quote or `r` straight after one
+// belongs to the name, not to a literal. `!` and `?` cannot start a name.
+fn ident_rest(c: char, in_name: bool) -> bool {
+    match c {
+        'λ' | 'Π' | 'Σ' => false,
+        '!' | '?' => in_name,
+        '\u{2100}'..='\u{214f}' => true,
+        _ => word(c),
+    }
+}
+
+// Length in bytes of the numeral that starts `s`. A literal may follow a numeral
+// directly, so its digits must not be read as part of a name.
+fn numeral_len(s: &str) -> usize {
+    let bytes = s.as_bytes();
+    let run = |from: usize, digit: fn(&u8) -> bool| {
+        from + bytes[from..]
+            .iter()
+            .take_while(|&b| *b == b'_' || digit(b))
+            .count()
+    };
+    match bytes {
+        [b'0', b'x' | b'X', ..] => return run(2, u8::is_ascii_hexdigit),
+        [b'0', b'b' | b'B' | b'o' | b'O', ..] => return run(2, u8::is_ascii_digit),
+        _ => {}
+    }
+    let mut end = run(0, u8::is_ascii_digit);
+    if bytes.get(end) == Some(&b'.') {
+        end = run(end + 1, u8::is_ascii_digit);
+    }
+    if let Some(b'e' | b'E') = bytes.get(end) {
+        let digits = end + 1 + usize::from(matches!(bytes.get(end + 1), Some(b'+' | b'-')));
+        if bytes.get(digits).is_some_and(u8::is_ascii_digit) {
+            end = run(digits, u8::is_ascii_digit);
+        }
+    }
+    end
+}
+
 // Return the length in bytes of a non-code token at the cursor.
 fn noncode(s: &str, boundary: bool) -> Audit<usize> {
     if s.starts_with("--") {
@@ -1115,9 +1154,13 @@ fn scan_code<'a>(
             }
             text = interp;
             boundary = true;
+        } else if boundary && c.is_ascii_digit() {
+            let len = numeral_len(text);
+            code.push_str(&text[..len]);
+            text = &text[len..];
         } else {
             code.push(c);
-            boundary = !word(c);
+            boundary = !ident_rest(c, !boundary);
             text = &text[c.len_utf8()..];
         }
     }
@@ -1860,6 +1903,48 @@ fn main() -> std::process::ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn names_ending_in_punctuation_do_not_open_literals() {
+        // Lean reads `f!'`, `f?'`, `f!r` and `f℘'` as names, each followed here by a
+        // string. Reading a literal there masks the `unsafe` between them.
+        for (name, text) in [
+            ("_f!'", r#""' ""#),
+            ("_f?'", r#""' ""#),
+            ("_f℘'", r#""' ""#),
+            ("_f!r", r#""\"""#),
+        ] {
+            let note = format!("@[deprecated {name}{text} (since := \"x\")]");
+            let source = format!(
+                "def {name} := 0\n{note} def _a := 0\nunsafe def _b := 0\n{note} def _c := 0 -- \""
+            );
+            require_rejection(escape_free("t", &source), "t: uses unsafe").unwrap();
+        }
+        // After `!` or `?` alone, and after `λ`, a quote still opens a character.
+        for prefix in ["!", "?", "a[0]!", "λ"] {
+            let code = code_only(&format!("{prefix}'\"' sorry")).unwrap();
+            assert!(code.ends_with(" sorry"), "{prefix}: {code:?}");
+        }
+    }
+
+    #[test]
+    fn literals_may_follow_numerals() {
+        let source = "notation:65r\"\\\" => Nat.zero\nunsafe def _b := 0\ndef _c := 0 -- \"";
+        require_rejection(escape_free("t", source), "t: uses unsafe").unwrap();
+        for numeral in [
+            "1", "1_0", "0x1F", "0b1", "0o7", "1.5", "1.", "1e5", "2.5e-3", "1.e+5", "p.1",
+        ] {
+            for literal in ["'\"'", "r\"\\\""] {
+                let code = code_only(&format!("{numeral}{literal} sorry")).unwrap();
+                assert!(code.ends_with(" sorry"), "{numeral}{literal}: {code:?}");
+            }
+        }
+        // A digit inside a name is not a numeral.
+        for name in ["x1'", "x_1r", "_1'"] {
+            let code = code_only(&format!("{name}\"'\" sorry")).unwrap();
+            assert!(code.ends_with(" sorry"), "{name}: {code:?}");
+        }
+    }
 
     #[test]
     fn only_the_challenge_theorem_body_can_be_a_stub() {
