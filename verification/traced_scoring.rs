@@ -295,6 +295,35 @@ mod tests {
     }
 
     #[test]
+    fn a_repeated_key_in_a_map_is_rejected() {
+        let good = serde_json::to_string(&Observation {
+            schema: String::new(),
+            recipe_sha256: String::new(),
+            python: String::new(),
+            torch: String::new(),
+            torch2fmodel_version: String::new(),
+            results: right(),
+        })
+        .unwrap();
+        records::decode::<Observation>(good.as_bytes()).unwrap();
+        let empty = r#"{"eager":{},"traced":{}}"#;
+        // The first of each pair is the wrong value, which the later one would hide.
+        for (at, first) in [
+            (r#""results":{"#, format!(r#""two_f_model":{empty},"#)),
+            (r#""results":{"#, format!(r#""two_f\u005fmodel":{empty},"#)),
+            (r#""eager":{"#, r#""all":"0000000000000000","#.to_owned()),
+            (r#""traced":{"#, r#""all":{"error":"other"},"#.to_owned()),
+        ] {
+            let bad = good.replacen(at, &format!("{at}{first}"), 1);
+            assert_ne!(bad, good);
+            // Serde alone keeps the last value, so the verdict would still pass.
+            verdict(false, &serde_json::from_str::<Observation>(&bad).unwrap().results).unwrap();
+            let error = records::decode::<Observation>(bad.as_bytes()).err().expect(&bad);
+            assert!(error.contains("duplicate JSON key"), "{error}");
+        }
+    }
+
+    #[test]
     fn positional_evidence_is_rejected() {
         let good = json!({"schema": "", "recipe_sha256": "", "python": "", "torch": "",
             "torch2fmodel_version": "", "results": {}});
