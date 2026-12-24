@@ -18,6 +18,14 @@ on:
       - verification/waveform_gradient.rs
       - verification/waveform_sweeps.rs
       - src/bin/waveform-gradient-claims.rs
+      - verification/exact_models.rs
+      - verification/float_bits.rs
+      - scripts/toolchains.rs
+      - extraction.toml
+      - formal/lean/**
+      - formal/replay/WheelModel.lean
+      - lakefile.toml
+      - lean-toolchain
   push:
     branches: [main]
     paths: *inputs
@@ -88,9 +96,9 @@ jobs:
           [[ "$rust" =~ ^[0-9]+[.][0-9]+[.][0-9]+$ ]] &&
           rustup toolchain install "$rust" --profile minimal --no-self-update &&
           rustc --version --verbose | grep -Fx "release: $rust"
-      - name: Build detection-autograd-claims, metric-state-claims and waveform-gradient-claims
+      - name: Build the claim binaries
         working-directory: verifier
-        run: cargo build --locked --bin detection-autograd-claims --bin metric-state-claims --bin waveform-gradient-claims
+        run: cargo build --locked --bin detection-autograd-claims --bin metric-state-claims --bin waveform-gradient-claims --bin exact-model-claims --bin toolchains
       - name: Run planted negative controls for all claim binaries
         working-directory: verifier
         run: >-
@@ -323,3 +331,27 @@ jobs:
           "$verifier" inputs --contract sync-reset |
           env/bin/python -I "$observer" --wheel "$wheel" |
           "$verifier" check --wheel "$wheel" --observer "$observer"
+      - name: Get the separately pinned observer for the Lean definitions
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: turian/torch2fmodel
+          ref: 181177493706981f91a886e873b4c305a82caaf3
+          path: model-observer
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /experiments/verification/exact_models.py
+            /experiments/verification/installation.py
+          persist-credentials: false
+      - name: Install pinned Lean and build the model
+        working-directory: verifier
+        run: |
+          target/debug/toolchains lean
+          export PATH="$(tail -n 1 "$GITHUB_PATH"):$PATH"
+          lake build Model
+      - name: Compare the Lean definitions with the published 0.9.6 wheel
+        working-directory: verifier
+        run: >-
+          target/debug/exact-model-claims replay
+          "$RUNNER_TEMP/env/bin/python"
+          "$GITHUB_WORKSPACE/model-observer/experiments/verification/exact_models.py"
+          "$RUNNER_TEMP/wheel/torch2fmodel-0.9.6-py3-none-any.whl"
