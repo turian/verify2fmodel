@@ -97,6 +97,19 @@ fn pinned(spec: &str) -> Result<(&str, &str)> {
     Ok((name, version))
 }
 
+/// Spell a project name as PEP 503 does, so one project has one name.
+fn project_name(name: &str) -> String {
+    let mut normal = String::new();
+    for c in name.chars() {
+        if !matches!(c, '-' | '_' | '.') {
+            normal.push(c.to_ascii_lowercase());
+        } else if !normal.ends_with('-') {
+            normal.push('-');
+        }
+    }
+    normal
+}
+
 fn public_version(version: &str) -> Result<&str> {
     let public = version.split('+').next().unwrap_or_default();
     if public.is_empty() {
@@ -276,7 +289,8 @@ impl Inventory {
         if name.is_empty() || version.is_empty() {
             return Err("empty PyPI name or version".into());
         }
-        self.packages.insert(("PyPI", name.into(), version.into()));
+        self.packages
+            .insert(("PyPI", project_name(name), version.into()));
         Ok(())
     }
 
@@ -294,16 +308,18 @@ impl Inventory {
                         string(&item["name"])?.into(),
                         string(&item["version"])?.into(),
                     ));
-                } else if source.as_str().is_some_and(|s| s.starts_with("git+")) {
-                    return Err(format!("untracked git lockfile source {source}").into());
+                } else if !source.is_null() {
+                    // Only crates in this repository omit their source.
+                    return Err(format!("untracked lockfile source {source}").into());
                 }
             } else if source.get("registry").is_some() {
                 self.pypi(
                     string(&item["name"])?,
                     public_version(string(&item["version"])?)?,
                 )?;
-            } else if source.get("git").is_some() {
-                return Err(format!("untracked git lockfile source {source}").into());
+            } else if source.get("editable").is_none() && source.get("virtual").is_none() {
+                // uv marks the project itself as editable or virtual.
+                return Err(format!("untracked lockfile source {source}").into());
             }
         }
         Ok(())
@@ -322,7 +338,7 @@ impl Inventory {
         let metadata: Value = toml::from_str(&fields)?;
         for dep in array(&metadata["dependencies"])? {
             let (name, version) = pinned(string(dep)?)?;
-            self.pypi(&name.to_lowercase(), version)?;
+            self.pypi(name, version)?;
         }
         Ok(())
     }
@@ -356,7 +372,7 @@ impl Inventory {
                         return Err(format!("unexpected requirement token {extra}").into());
                     }
                 }
-                self.pypi(&name.to_lowercase(), public_version(version)?)?;
+                self.pypi(name, public_version(version)?)?;
                 found = true;
             }
             logical.clear();
@@ -416,28 +432,44 @@ impl Inventory {
                 if arg == "--" {
                     break;
                 }
-                let spec = if arg == "--with" || (uv && arg == "-w") {
+                if let Some("--with-requirements" | "--with-editable") = arg.split('=').next() {
+                    return Err(format!("{arg}: pin each package with --with name==version").into());
+                }
+                let short = if uv { short_with(arg) } else { None };
+                let spec = if arg == "--with" || short == Some("") {
                     iter.next()
                         .map(String::as_str)
                         .ok_or("missing package pin after --with")?
                 } else if let Some(value) = arg.strip_prefix("--with=") {
                     value
-                } else if uv && let Some(value) = arg.strip_prefix("-w=") {
-                    value
+                } else if let Some(value) = short {
+                    value.strip_prefix('=').unwrap_or(value)
                 } else {
                     continue;
                 };
                 for item in spec.split(',') {
                     let (name, version) = pinned(item)?;
-                    self.pypi(&name.to_lowercase(), public_version(version)?)?;
+                    self.pypi(name, public_version(version)?)?;
                 }
             }
         }
         Ok(())
     }
 
+    /// Read pins from every string. Arguments can also reach uv through an
+    /// environment variable, a matrix value or an action input.
+    fn text_pins(&mut self, value: &Value) -> Result<()> {
+        match value {
+            Value::String(text) => self.run_pins(text),
+            Value::Array(items) => items.iter().try_for_each(|item| self.text_pins(item)),
+            Value::Object(fields) => fields.values().try_for_each(|field| self.text_pins(field)),
+            _ => Ok(()),
+        }
+    }
+
     fn workflow(&mut self, text: &str) -> Result<()> {
         let doc = yaml(text)?;
+        self.text_pins(&doc)?;
         let on = &doc["on"];
         let tests_pull_request = on.get("pull_request").is_some()
             || on == "pull_request"
@@ -469,7 +501,7 @@ impl Inventory {
                         return Err("PR checkout must use the merge commit".into());
                     }
                     if let Some(script) = step.get("run") {
-                        self.run_pins(string(script)?)?;
+                        string(script)?;
                     }
                 }
             }
@@ -588,6 +620,13 @@ fn is_env_assignment(token: &str) -> bool {
         && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
+/// Return what follows `-w`, alone or after uv's short switches, as in `-qwname==1.0`.
+fn short_with(arg: &str) -> Option<&str> {
+    arg.strip_prefix('-')?
+        .trim_start_matches(['U', 'm', 'n', 'q', 's', 'v'])
+        .strip_prefix('w')
+}
+
 fn is_uv_command(args: &[String]) -> bool {
     let Some(program) = args.iter().find(|arg| {
         !is_env_assignment(arg)
@@ -683,7 +722,7 @@ fn inventory_at(root: &Path, expected_uv: Option<&str>) -> Result<Inventory> {
         }
         for tool in array(&project["build-system"]["requires"])? {
             let (name, version) = pinned(string(tool)?)?;
-            inv.pypi(&name.replace('_', "-"), version)?;
+            inv.pypi(name, version)?;
         }
     }
 
@@ -1096,20 +1135,36 @@ mod tests {
         }
         check_manifest("[workspace.dependencies]", false).unwrap();
         check_manifest("[target.'cfg(unix)'.dependencies]", false).unwrap();
-        assert!(
-            inv.lock(
-                Path::new("Cargo.lock"),
-                "[[package]]\nname = 'g'\nversion = '0.1.0'\nsource = 'git+https://example.com/r'"
-            )
-            .is_err()
-        );
-        assert!(
-            inv.lock(
-                Path::new("uv.lock"),
-                "[[package]]\nname = 'g'\nversion = '0.1.0'\nsource = {git = 'https://example.com/r'}"
-            )
-            .is_err()
-        );
+        let sourced =
+            |source: &str| format!("[[package]]\nname = 'g'\nversion = '0.1.0'\n{source}");
+        for source in [
+            "git+https://example.com/r",
+            "sparse+https://example.com/index/",
+        ] {
+            let text = sourced(&format!("source = '{source}'"));
+            assert!(
+                inv.lock(Path::new("Cargo.lock"), &text).is_err(),
+                "{source}"
+            );
+        }
+        for source in [
+            "source = {git = 'https://example.com/r'}",
+            "source = {url = 'https://example.com/g-0.1.0-py3-none-any.whl'}",
+            "source = {path = 'g-0.1.0-py3-none-any.whl'}",
+            "source = {directory = '../g'}",
+            "",
+        ] {
+            assert!(
+                inv.lock(Path::new("uv.lock"), &sourced(source)).is_err(),
+                "{source}"
+            );
+        }
+        // uv records the locked project itself this way. It is not a dependency.
+        let packages = inv.packages.clone();
+        for source in ["source = {editable = '.'}", "source = {virtual = '.'}"] {
+            inv.lock(Path::new("uv.lock"), &sourced(source)).unwrap();
+        }
+        assert_eq!(inv.packages, packages);
     }
 
     #[test]
@@ -1128,6 +1183,20 @@ mod tests {
                 ("PyPI", "c-d".into(), "2.0".into()),
                 ("PyPI", "tool".into(), "1.0".into()),
             ])
+        );
+        // One project has one name, whichever separators or case a file uses.
+        let mut one = Inventory::default();
+        one.requirements(
+            "Typing_Extensions==4.0\ntyping.extensions==4.0\ntyping-_-extensions==4.0",
+        )
+        .unwrap();
+        one.inline_pins("# /// script\n# dependencies = ['typing_extensions==4.0']\n# ///")
+            .unwrap();
+        one.run_pins("uv run --with typing.extensions==4.0 tool")
+            .unwrap();
+        assert_eq!(
+            one.packages,
+            BTreeSet::from([("PyPI", "typing-extensions".into(), "4.0".into())])
         );
         for bad in [
             "pkg>=1.3",
@@ -1156,6 +1225,7 @@ mod tests {
       - run: |
           uv run --with Example==2.0 --with=Inline==1.5 -w 'Short==3.0+cpu' tool
           uvx -w=Tool==4.0 check -- -w ignored
+          uv run -wAttached==5.0 -qwquiet==6.0 tool
           grep -w pattern file"#
         );
         let mut inv = Inventory::default();
@@ -1166,6 +1236,8 @@ mod tests {
             ("PyPI", "inline".into(), "1.5".into()),
             ("PyPI", "short".into(), "3.0".into()),
             ("PyPI", "tool".into(), "4.0".into()),
+            ("PyPI", "attached".into(), "5.0".into()),
+            ("PyPI", "quiet".into(), "6.0".into()),
         ] {
             assert!(inv.packages.contains(&expected), "missing {expected:?}");
         }
@@ -1179,9 +1251,33 @@ mod tests {
             "uv run -w=pkg tool",
             "uv run --with",
             "uv run --with=",
+            "uv run -wpkg tool",
+            "uv run -wpkg>=1.0 tool",
+            "uv run -qwpkg tool",
+            "uv run --with-requirements requirements.txt tool",
+            "uv run --with-requirements=requirements.txt tool",
+            "uv run --with-editable . tool",
         ] {
             let wf = format!("jobs:\n  c:\n    steps:\n      - run: {bad_run}");
             assert!(Inventory::default().workflow(&wf).is_err(), "{bad_run}");
+        }
+        // Arguments kept outside the script need pins too.
+        for place in [
+            "env: {UV_ARGS: PINS}\njobs:\n  c:\n    steps:\n      - run: uv run $UV_ARGS tool",
+            "jobs:\n  c:\n    strategy: {matrix: {args: [PINS]}}\n    steps: []",
+            "jobs:\n  c:\n    steps:\n      - uses: ./local\n        with: {args: PINS}",
+        ] {
+            let mut inv = Inventory::default();
+            inv.workflow(&place.replace("PINS", "--with pkg==1.0"))
+                .unwrap_or_else(|e| panic!("{e}: {place}"));
+            assert!(
+                inv.packages.contains(&("PyPI", "pkg".into(), "1.0".into())),
+                "{place}"
+            );
+            for bad in ["--with pkg", "--with-requirements requirements.txt"] {
+                let text = place.replace("PINS", bad);
+                assert!(Inventory::default().workflow(&text).is_err(), "{text}");
+            }
         }
         inv.check_uv("0.13.10").unwrap();
         assert!(inv.check_uv("0.13.8").is_err());
