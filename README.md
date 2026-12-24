@@ -105,9 +105,11 @@ implementation selects and how it processes them.
 
 ### Known limitations of torch2fmodel
 
-- **Identical inputs can lose to a changed prediction.** The normalized
-  interface rounds only the reference to PCM16. In [one CPU test of 0.9.0](https://github.com/turian/verify2fmodel/issues/167),
-  identical inputs scored 96.84. Rounding the prediction too raised the score to 100.
+- **A changed prediction can beat the reference itself.** On PCM16 noise, turning
+  the level down by 5% raised the [raw score from 118.53 to 131.93](docs/reference-bugs.md#a-changed-prediction-can-score-above-the-reference-itself),
+  in McGill and in torch2fmodel 0.9.6. Both clip to 100. Off the PCM16 grid the
+  normalized interface rounds only the reference, so identical inputs scored
+  96.84 and rounding the prediction raised the clipped score to 100.
 - **Sustained CUDA gradients still differ from scalar CPU.** Historically, on a
   sustained stereo signal in torch2fmodel 0.9.0,
   [batched gradients exceeded tolerance](https://github.com/turian/verify2fmodel/blob/main/docs/comparison.md#what-failed-on-our-wheel)
@@ -201,7 +203,9 @@ The [normalized interface](https://github.com/turian/verify2fmodel/issues/167)
 rounds only the reference to PCM16. In torch2fmodel 0.9.0, one waveform
 scored **96.84247 against itself**. Rounding just prediction sample 25,600
 raised the score to 96.84923. Rounding every prediction sample gave 100.
-This counterexample depends on inputs between PCM16 levels.
+This counterexample depends on inputs between PCM16 levels. On the grid, a
+changed prediction can still win on the [raw score](docs/reference-bugs.md#a-changed-prediction-can-score-above-the-reference-itself),
+though not on the clipped one.
 
 ### Halving every sample error can worsen the score
 

@@ -170,3 +170,7 @@ path = "adapters/mcgill/claims.rs"
 [[bin]]
 name = "odaq_release"
 path = "adapters/odaq/odaq_release.rs"
+
+[[bin]]
+name = "reference-preference-claims"
+path = "verification/reference_preference.rs"

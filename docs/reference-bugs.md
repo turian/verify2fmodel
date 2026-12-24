@@ -69,6 +69,7 @@ The [full-clip schedule](#what-changes-when-we-include-silence) is a provisional
 | [Rounding in the waveform score](waveform-gradient.md#what-we-check) | Low · Class A · CPU stereo sweep, offset +2⁻¹⁹ | The [April 2020 Rust calibration](../src/calibration.rs) divides directly. McGill does not define the Torch execution order. | MEASURED on torch2fmodel 0.9.5 CPU. Rounding the reciprocal before multiplication reproduces the raw score. Direct division differs by one ULP. We mirror the observed order in the waveform verifier. CUDA is UNMEASURED here. | [Issue](https://github.com/turian/verify2fmodel/issues/342) · [Replay](https://github.com/turian/verify2fmodel/pull/400) · [Rust witness](../verification/waveform_gradient.rs) |
 | [Undetected frame 6 contributes no ADB steps](../adapters/mcgill/README.md) | Low · Class C · reachable with stereo PCM16 | McGill v1r0 has Pc ≈ 0.0351 and Qc ≈ 0.4212 at frame 6. Summing all steps while dividing by the five detected frames changes 57.233 to 57.227. | Mirrored for historical parity on torch2fmodel 0.9.4 and [development](https://github.com/turian/torch2fmodel/commit/9858270789f7cff30d86d3b5c92ea7db92f8bb88), CPU and CUDA L4. Both exclude frame 6. | [Issue](https://github.com/turian/verify2fmodel/issues/368) · [Original control](https://github.com/turian/verify2fmodel/pull/367) · [Parity replay](https://github.com/turian/verify2fmodel/pull/381) · [Rust controls](../adapters/mcgill/claims.rs) · [Device checks](../verification/frame_edges.rs) |
 | [McGill Linux and Octave 8.4 compatibility quirks](#mcgill-linux-and-octave-84-compatibility-quirks) | **Low / Quirk · Class A** · Unmodified `PQevalAudio-v1r0.tar.gz` on case-sensitive Linux under GNU Octave `8.4.0` | Calls `PQModPatt`/`PQSpreadCB` vs on-disk `Patt/PQmodPatt.m`/`CB/PQspreadCB.m`; uses legacy `wavread`; uses single `\|`/`&` in `if` conditions (aborting if `Octave:possible-matlab-short-circuit-operator` is promoted to error); `PQnNet.m:1` defines `PQnNetB` | **Shimmed in verifier**: handled by pinned compatibility shims (`wavread.m`, `mcgill_compat.m`, case aliases) | [Trial log](https://github.com/turian/verify2fmodel/issues/246#issuecomment-7803802279), [provenance](provenance.md#what-travels-with-each-result) |
+| [A changed prediction can score above the reference itself](#a-changed-prediction-can-score-above-the-reference-itself) | Low · Class C · PCM16 noise scaled by 0.95 or 1.05; raw score only | McGill v1r0 gives `ADBB = -0.5` when it detects frames but every band error truncates to zero steps. The raw score is 131.93, against 118.53 for identical inputs. Both clip to 100. | Mirrored for parity on torch2fmodel 0.9.6, CPU, PyTorch 2.13.0. CUDA is UNMEASURED. | [Issue](https://github.com/turian/verify2fmodel/issues/167) · [Rust check](../verification/reference_preference.rs) |
 | [McGill Octave run-to-run binary64 jitter across environments](#mcgill-octave-run-to-run-binary64-jitter-across-environments) | **Low / Quirk · Class A** (runtime determinism; perturbation fragility) · McGill `v1r0` across differing FFTW thread counts (`OMP_NUM_THREADS` unset -> `fftw("threads") = min(nproc, 3)` vs `1`) or non-FMA `libm` | With `OMP_NUM_THREADS` unset on `nproc >= 3` hosts, GNU Octave `8.4.0` initializes `fftw("threads") = 3` (non-power-of-two for `N = 2048`), shifting the three unequal-length witness outputs by `1`, `138`, and `440` ULPs and `Algo7` `AvgModDiff1B` by `1` ULP relative to `fftw("threads") = 1`; an earlier archived `10`-step `Algo7` feature shift remains unexplained (`cause UNMEASURED, not reproduced by the bisect`); disabling FMA in glibc `libm` shifts `(4096, 8192)` `ADBB` by `-1` ULP | **Pinned (`0 ULP` across 6 hosts under fixed config)**: pinning `OMP_NUM_THREADS=1`, `OPENBLAS_NUM_THREADS=1`, `MKL_NUM_THREADS=1`, `OPENBLAS_CORETYPE=Haswell`, `fftw('threads', 1)`, and `fftw('planner', 'estimate')` achieves `0 ULP` across Zen 3 (no AVX-512) and Zen 4 (AVX-512) hosts (deterministic under the pinned configuration, rather than bitwise-invariant across differing FFTW thread counts; [verify2fmodel#268](https://github.com/turian/verify2fmodel/issues/268#issuecomment-7823611582)) | [comparison record](comparison.md#what-the-182-comparisons-measure), [issue #268](https://github.com/turian/verify2fmodel/issues/268#issuecomment-7823611582), [torch2fmodel#431](https://github.com/turian/torch2fmodel/pull/431), [`results/torch2fmodel/0.9.2/odaq.json`](../results/torch2fmodel/0.9.2/odaq.json) |
 | [Persistent octave-cli IPC pitfalls and Octave auditing tool limits](#persistent-octave-cli-ipc-pitfalls-and-octave-auditing-tool-limits) | **Low / Quirk · Class A** · Persistent Octave reference workers and static/interval auditing tools only | `fgetl(stdin)`/`fgets(0)` hang on non-TTY pipes in `octave-cli 8.4.0`; undrained `stderr` pipe deadlocks after ~100–200 runs; `PQmovPD.m`/`PQspreadCB.m` reject `octave-interval` `infsup` directly; `MISS_HIT 0.9.44` caps at `--octave=7.2` and misses `Starts(1)` | **Operationalized**: persistent Octave worker + Hypothesis lane landed in [torch2fmodel#412](https://github.com/turian/torch2fmodel/pull/412) (merged, closing [torch2fmodel#409](https://github.com/turian/torch2fmodel/issues/409)) | [Trial log](https://github.com/turian/verify2fmodel/issues/246#issuecomment-7803802279), [torch2fmodel#409](https://github.com/turian/torch2fmodel/issues/409), [torch2fmodel#412](https://github.com/turian/torch2fmodel/pull/412) |
 | [McGill ModulationState.change and standalone torch2fmodel temporal_spread binary64 subnormal decay and period-1 fixed point](#mcgill-modulationstatechange-and-standalone-torch2fmodel-temporal_spread-binary64-subnormal-decay-and-period-1-fixed-point) | **Low / Quirk · Class A** (shared upstream IEEE-754 binary64 arithmetic behavior; benign, parity-preserved) · `PQmodPatt.m` `Fmem.DE` / `ModulationState.change` on silence or hop-periodic stationary tones (band `108` enters subnormals at `frame 275`, `>= 5.8 s`; full `109/109`-band entry completes at band `0` `frame 1,795`, `~38 s`); standalone `torch2fmodel` `temporal_spread` with zero excitation (`two_f_model` `temporal_spread.filtered` stays `>= 0.9627`, `0` subnormals) | All `109/109` bands enter binary64 subnormals (`frame 275` at band `108` through `frame 1,795` at band `0`); under round-to-nearest-even with `0.5 < r < 0.75` (`max r <= 0.6727`), bands `0..=3` trap permanently at `2^-1074` (`0x0000000000000001`) while bands `4..=108` (`r < 0.5`) underflow to `+0.0` (the bands `0..=3` fixed-point trap and full `109/109`-band entry were verified in direct `2,500`-frame Octave `PQmodPatt`, while the band-`108` subnormal trajectory `frames 275..289` and `+0.0` at `frame 290` were verified in `7 s` end-to-end `PQevalAudio`) | **Mirrored for parity (benign; no product fix needed)**: `torch2fmodel 0.9.4` (CPU and L4 CUDA) reproduces the exact `109/109` subnormal entry, `[0..=3]` fixed-point vs `4..=108` underflow split, `<= 1.01e-16` `AvgModDiff1B` / `0.0` `ADBB` & `2f` Octave parity on `7 s` witnesses, `0.0` (`0 ULP`) FTZ delta across `AvgModDiff1B`/`ADBB`/`2f`/VJP/HVP, and no AMD Zen 3 (`0.98×`) or L4 FP64 (`0.99×`) slowdown | [Measured receipt](https://github.com/turian/verify2fmodel/issues/325#issuecomment-7860709802), [verify2fmodel#325](https://github.com/turian/verify2fmodel/issues/325), [PR #334](https://github.com/turian/verify2fmodel/pull/334), [`src/bin/modulation-subnormal-claims.rs`](../src/bin/modulation-subnormal-claims.rs) |
@@ -344,6 +345,51 @@ In [the Lean model](../formal/lean/Model.lean), `full_clip_schedule` shows
 that for at least 1,024 samples, every physical index lies in a scheduled
 window. It does not establish a nonzero window weight or score change.
 The listening accuracy of these scores for isolated subbands remains unmeasured.
+
+### A changed prediction can score above the reference itself
+
+We asked whether any changed prediction outranks the reference passed as its
+own prediction. It does, in two ways (`MEASURED`,
+[verify2fmodel#167](https://github.com/turian/verify2fmodel/issues/167)).
+
+**On the PCM16 grid, on the raw score.** The reference is 65,536 samples of
+deterministic mono noise in `[-8000, 8000]` at 48 kHz. Each prediction is the
+reference at a different level, rounded to PCM16. McGill `v1r0` under GNU Octave
+`9.4.0` gave the features. torch2fmodel 0.9.6 reproduced the raw scores of the
+100%, 99%, 95% and 90% rows; we did not score 105% with it.
+
+| Prediction level | `AvgModDiff1B` | `ADBB` | Raw score | Clipped |
+| --- | ---: | ---: | ---: | ---: |
+| 100% (identical) | 0 | 0 | 118.53 | 100 |
+| 99% | 0.038 | 0 | 118.50 | 100 |
+| 95% | 0.194 | -0.5 | **131.93** | 100 |
+| 105% | 0.185 | -0.5 | **131.94** | 100 |
+| 90% | 0.395 | 1.533 | 76.58 | 76.58 |
+
+The `-0.5` comes from McGill's
+`PQavgMOVB.m`: frames are detected as distorted while every band error
+truncates to zero steps. An objective that maximizes the raw score can therefore
+move a perfect output's level away from the reference. We have not measured
+training, and this says nothing about listeners.
+
+**The clipped score cannot prefer a changed PCM16 prediction.** This follows
+from the code rather than from a search. Identical inputs
+give zero difference in every band, so both features are zero, the raw score is
+118.53 and the clipped score is 100, its maximum. A tie is possible, and common.
+
+**Off the PCM16 grid, on both scores.** torch2fmodel rounds the normalized
+reference alone, so a float waveform `x` passed in both roles reaches the scorer
+as two different operands. For 26,623 samples lying 31/64 of a count off the
+grid, `x` against itself scored 96.84 (raw and clipped), rounding one sample
+raised it to 96.85 and rounding all of them gave raw 118.53 and clipped 100.
+We reproduced the values first seen on 0.9.0 with 0.9.6, in float32 and float64.
+McGill reads PCM16 and has no counterpart for an off-grid input. We did not
+search for the largest raw score a changed prediction can reach.
+
+The [Rust check](../verification/reference_preference.rs) regenerates the
+inputs, verifies their digests and recomputes the scores from the observed
+features. It rejects a reducer that treats zero steps as `ADBB = 0` and a
+comparison of clipped scores. It does not rerun McGill or torch2fmodel.
 
 ## Model properties and practitioner guardrails (not upstream bugs)
 
