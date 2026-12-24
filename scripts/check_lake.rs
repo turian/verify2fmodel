@@ -6,6 +6,7 @@ use std::env;
 use std::ffi::OsString;
 use std::fs;
 use std::io;
+use std::net::TcpListener;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::process::{self, Command, ExitCode, Output, Stdio};
@@ -111,12 +112,9 @@ struct CargoLock {
 struct Lakefile {
     name: String,
     version: String,
-    #[serde(rename = "license")]
-    _license: Option<String>,
-    #[serde(rename = "description")]
-    _description: Option<String>,
-    #[serde(rename = "keywords")]
-    _keywords: Option<Vec<String>>,
+    license: String,
+    description: String,
+    keywords: Vec<String>,
     #[serde(rename = "defaultTargets")]
     default_targets: Vec<String>,
     #[serde(rename = "licenseFiles", default)]
@@ -180,6 +178,10 @@ struct MetadataSummary {
     suite_version: String,
     lean_version: String,
     license_files: Vec<String>,
+    license: String,
+    description: String,
+    keywords: Vec<String>,
+    libs: BTreeSet<String>,
 }
 
 struct ScratchDir(PathBuf);
@@ -402,6 +404,16 @@ fn check_metadata(inputs: &MetadataInputs) -> Result<MetadataSummary> {
         }
     }
 
+    for (field, empty) in [
+        ("license", lake.license.is_empty()),
+        ("description", lake.description.is_empty()),
+        ("keywords", lake.keywords.is_empty()),
+    ] {
+        if empty {
+            return Err(format!("lakefile.toml {field} must not be empty").into());
+        }
+    }
+
     check_root_manifest(&inputs.lake_manifest)?;
     let lean_version = check_toolchain(&inputs.lean_toolchain, &inputs.extraction_toml)?;
 
@@ -409,7 +421,70 @@ fn check_metadata(inputs: &MetadataInputs) -> Result<MetadataSummary> {
         suite_version: version,
         lean_version,
         license_files: lake.license_files,
+        license: lake.license,
+        description: lake.description,
+        keywords: lake.keywords,
+        libs,
     })
+}
+
+// What Lake itself loaded from the package, as Reservoir would index it.
+fn check_reservoir_config(text: &str, summary: &MetadataSummary) -> Result {
+    let config = parse_unique_str(text)?;
+    for (field, expected) in [
+        ("name", Value::from(PACKAGE)),
+        ("version", Value::from(summary.suite_version.as_str())),
+        ("license", Value::from(summary.license.as_str())),
+        ("description", Value::from(summary.description.as_str())),
+        ("keywords", Value::from(summary.keywords.clone())),
+    ] {
+        if config[field] != expected {
+            return Err(format!(
+                "Lake loaded {field} {} from the package, expected {expected}",
+                config[field]
+            )
+            .into());
+        }
+    }
+    Ok(())
+}
+
+// Lean turns both options on by default, so no proof source may turn them back on.
+fn check_no_inline_auto_implicit(source: &str, label: &str) -> Result {
+    let tokens: Vec<&str> = source.split_whitespace().collect();
+    for pair in tokens.windows(2) {
+        // A substring match also rejects `«autoImplicit»` and `autoImplicit/- x -/`.
+        if pair[0] == "set_option"
+            && ["autoImplicit", "relaxedAutoImplicit"]
+                .iter()
+                .any(|option| pair[1].contains(option))
+        {
+            return Err(format!("{label} must not override {} inline", pair[1]).into());
+        }
+    }
+    Ok(())
+}
+
+// Every Lean source we ship is a declared library.
+fn check_lean_sources(dir: &Path, libs: &BTreeSet<String>) -> Result {
+    let mut sources = vec![dir.join("Challenge.lean")];
+    for entry in fs::read_dir(dir.join("formal/lean"))? {
+        let path = entry?.path();
+        if path.extension().is_some_and(|ext| ext == "lean") {
+            sources.push(path);
+        }
+    }
+    for path in sources {
+        let stem = path
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .ok_or_else(|| format!("invalid Lean file name {}", path.display()))?;
+        if !libs.contains(stem) {
+            return Err(format!("lakefile.toml is missing [[lean_lib]] {stem}").into());
+        }
+        check_no_inline_auto_implicit(&fs::read_to_string(&path)?, &path.display().to_string())?;
+    }
+    Ok(())
 }
 
 fn check_no_lakefile_lean(dir: &Path) -> Result {
@@ -437,12 +512,31 @@ fn check_metadata_dir(dir: &Path) -> Result<MetadataSummary> {
         extraction_toml: fs::read_to_string(dir.join("extraction.toml"))?,
     };
     let summary = check_metadata(&inputs)?;
+    check_lean_sources(dir, &summary.libs)?;
     for file in &summary.license_files {
         if !dir.join(file).is_file() {
             return Err(format!("lakefile.toml license file {file:?} is missing").into());
         }
     }
     Ok(summary)
+}
+
+// `lake update` loads a dependency's config, so we read the committed tree first.
+fn check_no_committed_lakefile_lean(repo: &Path, rev: &str) -> Result {
+    let listed = capture(Command::new("git").current_dir(repo).args([
+        "ls-tree",
+        "--name-only",
+        rev,
+        "--",
+        "lakefile.lean",
+    ]))?;
+    if !listed.is_empty() {
+        return Err(format!(
+            "unexpected lakefile.lean committed at {rev}; Lake reads lakefile.lean in preference to lakefile.toml"
+        )
+        .into());
+    }
+    Ok(())
 }
 
 fn replace_once(source: &str, old: &str, new: &str) -> Result<String> {
@@ -545,12 +639,24 @@ struct LakeRunner {
 
 impl LakeRunner {
     fn detect() -> Result<Self> {
-        if let Some(bwrap) = env::var_os("COMPARATOR_BWRAP").filter(|s| !s.is_empty()) {
+        Self::select(
+            env::var_os("COMPARATOR_BWRAP"),
+            env::var_os("GITHUB_ACTIONS").is_some_and(|v| !v.is_empty()),
+            probe_bwrap,
+        )
+    }
+
+    fn select(
+        configured: Option<OsString>,
+        in_ci: bool,
+        probe_bwrap: impl Fn(&Path) -> Result,
+    ) -> Result<Self> {
+        if let Some(bwrap) = configured.filter(|s| !s.is_empty()) {
             let path = PathBuf::from(bwrap);
             probe_bwrap(&path)?;
             return Ok(Self { bwrap: Some(path) });
         }
-        if env::var_os("GITHUB_ACTIONS").is_some_and(|v| !v.is_empty()) {
+        if in_ci {
             return Err(
                 "COMPARATOR_BWRAP is unset or empty in CI; cannot enforce network-unshared Lake build"
                     .into(),
@@ -565,7 +671,12 @@ impl LakeRunner {
         Ok(Self { bwrap: None })
     }
 
-    fn bwrap_args(workdir: &Path, ro_binds: &[&Path], lake_args: &[&str]) -> Vec<OsString> {
+    fn bwrap_args(
+        workdir: &Path,
+        ro_binds: &[&Path],
+        program: &str,
+        program_args: &[&str],
+    ) -> Vec<OsString> {
         let mut args: Vec<OsString> = [
             "--unshare-user",
             "--unshare-net",
@@ -598,21 +709,51 @@ impl LakeRunner {
         args.push(OsString::from("--chdir"));
         args.push(workdir.as_os_str().to_os_string());
         args.push(OsString::from("--"));
-        args.push(OsString::from("lake"));
-        args.extend(lake_args.iter().map(OsString::from));
+        args.push(OsString::from(program));
+        args.extend(program_args.iter().map(OsString::from));
         args
     }
 
     fn command(&self, workdir: &Path, ro_binds: &[&Path], lake_args: &[&str]) -> Command {
+        self.sandboxed(workdir, ro_binds, "lake", lake_args)
+    }
+
+    fn sandboxed(
+        &self,
+        workdir: &Path,
+        ro_binds: &[&Path],
+        program: &str,
+        program_args: &[&str],
+    ) -> Command {
         if let Some(bwrap) = &self.bwrap {
             let mut cmd = Command::new(bwrap);
-            cmd.args(Self::bwrap_args(workdir, ro_binds, lake_args));
+            cmd.args(Self::bwrap_args(workdir, ro_binds, program, program_args));
             cmd
         } else {
-            let mut cmd = Command::new("lake");
-            cmd.current_dir(workdir).args(lake_args);
+            let mut cmd = Command::new(program);
+            cmd.current_dir(workdir).args(program_args);
             cmd
         }
+    }
+
+    // A connection that succeeds outside the sandbox must be refused inside it.
+    fn check_network_denied(&self, workdir: &Path) -> Result {
+        if self.bwrap.is_none() {
+            println!("Network denial NOT CHECKED: bubblewrap is unavailable.");
+            return Ok(());
+        }
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let connect = format!(
+            "exec 3<>/dev/tcp/127.0.0.1/{}",
+            listener.local_addr()?.port()
+        );
+        let args = ["-c", connect.as_str()];
+        require_network_denied(
+            &Command::new("bash").args(args).output()?,
+            &self.sandboxed(workdir, &[], "bash", &args).output()?,
+        )?;
+        println!("The sandbox refused a loopback connection that succeeds outside it.");
+        Ok(())
     }
 
     fn description(&self) -> &'static str {
@@ -622,6 +763,17 @@ impl LakeRunner {
             "direct execution (bubblewrap unavailable)"
         }
     }
+}
+
+fn require_network_denied(outside: &Output, inside: &Output) -> Result {
+    if !outside.status.success() {
+        return Err(format!("network probe failed outside the sandbox: {outside:?}").into());
+    }
+    let refused = String::from_utf8_lossy(&inside.stderr).contains("Connection refused");
+    if inside.status.success() || !refused {
+        return Err(format!("the sandbox did not deny the network: {inside:?}").into());
+    }
+    Ok(())
 }
 
 fn probe_bwrap(bwrap: &Path) -> Result {
@@ -812,7 +964,10 @@ fn check(root: &Path, work: &Path) -> Result {
         return Err("removing lakefile.lean did not recover the expected metadata".into());
     }
 
+    runner.check_network_denied(&clean_root)?;
+
     // Minimal independent Lake consumer pinned to the checked-out commit revision.
+    check_no_committed_lakefile_lean(root, &head)?;
     let consumer = work.join("consumer");
     fs::create_dir(&consumer)?;
     let consumer = fs::canonicalize(&consumer)?;
@@ -830,7 +985,12 @@ fn check(root: &Path, work: &Path) -> Result {
 
     run_checked(&mut runner.command(&consumer, &[canonical_root.as_path()], &["update"]))?;
     let consumer_pkg = consumer.join(format!(".lake/packages/{PACKAGE}"));
-    check_no_lakefile_lean(&consumer_pkg)?;
+    let loaded = capture(&mut runner.command(
+        &consumer_pkg,
+        &[canonical_root.as_path()],
+        &["reservoir-config"],
+    ))?;
+    check_reservoir_config(&loaded, &summary)?;
     let resolved = capture(
         Command::new("git")
             .current_dir(&consumer_pkg)
@@ -934,6 +1094,8 @@ fn check(root: &Path, work: &Path) -> Result {
         .to_str()
         .ok_or("mutated package path is not valid UTF-8")?;
 
+    check_no_committed_lakefile_lean(&mutated_pkg, &mutated_rev)?;
+
     let broken_pkg_consumer = work.join("consumer-broken-package");
     fs::create_dir(&broken_pkg_consumer)?;
     let broken_pkg_consumer = fs::canonicalize(&broken_pkg_consumer)?;
@@ -952,7 +1114,6 @@ fn check(root: &Path, work: &Path) -> Result {
         &["update"],
     ))?;
     let broken_pkg_checkout = broken_pkg_consumer.join(format!(".lake/packages/{PACKAGE}"));
-    check_no_lakefile_lean(&broken_pkg_checkout)?;
     let resolved_mutated = capture(
         Command::new("git")
             .current_dir(&broken_pkg_checkout)
@@ -1009,8 +1170,17 @@ fn check(root: &Path, work: &Path) -> Result {
 fn main() -> ExitCode {
     let run = || -> Result {
         let root = env::current_dir()?;
-        let scratch = ScratchDir::new("check-lake")?;
-        check(&root, scratch.path())
+        let args: Vec<String> = env::args().skip(1).collect();
+        match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+            // The checks that need neither Lean nor a commit history.
+            ["--metadata"] => {
+                let summary = check_metadata_dir(&root)?;
+                println!("Checked Lake metadata for {PACKAGE} {}", summary.suite_version);
+                Ok(())
+            }
+            [] => check(&root, ScratchDir::new("check-lake")?.path()),
+            _ => Err("usage: check_lake [--metadata]".into()),
+        }
     };
     match run() {
         Ok(()) => ExitCode::SUCCESS,
@@ -1268,6 +1438,11 @@ mod tests {
         for file in &committed_summary.license_files {
             fs::copy(repo_root.join(file), scratch.path().join(file)).unwrap();
         }
+        copy_relative(repo_root, scratch.path(), "Challenge.lean").unwrap();
+        for entry in fs::read_dir(repo_root.join("formal/lean")).unwrap() {
+            let name = entry.unwrap().file_name().into_string().unwrap();
+            copy_relative(repo_root, scratch.path(), &format!("formal/lean/{name}")).unwrap();
+        }
         assert_eq!(
             check_metadata_dir(scratch.path()).unwrap(),
             committed_summary
@@ -1293,6 +1468,123 @@ mod tests {
             check_metadata_dir(scratch.path()).unwrap(),
             committed_summary
         );
+
+        // An undeclared source, then a declared one that turns autoImplicit back on.
+        let undeclared = scratch.path().join("formal/lean/Undeclared.lean");
+        fs::write(&undeclared, "").unwrap();
+        let err = check_metadata_dir(scratch.path()).unwrap_err().to_string();
+        assert!(err.contains("missing [[lean_lib]] Undeclared"), "{err}");
+        fs::remove_file(undeclared).unwrap();
+        for (file, option) in [
+            ("formal/lean/Model.lean", "set_option autoImplicit true\n"),
+            ("Challenge.lean", "set_option\n  relaxedAutoImplicit true\n"),
+            ("formal/lean/Model.lean", "set_option «autoImplicit» true\n"),
+            ("Challenge.lean", "set_option autoImplicit/- x -/ true\n"),
+        ] {
+            fs::write(scratch.path().join(file), option).unwrap();
+            let err = check_metadata_dir(scratch.path()).unwrap_err().to_string();
+            assert!(err.contains("inline"), "{err}");
+            copy_relative(repo_root, scratch.path(), file).unwrap();
+        }
+    }
+
+    #[test]
+    fn reject_a_missing_option_library_or_metadata_field() {
+        let original = repo_inputs().lakefile;
+        for (old, new, message) in [
+            ("\nautoImplicit = false\n", "\n", "missing field `autoImplicit`"),
+            ("\nrelaxedAutoImplicit = false\n", "\n", "missing field `relaxedAutoImplicit`"),
+            ("\nlicense = \"Apache-2.0\"\n", "\n", "missing field `license`"),
+            ("\ndescription = ", "\ndescription = \"\"\n# ", "description must not be empty"),
+            ("\nkeywords = ", "\n# ", "missing field `keywords`"),
+            ("name = \"McGillBlock\"", "name = \"Other\"", "required library \"McGillBlock\""),
+        ] {
+            let mut inputs = repo_inputs();
+            inputs.lakefile = replace_once(&original, old, new).unwrap();
+            let error = check_metadata(&inputs).unwrap_err().to_string();
+            assert!(error.contains(message), "expected {message}: {error}");
+        }
+    }
+
+    #[test]
+    fn lake_must_load_the_metadata_we_declare() {
+        let summary = check_metadata(&repo_inputs()).unwrap();
+        let loaded = serde_json::json!({
+            "name": PACKAGE,
+            "version": summary.suite_version,
+            "license": summary.license,
+            "description": summary.description,
+            "keywords": summary.keywords,
+        });
+        check_reservoir_config(&loaded.to_string(), &summary).unwrap();
+        for field in ["name", "version", "license", "description", "keywords"] {
+            let mut missing = loaded.clone();
+            missing.as_object_mut().unwrap().remove(field);
+            let error = check_reservoir_config(&missing.to_string(), &summary).unwrap_err();
+            assert!(error.to_string().contains(field), "{error}");
+        }
+    }
+
+    #[test]
+    fn ci_refuses_to_run_lake_without_a_sandbox() {
+        let works = |_: &Path| -> Result { Ok(()) };
+        let broken = |_: &Path| -> Result { Err("broken".into()) };
+        for configured in [None, Some(OsString::new())] {
+            let error = LakeRunner::select(configured, true, works).unwrap_err();
+            assert!(error.to_string().contains("COMPARATOR_BWRAP"), "{error}");
+        }
+        assert!(LakeRunner::select(Some("bwrap".into()), true, broken).is_err());
+        let runner = LakeRunner::select(Some("bwrap".into()), true, works).unwrap();
+        assert_eq!(runner.bwrap, Some(PathBuf::from("bwrap")));
+    }
+
+    #[test]
+    fn a_reachable_network_fails_the_sandbox_probe() {
+        let output = |code: i32, stderr: &str| Output {
+            status: ExitStatus::from_raw(code << 8),
+            stdout: Vec::new(),
+            stderr: stderr.into(),
+        };
+        let connected = output(0, "");
+        let refused = output(1, "bash: connect: Connection refused\n");
+        require_network_denied(&connected, &refused).unwrap();
+        assert!(require_network_denied(&connected, &connected).is_err());
+        assert!(require_network_denied(&connected, &output(127, "bash: not found\n")).is_err());
+        assert!(require_network_denied(&refused, &refused).is_err());
+    }
+
+    #[test]
+    fn a_committed_lakefile_lean_is_refused_before_lake_reads_it() {
+        let scratch = ScratchDir::new("check-lake-committed").unwrap();
+        let git = |args: &[&str]| {
+            run_checked(Command::new("git").current_dir(scratch.path()).args(args)).unwrap();
+        };
+        let commit = |message: &str| {
+            git(&[
+                "-c",
+                "user.name=control",
+                "-c",
+                "user.email=control@invalid",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "--quiet",
+                "--allow-empty",
+                "--no-verify",
+                "-m",
+                message,
+            ]);
+        };
+        git(&["init", "--quiet"]);
+        commit("clean");
+        check_no_committed_lakefile_lean(scratch.path(), "HEAD").unwrap();
+        fs::write(scratch.path().join("lakefile.lean"), LAKEFILE_LEAN_CONTROL).unwrap();
+        git(&["add", "lakefile.lean"]);
+        commit("plant");
+        // Deleting the working copy does not hide the committed file.
+        fs::remove_file(scratch.path().join("lakefile.lean")).unwrap();
+        let error = check_no_committed_lakefile_lean(scratch.path(), "HEAD").unwrap_err();
+        assert!(error.to_string().contains("unexpected lakefile.lean"), "{error}");
     }
 
     #[test]
@@ -1313,7 +1605,7 @@ mod tests {
     fn bwrap_args_enforce_network_unsharing_and_mount_order() {
         let workdir = Path::new("/tmp/check-lake-test/consumer");
         let repo = Path::new("/tmp/check-lake-test/mutated-package");
-        let args: Vec<String> = LakeRunner::bwrap_args(workdir, &[repo], &["update"])
+        let args: Vec<String> = LakeRunner::bwrap_args(workdir, &[repo], "lake", &["update"])
             .into_iter()
             .map(|a| a.into_string().unwrap())
             .collect();
@@ -1383,8 +1675,8 @@ mod tests {
 
         let passed_unexpectedly = Output {
             status: ExitStatus::from_raw(0),
-            stdout: b"missing_public_declaration".to_vec(),
-            stderr: Vec::new(),
+            stdout: Vec::new(),
+            stderr: rejected.stderr.clone(),
         };
         assert!(
             require_broken_import_rejection(&passed_unexpectedly, "missing_public_declaration")

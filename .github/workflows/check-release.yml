@@ -11,6 +11,10 @@ on:
         description: Optional full commit for a published tag. Leave blank for the pre-tag check.
         type: string
         required: false
+      later_checkout:
+        description: Replay a published tag with the examples and pins of the selected ref instead of the tag's own.
+        type: boolean
+        required: false
 permissions:
   actions: read
   contents: read
@@ -37,7 +41,9 @@ jobs:
         run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
       - &compiler
         run: 'rustc --version --verbose | grep -Fx "release: $RUSTUP_TOOLCHAIN"'
-      - run: cargo build --locked --bin release --bin citation --bin toolchains --bin check-boundaries --bin portable-controls --bin observe --bin source-visibility
+      - run: cargo build --locked --bin release --bin citation --bin toolchains --bin check-boundaries --bin check_lake --bin portable-controls --bin observe --bin source-visibility
+      - &lake
+        run: target/debug/check_lake --metadata
       - name: Confirm the public repository identity
         env:
           GH_TOKEN: ${{ github.token }}
@@ -80,7 +86,8 @@ jobs:
       - *pin
       - *install
       - *compiler
-      - run: cargo build --locked --bin citation --bin toolchains --bin check-boundaries
+      - run: cargo build --locked --bin citation --bin toolchains --bin check-boundaries --bin check_lake
+      - *lake
       - run: make update-citation && git diff --exit-code README.md
       - *metadata
       - *checker
@@ -96,12 +103,17 @@ jobs:
       PUBLISHED_SHA: ${{ inputs.published_sha }}
     steps:
       - *checkout
+      - name: Require the examples and pins from the published commit
+        env:
+          LATER_CHECKOUT: ${{ inputs.later_checkout }}
+        run: test "$LATER_CHECKOUT" = true || test "$(git rev-parse HEAD)" = "$PUBLISHED_SHA"
       - run: '[[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && "$PUBLISHED_SHA" =~ ^[0-9a-f]{40}$ ]]'
       - run: git fetch --no-tags --depth=1 https://github.com/turian/verify2fmodel.git "refs/tags/$TAG" && test "$(git rev-parse 'FETCH_HEAD^{commit}')" = "$PUBLISHED_SHA"
       - *pin
       - *install
       - *compiler
-      - run: cargo build --locked --bin toolchains --bin check-boundaries
+      - run: cargo build --locked --bin toolchains --bin check-boundaries --bin check_lake
+      - *lake
       - run: cargo install --git https://github.com/turian/verify2fmodel.git --tag "$TAG" --locked --bin portable-check --root "$RUNNER_TEMP/kit" verify2fmodel
         working-directory: ${{ runner.temp }}
       - run: grep -F "#$PUBLISHED_SHA)" "$RUNNER_TEMP/kit/.crates.toml"
