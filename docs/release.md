@@ -235,6 +235,9 @@ and wheel to their own device records. We observed a 72-SM A10 and two L40S
 devices. The A10 and RTX PRO 6000 exchanged gradient failure counts relative
 to the A10G and RTX PRO 6000 runs in 0.9.5. We check the exact observations
 for each release separately. Both archives fail all eight comparisons.
+On fresh 1.0.0 evidence we accept an A10G with 80 streaming multiprocessors or an
+A10 with 72, and we reject crossed pairs. A failed sustained gradient must carry
+the counts observed on that model.
 
 The command audits evidence and reports the failure count. For example,
 the [0.9.5 archive](../results/torch2fmodel/0.9.5/cuda.json) records **eight
@@ -524,7 +527,10 @@ including line breaks, paired release link, verification summary, qualified
 product hashes and changelog link. We verify that the in-repo consumer guide
 (`docs/release-<version>.md`) stays aligned with the tag. We dispatch
 `gh workflow run check-release.yml -R "$repo" --ref "$tag" -f tag="$tag" -f published_sha="$ref"`
-from the release tag so that the example text and toolchain pins match.
+from the release tag so that the example text and toolchain pins match. The job
+refuses any other checkout. To replay an older tag with the examples and pins of
+a later ref, we set `--ref` to that ref, add `-f later_checkout=true` and record
+that choice with the run.
 We record the run titled `Published $tag at $ref` and its attempt.
 Outside both checkouts on a fresh worker, the job repeats the [Cargo install and Lake dependency](../README.md#use-the-verifier)
 using the public tag. We check the [valid and altered JSONL](omnibus.md#try-a-window-submission)

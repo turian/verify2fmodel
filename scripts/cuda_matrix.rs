@@ -116,6 +116,8 @@ fn gradients(entry: &Value, failed: bool, version: &str) -> Result<(), String> {
             let sku = entry["sku"].as_str();
             let larger = match version {
                 "0.9.6" => matches!(sku, Some("A100-40GB" | "L40S" | "RTX-PRO-6000")),
+                // The A10 count follows the observed model, 72 or 80 multiprocessors.
+                "1.0.0" if sku == Some("A10") => entry["runtime"]["gpu"] == "NVIDIA A10G",
                 _ => matches!(sku, Some("A10" | "A100-40GB" | "L40S")),
             };
             let (count, coordinate, maximum, changes) = if larger {
@@ -181,15 +183,18 @@ pub fn check(gpu: &Value, manifest: &Value) -> Result<usize, String> {
     let mut logs = BTreeSet::new();
     let mut failures = 0;
     for (sku, name, cc, bytes, sm, image) in DEVICES {
-        let (name, sm) = match (version, sku) {
-            ("0.9.6", "A10") => ("NVIDIA A10", 72),
-            _ => (name, sm),
-        };
         let entry = sweep
             .iter()
             .find(|e| e["sku"] == sku)
             .ok_or_else(|| format!("missing distinct configuration {sku}"))?;
         let runtime = &entry["runtime"];
+        // Fresh evidence may come from either A10 model, each with its own
+        // multiprocessor count. Archives keep the model that they observed.
+        let (name, sm) = match (version, sku) {
+            ("0.9.6", "A10") => ("NVIDIA A10", 72),
+            ("1.0.0", "A10") if runtime["gpu"] == "NVIDIA A10" => ("NVIDIA A10", 72),
+            _ => (name, sm),
+        };
         let (profile, cuda, torch) = if image == CU130 {
             ("cu130", "13.0", "2.14.1+cu130")
         } else {
@@ -314,6 +319,126 @@ fn the_new_archive_keeps_its_own_devices_and_cannot_pass_cuda() {
     runtime["gpu"] = json!("NVIDIA A10G");
     runtime["sm_count"] = json!(80);
     assert!(check(&gpu, &manifest).unwrap_err().contains("identity mismatch"));
+}
+
+/// Each control changes one identity in the 0.9.6 record and keeps the rest.
+#[test]
+fn a_substituted_identity_is_rejected_in_the_new_archive() {
+    let read = |text: &str| super::json(text).unwrap();
+    let gpu = read(include_str!("../results/torch2fmodel/0.9.6/cuda.json"));
+    let manifest = read(include_str!(
+        "../results/torch2fmodel/0.9.6/qualification.json"
+    ));
+    let previous = read(include_str!("../results/torch2fmodel/0.9.5/cuda.json"));
+    assert_eq!(check(&gpu, &manifest).unwrap(), 8);
+    let rejects = |gpu: &Value, manifest: &Value, reason: &str| {
+        let error = check(gpu, manifest).unwrap_err();
+        assert!(error.contains(reason), "{reason}: {error}");
+    };
+    let wheel = "torch2fmodel-0.9.6-py3-none-any.whl";
+    for (archive, row, smoke, other) in [
+        ("/source_sha".to_owned(), "commit", "commit", "b".repeat(40)),
+        (
+            format!("/artifacts/{wheel}/sha256"),
+            "sha256",
+            "wheel_sha256",
+            "a".repeat(64),
+        ),
+    ] {
+        let mut changed = manifest.clone();
+        *changed.pointer_mut(&archive).unwrap() = json!(other);
+        rejects(&gpu, &changed, "invalid CUDA qualification manifest");
+        for i in 0..DEVICES.len() {
+            let mut changed = gpu.clone();
+            changed["modal_sweep"][i]["runtime"][row] = json!(other);
+            rejects(&changed, &manifest, "artifact identity mismatch");
+        }
+        let mut changed = gpu.clone();
+        changed["multi_gpu_smoke"][smoke] = json!(other);
+        rejects(&changed, &manifest, "two-device smoke");
+    }
+
+    // The 0.9.5 L4 pair, as recorded and then relabeled to the new archive,
+    // so that only its devices can reject it.
+    let mut changed = gpu.clone();
+    changed["multi_gpu_smoke"] = previous["multi_gpu_smoke"].clone();
+    rejects(&changed, &manifest, "two-device smoke");
+    for field in ["wheel", "wheel_sha256", "commit"] {
+        changed["multi_gpu_smoke"][field] = gpu["multi_gpu_smoke"][field].clone();
+    }
+    assert_eq!(changed["multi_gpu_smoke"]["sku"], "L4:2");
+    rejects(&changed, &manifest, "two-device smoke");
+}
+
+/// Relabel the 0.9.5 rows as a synthetic 1.0.0 candidate and vary the A10.
+#[test]
+fn fresh_evidence_accepts_each_a10_model_with_its_own_count() {
+    let read = |text: &str| super::json(text).unwrap();
+    let mut gpu = read(include_str!("../results/torch2fmodel/0.9.5/cuda.json"));
+    let newer = read(include_str!("../results/torch2fmodel/0.9.6/cuda.json"));
+    let mut manifest = read(include_str!(
+        "../results/torch2fmodel/0.9.5/qualification.json"
+    ));
+    // The 0.9.5 archive observed the A10G and accepts no other model.
+    let mut changed = gpu.clone();
+    changed["modal_sweep"][1]["runtime"]["gpu"] = json!("NVIDIA A10");
+    changed["modal_sweep"][1]["runtime"]["sm_count"] = json!(72);
+    let error = check(&changed, &manifest).unwrap_err();
+    assert!(error.contains("identity mismatch"), "{error}");
+    let wheel = "torch2fmodel-1.0.0-py3-none-any.whl";
+    manifest["version"] = json!("1.0.0");
+    manifest["source_sha"] = json!("b".repeat(40));
+    manifest["artifacts"][wheel]["sha256"] = json!("a".repeat(64));
+    for row in gpu["modal_sweep"].as_array_mut().unwrap() {
+        row["runtime"]["wheel"] = json!(wheel);
+        row["runtime"]["version"] = json!("1.0.0");
+        row["runtime"]["commit"] = manifest["source_sha"].clone();
+        row["runtime"]["sha256"] = manifest["artifacts"][wheel]["sha256"].clone();
+    }
+    gpu["runtime"] = gpu["modal_sweep"][2]["runtime"].clone();
+    gpu["multi_gpu_smoke"]["wheel"] = json!(wheel);
+    gpu["multi_gpu_smoke"]["wheel_sha256"] = manifest["artifacts"][wheel]["sha256"].clone();
+    gpu["multi_gpu_smoke"]["commit"] = manifest["source_sha"].clone();
+    assert_eq!(gpu["modal_sweep"][1]["runtime"]["gpu"], "NVIDIA A10G");
+    assert_eq!(check(&gpu, &manifest).unwrap(), 8);
+
+    let mut plain = gpu.clone();
+    plain["modal_sweep"][1]["runtime"]["gpu"] = json!("NVIDIA A10");
+    plain["modal_sweep"][1]["runtime"]["sm_count"] = json!(72);
+    plain["modal_sweep"][1]["gradients"] = newer["modal_sweep"][1]["gradients"].clone();
+    assert_eq!(check(&plain, &manifest).unwrap(), 8);
+
+    for (record, crossed) in [(&gpu, 72), (&plain, 80)] {
+        let mut changed = record.clone();
+        changed["modal_sweep"][1]["runtime"]["sm_count"] = json!(crossed);
+        let error = check(&changed, &manifest).unwrap_err();
+        assert!(error.contains("identity mismatch"), "{crossed}: {error}");
+    }
+
+    // A new source cannot carry an archived wheel, nor the reverse.
+    for archive in [
+        read(include_str!(
+            "../results/torch2fmodel/0.9.5/qualification.json"
+        )),
+        read(include_str!(
+            "../results/torch2fmodel/0.9.6/qualification.json"
+        )),
+    ] {
+        let version = archive["version"].as_str().unwrap();
+        let old = format!("torch2fmodel-{version}-py3-none-any.whl");
+        for (field, prior) in [
+            ("/source_sha".to_owned(), &archive["source_sha"]),
+            (
+                format!("/artifacts/{wheel}/sha256"),
+                &archive["artifacts"][&old]["sha256"],
+            ),
+        ] {
+            let mut reused = manifest.clone();
+            *reused.pointer_mut(&field).unwrap() = prior.clone();
+            let error = check(&plain, &reused).unwrap_err();
+            assert!(error.contains("manifest"), "{version} {field}: {error}");
+        }
+    }
 }
 
 #[test]
