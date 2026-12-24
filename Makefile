@@ -70,7 +70,9 @@ audit:
 FUZZ_NIGHTLY := nightly-2026-11-25
 FUZZ_RUNS ?= 1000000
 FUZZ_SEED ?= 1
-FUZZ := cargo +$(FUZZ_NIGHTLY) fuzz
+# A devbox has the nightly behind with-rust-nightly and no rustup.
+FUZZ_CARGO = $(if $(shell command -v with-rust-nightly 2>/dev/null),with-rust-nightly cargo,cargo +$(FUZZ_NIGHTLY))
+FUZZ = $(FUZZ_CARGO) fuzz
 FUZZ_FLAGS := --fuzz-dir weekly --features readers
 # rustc links with cc.
 NEED_CC = command -v cc >/dev/null 2>&1 || { echo "BLOCKED make $@ requires a C compiler (cc)" >&2; exit 2; }
@@ -88,7 +90,7 @@ verification-help:
 	@echo "make lean-proof builds the Lean model and runs check_lake, check_axioms and check_statement. No Aeneas."
 
 fuzz:
-	@rustup toolchain list 2>/dev/null | grep -q '^$(FUZZ_NIGHTLY)' || { echo "BLOCKED make fuzz requires the $(FUZZ_NIGHTLY) toolchain" >&2; exit 2; }
+	@$(FUZZ_CARGO) --version 2>/dev/null | grep -q -- -nightly || { echo "BLOCKED make fuzz requires the $(FUZZ_NIGHTLY) toolchain" >&2; exit 2; }
 	@$(FUZZ) --version 2>/dev/null | grep -qx 'cargo-fuzz 0.13.2' || { echo "BLOCKED make fuzz requires cargo-fuzz 0.13.2" >&2; exit 2; }
 	@mkdir -p target
 	@$(MAKE) --no-print-directory fuzz-controls
