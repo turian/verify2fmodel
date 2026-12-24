@@ -322,28 +322,30 @@ fn extra_axiom(source: &str) -> Result<String> {
     )
 }
 
+const STAGE_FILES: [&str; 17] = [
+    "lean-toolchain",
+    "lakefile.toml",
+    "lake-manifest.json",
+    "comparator.json",
+    "Challenge.lean",
+    PCM,
+    REVERSE,
+    BRIDGE,
+    SATURATION,
+    MCGILL_BLOCK,
+    MCGILL_WINNING,
+    BAND_GEOMETRY,
+    BAND_EDGES,
+    BOUNDS_SPEC,
+    WEIGHTED_MEAN,
+    METRIC_STATE,
+    MODEL,
+];
+
 // Copy only the committed inputs, without a Lake cache or generated challenge.
 fn stage(work: &Path) -> Result {
     fs::create_dir_all(work.join("formal/lean"))?;
-    for file in [
-        "lean-toolchain",
-        "lakefile.toml",
-        "lake-manifest.json",
-        "comparator.json",
-        "Challenge.lean",
-        PCM,
-        REVERSE,
-        BRIDGE,
-        SATURATION,
-        MCGILL_BLOCK,
-        MCGILL_WINNING,
-        BAND_GEOMETRY,
-        BAND_EDGES,
-        BOUNDS_SPEC,
-        WEIGHTED_MEAN,
-        METRIC_STATE,
-        MODEL,
-    ] {
+    for file in STAGE_FILES {
         fs::copy(file, work.join(file))?;
     }
     Ok(())
@@ -757,4 +759,102 @@ fn any_failed_lane_fails_the_check() {
         assert_eq!(run_lanes(&lanes).unwrap_err().0, 42);
     }
     assert_eq!(run_lanes(&[&pass, &panic]).unwrap_err().0, 1);
+}
+
+// Everything besides STAGE_FILES that can change this replay's verdict. boundaries.yml skips
+// the replay on a pull request that changes none of these files.
+#[cfg(test)]
+const OTHER_INPUTS: [&str; 10] = [
+    ".github/stage-bubblewrap.rs",
+    ".github/workflows/boundaries.yml",
+    "Cargo.lock",
+    "Cargo.toml",
+    "extraction.toml",
+    "rust-toolchain.toml",
+    "scripts/check_statement.rs",
+    "scripts/toolchains.rs",
+    "src/json.rs",
+    "src/lib.rs",
+];
+
+// The source modules a replay binary imports from our library are inputs too.
+#[test]
+fn replay_binaries_import_only_listed_modules() {
+    for source in [include_str!("check_statement.rs"), include_str!("toolchains.rs"), include_str!("../.github/stage-bubblewrap.rs")] {
+        for rest in source.split("\nuse verify2fmodel::").skip(1) {
+            let module = rest.split(':').next().unwrap();
+            assert!(OTHER_INPUTS.contains(&format!("src/{module}.rs").as_str()), "{module}");
+        }
+    }
+}
+
+// Run the workflow's own command in a scratch repository, with the replay replaced by `echo`.
+#[test]
+fn only_unrelated_pull_requests_skip_the_replay() {
+    let workflow = include_str!("../.github/workflows/boundaries.yml");
+    let line = |prefix: &str| {
+        workflow
+            .lines()
+            .find_map(|l| l.trim_start().strip_prefix(prefix))
+            .unwrap()
+    };
+    let mut listed: Vec<_> = line("REPLAY_INPUTS: ").split(' ').collect();
+    let mut wanted = [&STAGE_FILES[..], &OTHER_INPUTS[..]].concat();
+    listed.sort_unstable();
+    wanted.sort_unstable();
+    assert_eq!(listed, wanted);
+    for path in &listed {
+        assert!(Path::new(env!("CARGO_MANIFEST_DIR")).join(path).is_file(), "{path}");
+    }
+
+    let command = line("run: test \"$GITHUB_EVENT_NAME\"");
+    let command = format!("test \"$GITHUB_EVENT_NAME\"{command}");
+    assert!(command.contains("target/debug/check_statement"));
+    let command = command.replace("target/debug/check_statement", "echo RAN");
+    let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    let repo = std::env::temp_dir().join(format!("skip-{}-{nonce}", process::id()));
+    fs::create_dir(&repo).unwrap();
+    let git = |args: &[&str]| {
+        let status = Command::new("git")
+            .current_dir(&repo)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+            .args(args)
+            .status()
+            .unwrap();
+        assert!(status.success(), "{args:?}");
+    };
+    let commit = |path: &str, text: &str| {
+        fs::write(repo.join(path), text).unwrap();
+        git(&["add", "-A"]);
+        git(&["commit", "-qm", path]);
+    };
+    let ran = |event: &str| {
+        let output = Command::new("bash")
+            .current_dir(&repo)
+            .args(["--noprofile", "--norc", "-eo", "pipefail", "-c", command.as_str()])
+            .env("GITHUB_EVENT_NAME", event)
+            .env("GITHUB_OUTPUT", "/dev/stdout")
+            .env("REPLAY_INPUTS", listed.join(" "))
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8_lossy(&output.stdout).contains("RAN\n")
+    };
+    git(&["init", "-q"]);
+    commit("Challenge.lean", "theorem");
+    // Without a parent commit we cannot compare, so we replay.
+    assert!(ran("pull_request"));
+    commit("unrelated.md", "words");
+    assert!(!ran("pull_request"));
+    for event in ["push", "workflow_dispatch"] {
+        assert!(ran(event), "{event}");
+    }
+    commit("Challenge.lean", "weaker theorem");
+    assert!(ran("pull_request"));
+    git(&["mv", "Challenge.lean", "moved.md"]);
+    git(&["commit", "-qm", "move an input away"]);
+    assert!(ran("pull_request"));
+    fs::remove_dir_all(repo).unwrap();
 }

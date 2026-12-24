@@ -47,6 +47,11 @@ permissions:
   contents: read
   actions: read
 
+env:
+  # A runner builds each tree once: skip incremental state, keep line tables for backtraces.
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
 jobs:
   verify:
     name: Replay installed archives

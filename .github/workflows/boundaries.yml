@@ -17,6 +17,11 @@ concurrency:
   group: boundaries-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: true
 
+env:
+  # A runner builds each tree once: skip incremental state, keep line tables for backtraces.
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
 jobs:
   boundaries:
     runs-on: ubuntu-24.04
@@ -113,4 +118,8 @@ jobs:
       - name: Audit Lean axioms, escapes, comparator policy and theorem inventory
         run: target/debug/check_axioms
       - name: Replay the model and reject a weaker theorem in a clean sandbox
-        run: target/debug/check_statement
+        # A pull request that changes none of these files cannot change the verdict.
+        # Pushes to main and dispatches always replay.
+        env:
+          REPLAY_INPUTS: .github/stage-bubblewrap.rs .github/workflows/boundaries.yml Cargo.lock Cargo.toml Challenge.lean comparator.json extraction.toml formal/lean/BandGeometry.lean formal/lean/BoundsSpec.lean formal/lean/EndpointBridge.lean formal/lean/McGillBlock.lean formal/lean/McGillWinning.lean formal/lean/MetricState.lean formal/lean/Model.lean formal/lean/PcmBounds.lean formal/lean/PcmSaturation.lean formal/lean/ReverseEndpoint.lean formal/lean/WeightedMean.lean formal/lean/band-edges.tsv lake-manifest.json lakefile.toml lean-toolchain rust-toolchain.toml scripts/check_statement.rs scripts/toolchains.rs src/json.rs src/lib.rs
+        run: test "$GITHUB_EVENT_NAME" = pull_request && git diff --quiet --no-renames HEAD^1 HEAD -- $REPLAY_INPUTS && echo "No replay input differs from the base branch." || target/debug/check_statement
