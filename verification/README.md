@@ -11,8 +11,8 @@ submits calibration and historical boundaries. Read plans, detection masks
 and end-to-end waveforms still use separate checks outside this format.
 
 We pin the fixture manifest with the checker revision. The v1 format is
-unchanged. A submission covering only the earlier two calibration cases
-or five historical cases is incomplete for that stage with this manifest.
+unchanged. A submission covering only the earlier two calibration cases,
+two window cases or five historical cases is incomplete for that stage with this manifest.
 
 ## Replay the released scorer
 
@@ -139,9 +139,9 @@ four fields. The two identifying strings describe the producer and its revision.
 Select at least one distinct stage. In fixture order, skipping unrequested
 stages, emit one object per case with `stage`, `id`, `profile`, `input_sha256`
 and the fields inside that case's `expected` object at the top level. Use the
-actual observations. The example header therefore requires `sum-200` and
-`sum-201` in that order, each with a `start` field. Duplicate keys, extra
-fields, skipped or repeated rows, booleans as numbers and nonfinite values
+actual observations. The example header therefore requires all six window
+cases in fixture order, from `sum-200` to `signed-minimum`, each with a `start`
+field. Duplicate keys, extra fields, skipped or repeated rows, booleans as numbers and nonfinite values
 are invalid. We use zero-based integer coordinates below 2⁵³, inclusive sample
 endpoints and ordered arrays of absolute frame IDs. We compare them exactly.
 
@@ -166,7 +166,11 @@ We use the following records from one pinned source revision.
   reports only 0 or 100. We also probe both sides of each clipping point.
 - **predicate** uses the [publication interpretation](https://github.com/turian/torch2fmodel/blob/bf981afc7336bdd32d0acafd50b7644786ef12f1/research/publications-only/spec.md).
   Both channel sums equal 200. Changing the last right count from −40 to
-  −41 raises that sum to 201. **prediction** applies the historical rule
+  −41 raises that sum to 201. In `left-201` the left channel has that sum instead.
+  In `later-201` and its swap only the window starting at sample 3 reaches 201,
+  so reading one channel, only the first window or disjoint windows misses it.
+  In `signed-minimum` one sample of −32768 qualifies, and a 16-bit magnitude that
+  wraps misses it. **prediction** applies the historical rule
   above to these inputs and to the [stereo cases](https://github.com/turian/verify2fmodel/issues/126)
   in both channel orders. These rows express predictions for the historical
   profile. They do not assert an original-driver run.

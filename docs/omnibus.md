@@ -26,24 +26,30 @@ We report skipped pages, inaccessible targets and transient failures as
 
 ## Try a window submission
 
-We save these three lines as `results.jsonl` and run `portable-check --results results.jsonl`.
+We save these seven lines as `results.jsonl` and run `portable-check --results results.jsonl`.
 At 200 counts no window qualifies. At 201 the first window starts at sample zero.
+The other four cases put the hit on the left channel, in a later window of each
+channel, and on one sample of −32768.
 
 ```jsonl
 {"schema":"verify2fmodel-results-v1","implementation":"example","revision":"v1","stages":["window"]}
 {"stage":"window","id":"sum-200","profile":"publication-complete-window","input_sha256":"2211cde390ad9e353d55d33d904b24abebfa6aa99596a5158ed5e6c5cf5fe84b","start":null}
 {"stage":"window","id":"sum-201","profile":"publication-complete-window","input_sha256":"f014668e561f8e89c3806269eb2a34281e755042b6dda67f20a306d002871711","start":0}
+{"stage":"window","id":"left-201","profile":"publication-complete-window","input_sha256":"6ffea172db2b39d5c82796196172a8e439732ba6f809725267be4c67390398ba","start":0}
+{"stage":"window","id":"later-201","profile":"publication-complete-window","input_sha256":"5c9342df96d91e7141024680c5116958f87717eb09aca12550c618e35bff7685","start":3}
+{"stage":"window","id":"later-201-swap","profile":"publication-complete-window","input_sha256":"e5b911703f20d5a9ca6022ef938def0a8e16d2a058ecb7186ca1b34680bc5f69","start":3}
+{"stage":"window","id":"signed-minimum","profile":"publication-complete-window","input_sha256":"d2ee2b8ff10d8adc436f4be97f22e57bf994c07c2c685158036c23d76fb0c989","start":0}
 ```
 
-We expect two passes (exit 0) and `NOT MEASURED` for omitted stages.
+We expect six passes (exit 0) and `NOT MEASURED` for omitted stages.
 Changing only `null` to `0` must fail at `window/sum-200.start` (exit 1).
 An incomplete submission exits 2.
 
 We replay older submissions with their original checker and recipes. The
 [v0.9.0 fixtures](https://github.com/turian/verify2fmodel/blob/v0.9.0/verification/fixtures.json)
 contain 2 calibration, 2 window and 5 historical boundary cases.
-The [v0.9.1 through v0.9.6 fixtures](../verification/fixtures.json) require 8, 2 and 15
-respectively under the same v1 format. Each requested stage needs all its rows.
+The [v0.9.1 through v0.9.6 fixtures](https://github.com/turian/verify2fmodel/blob/v0.9.6/verification/fixtures.json) require 8, 2 and 15
+respectively under the same v1 format. The [current fixtures](../verification/fixtures.json) require 8, 6 and 15. Each requested stage needs all its rows.
 Separately, the [original wheel receipt](../results/torch2fmodel/0.9.0/independent.json)
 uses schema 1 for one stereo pair. The [schema 2 replay](../adapters/release/README.md#compare-portable-results-from-the-installed-wheel)
 also checks portable calibration and historical boundaries.

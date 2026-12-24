@@ -4,9 +4,9 @@ We use this release with [torch2fmodel 0.9.6](https://github.com/turian/torch2fm
 
 ## Use the verifier
 
-We keep the v1 JSONL format and the expanded [fixture set](../verification/fixtures.json) of eight calibration, two window and fifteen historical boundary cases. We submit all rows for each requested stage. For older submissions we use the [original checker and recipes](https://github.com/turian/verify2fmodel/blob/v0.9.0/docs/release-0.9.0.md#use-the-verifier) with two, two and five cases respectively.
+We keep the v1 JSONL format and the expanded [fixture set](https://github.com/turian/verify2fmodel/blob/v0.9.6/verification/fixtures.json) of eight calibration, two window and fifteen historical boundary cases. We submit all rows for each requested stage. For older submissions we use the [original checker and recipes](https://github.com/turian/verify2fmodel/blob/v0.9.0/docs/release-0.9.0.md#use-the-verifier) with two, two and five cases respectively.
 
-With Rust 1.100.1 we save the [window example](omnibus.md#try-a-window-submission) as `results.jsonl` and run the following commands.
+With Rust 1.100.1 we save the [window example](https://github.com/turian/verify2fmodel/blob/v0.9.6/docs/omnibus.md#try-a-window-submission) as `results.jsonl` and run the following commands.
 
 ```sh
 cargo install --git https://github.com/turian/verify2fmodel.git --tag v0.9.6 --locked --bin portable-check verify2fmodel

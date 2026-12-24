@@ -21,7 +21,7 @@ two release-path sources.
   `PINNED_MCGILL_SHA256` in [adapters/odaq/receipt.rs](../odaq/receipt.rs) and
   `PINNED_MCGILL` in [adapters/odaq/replay.rs](../odaq/replay.rs), and
 - the newest committed release record under
-  `results/torch2fmodel/*/odaq.json` ([0.9.5](../../results/torch2fmodel/0.9.5/odaq.json)).
+  `results/torch2fmodel/*/odaq.json` ([0.9.6](../../results/torch2fmodel/0.9.6/odaq.json)).
 
 In the version 2 summary we distinguish the current `runtime_replay_url`
 and `pins_sha256` from the [original measurements](https://github.com/turian/verify2fmodel/blob/d88ce5b60887bd612db66b2e46b6a0ee1f0255a8/adapters/mcgill/characterization-summary.json)
@@ -37,6 +37,15 @@ release-path McGill pin, on any newer release record that uses an updated Octave
 or `ffmpeg` runtime, and on any bump to `pins.json` without a matching update to
 `characterization-summary.json`. A forward re-pin that updates both `pins.json`
 and `characterization-summary.json` passes.
+
+We also reject a newest record made with an older Octave or `ffmpeg` than the
+pins, with two exact exceptions in [claims.rs](claims.rs).
+
+- `STAGED_FFMPEG` names FFmpeg 6.1.1, which decoded the pinned ODAQ stage. The
+  record copies that banner from the stage manifest, so we accept it only
+  together with the pinned manifest digest.
+- `OCTAVE_BEFORE_PINS` is empty. When we re-pin Octave ahead of a release, we
+  name the newest existing record and its Octave banner there.
 
 ## Unequal-length witness and `PQopt.DataBounds`
 

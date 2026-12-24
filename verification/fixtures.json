@@ -12,6 +12,10 @@
     "below-0": {"AvgModDiff1B": 100, "ADBB": 3.323107783},
     "sum-200": {"samples": 5, "left": [[0, 5, -40]], "right": [[0, 5, -40]]},
     "sum-201": {"samples": 5, "left": [[0, 5, -40]], "right": [[0, 4, -40], [4, 5, -41]]},
+    "left-201": {"samples": 5, "left": [[0, 4, -40], [4, 5, -41]], "right": [[0, 5, -40]]},
+    "later-201": {"samples": 8, "left": [[3, 7, 40], [7, 8, 41]], "right": [[0, 8, 40]]},
+    "later-201-swap": {"samples": 8, "left": [[0, 8, 40]], "right": [[3, 7, 40], [7, 8, 41]]},
+    "signed-minimum": {"samples": 5, "left": [[0, 1, -32768]], "right": []},
     "staggered": {"samples": 32768, "left": [[0, 32768, 400]], "right": [[4096, 32768, 400]]},
     "right-4091": {"samples": 16384, "left": [[2048, 12288, 400]], "right": [[4091, 12288, 400]]},
     "right-4092": {"samples": 16384, "left": [[2048, 12288, 400]], "right": [[4092, 12288, 400]]},
@@ -47,7 +51,11 @@
       "profile": "publication-complete-window",
       "cases": [
         {"id": "sum-200", "source": "predicate", "expected": {"start": null}},
-        {"id": "sum-201", "source": "predicate", "expected": {"start": 0}}
+        {"id": "sum-201", "source": "predicate", "expected": {"start": 0}},
+        {"id": "left-201", "source": "predicate", "expected": {"start": 0}},
+        {"id": "later-201", "source": "predicate", "expected": {"start": 3}},
+        {"id": "later-201-swap", "source": "predicate", "expected": {"start": 3}},
+        {"id": "signed-minimum", "source": "predicate", "expected": {"start": 0}}
       ]
     },
     {

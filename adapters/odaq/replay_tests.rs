@@ -1185,6 +1185,7 @@ fn verify_receipt_subcommand_accepts_valid_and_rejects_tampered() {
     };
     assert_eq!(label(&args), "VALID RECEIPT");
     for (flag, value) in [
+        ("--expected-version", cand.version.as_str()),
         ("--expected-wheel-sha256", cand.wheel_sha256.as_str()),
         ("--expected-source-sha", cand.source_sha.as_str()),
         ("--expected-verifier-sha", doc["verifier_sha"].as_str().unwrap()),
@@ -1195,7 +1196,12 @@ fn verify_receipt_subcommand_accepts_valid_and_rejects_tampered() {
         assert_eq!(maybe_verify_receipt(&args), Some(ExitCode::from(2)));
         args.push("A".repeat(value.len()).into());
         assert_eq!(maybe_verify_receipt(&args), Some(ExitCode::from(2)));
-        *args.last_mut().unwrap() = "0".repeat(value.len()).into();
+        let other = if flag == "--expected-version" {
+            "0.0.0".to_owned()
+        } else {
+            "0".repeat(value.len())
+        };
+        *args.last_mut().unwrap() = other.into();
         assert_eq!(maybe_verify_receipt(&args), Some(ExitCode::FAILURE));
         *args.last_mut().unwrap() = value.into();
         assert_eq!(maybe_verify_receipt(&args), Some(ExitCode::SUCCESS));
@@ -1266,6 +1272,60 @@ fn verify_receipt_subcommand_accepts_valid_and_rejects_tampered() {
     }
 
     fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn committed_receipts_match_their_release_and_a_relabelled_one_fails() {
+    let verify = |receipt: &Path, sidecar: &Path, version: Option<&str>| {
+        let mut args = vec![
+            OsString::from("--verify-receipt"),
+            receipt.into(),
+            OsString::from("--receipt-sha256"),
+            sidecar.into(),
+        ];
+        if let Some(version) = version {
+            args.extend([OsString::from("--expected-version"), OsString::from(version)]);
+        }
+        maybe_verify_receipt(&args).unwrap()
+    };
+    let results = Path::new(env!("CARGO_MANIFEST_DIR")).join("results/torch2fmodel");
+    let read = |version: &str| -> Value {
+        let text = fs::read_to_string(results.join(version).join("odaq.json")).unwrap();
+        fixtures::parse(&text).unwrap()
+    };
+    for entry in fs::read_dir(&results).unwrap() {
+        let dir = entry.unwrap().path();
+        let version = dir.file_name().unwrap().to_str().unwrap();
+        let doc = read(version);
+        // Schema 1 recorded neither a version nor a sidecar.
+        if matches!(version, "0.9.0" | "0.9.1") {
+            assert_eq!(doc["schema_version"], 1, "{version}");
+            continue;
+        }
+        let pins = ReceiptPins { version: Some(version), ..Default::default() };
+        assert_eq!(pins.check("", &doc).unwrap(), "VALID RECEIPT", "{version}");
+        // The reader accepts only the current observer and driver pins, so it refuses
+        // these three. List a release here when a later pin supersedes its receipt.
+        let superseded = matches!(version, "0.9.2" | "0.9.3" | "0.9.4");
+        let expected = if superseded { ExitCode::FAILURE } else { ExitCode::SUCCESS };
+        let (receipt, sidecar) = (dir.join("odaq.json"), dir.join("odaq.sha256"));
+        assert_eq!(verify(&receipt, &sidecar, Some(version)), expected, "{version}");
+    }
+
+    // Relabel the version, both filenames and the sidecar together.
+    let mut doc = read("0.9.6");
+    doc["candidate"]["version"] = json!("0.9.5");
+    doc["candidate"]["wheel_filename"] = json!(candidate::wheel_filename("0.9.5"));
+    doc["candidate"]["sdist_filename"] = json!(candidate::sdist_filename("0.9.5"));
+    let dir = std::env::temp_dir().join(format!("odaq-relabelled-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let (receipt, sidecar) = (dir.join("odaq.json"), dir.join("odaq.sha256"));
+    receipt::write_release_receipt(&doc, &receipt, &sidecar).unwrap();
+    let verdicts = [None, Some("0.9.5"), Some("0.9.6")]
+        .map(|version| verify(&receipt, &sidecar, version));
+    fs::remove_dir_all(&dir).unwrap();
+    // Only the expected version exposes the relabelled receipt.
+    assert_eq!(verdicts, [ExitCode::SUCCESS, ExitCode::SUCCESS, ExitCode::FAILURE]);
 }
 
 #[test]

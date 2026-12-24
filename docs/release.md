@@ -45,7 +45,7 @@ On the proposed branch we set `tag` to the planned `vX.Y.Z` and run
 `gh workflow run check-release.yml --ref "$(git branch --show-current)" -f tag="$tag"`.
 We match the run titled `Rehearse $tag at $ref` to the pushed commit
 (`ref=$(git rev-parse HEAD)`). We check the citation and install the Git
-revision in fresh Cargo and Lake projects. We test the two window rows,
+revision in fresh Cargo and Lake projects. We test the six window rows,
 the changed start and both Lean examples. We run the pinned Lake update in a
 clean source archive and require an unchanged root `lake-manifest.json`.
 We keep the historical manifest
@@ -352,15 +352,20 @@ provenance, we obtain the expected values independently from the reviewed
 release record and the trusted record of the qualification run.
 
 ```sh
-replay_odaq --verify-receipt odaq.json --receipt-sha256 odaq.sha256 --expected-sha256 "$RECEIPT_SHA256" --expected-wheel-sha256 "$WHEEL_SHA256" --expected-source-sha "$SOURCE_SHA" --expected-verifier-sha "$VERIFIER_SHA"
+replay_odaq --verify-receipt odaq.json --receipt-sha256 odaq.sha256 --expected-version "$VERSION" --expected-sha256 "$RECEIPT_SHA256" --expected-wheel-sha256 "$WHEEL_SHA256" --expected-source-sha "$SOURCE_SHA" --expected-verifier-sha "$VERIFIER_SHA"
 ```
 
 We reject every mismatched pin, even when the receipt and sidecar agree.
-We print `MATCHED ALL PINS` only with all four comparisons. Fewer pins
+We print `MATCHED ALL PINS` only with all five comparisons. Fewer pins
 still give `VALID RECEIPT` on success. We use the verifier commit observed
 during replay. A build workflow can reference a different verifier commit
 in `candidate.qualification_verifier_sha`. Neither outcome authorizes
 publication. The product checks its own release requirements separately.
+
+A receipt relabelled consistently to another version is still a `VALID RECEIPT`
+unless we give `--expected-version`. The boundary job compares each committed
+schema 2 receipt with the version in its directory name. It runs this reader on
+receipts made with the current observer and driver, starting with 0.9.5.
 
 With `--receipt-out`, `--save-answers` and `--reuse-answers <SHA256>` runs can
 emit a standalone `schema_version: 2` release receipt. `make odaq-release` does
@@ -380,6 +385,18 @@ Release preflight verifies `odaq.json` directly since
 [torch2fmodel#396](https://github.com/turian/torch2fmodel/pull/396) (merged,
 tracked in [torch2fmodel#395](https://github.com/turian/torch2fmodel/issues/395)
 and [torch2fmodel#393](https://github.com/turian/torch2fmodel/issues/393)).
+
+### Check the tool versions before a long replay
+
+We run `octave --version` on the worker first. It must match the
+[McGill pins](../adapters/mcgill/pins.json), now 9.4.0. Ubuntu 24.04, including
+the hosted workflow, installs 8.4.0. The replay itself accepts that version, so
+the boundary job would reject the record only after the full comparison.
+
+The receipt's FFmpeg version names the build that decoded the stage, not the one
+on the worker. The pinned manifest digest covers it, so every stage we accept
+reports 6.1.1. Decoding again with another FFmpeg changes the digest, and we
+refuse that stage before the replay. A new decoder needs a new manifest pin.
 
 ### Stage the inputs for a devbox replay
 
