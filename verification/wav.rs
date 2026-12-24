@@ -46,7 +46,7 @@ const SUBTYPE_IEEE_FLOAT: [u8; 16] = [
 ];
 
 /// Required strict FFmpeg input flags when non-WAV decoding remains needed.
-pub const STRICT_FFMPEG_INPUT_FLAGS: [&str; 9] = [
+pub const STRICT_FFMPEG_INPUT_FLAGS: [&str; 11] = [
     "-v",
     "error",
     "-xerror",
@@ -54,6 +54,9 @@ pub const STRICT_FFMPEG_INPUT_FLAGS: [&str; 9] = [
     "+crccheck+bitstream+buffer+explode",
     "-nostdin",
     "-hide_banner",
+    // A rate or channel change partway through a stream is an error, not a silent resample.
+    "-reinit_filter",
+    "0",
     "-protocol_whitelist",
     "pipe",
 ];
@@ -532,7 +535,17 @@ pub struct StrictFfmpegReceipt {
     pub output: WavMetadata,
     pub rust_equivalence_checked: bool,
     pub max_abs_diff: Option<f64>,
+    /// `None` when the caller injected its own runner.
+    pub ffmpeg: Option<FfmpegIdentity>,
     pub receipt_sha256: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct FfmpegIdentity {
+    /// Digest of the named executable only, not of its shared libraries.
+    pub executable_sha256: String,
+    /// The full `-version` output, which lists the library versions.
+    pub version: String,
 }
 
 #[derive(Clone, Debug)]
@@ -1313,10 +1326,10 @@ pub fn validate_wav_stage_dir(
 /// Input bytes are always supplied through stdin (`-protocol_whitelist pipe -i pipe:0`) so FFmpeg
 /// decodes the exact bytes Rust already read and hashed rather than re-opening or URL-parsing caller
 /// paths. The output must be an absolute path inside a fresh staging directory, qualified with
-/// `file:` so caller output names cannot trigger FFmpeg output protocols.
+/// `file:` so caller output names cannot trigger FFmpeg output protocols. We never pass `-ar`, so
+/// the output keeps the input's sample rate and the policy can refuse it.
 pub fn strict_ffmpeg_args(
     staged_output: &Path,
-    sample_rate: u32,
     channels: Option<u16>,
     codec: FfmpegOutputCodec,
 ) -> Result<Vec<OsString>, StrictFfmpegError> {
@@ -1342,8 +1355,6 @@ pub fn strict_ffmpeg_args(
         OsString::from(codec.as_ffmpeg_codec()),
         OsString::from("-f"),
         OsString::from("wav"),
-        OsString::from("-ar"),
-        OsString::from(sample_rate.to_string()),
     ]);
     if let Some(ch) = channels {
         args.push(OsString::from("-ac"));
@@ -1442,7 +1453,11 @@ fn strict_ffmpeg_decode_core<F>(
     run_ffmpeg: F,
 ) -> Result<StrictFfmpegReceipt, StrictFfmpegError>
 where
-    F: FnOnce(&[OsString], Arc<Vec<u8>>, &Path) -> Result<FfmpegCommandOutput, StrictFfmpegError>,
+    F: FnOnce(
+        &[OsString],
+        Arc<Vec<u8>>,
+        &Path,
+    ) -> Result<(FfmpegCommandOutput, Option<FfmpegIdentity>), StrictFfmpegError>,
 {
     let input_bytes = Arc::new(
         read_regular_file_no_symlink(input, policy.max_file_bytes)
@@ -1464,8 +1479,8 @@ where
     let staging =
         StagedFfmpegDir::create_for_output(output).map_err(StrictFfmpegError::OutputValidation)?;
     let staged_out = staging.output_path();
-    let args = strict_ffmpeg_args(&staged_out, sample_rate, channels, codec)?;
-    let cmd_out = run_ffmpeg(&args, input_bytes, &staged_out)?;
+    let args = strict_ffmpeg_args(&staged_out, channels, codec)?;
+    let (cmd_out, ffmpeg) = run_ffmpeg(&args, input_bytes, &staged_out)?;
     if !cmd_out.success {
         return Err(StrictFfmpegError::NonZeroExit {
             code: cmd_out.status_code,
@@ -1587,6 +1602,7 @@ where
         "output": decoded_out.metadata,
         "rust_equivalence_checked": check_equiv,
         "max_abs_diff": max_abs_diff,
+        "ffmpeg": ffmpeg,
     });
     let line = canonical_json_line(&body).map_err(StrictFfmpegError::OutputValidation)?;
     let receipt_sha256 = sha256_hex(line.as_bytes());
@@ -1597,6 +1613,7 @@ where
         output: decoded_out.metadata,
         rust_equivalence_checked: check_equiv,
         max_abs_diff,
+        ffmpeg,
         receipt_sha256,
     })
 }
@@ -1630,7 +1647,9 @@ where
         codec,
         verify_rust_equivalence,
         |args, stdin_bytes, staged_out| {
-            run_ffmpeg(args, &stdin_bytes, staged_out).map_err(StrictFfmpegError::Spawn)
+            run_ffmpeg(args, &stdin_bytes, staged_out)
+                .map(|output| (output, None))
+                .map_err(StrictFfmpegError::Spawn)
         },
     )
 }
@@ -1724,7 +1743,13 @@ pub fn strict_ffmpeg_decode_with_limits(
     max_stderr_bytes: usize,
 ) -> Result<StrictFfmpegReceipt, StrictFfmpegError> {
     strict_ffmpeg_decode_command(
-        Command::new(ffmpeg_bin),
+        || {
+            let executable = resolve_executable(ffmpeg_bin)
+                .map_err(|e| StrictFfmpegError::Spawn(e.to_string()))?;
+            let identity =
+                identify_ffmpeg(&executable, timeout, max_stdout_bytes, max_stderr_bytes)?;
+            Ok((Command::new(executable), Some(identity)))
+        },
         input,
         output,
         policy,
@@ -1738,8 +1763,64 @@ pub fn strict_ffmpeg_decode_with_limits(
     )
 }
 
-fn strict_ffmpeg_decode_command(
-    mut command: Command,
+/// Resolve `bin` once, so that we hash the same path that we run.
+fn resolve_executable(bin: &Path) -> std::io::Result<PathBuf> {
+    if bin.components().count() > 1 {
+        return std::path::absolute(bin);
+    }
+    let search = std::env::var_os("PATH").unwrap_or_default();
+    for dir in std::env::split_paths(&search) {
+        let candidate = dir.join(bin);
+        let Ok(meta) = fs::metadata(&candidate) else {
+            continue;
+        };
+        #[cfg(unix)]
+        let runnable = std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o111 != 0;
+        #[cfg(not(unix))]
+        let runnable = true;
+        if meta.is_file() && runnable {
+            return std::path::absolute(candidate);
+        }
+    }
+    Err(std::io::ErrorKind::NotFound.into())
+}
+
+/// Hash the executable and ask it for its version, under the decoder's limits.
+fn identify_ffmpeg(
+    executable: &Path,
+    timeout: Duration,
+    max_stdout_bytes: usize,
+    max_stderr_bytes: usize,
+) -> Result<FfmpegIdentity, StrictFfmpegError> {
+    let spawn_error = |e: std::io::Error| StrictFfmpegError::Spawn(e.to_string());
+    if !fs::metadata(executable).map_err(spawn_error)?.is_file() {
+        return Err(StrictFfmpegError::Spawn(
+            "ffmpeg executable must be a regular file".to_owned(),
+        ));
+    }
+    let executable_sha256 = sha256_hex(&fs::read(executable).map_err(spawn_error)?);
+    let mut command = Command::new(executable);
+    command.arg("-version");
+    let out = run_bounded(
+        command,
+        Arc::new(Vec::new()),
+        timeout,
+        max_stdout_bytes,
+        max_stderr_bytes,
+    )?;
+    if !out.success || !out.stderr.is_empty() || !out.stdout.starts_with(b"ffmpeg version ") {
+        return Err(StrictFfmpegError::Spawn(
+            "`-version` did not identify an ffmpeg executable".to_owned(),
+        ));
+    }
+    Ok(FfmpegIdentity {
+        executable_sha256,
+        version: String::from_utf8_lossy(&out.stdout).into_owned(),
+    })
+}
+
+fn strict_ffmpeg_decode_command<P>(
+    prepare: P,
     input: &Path,
     output: &Path,
     policy: &WavPolicy,
@@ -1750,7 +1831,10 @@ fn strict_ffmpeg_decode_command(
     timeout: Duration,
     max_stdout_bytes: usize,
     max_stderr_bytes: usize,
-) -> Result<StrictFfmpegReceipt, StrictFfmpegError> {
+) -> Result<StrictFfmpegReceipt, StrictFfmpegError>
+where
+    P: FnOnce() -> Result<(Command, Option<FfmpegIdentity>), StrictFfmpegError>,
+{
     if timeout.is_zero() {
         return Err(StrictFfmpegError::Spawn(
             "strict ffmpeg timeout must be positive".to_owned(),
@@ -1766,159 +1850,178 @@ fn strict_ffmpeg_decode_command(
         codec,
         verify_rust_equivalence,
         |args, stdin_bytes, _staged_out| {
-            command
-                .args(args)
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped());
-            let mut child = guarded_child::spawn(&mut command)
-                .map_err(|e| StrictFfmpegError::Spawn(e.to_string()))?;
-
-            let mut child_stdin = child
-                .stdin
-                .take()
-                .ok_or_else(|| StrictFfmpegError::Spawn("missing ffmpeg stdin pipe".to_owned()))?;
-            let child_stdout = child
-                .stdout
-                .take()
-                .ok_or_else(|| StrictFfmpegError::Spawn("missing ffmpeg stdout pipe".to_owned()))?;
-            let child_stderr = child
-                .stderr
-                .take()
-                .ok_or_else(|| StrictFfmpegError::Spawn("missing ffmpeg stderr pipe".to_owned()))?;
-
-            let stop = Arc::new(AtomicBool::new(false));
-            let stdin_done = Arc::new(AtomicBool::new(false));
-            let stdout_done = Arc::new(AtomicBool::new(false));
-            let stderr_done = Arc::new(AtomicBool::new(false));
-            let stdout_exceeded = Arc::new(AtomicBool::new(false));
-            let stderr_exceeded = Arc::new(AtomicBool::new(false));
-
-            let stop_bg = Arc::clone(&stop);
-            let stdin_done_bg = Arc::clone(&stdin_done);
-            let writer_handle = std::thread::spawn(move || -> std::io::Result<()> {
-                let _done_guard = AtomicFlagOnDrop(stdin_done_bg);
-                for chunk in stdin_bytes.chunks(16 * 1024) {
-                    if stop_bg.load(Ordering::Acquire) {
-                        return Ok(());
-                    }
-                    child_stdin.write_all(chunk)?;
-                }
-                child_stdin.flush()
-            });
-
-            let out_exceeded_bg = Arc::clone(&stdout_exceeded);
-            let out_done_bg = Arc::clone(&stdout_done);
-            let stdout_handle = std::thread::spawn(move || {
-                drain_bounded_stream(child_stdout, max_stdout_bytes, out_exceeded_bg, out_done_bg)
-            });
-
-            let err_exceeded_bg = Arc::clone(&stderr_exceeded);
-            let err_done_bg = Arc::clone(&stderr_done);
-            let stderr_handle = std::thread::spawn(move || {
-                drain_bounded_stream(child_stderr, max_stderr_bytes, err_exceeded_bg, err_done_bg)
-            });
-
-            let deadline = Instant::now() + timeout;
-            loop {
-                // Acquire completion before checking the cap flags. Never reap a
-                // leader whose descendants may still be holding our pipes open.
-                let done = stdin_done.load(Ordering::Acquire)
-                    && stdout_done.load(Ordering::Acquire)
-                    && stderr_done.load(Ordering::Acquire);
-                let out_over = stdout_exceeded.load(Ordering::Acquire);
-                let err_over = stderr_exceeded.load(Ordering::Acquire);
-                let now = Instant::now();
-                if out_over || err_over || now >= deadline {
-                    stop.store(true, Ordering::Release);
-                    guarded_child::stop(&mut child)
-                        .map_err(|e| StrictFfmpegError::Spawn(format!("stop ffmpeg: {e}")))?;
-                    wait_for_io_threads_briefly(
-                        &stdin_done,
-                        &stdout_done,
-                        &stderr_done,
-                        Duration::from_secs(1),
-                    );
-                    if !(stdin_done.load(Ordering::Acquire)
-                        && stdout_done.load(Ordering::Acquire)
-                        && stderr_done.load(Ordering::Acquire))
-                    {
-                        return Err(StrictFfmpegError::Spawn(
-                            "ffmpeg pipes remained open after cleanup".into(),
-                        ));
-                    }
-                    let _ = writer_handle.join();
-                    let _ = stdout_handle.join();
-                    let _ = stderr_handle.join();
-                    if out_over || err_over {
-                        let (stream, limit_bytes) = if out_over {
-                            ("stdout", max_stdout_bytes)
-                        } else {
-                            ("stderr", max_stderr_bytes)
-                        };
-                        return Err(StrictFfmpegError::OutputLimitExceeded {
-                            stream,
-                            limit_bytes,
-                        });
-                    }
-                    return Err(StrictFfmpegError::TimedOut {
-                        timeout_ms: u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX),
-                    });
-                }
-
-                if done && let Some(status) = child.try_wait().map_err(|e| {
-                    let _ = guarded_child::stop(&mut child);
-                    StrictFfmpegError::Spawn(e.to_string())
-                })? {
-                    let write_res = writer_handle.join().map_err(|_| {
-                        StrictFfmpegError::Spawn("ffmpeg stdin writer thread panicked".to_owned())
-                    })?;
-                    let (stdout, out_exceeded) = stdout_handle
-                        .join()
-                        .map_err(|_| {
-                            StrictFfmpegError::Spawn(
-                                "ffmpeg stdout reader thread panicked".to_owned(),
-                            )
-                        })?
-                        .map_err(|e| StrictFfmpegError::Spawn(e.to_string()))?;
-                    let (stderr, err_exceeded) = stderr_handle
-                        .join()
-                        .map_err(|_| {
-                            StrictFfmpegError::Spawn(
-                                "ffmpeg stderr reader thread panicked".to_owned(),
-                            )
-                        })?
-                        .map_err(|e| StrictFfmpegError::Spawn(e.to_string()))?;
-
-                    if out_exceeded {
-                        return Err(StrictFfmpegError::OutputLimitExceeded {
-                            stream: "stdout",
-                            limit_bytes: max_stdout_bytes,
-                        });
-                    }
-                    if err_exceeded {
-                        return Err(StrictFfmpegError::OutputLimitExceeded {
-                            stream: "stderr",
-                            limit_bytes: max_stderr_bytes,
-                        });
-                    }
-
-                    check_stdin_write_result(write_res, status.success())
-                        .map_err(StrictFfmpegError::Spawn)?;
-
-                    return Ok(FfmpegCommandOutput {
-                        status_code: status.code(),
-                        success: status.success(),
-                        stdout,
-                        stderr: String::from_utf8_lossy(&stderr).into_owned(),
-                    });
-                }
-
-                let remaining = deadline.saturating_duration_since(now);
-                std::thread::sleep(remaining.min(Duration::from_millis(2)));
-            }
+            let (mut command, identity) = prepare()?;
+            command.args(args);
+            let output = run_bounded(
+                command,
+                stdin_bytes,
+                timeout,
+                max_stdout_bytes,
+                max_stderr_bytes,
+            )?;
+            Ok((output, identity))
         },
     )
+}
+
+/// Run one guarded child with streamed stdin, bounded capture and a deadline.
+fn run_bounded(
+    mut command: Command,
+    stdin_bytes: Arc<Vec<u8>>,
+    timeout: Duration,
+    max_stdout_bytes: usize,
+    max_stderr_bytes: usize,
+) -> Result<FfmpegCommandOutput, StrictFfmpegError> {
+    command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = guarded_child::spawn(&mut command)
+        .map_err(|e| StrictFfmpegError::Spawn(e.to_string()))?;
+
+    let mut child_stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| StrictFfmpegError::Spawn("missing ffmpeg stdin pipe".to_owned()))?;
+    let child_stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| StrictFfmpegError::Spawn("missing ffmpeg stdout pipe".to_owned()))?;
+    let child_stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| StrictFfmpegError::Spawn("missing ffmpeg stderr pipe".to_owned()))?;
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let stdin_done = Arc::new(AtomicBool::new(false));
+    let stdout_done = Arc::new(AtomicBool::new(false));
+    let stderr_done = Arc::new(AtomicBool::new(false));
+    let stdout_exceeded = Arc::new(AtomicBool::new(false));
+    let stderr_exceeded = Arc::new(AtomicBool::new(false));
+
+    let stop_bg = Arc::clone(&stop);
+    let stdin_done_bg = Arc::clone(&stdin_done);
+    let writer_handle = std::thread::spawn(move || -> std::io::Result<()> {
+        let _done_guard = AtomicFlagOnDrop(stdin_done_bg);
+        for chunk in stdin_bytes.chunks(16 * 1024) {
+            if stop_bg.load(Ordering::Acquire) {
+                return Ok(());
+            }
+            child_stdin.write_all(chunk)?;
+        }
+        child_stdin.flush()
+    });
+
+    let out_exceeded_bg = Arc::clone(&stdout_exceeded);
+    let out_done_bg = Arc::clone(&stdout_done);
+    let stdout_handle = std::thread::spawn(move || {
+        drain_bounded_stream(child_stdout, max_stdout_bytes, out_exceeded_bg, out_done_bg)
+    });
+
+    let err_exceeded_bg = Arc::clone(&stderr_exceeded);
+    let err_done_bg = Arc::clone(&stderr_done);
+    let stderr_handle = std::thread::spawn(move || {
+        drain_bounded_stream(child_stderr, max_stderr_bytes, err_exceeded_bg, err_done_bg)
+    });
+
+    let deadline = Instant::now() + timeout;
+    loop {
+        // Acquire completion before checking the cap flags. Never reap a
+        // leader whose descendants may still be holding our pipes open.
+        let done = stdin_done.load(Ordering::Acquire)
+            && stdout_done.load(Ordering::Acquire)
+            && stderr_done.load(Ordering::Acquire);
+        let out_over = stdout_exceeded.load(Ordering::Acquire);
+        let err_over = stderr_exceeded.load(Ordering::Acquire);
+        let now = Instant::now();
+        if out_over || err_over || now >= deadline {
+            stop.store(true, Ordering::Release);
+            guarded_child::stop(&mut child)
+                .map_err(|e| StrictFfmpegError::Spawn(format!("stop ffmpeg: {e}")))?;
+            wait_for_io_threads_briefly(
+                &stdin_done,
+                &stdout_done,
+                &stderr_done,
+                Duration::from_secs(1),
+            );
+            if !(stdin_done.load(Ordering::Acquire)
+                && stdout_done.load(Ordering::Acquire)
+                && stderr_done.load(Ordering::Acquire))
+            {
+                return Err(StrictFfmpegError::Spawn(
+                    "ffmpeg pipes remained open after cleanup".into(),
+                ));
+            }
+            let _ = writer_handle.join();
+            let _ = stdout_handle.join();
+            let _ = stderr_handle.join();
+            if out_over || err_over {
+                let (stream, limit_bytes) = if out_over {
+                    ("stdout", max_stdout_bytes)
+                } else {
+                    ("stderr", max_stderr_bytes)
+                };
+                return Err(StrictFfmpegError::OutputLimitExceeded {
+                    stream,
+                    limit_bytes,
+                });
+            }
+            return Err(StrictFfmpegError::TimedOut {
+                timeout_ms: u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX),
+            });
+        }
+
+        if done && let Some(status) = child.try_wait().map_err(|e| {
+            let _ = guarded_child::stop(&mut child);
+            StrictFfmpegError::Spawn(e.to_string())
+        })? {
+            let write_res = writer_handle.join().map_err(|_| {
+                StrictFfmpegError::Spawn("ffmpeg stdin writer thread panicked".to_owned())
+            })?;
+            let (stdout, out_exceeded) = stdout_handle
+                .join()
+                .map_err(|_| {
+                    StrictFfmpegError::Spawn(
+                        "ffmpeg stdout reader thread panicked".to_owned(),
+                    )
+                })?
+                .map_err(|e| StrictFfmpegError::Spawn(e.to_string()))?;
+            let (stderr, err_exceeded) = stderr_handle
+                .join()
+                .map_err(|_| {
+                    StrictFfmpegError::Spawn(
+                        "ffmpeg stderr reader thread panicked".to_owned(),
+                    )
+                })?
+                .map_err(|e| StrictFfmpegError::Spawn(e.to_string()))?;
+
+            if out_exceeded {
+                return Err(StrictFfmpegError::OutputLimitExceeded {
+                    stream: "stdout",
+                    limit_bytes: max_stdout_bytes,
+                });
+            }
+            if err_exceeded {
+                return Err(StrictFfmpegError::OutputLimitExceeded {
+                    stream: "stderr",
+                    limit_bytes: max_stderr_bytes,
+                });
+            }
+
+            check_stdin_write_result(write_res, status.success())
+                .map_err(StrictFfmpegError::Spawn)?;
+
+            return Ok(FfmpegCommandOutput {
+                status_code: status.code(),
+                success: status.success(),
+                stdout,
+                stderr: String::from_utf8_lossy(&stderr).into_owned(),
+            });
+        }
+
+        let remaining = deadline.saturating_duration_since(now);
+        std::thread::sleep(remaining.min(Duration::from_millis(2)));
+    }
 }
 
 /// Run real `ffmpeg` with strict fail-closed flags, default timeout and bounded stdout/stderr caps,
@@ -2656,7 +2759,7 @@ mod tests {
             let mut command = Command::new("/bin/sh");
             command.arg("-c").arg(body).arg(tmp.0.join("descendant"));
             strict_ffmpeg_decode_command(
-                command, &flac, &output, &policy, 48_000, None,
+                || Ok((command, None)), &flac, &output, &policy, 48_000, None,
                 FfmpegOutputCodec::PcmS16Le, false, timeout, 64, 64,
             )
             .unwrap_err()
@@ -2678,6 +2781,20 @@ mod tests {
         )
         .unwrap_err();
         assert!(matches!(zero_err, StrictFfmpegError::Spawn(_)));
+
+        // The `-version` probe runs under the same time limit as the decode.
+        let hanging = tmp.0.join("hanging_ffmpeg.sh");
+        fs::write(&hanging, "#!/bin/sh\nexec /bin/sleep 5\n").unwrap();
+        fs::set_permissions(&hanging, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        assert_eq!(
+            identify_ffmpeg(&hanging, Duration::from_millis(120), 64, 64).unwrap_err(),
+            StrictFfmpegError::TimedOut { timeout_ms: 120 }
+        );
+        // `true` answers `-version` with nothing (or with its own name).
+        assert!(matches!(
+            identify_ffmpeg(Path::new("/bin/true"), Duration::from_secs(5), 4096, 4096),
+            Err(StrictFfmpegError::Spawn(_))
+        ));
 
         // 2. Hanging child is killed on timeout and preserves prior output.
         let timeout_err = run("exec /bin/sleep 5", Duration::from_millis(120));
