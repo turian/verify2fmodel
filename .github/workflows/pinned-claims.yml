@@ -10,6 +10,7 @@ on:
       - verification/detection_and_autograd.rs
       - verification/weighted_derivatives.rs
       - verification/batched_derivatives.rs
+      - verification/nested_forward.rs
       - verification/metric_state.rs
       - verification/observation_input.rs
       - verification/records.rs
@@ -275,3 +276,26 @@ jobs:
           "$verifier" batched-inputs |
           env/bin/python -I "$observer" --wheel "$wheel" |
           "$verifier" batched-check --wheel "$wheel" --observer "$observer"
+      - name: Get the separately pinned nested-forward observer
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: turian/torch2fmodel
+          ref: 886dc45818484d91a8c7f5474e42246741ff06cf
+          path: nested-observer
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /experiments/verification/nested_forward_mode.py
+            /experiments/verification/installation.py
+          persist-credentials: false
+      - name: Replay forward mode inside forward mode, a known failure in 0.9.6
+        working-directory: ${{ runner.temp }}
+        env:
+          TORCH2FMODEL_EXPECTED_VERSION: "0.9.6"
+        run: >-
+          set -o pipefail &&
+          wheel="wheel/torch2fmodel-0.9.6-py3-none-any.whl" &&
+          observer="$GITHUB_WORKSPACE/nested-observer/experiments/verification/nested_forward_mode.py" &&
+          verifier="$GITHUB_WORKSPACE/verifier/target/debug/detection-autograd-claims" &&
+          "$verifier" nested-inputs |
+          env/bin/python -I "$observer" --wheel "$wheel" |
+          "$verifier" nested-check --wheel "$wheel" --observer "$observer"
