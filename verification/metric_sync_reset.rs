@@ -22,7 +22,7 @@ const GLOBAL_MEAN: f64 = 30.0;
 
 /// Which of the interrupted calls (construct, reset, update) left the thread in the
 /// wrong modes on 0.9.6.
-const WRONG_SWEEPS: [bool; 3] = [FILL_CONSTRUCT, FILL_RESET, FILL_UPDATE];
+const WRONG_SWEEPS: [bool; 3] = [true, true, true];
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]

@@ -19,8 +19,8 @@ const WRONG: [(&str, f64, f64); 3] = [
 /// What 0.9.6 gives for one backward after a batched forward-mode Jacobian. `None`
 /// means that it raised because the Jacobian had lost its graph.
 const WRONG_FORWARD: [Option<f64>; 3] = [WRONG_FORWARD_RAW, None, WRONG_FORWARD_MODULATION];
-const WRONG_FORWARD_RAW: Option<f64> = Some(FILL_RAW);
-const WRONG_FORWARD_MODULATION: Option<f64> = Some(FILL_MODULATION);
+const WRONG_FORWARD_RAW: Option<f64> = Some(311.340_749_217_440_13);
+const WRONG_FORWARD_MODULATION: Option<f64> = Some(377.132_317_033_949_2);
 const LOST_GRAPH: &str = "does not require grad";
 /// Our finite differences come within 1.1e-8, limited by their step size.
 /// The smallest known error is 2.5e-4.
