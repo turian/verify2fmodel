@@ -764,18 +764,25 @@ fn any_failed_lane_fails_the_check() {
 // Everything besides STAGE_FILES that can change this replay's verdict. boundaries.yml skips
 // the replay on a pull request that changes none of these files.
 #[cfg(test)]
-const OTHER_INPUTS: [&str; 10] = [
+const OTHER_INPUTS: [&str; 14] = [
+    ".cargo",
+    ".gitattributes",
     ".github/stage-bubblewrap.rs",
     ".github/workflows/boundaries.yml",
     "Cargo.lock",
     "Cargo.toml",
+    "build.rs",
     "extraction.toml",
+    "rust-toolchain",
     "rust-toolchain.toml",
     "scripts/check_statement.rs",
     "scripts/toolchains.rs",
     "src/json.rs",
     "src/lib.rs",
 ];
+// Absent today. Adding one can change the build, so it must replay.
+#[cfg(test)]
+const ADDABLE: [&str; 4] = [".cargo", ".gitattributes", "build.rs", "rust-toolchain"];
 
 // The source modules a replay binary imports from our library are inputs too.
 #[test]
@@ -803,14 +810,14 @@ fn only_unrelated_pull_requests_skip_the_replay() {
     listed.sort_unstable();
     wanted.sort_unstable();
     assert_eq!(listed, wanted);
-    for path in &listed {
+    for path in listed.iter().filter(|path| !ADDABLE.contains(path)) {
         assert!(Path::new(env!("CARGO_MANIFEST_DIR")).join(path).is_file(), "{path}");
     }
 
+    // A skipped step is recorded as skipped, never as a passed replay.
+    assert!(workflow.contains("      - name: Replay the model and reject a weaker theorem in a clean sandbox\n        if: steps.inputs.outputs.replay != 'false'\n        run: target/debug/check_statement\n"));
     let command = line("run: test \"$GITHUB_EVENT_NAME\"");
     let command = format!("test \"$GITHUB_EVENT_NAME\"{command}");
-    assert!(command.contains("target/debug/check_statement"));
-    let command = command.replace("target/debug/check_statement", "echo RAN");
     let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
     let repo = std::env::temp_dir().join(format!("skip-{}-{nonce}", process::id()));
     fs::create_dir(&repo).unwrap();
@@ -830,24 +837,32 @@ fn only_unrelated_pull_requests_skip_the_replay() {
         git(&["add", "-A"]);
         git(&["commit", "-qm", path]);
     };
-    let ran = |event: &str| {
+    let ran_on = |event: &str, base: &str| {
         let output = Command::new("bash")
             .current_dir(&repo)
             .args(["--noprofile", "--norc", "-eo", "pipefail", "-c", command.as_str()])
             .env("GITHUB_EVENT_NAME", event)
+            .env("GITHUB_BASE_REF", base)
             .env("GITHUB_OUTPUT", "/dev/stdout")
             .env("REPLAY_INPUTS", listed.join(" "))
             .output()
             .unwrap();
         assert!(output.status.success(), "{output:?}");
-        String::from_utf8_lossy(&output.stdout).contains("RAN\n")
+        match String::from_utf8_lossy(&output.stdout).trim() {
+            "replay=true" => true,
+            "replay=false" => false,
+            other => panic!("unexpected decision {other:?}"),
+        }
     };
+    let ran = |event: &str| ran_on(event, "main");
     git(&["init", "-q"]);
     commit("Challenge.lean", "theorem");
     // Without a parent commit we cannot compare, so we replay.
     assert!(ran("pull_request"));
     commit("unrelated.md", "words");
     assert!(!ran("pull_request"));
+    // A stacked pull request can be retargeted without a new run.
+    assert!(ran_on("pull_request", "stacked-base"));
     for event in ["push", "workflow_dispatch"] {
         assert!(ran(event), "{event}");
     }
@@ -856,5 +871,12 @@ fn only_unrelated_pull_requests_skip_the_replay() {
     git(&["mv", "Challenge.lean", "moved.md"]);
     git(&["commit", "-qm", "move an input away"]);
     assert!(ran("pull_request"));
+    fs::create_dir(repo.join(".cargo")).unwrap();
+    for path in [".cargo/config.toml", ".gitattributes", "build.rs", "rust-toolchain"] {
+        commit(path, "added");
+        assert!(ran("pull_request"), "{path}");
+    }
+    commit("unrelated.md", "more words");
+    assert!(!ran("pull_request"));
     fs::remove_dir_all(repo).unwrap();
 }

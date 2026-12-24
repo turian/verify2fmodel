@@ -27,6 +27,10 @@ pub const RELEASES: [(&str, &str); 7] = [
     ("0.9.6", "4027c278849eea331e97e2326c8dcb72dd9714fb"),
 ];
 
+/// A pull request run may record this step as skipped when none of its inputs changed.
+#[allow(dead_code)] // The release reader reads main pushes, which never skip.
+pub const REPLAY: &str = "Replay the model and reject a weaker theorem in a clean sandbox";
+
 pub const BOUNDARIES: Contract = Contract {
     workflow: "Replay the pinned boundary model",
     file: "boundaries.yml",
@@ -45,7 +49,7 @@ pub const BOUNDARIES: Contract = Contract {
         ("0.9.1", "Install 32-bit multilib support from signed Ubuntu sources"),
         ("", "Check the source digests, Rust fixtures, Lean statements and threshold mutation"),
         ("0.9.4", "Audit Lean axioms, escapes, comparator policy and theorem inventory"),
-        ("", "Replay the model and reject a weaker theorem in a clean sandbox"),
+        ("", REPLAY),
     ],
 };
 

@@ -117,9 +117,13 @@ jobs:
           CARGO_NET_OFFLINE=true cargo test --target i686-unknown-linux-gnu --locked --lib --bins
       - name: Audit Lean axioms, escapes, comparator policy and theorem inventory
         run: target/debug/check_axioms
-      - name: Replay the model and reject a weaker theorem in a clean sandbox
-        # A pull request that changes none of these files cannot change the verdict.
-        # Pushes to main and dispatches always replay.
+      # A pull request into main that changes none of these files cannot change the verdict.
+      # Other runs replay, and so does a failed comparison. We compare commits, so earlier
+      # steps must not write to an input. This step has no name, so the step contract is unchanged.
+      - id: inputs
         env:
-          REPLAY_INPUTS: .github/stage-bubblewrap.rs .github/workflows/boundaries.yml Cargo.lock Cargo.toml Challenge.lean comparator.json extraction.toml formal/lean/BandGeometry.lean formal/lean/BoundsSpec.lean formal/lean/EndpointBridge.lean formal/lean/McGillBlock.lean formal/lean/McGillWinning.lean formal/lean/MetricState.lean formal/lean/Model.lean formal/lean/PcmBounds.lean formal/lean/PcmSaturation.lean formal/lean/ReverseEndpoint.lean formal/lean/WeightedMean.lean formal/lean/band-edges.tsv lake-manifest.json lakefile.toml lean-toolchain rust-toolchain.toml scripts/check_statement.rs scripts/toolchains.rs src/json.rs src/lib.rs
-        run: test "$GITHUB_EVENT_NAME" = pull_request && git diff --quiet --no-renames HEAD^1 HEAD -- $REPLAY_INPUTS && echo "No replay input differs from the base branch." || target/debug/check_statement
+          REPLAY_INPUTS: .cargo .gitattributes .github/stage-bubblewrap.rs .github/workflows/boundaries.yml Cargo.lock Cargo.toml Challenge.lean build.rs comparator.json extraction.toml formal/lean/BandGeometry.lean formal/lean/BoundsSpec.lean formal/lean/EndpointBridge.lean formal/lean/McGillBlock.lean formal/lean/McGillWinning.lean formal/lean/MetricState.lean formal/lean/Model.lean formal/lean/PcmBounds.lean formal/lean/PcmSaturation.lean formal/lean/ReverseEndpoint.lean formal/lean/WeightedMean.lean formal/lean/band-edges.tsv lake-manifest.json lakefile.toml lean-toolchain rust-toolchain rust-toolchain.toml scripts/check_statement.rs scripts/toolchains.rs src/json.rs src/lib.rs
+        run: test "$GITHUB_EVENT_NAME" = pull_request && test "$GITHUB_BASE_REF" = main && git diff --quiet --no-renames HEAD^1 HEAD -- $REPLAY_INPUTS && echo replay=false >> "$GITHUB_OUTPUT" || echo replay=true >> "$GITHUB_OUTPUT"
+      - name: Replay the model and reject a weaker theorem in a clean sandbox
+        if: steps.inputs.outputs.replay != 'false'
+        run: target/debug/check_statement
