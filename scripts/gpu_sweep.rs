@@ -9,7 +9,9 @@ use std::path::Path;
 use std::process::ExitCode;
 
 mod capabilities;
+mod inputs;
 mod observations;
+mod scores;
 use Problem::*;
 
 #[derive(Debug, PartialEq)]
@@ -212,6 +214,7 @@ fn run(args: &[String]) -> Check<()> {
 pub(super) fn cli(args: &[String]) -> Option<ExitCode> {
     let result = match args.first()?.as_str() {
         "verify-gpu-sweep" => run(&args[1..]),
+        "gpu-sweep-inputs" if args.len() == 1 => scores::emit(),
         "verify-gpu-wheel" => match &args[1..] {
             [wheel, hash] => pinned(Path::new(wheel), hash, 32 << 20).and_then(|data| scan(&data)),
             _ => Err(Blocked("verify-gpu-wheel WHEEL WHEEL_SHA256".into())),
