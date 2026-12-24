@@ -1,9 +1,11 @@
 //! `make kani`: run `formal/kani/scan.rs`, then plant mistakes in copies of the
 //! sources and require Kani to reject each with the expected assertion.
 //! Without the pinned Kani we print BLOCKED and exit 2. We install nothing.
+use std::env;
 use std::error::Error;
+use std::ffi::OsStr;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
@@ -68,8 +70,8 @@ fn plant(source: &str, old: &str, new: &str) -> Result<String> {
     Ok(source.replace(old, new))
 }
 
-fn kani(directory: &Path, arguments: &[&str]) -> Result<(bool, String)> {
-    let output = Command::new("kani")
+fn kani(program: &Path, directory: &Path, arguments: &[&str]) -> Result<(bool, String)> {
+    let output = Command::new(program)
         .current_dir(directory)
         .arg(HARNESS)
         .args(arguments)
@@ -80,9 +82,9 @@ fn kani(directory: &Path, arguments: &[&str]) -> Result<(bool, String)> {
     Ok((output.status.success(), text))
 }
 
-fn run() -> Result {
+fn run(program: &Path) -> Result {
     let harnesses = fs::read_to_string(HARNESS)?.matches("#[kani::proof]").count();
-    let (success, output) = kani(Path::new("."), &[])?;
+    let (success, output) = kani(program, Path::new("."), &[])?;
     if !success {
         return Err("Kani failed on the unchanged sources".into());
     }
@@ -97,7 +99,7 @@ fn run() -> Result {
             fs::create_dir_all(path.parent().ok_or("source without a directory")?)?;
             fs::write(path, text)?;
         }
-        let (success, output) = kani(&copy, &["--harness", harness])?;
+        let (success, output) = kani(program, &copy, &["--harness", harness])?;
         if success || !rejected(&output, assertion) {
             return Err(format!("{harness} did not reject `{new}` with: {assertion}").into());
         }
@@ -107,21 +109,46 @@ fn run() -> Result {
     Ok(())
 }
 
-fn main() -> ExitCode {
-    let found = Command::new("kani")
-        .arg("--version")
-        .output()
-        .ok()
-        .filter(|output| output.status.success())
-        .map(|output| String::from_utf8_lossy(&output.stdout).into_owned());
-    if !found.as_ref().is_some_and(|text| text.split_whitespace().any(|w| w == VERSION)) {
-        eprintln!(
-            "BLOCKED make kani needs Kani {VERSION} on PATH, found {}",
-            found.as_deref().map_or("none", str::trim)
-        );
-        return ExitCode::from(2);
+/// The `kani` to run, found without running it. The launcher installs its own
+/// version's bundle on any run, `--version` included, when that bundle is missing.
+/// So we read its version from Cargo's install record and look for the bundle.
+fn pinned_kani(path: &OsStr, kani_home: &Path) -> Result<PathBuf> {
+    let program = env::split_paths(path)
+        .map(|directory| directory.join("kani"))
+        .find(|candidate| candidate.is_file())
+        .ok_or("no kani on PATH")?
+        .canonicalize()?;
+    let record = program.ancestors().nth(2).ok_or("kani without an install root")?;
+    let package = format!("\"kani-verifier {VERSION} ");
+    if !fs::read_to_string(record.join(".crates.toml"))
+        .is_ok_and(|text| text.lines().any(|line| line.starts_with(&package)))
+    {
+        return Err(format!(
+            "Cargo did not record {} as kani-verifier {VERSION}",
+            program.display()
+        )
+        .into());
     }
-    match run() {
+    // A relative home would name another place from the planted copies.
+    if !kani_home.is_absolute() || !kani_home.join(format!("kani-{VERSION}")).is_dir() {
+        return Err(format!("no bundle at an absolute KANI_HOME or ~/.kani, kani-{VERSION}").into());
+    }
+    Ok(program)
+}
+
+fn main() -> ExitCode {
+    let kani_home = env::var_os("KANI_HOME")
+        .map(PathBuf::from)
+        .or_else(|| env::var_os("HOME").map(|home| Path::new(&home).join(".kani")))
+        .unwrap_or_default();
+    let program = match pinned_kani(&env::var_os("PATH").unwrap_or_default(), &kani_home) {
+        Ok(program) => program,
+        Err(why) => {
+            eprintln!("BLOCKED make kani needs Kani {VERSION} staged: {why}");
+            return ExitCode::from(2);
+        }
+    };
+    match run(&program) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("FAILED make kani: {error}");
@@ -145,10 +172,36 @@ mod tests {
 
     #[test]
     fn a_failure_needs_the_expected_assertion() {
-        let output = "Failed Checks: historical end differs\nVERIFICATION:- FAILED\n";
+        // Kani 0.68.0 quotes a literal assertion message, as in its own
+        // tests/expected/function-contract/modifies/expr_replace_fail.expected.
+        let output = "Failed Checks: \"historical end differs\"\nVERIFICATION:- FAILED\n";
         assert!(rejected(output, "historical end differs"));
         assert!(!rejected(output, "frame list differs"));
         assert!(!rejected("error: could not compile", "historical end differs"));
+    }
+
+    #[test]
+    fn only_a_recorded_and_staged_kani_is_started() {
+        let root = env::temp_dir().join(format!("kani-gate-{}", std::process::id()));
+        let (bin, home) = (root.join("bin"), root.join("home"));
+        fs::create_dir_all(&bin).unwrap();
+        fs::write(bin.join("kani"), "").unwrap();
+        let record = |version: &str| {
+            let line = format!("\"kani-verifier {version} (registry+x)\" = [\"kani\"]\n");
+            fs::write(root.join(".crates.toml"), format!("[v1]\n{line}")).unwrap();
+        };
+        let found = || pinned_kani(bin.as_os_str(), &home).is_ok();
+
+        record(VERSION);
+        assert!(!found(), "without a bundle the launcher would download one");
+        fs::create_dir_all(home.join(format!("kani-{VERSION}"))).unwrap();
+        assert!(found());
+        // Another launcher downloads its own bundle beside the staged one.
+        record("0.67.0");
+        assert!(!found());
+        fs::remove_file(root.join(".crates.toml")).unwrap();
+        assert!(!found());
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
