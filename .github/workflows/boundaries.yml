@@ -46,7 +46,7 @@ jobs:
           cargo build --locked --bins
       - name: Check the read-only release evidence reader
         run: |
-          cargo test --locked --bins
+          cargo test --locked --lib --bins
           target/debug/wav-guard --controls
           target/debug/detection-autograd-claims --controls
           target/debug/metric-state-claims --controls

@@ -1,13 +1,12 @@
 //! Read a verifier revision's hosted proof checks or full development-wheel ODAQ study.
-use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
-use serde_json::{Map, Number, Value, json};
+use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt;
 use std::fs;
 use std::io::Read;
 use std::process::{Command, ExitCode, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
+use verify2fmodel::json::parse_unique_str;
 
 mod cuda_matrix;
 mod required_steps;
@@ -172,113 +171,8 @@ fn github(path: &str, raw: bool) -> Evidence<String> {
     }
 }
 
-struct UniqueValue(Value);
-
-impl<'de> Deserialize<'de> for UniqueValue {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        struct UniqueVisitor;
-
-        impl<'de> Visitor<'de> for UniqueVisitor {
-            type Value = UniqueValue;
-
-            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-                formatter.write_str("a JSON value without duplicate object keys")
-            }
-
-            fn visit_bool<E>(self, v: bool) -> Result<Self::Value, E>
-            where
-                E: de::Error,
-            {
-                Ok(UniqueValue(Value::Bool(v)))
-            }
-
-            fn visit_i64<E>(self, v: i64) -> Result<Self::Value, E>
-            where
-                E: de::Error,
-            {
-                Ok(UniqueValue(Value::Number(Number::from(v))))
-            }
-
-            fn visit_u64<E>(self, v: u64) -> Result<Self::Value, E>
-            where
-                E: de::Error,
-            {
-                Ok(UniqueValue(Value::Number(Number::from(v))))
-            }
-
-            fn visit_f64<E>(self, v: f64) -> Result<Self::Value, E>
-            where
-                E: de::Error,
-            {
-                Number::from_f64(v)
-                    .map(|n| UniqueValue(Value::Number(n)))
-                    .ok_or_else(|| E::custom("non-finite JSON number"))
-            }
-
-            fn visit_str<E>(self, v: &str) -> Result<Self::Value, E>
-            where
-                E: de::Error,
-            {
-                Ok(UniqueValue(Value::String(v.to_owned())))
-            }
-
-            fn visit_string<E>(self, v: String) -> Result<Self::Value, E>
-            where
-                E: de::Error,
-            {
-                Ok(UniqueValue(Value::String(v)))
-            }
-
-            fn visit_none<E>(self) -> Result<Self::Value, E>
-            where
-                E: de::Error,
-            {
-                Ok(UniqueValue(Value::Null))
-            }
-
-            fn visit_unit<E>(self) -> Result<Self::Value, E>
-            where
-                E: de::Error,
-            {
-                Ok(UniqueValue(Value::Null))
-            }
-
-            fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
-            where
-                A: SeqAccess<'de>,
-            {
-                let mut values = Vec::new();
-                while let Some(elem) = seq.next_element::<UniqueValue>()? {
-                    values.push(elem.0);
-                }
-                Ok(UniqueValue(Value::Array(values)))
-            }
-
-            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
-            where
-                A: MapAccess<'de>,
-            {
-                let mut fields = Map::new();
-                while let Some((key, value)) = map.next_entry::<String, UniqueValue>()? {
-                    if fields.insert(key, value.0).is_some() {
-                        return Err(de::Error::custom("duplicate JSON key"));
-                    }
-                }
-                Ok(UniqueValue(Value::Object(fields)))
-            }
-        }
-
-        deserializer.deserialize_any(UniqueVisitor)
-    }
-}
-
 fn json(text: &str) -> Evidence<Value> {
-    serde_json::from_str::<UniqueValue>(text)
-        .map(|value| value.0)
-        .map_err(|_| "JSONDecodeError")
+    parse_unique_str(text).map_err(|_| "JSONDecodeError")
 }
 
 // Missing keys must block the read. Value indexing would silently return null.

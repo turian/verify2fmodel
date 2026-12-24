@@ -35,15 +35,20 @@ nor a hardcoded copy of the frozen historical `0.9.1` record.
 `cargo test --locked --bins` fails within milliseconds on any change to the
 release-path McGill pin, on any newer release record that uses an updated Octave
 or `ffmpeg` runtime, and on any bump to `pins.json` without a matching update to
-`characterization-summary.json`. A forward re-pin that updates both `pins.json`
-and `characterization-summary.json` passes.
+`characterization-summary.json`. A forward re-pin updates both `pins.json`
+and `characterization-summary.json`; an Octave re-pin ahead of a release also
+names the newest record in `OCTAVE_BEFORE_PINS`, described below.
+
+The newest record's trial, distinct-pair and retained-frame counts must also
+equal those in the summary's ODAQ band-probability receipt.
 
 We also reject a newest record made with an older Octave or `ffmpeg` than the
 pins, with two exact exceptions in [claims.rs](claims.rs).
 
 - `STAGED_FFMPEG` names FFmpeg 6.1.1, which decoded the pinned ODAQ stage. The
   record copies that banner from the stage manifest, so we accept it only
-  together with the pinned manifest digest.
+  together with the pinned manifest digest, and we reject any other banner
+  beside that digest.
 - `OCTAVE_BEFORE_PINS` is empty. When we re-pin Octave ahead of a release, we
   name the newest existing record and its Octave banner there.
 

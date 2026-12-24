@@ -1,10 +1,10 @@
 //! Validate the shared pins before exporting them or installing Lean on a hosted runner.
 use serde::Deserialize;
-use serde_json::Value;
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::{env, fs};
+use verify2fmodel::json::parse_unique_value;
 
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -165,7 +165,11 @@ fn check_backend(lean: &Lean) -> Result {
     {
         return Err("unexpected backend Lean toolchain".into());
     }
-    let manifest: Value = serde_json::from_slice(&fs::read(backend.join("lake-manifest.json"))?)?;
+    check_mathlib(&fs::read(backend.join("lake-manifest.json"))?, lean)
+}
+
+fn check_mathlib(manifest: &[u8], lean: &Lean) -> Result {
+    let manifest = parse_unique_value(manifest)?;
     let mut mathlib = manifest["packages"]
         .as_array()
         .ok_or("missing Lake packages")?
@@ -214,4 +218,17 @@ fn validate_before_writing_runner_variables() {
     pins.validate(model).unwrap();
     pins.lean.linux_x86_64_sha256.pop();
     assert!(pins.validate(model).is_err());
+}
+
+#[test]
+fn backend_manifest_names_the_pinned_mathlib_once() {
+    let pins: Pins = toml::from_str(include_str!("../extraction.toml")).unwrap();
+    let manifest = |fields: &str| format!(r#"{{"packages":[{{"name":"mathlib",{fields}}}]}}"#);
+    let check = |fields: &str| check_mathlib(manifest(fields).as_bytes(), &pins.lean);
+    let good = format!(r#""rev":"{}""#, pins.lean.mathlib_revision);
+    let other = format!(r#""rev":"{}""#, "0".repeat(40));
+    check(&good).unwrap();
+    assert!(check(&other).is_err());
+    let err = check(&format!("{good},{good}")).unwrap_err().to_string();
+    assert!(err.contains("duplicate JSON key"), "{err}");
 }
