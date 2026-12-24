@@ -143,10 +143,18 @@ fn require_full_charon_revision_and_version() {
 
 #[test]
 fn clears_stale_lean_files_before_regeneration() {
-    let root = env::temp_dir().join(format!("verify2fmodel-extract-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&root);
+    // `create_dir` refuses a path that exists, so the test uses only its own directory.
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let root = env::temp_dir().join(format!(
+        "verify2fmodel-extract-{}-{nonce}",
+        std::process::id()
+    ));
+    fs::create_dir(&root).unwrap();
     let nested = root.join("nested");
-    fs::create_dir_all(&nested).unwrap();
+    fs::create_dir(&nested).unwrap();
     fs::write(root.join("Stale.lean"), "-- stale\n").unwrap();
     fs::write(nested.join("Old.lean"), "-- old\n").unwrap();
     fs::write(root.join("keep.txt"), "keep\n").unwrap();
