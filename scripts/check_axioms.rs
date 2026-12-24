@@ -22,6 +22,7 @@ const MODEL: &str = "formal/lean/Model.lean";
 const STATEMENT_CHECKS: &str = "formal/lean/StatementChecks.lean";
 const CHALLENGE: &str = "Challenge.lean";
 const REPLAY: &str = "formal/replay/Replay.lean";
+const WHEEL_MODEL: &str = "formal/replay/WheelModel.lean";
 const GATE_REFINEMENT: &str = "formal/aeneas/GateRefinement.lean";
 const MAGNITUDE_REFINEMENT: &str = "formal/aeneas/MagnitudeRefinement.lean";
 const EQUALITY_MUTANT: &str = "formal/aeneas/EqualityMutant.lean";
@@ -414,7 +415,7 @@ const STATEMENT_CHECKS_SPEC: FileSpec = FileSpec {
     rename_probe: Some("shortMcGillActive"),
 };
 
-const FILE_SPECS: [FileSpec; 39] = [
+const FILE_SPECS: [FileSpec; 40] = [
     FileSpec {
         path: PCM_BOUNDS,
         public_theorems: PCM_BOUNDS_PUBLIC,
@@ -502,6 +503,13 @@ const FILE_SPECS: [FileSpec; 39] = [
     },
     FileSpec {
         path: REPLAY,
+        public_theorems: &[],
+        private_theorems: &[],
+        inline_prints: &[],
+        rename_probe: None,
+    },
+    FileSpec {
+        path: WHEEL_MODEL,
         public_theorems: &[],
         private_theorems: &[],
         inline_prints: &[],

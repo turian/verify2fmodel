@@ -2393,6 +2393,24 @@ fn check_original_fields(
     Ok(())
 }
 
+/// The score is flat above 32767/32768. Releases 0.9.2 to 0.9.6 passed an inward gradient
+/// there. Later ones must return the derivative of the score, which is zero.
+/// https://github.com/turian/torch2fmodel/pull/579
+fn full_scale_verdict(version: &str) -> Verdict {
+    match version {
+        "0.9.2" | "0.9.3" | "0.9.4" | "0.9.5" | "0.9.6" => Verdict::Mismatch,
+        _ => Verdict::Agreement,
+    }
+}
+
+fn check_full_scale_gradient(version: &str, gradient: f64) -> Result<(), String> {
+    let zero = gradient == 0.0;
+    if zero == (full_scale_verdict(version) == Verdict::Agreement) {
+        return Ok(());
+    }
+    Err(format!("full-scale gradient {gradient} is wrong for torch2fmodel {version}"))
+}
+
 fn check_directional_case(
     obs: &DirectionalSweepObs,
     reference: &[f64],
@@ -2766,21 +2784,23 @@ pub fn check_observation_json(
         Verdict::Agreement,
     )?;
 
-    // Case 3: ste-clamp-surface-witness (Verdict::Mismatch on (32767/32768, 1] STE clamp)
+    // Case 3: ste-clamp-surface-witness, a sample in (32767/32768, 1]
     let CaseObs::DirectionalSweep(ste_sweep) = &obs.results[2] else {
         return Err("case 2 must be directional_sweep".into());
     };
     if ste_sweep.id != "ste-clamp-surface-witness" {
         return Err(format!("case 2 id mismatch: {:?}", ste_sweep.id));
     }
-    let (ste_probe, _, _) = check_directional_case(
+    let ste_verdict = full_scale_verdict(&obs.torch2fmodel_version);
+    let (ste_probe, ste_gradient, _) = check_directional_case(
         ste_sweep,
         &inp.mono_ref,
         &inp.ste_est,
         &inp.ste_dir,
         false,
-        Verdict::Mismatch,
+        ste_verdict,
     )?;
+    check_full_scale_gradient(&obs.torch2fmodel_version, ste_gradient[inp.ste_index])?;
     if ste_probe.original.branch.ste_clamped_indices != vec![inp.ste_index] {
         return Err(format!(
             "ste-clamp-surface-witness expected ste_clamped_indices=[{}], got {:?}",
@@ -2844,7 +2864,7 @@ pub fn check_observation_json(
     }
 
     Ok(format!(
-        "PASS waveform-gradient-claims ({}, torch2fmodel {}, score={:.4}, descent_delta={:.4e}, predicted_delta={:.4e}, AvgModDiff1B_L2_share={:.2}%, ADBB_L2_share={:.2}%, AvgModDiff1B_dir_share={:.2}%, ADBB_dir_share={:.2}%, decomp_residual_peak={:.2e}, ste_witness=MISMATCH, chunk_parity=[16,7,1], isolation=[mono 2x2, stereo staggered 26/30], stereo_pooling=AGREEMENT, clipped_ceiling=AGREEMENT, trunc_db[3014]=19->20)",
+        "PASS waveform-gradient-claims ({}, torch2fmodel {}, score={:.4}, descent_delta={:.4e}, predicted_delta={:.4e}, AvgModDiff1B_L2_share={:.2}%, ADBB_L2_share={:.2}%, AvgModDiff1B_dir_share={:.2}%, ADBB_dir_share={:.2}%, decomp_residual_peak={:.2e}, ste_witness={}, chunk_parity=[16,7,1], isolation=[mono 2x2, stereo staggered 26/30], stereo_pooling=AGREEMENT, clipped_ceiling=AGREEMENT, trunc_db[3014]=19->20)",
         PROTOCOL_ID,
         obs.torch2fmodel_version,
         mono_probe.original.score,
@@ -2855,6 +2875,7 @@ pub fn check_observation_json(
         100.0 * share.mod_directional_share,
         100.0 * share.adb_directional_share,
         share.reconstruction_peak,
+        if ste_verdict == Verdict::Mismatch { "MISMATCH" } else { "AGREEMENT" },
     ))
 }
 
@@ -3600,6 +3621,18 @@ pub fn run_planted_controls() -> Result<usize, String> {
         &mut caught,
     )?;
 
+    // Full-scale gradients: each version accepts only its own behavior.
+    check_full_scale_gradient(CURRENT_VERSION, -0.01)?;
+    check_full_scale_gradient("0.9.7", 0.0)?;
+    for (version, gradient) in [("0.9.7", -0.01), ("0.9.7", f64::NAN), (PINNED_VERSION, 0.0), (CURRENT_VERSION, 0.0)] {
+        expect_control_err(
+            "full_scale_gradient",
+            check_full_scale_gradient(version, gradient),
+            "full-scale gradient",
+            &mut caught,
+        )?;
+    }
+
     // 11. Provenance pinning controls (version, wheel, observer, sibling installation.py, self-reported JSON).
     let good_prov = ProvenanceInput {
         wheel_sha256: Some(PINNED_WHEEL_SHA256.into()),
@@ -4229,7 +4262,7 @@ mod tests {
     #[test]
     fn planted_controls_all_fail_verifier() {
         let count = run_planted_controls().expect("all planted controls should fail verifier");
-        assert_eq!(count, 118, "expected 118 planted controls, got {count}");
+        assert_eq!(count, 122, "expected 122 planted controls, got {count}");
     }
 
     #[test]
