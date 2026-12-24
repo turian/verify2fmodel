@@ -766,7 +766,7 @@ fn any_failed_lane_fails_the_check() {
 #[cfg(test)]
 const OTHER_INPUTS: [&str; 14] = [
     ".cargo",
-    ".gitattributes",
+    ":(glob)**/.gitattributes",
     ".github/stage-bubblewrap.rs",
     ".github/workflows/boundaries.yml",
     "Cargo.lock",
@@ -780,9 +780,10 @@ const OTHER_INPUTS: [&str; 14] = [
     "src/json.rs",
     "src/lib.rs",
 ];
-// Absent today. Adding one can change the build, so it must replay.
+// Absent today, and the pathspec matches .gitattributes at any depth. Adding one can change
+// the build, so it must replay.
 #[cfg(test)]
-const ADDABLE: [&str; 4] = [".cargo", ".gitattributes", "build.rs", "rust-toolchain"];
+const ADDABLE: [&str; 4] = [".cargo", ":(glob)**/.gitattributes", "build.rs", "rust-toolchain"];
 
 // The source modules a replay binary imports from our library are inputs too.
 #[test]
@@ -871,8 +872,10 @@ fn only_unrelated_pull_requests_skip_the_replay() {
     git(&["mv", "Challenge.lean", "moved.md"]);
     git(&["commit", "-qm", "move an input away"]);
     assert!(ran("pull_request"));
-    fs::create_dir(repo.join(".cargo")).unwrap();
-    for path in [".cargo/config.toml", ".gitattributes", "build.rs", "rust-toolchain"] {
+    for dir in [".cargo", "src"] {
+        fs::create_dir(repo.join(dir)).unwrap();
+    }
+    for path in [".cargo/config.toml", ".gitattributes", "src/.gitattributes", "build.rs", "rust-toolchain"] {
         commit(path, "added");
         assert!(ran("pull_request"), "{path}");
     }
