@@ -11,6 +11,7 @@ on:
       - verification/weighted_derivatives.rs
       - verification/metric_state.rs
       - verification/observation_input.rs
+      - verification/records.rs
       - verification/waveform_gradient.rs
       - verification/waveform_sweeps.rs
       - src/bin/waveform-gradient-claims.rs

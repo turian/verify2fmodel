@@ -73,7 +73,7 @@ import Model
 #check @GradientBranch.temporal_gap
 #check @GradientBranch.modulation_difference
 #check @MetricState.checked_int64_add_precondition
-#check @MetricState.metric_state_checked_addition_contract
+#check @MetricState.metric_state_consistency_preserved
 
 example : FirstSlice.PcmBounds.fiveSampleHit 40 40 40 40 40 = false := by decide
 example : FirstSlice.PcmBounds.fiveSampleHit 40 40 40 40 41 = true := by decide

@@ -938,6 +938,15 @@ fn with_scalar(row: &Value) -> Result<Value> {
     Ok(result)
 }
 
+// JSON value equality treats -0.0 as 0.0. The written text keeps the sign.
+fn identical(a: &Actual, b: &Actual) -> bool {
+    a.len() == b.len()
+        && a.iter().all(|(id, row)| {
+            b.get(id)
+                .is_some_and(|other| row.to_string() == other.to_string())
+        })
+}
+
 fn synthetic(mut observer: Observer) -> Result<()> {
     observer.send(json!({"synthetic":true}))?;
     let info = parse_info(&observer.read_line()?, &SYNTHETIC_INFO_FIELDS)?;
@@ -958,11 +967,11 @@ fn synthetic(mut observer: Observer) -> Result<()> {
         "synthetic coverage",
     )?;
     let (warm, _, _) = measure(&mut observer, pairs, all, 1)?;
-    require(warm == baseline, "synthetic warmup equivalence")?;
+    require(identical(&warm, &baseline), "synthetic warmup equivalence")?;
     let mut times = [Vec::new(), Vec::new()];
     for passes in [2, 1, 1, 2, 2, 1, 1, 2] {
         let (actual, _, seconds) = measure(&mut observer, pairs, all, passes)?;
-        require(actual == baseline, "synthetic replay equivalence")?;
+        require(identical(&actual, &baseline), "synthetic replay equivalence")?;
         times[passes - 1].push(seconds);
     }
     let (before, live, _) = measure(&mut observer, pairs, all, 1)?;
@@ -985,7 +994,7 @@ fn synthetic(mut observer: Observer) -> Result<()> {
     rejected(cpu_summary(pairs, &regrouped, false), "raw")?;
     faults(&mut observer, pairs, &live)?;
     require(
-        measure(&mut observer, pairs, all, 1)?.0 == baseline,
+        identical(&measure(&mut observer, pairs, all, 1)?.0, &baseline),
         "restored replay",
     )?;
     observer.finish()?;

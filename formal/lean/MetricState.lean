@@ -19,9 +19,7 @@ We formalize:
   `total = 0 → sumScaled = 0`, any positive sum with `total = 0` violates the
   invariant (preventing `+inf` instead of documented `NaN` from `compute()`),
   and combining two consistent states preserves consistency and strict count
-  positivity;
-- `metric_state_checked_addition_contract`: combined contract pairing the
-  checked `int64` addition bounds and zero-count consistency invariant.
+  positivity.
 -/
 namespace MetricState
 
@@ -83,26 +81,8 @@ theorem metric_state_consistency_preserved (s1 t1 s2 t2 : Nat)
   have hmono : 0 < t1 → 0 < t1 + t2 := fun ht => by omega
   exact ⟨hzero, hpos_rej, hdich, hpres, hmono⟩
 
-theorem metric_state_checked_addition_contract (cur inc s1 t1 s2 t2 : Nat)
-    (hcur : cur ≤ int64Max) (hinc : inc ≤ int64Max)
-    (h1 : stateConsistent s1 t1) (h2 : stateConsistent s2 t2) :
-    ((cur + inc ≤ int64Max ↔ cur ≤ int64Max - inc) ∧
-     (cur + inc ≤ int64Max ↔ inc ≤ int64Max - cur) ∧
-     (int64Max - inc < cur → int64Max < cur + inc) ∧
-     (cur = int64Max → 0 < inc → int64Max < cur + inc) ∧
-     (cur = inc → int64Max / 2 < cur → int64Max < cur + inc) ∧
-     2 ^ 63 = int64Max + 1) ∧
-    (stateConsistent 0 0 ∧
-     (0 < s1 → ¬ stateConsistent s1 0) ∧
-     ((t1 = 0 ∧ s1 = 0) ∨ 0 < t1) ∧
-     stateConsistent (s1 + s2) (t1 + t2) ∧
-     (0 < t1 → 0 < t1 + t2)) :=
-  ⟨checked_int64_add_precondition cur inc hcur hinc,
-   metric_state_consistency_preserved s1 t1 s2 t2 h1 h2⟩
-
 #print axioms checked_int64_add_precondition
 #print axioms metric_state_consistency_preserved
-#print axioms metric_state_checked_addition_contract
 #print axioms metric_rank_prefix_bound
 
 end MetricState

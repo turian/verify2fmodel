@@ -38,19 +38,6 @@ theorem shared_edge (l r a cut b : Int) (left : a ≤ cut) (right : cut ≤ b) :
   unfold intersectionTicks
   omega
 
-/-- Exact integer identities for the four Table 6 band-edge witness rows comparing
-the historical McGill table edges against the alternate printed ITU edges. -/
-theorem edge_witnesses_exact :
-    binNumerator 40 (4 * 893091) (4 * 933113) = 29327 ∧
-    binNumerator 40 (4 * 893091) (4 * 933119) = 29351 ∧
-    binNumerator 164 (4 * 3853817) (4 * 3995399) = 6607 ∧
-    binNumerator 164 (4 * 3853348) (4 * 3995399) = 8483 ∧
-    binNumerator 197 (4 * 4452890) (4 * 4643482) = 93750 ∧
-    binNumerator 197 (4 * 4452890) (4 * 4616482) = 44053 ∧
-    binNumerator 198 (4 * 4452890) (4 * 4643482) = 58303 ∧
-    binNumerator 198 (4 * 4452890) (4 * 4616482) = 0 := by
-  decide +kernel
-
 /-- Render exact numerators in the same order as the four rows in `band-edges.tsv`.
 Frequencies in the historical and alternate table are integer millihertz. -/
 def edgeRow (bin band : Nat) (lo hi newLo newHi : Int) : String :=
@@ -72,7 +59,6 @@ theorem edge_witnesses : edgeRows = (include_str "band-edges.tsv") := by
 #print axioms numerator_bounds
 #print axioms disjoint_zero
 #print axioms shared_edge
-#print axioms edge_witnesses_exact
 #print axioms edge_witnesses
 
 end BandGeometry

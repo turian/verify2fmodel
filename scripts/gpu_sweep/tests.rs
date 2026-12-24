@@ -155,3 +155,20 @@ fn stale_product_and_unverified_reuse_are_not_accepted() {
     args.push("--reuse".into());
     assert!(matches!(run(&args),Err(Blocked(reason)) if reason.contains("arguments")));
 }
+
+#[test]
+fn a_positional_index_is_not_evidence() {
+    let bundle = Bundle::new();
+    let mut args = bundle.args();
+    // The named index passes its reader and stops at the missing observations.
+    assert_ne!(run(&args), Err(Blocked("invalid sweep index".into())));
+    let index = &bundle.index;
+    let data = serde_json::to_vec(&serde_json::json!([
+        index.schema, index.product, index.wheel_sha256, index.observer_commit, index.files
+    ]))
+    .unwrap();
+    assert!(serde_json::from_slice::<Index>(&data).is_ok());
+    fs::write(bundle.dir.join("sweep.json"), &data).unwrap();
+    args[1] = digest(&data);
+    assert_eq!(run(&args), Err(Blocked("invalid sweep index".into())));
+}

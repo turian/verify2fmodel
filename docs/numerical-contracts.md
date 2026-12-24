@@ -91,9 +91,10 @@ compiler or source-equivalence claim.
 
 The negative coefficient of ADB reverses the endpoints, and clipping
 preserves their order. We recover a numeric ADB input with a point
-interval. For rounding, we certify an answer only if a closed subinterval
-of its rounding bin contains the whole enclosure. The rounding function
-and its treatment of bin boundaries are explicit hypotheses.
+interval. For rounding, `rounding_bin` carries a supplied bin rule over to
+an enclosure that lies inside the bin. The bin rule, the rounding function
+and its treatment of boundaries are hypotheses. We have not discharged them
+for a compiled rounding function, so this theorem certifies no computed score.
 For the [spectrum interface](https://github.com/turian/torch2fmodel/blob/95d8be291ab04e21fb3537c4ced9b7a5f407d3e1/research/publications-only/PaperSpectrum.lean#L80-L99),
 we show that real zero and cosine laws make both Hann endpoint samples
 vanish, regardless of frame or input. We make no claim about a rounded FFT.

@@ -100,6 +100,8 @@ implementation selects and how it processes them.
   accepts a five-sample window exactly when the magnitudes sum to more than 200.
   The proof covers all 2⁸⁰ PCM16 windows. Changing `>` to `>=`
   [broke the proof](docs/omnibus.md#the-extracted-five-sample-gate).
+  This covers one window's decision. [Which windows a scan visits](docs/scanner.md)
+  and which frames are retained need separate evidence.
 
 ### Known limitations of torch2fmodel
 

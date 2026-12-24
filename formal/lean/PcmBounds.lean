@@ -207,53 +207,6 @@ theorem starts_head_none_iff (r : Reference) :
 
 theorem signedMinimum : magnitude (-32768) = 32768 := by decide
 
-/-- Both individual sums equal 200. Pooling channels or admitting equality would accept. -/
-theorem thresholdEquality : bounds (List.replicate 5 (-40, -40)) = none := by decide
-
-/-- The right channel alone exceeds 200 by one unit. -/
-theorem rightChannelHit : bounds ((0, -41) :: List.replicate 4 (0, -40)) = some (0, 4) := by
-  decide
-
-theorem incompleteWindow : bounds (List.replicate 4 (0, -32768)) = none := by decide
-
-/-- At index 6 the impulse lies in five complete windows, starting at indices 2 through 6. -/
-def impulse : Reference := List.replicate 6 (0, 0) ++ [(0, -201)] ++ List.replicate 6 (0, 0)
-
-theorem impulseStarts : starts impulse = [2, 3, 4, 5, 6] := by decide
-theorem impulseBounds : bounds impulse = some (2, 10) := by decide
-
-/-- After at least four silent samples, the first complete window containing a
-left-channel 201 ends at that sample. The later samples can be arbitrary. -/
-private theorem firstWindow_before201 (n : Nat) (tail : Reference) :
-    FirstWindow (List.replicate (n + 4) (0, 0) ++ ((201, 0) :: tail)) n := by
-  induction n with
-  | zero =>
-    apply (firstWindow_zero _).2
-    rfl
-  | succ n ih =>
-    rw [show n + 1 + 4 = (n + 4) + 1 by omega, List.replicate_succ,
-      List.cons_append, firstWindow_succ]
-    refine ⟨?_, ih⟩
-    change qualifies ((0, 0) :: (List.replicate n.succ.succ.succ.succ (0, 0) ++
-      ((201, 0) :: tail))) = false
-    rw [List.replicate_succ, List.replicate_succ, List.replicate_succ, List.replicate_succ] <;> rfl
-
-private def silentHopTail : Reference := List.replicate 1019 (0, 0)
-
-private def beforeLoud (silent : Nat) (tail : Reference) : Reference :=
-  List.replicate silent (0, 0) ++ ((201, 0) :: tail)
-
-/-- A 2048-sample reference with 201 at 1024–1028 first qualifies four samples before 1024. -/
-theorem five201At1024 :
-    (starts (beforeLoud 1024 (List.replicate 4 (201, 0) ++ silentHopTail))).head? = some 1020 :=
-  (starts_head_some_iff _ _).2
-    (firstWindow_before201 1020 (List.replicate 4 (201, 0) ++ silentHopTail))
-
-/-- Moving the first 201 to 1028 puts the first qualifying window exactly at the hop. -/
-theorem single201At1028 :
-    (starts (beforeLoud 1028 silentHopTail)).head? = some 1024 :=
-  (starts_head_some_iff _ _).2 (firstWindow_before201 1024 silentHopTail)
-
 #print axioms qualifies_exchange
 #print axioms starts_exchange
 #print axioms bounds_exchange
@@ -261,12 +214,5 @@ theorem single201At1028 :
 #print axioms starts_head_some_iff
 #print axioms starts_head_none_iff
 #print axioms signedMinimum
-#print axioms thresholdEquality
-#print axioms rightChannelHit
-#print axioms incompleteWindow
-#print axioms impulseStarts
-#print axioms impulseBounds
-#print axioms five201At1024
-#print axioms single201At1028
 
 end FirstSlice.PcmBounds

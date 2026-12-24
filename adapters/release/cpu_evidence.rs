@@ -256,4 +256,83 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn each_cpu_evidence_rule_rejects_its_own_false_record() {
+        for patch in 0..=4 {
+            let path = format!("results/torch2fmodel/0.9.{patch}/evidence.json");
+            let record: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+            let cpu = &record["reference_cpu"];
+            validate(cpu).unwrap();
+            let reject = |changes: &[(&str, Value)], reason: &str| {
+                let mut changed = cpu.clone();
+                for (path, value) in changes {
+                    *changed.pointer_mut(path).unwrap() = value.clone();
+                }
+                assert_eq!(validate(&changed).unwrap_err(), reason, "0.9.{patch} {changes:?}");
+            };
+            let row = "/gradient_diagnostics/4";
+            let at = |path: &str| format!("{row}/{path}");
+
+            // A wrong batch gradient whose recorded error is honest but not counted.
+            let scalar = number(cpu.pointer(&at("gradients/raw/scalar")).unwrap()).unwrap();
+            let batch = scalar + 1e-3;
+            reject(
+                &[
+                    (&at("gradients/raw/batch"), json!(batch)),
+                    (&at("gradients/raw/max_abs"), json!((scalar - batch).abs())),
+                ],
+                "inconsistent asymmetric CPU gradient for raw",
+            );
+            // An error within budget that disagrees with its own operands.
+            reject(
+                &[(&at("gradients/raw/max_abs"), json!(5e-11))],
+                "inconsistent asymmetric CPU gradient for raw",
+            );
+            let adb = number(cpu.pointer(&at("scalar/ADBB")).unwrap()).unwrap();
+            reject(
+                &[(&at("batch/ADBB"), json!(adb + 1e-6))],
+                "inconsistent asymmetric CPU gradient for ADBB",
+            );
+            reject(
+                &[(&at("gradients/AvgModDiff1B/failed"), json!(1))],
+                "inconsistent asymmetric CPU gradient for AvgModDiff1B",
+            );
+            // Clipping has no useful gradient outside the open interval.
+            for raw in [-1.0, 101.0] {
+                reject(
+                    &[(&at("scalar/raw"), json!(raw)), (&at("batch/raw"), json!(raw))],
+                    "expected interior CPU score",
+                );
+            }
+            // The archived sweeps have one unstable step. A second leaves too few.
+            reject(
+                &[
+                    (
+                        "/scalar_gradient/sweep/1/changes",
+                        json!({"minus":{"winner":1}, "plus":{}}),
+                    ),
+                    ("/scalar_gradient/sweep/1/stable", json!(false)),
+                ],
+                "need two stable CPU steps",
+            );
+            for (path, wrong, reason) in [
+                ("4/device", json!("cuda"), "CPU gradient fixture"),
+                ("2/device", json!("cuda"), "CPU gradient fault controls"),
+                ("3/device", json!("cuda"), "CPU carried-state probe"),
+                (
+                    "3/cross_chunk/1/neighbor_nonzero",
+                    json!(1),
+                    "CPU carried-state detached control",
+                ),
+                (
+                    "3/cross_chunk/1/scores",
+                    json!([[0.0, 0.0], [0.0, 0.0]]),
+                    "CPU carried-state detached control",
+                ),
+            ] {
+                reject(&[(&format!("/gradient_diagnostics/{path}"), wrong)], reason);
+            }
+        }
+    }
 }

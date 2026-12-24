@@ -124,7 +124,7 @@ statements against separately written statements in
 
 - [`PcmBounds.lean`](../formal/lean/PcmBounds.lean), including
   `fiveMagnitudeSum_le`, stereo channel-exchange symmetry, first-window
-  characterizations and concrete boundary witnesses.
+  characterizations and the signed-minimum magnitude.
 - [`ReverseEndpoint.lean`](../formal/lean/ReverseEndpoint.lean), with
   unconditional correctness and stereo channel-exchange symmetry.
 - [`EndpointBridge.lean`](../formal/lean/EndpointBridge.lean), with last-window and
@@ -140,9 +140,9 @@ statements against separately written statements in
   numerator witnesses against [`band-edges.tsv`](../formal/lean/band-edges.tsv).
   We cross-check these against `BANDS_HZ` and `BS1387_TABLE6_HZ` in
   [`constant_tables.rs`](../verification/constant_tables.rs), with planted-mistake
-  negative controls on both `band-edges.tsv` and `edge_witnesses_exact`.
+  negative controls on both `band-edges.tsv` and a band edge in the Lean source.
 - [`BoundsSpec.lean`](../formal/lean/BoundsSpec.lean), with block-candidate list
-  stability and delayed right-channel preservation.
+  stability. Later blocks cannot change a start already found.
 - [`WeightedMean.lean`](../formal/lean/WeightedMean.lean), with the exact rational
   weighted-mean constant-slice zero weight derivative and canceling
   opposing-terms JVP stability for
@@ -163,11 +163,10 @@ statements against separately written statements in
   [the triangle witness](https://github.com/turian/verify2fmodel/issues/162)
   separately from binary64 rounding.
 
-The two private-helper examples
-(`five201At1024` and `single201At1028`) remain outside Comparator because their
-statements name module-private definitions. We still verify their `#print axioms`
-reports in [`scripts/check_axioms.rs`](../scripts/check_axioms.rs) (`PCM_BOUNDS_PUBLIC`
-in the `Model` driver).
+Every public theorem in `Model` is a Comparator target. We keep a fixed example
+there when it shows a bound is tight or supports a control. We check the other
+boundary examples in the [Rust tests](../formal/rust/tests) and
+[`StatementChecks.lean`](../formal/lean/StatementChecks.lean).
 
 We use [Rust 1.100.1](../rust-toolchain.toml) for the boundary examples and
 [Lean 4.36.0](../lean-toolchain) for the model. The [hosted script](../scripts/check_statement.rs)
@@ -188,7 +187,7 @@ kernels and reports how many of the following weakenings it rejected.
 
 - `a = b` added to `fiveMagnitudeSum_le` (`PcmBounds`).
 - `r ≠ []` added to `bounds_exchange` (`PcmBounds`).
-- `l = r` added to `reverse_correct` (`ReverseEndpoint`).
+- `l = r` added to `reverse_correct_any_length` (`ReverseEndpoint`).
 - `r ≠ []` added to `bounds_snd_eq_upper` (`EndpointBridge`).
 - `wrapping_i16_abs_of_min_fails_activity` replaced with `True` (`PcmSaturation`).
 - `left = right` added to `onset_delay` (`McGillBlock`).
@@ -196,7 +195,7 @@ kernels and reports how many of the following weakenings it rejected.
 - `l ≤ r` added to `shared_edge` (`BandGeometry`).
 - `pre ≠ []` added to `laterBlocksPreserveStart` (`BoundsSpec`).
 - `d = c` added to `canceling_opposing_jvp_zero` (`WeightedMean`).
-- `cur = inc` added to `metric_state_checked_addition_contract` (`MetricState`).
+- `cur = inc` added to `checked_int64_add_precondition` (`MetricState`).
 - `counts.length = 1` added to `metric_rank_prefix_bound` (`MetricState`).
 - `re = im` added to `polarity_invariant` (`SpectralPower`).
 - `frame_displacement` restricted to equal onsets, `detection_margin` to zero
@@ -221,8 +220,7 @@ We audit the JSON axiom reports with full names (`-Dpp.fullNames=true`) in
 [verify2fmodel#338](https://github.com/turian/verify2fmodel/pull/338)).
 The `Audited` line in the [boundary job](../.github/workflows/boundaries.yml)
 gives the total for that revision and separate counts for `Model`, `Challenge`
-and `StatementChecks`. This inventory includes the private-helper examples
-outside Comparator. The same line reports how many source files and escape
+and `StatementChecks`. The same line reports how many source files and escape
 forms we check. We compare every Lean source path in the repository with
 the files we audit. We skip Git metadata and the build directories listed
 in [`.gitignore`](../.gitignore). We reject symbolic links outside those
@@ -235,9 +233,9 @@ bindings in [`StatementChecks.lean`](../formal/lean/StatementChecks.lean).
 
 ### Where does the final active window end?
 
-For aligned decoded PCM16 stereo with at least five samples,
-[`reverse_correct`](../formal/lean/ReverseEndpoint.lean) states that the
-reverse scan returns the greatest inclusive end of any complete five-sample
+For aligned decoded PCM16 stereo of any length,
+[`reverse_correct_any_length`](../formal/lean/ReverseEndpoint.lean) states that the
+model's reverse scan returns the greatest inclusive end of any complete five-sample
 window whose magnitudes sum to more than 200 on either channel. If none
 qualifies it returns no endpoint. We distinguish absence from sample zero.
 
@@ -246,8 +244,10 @@ at opposite ends give a final sample of 8. Reflecting the forward rule
 gives 4. Both choices retain zero frames. The [hosted check](https://github.com/turian/verify2fmodel/actions/runs/49541470646/job/152531497259)
 rejected an exclusive endpoint of 9 in Rust and a weaker Lean theorem
 that assumed identical channels. All six kernel checks accepted the
-original and restored statements. We have not proved equivalence between
-this scan and the block traversal in Rust or the PyTorch implementation.
+original and restored statements. This theorem concerns a Lean model. We
+[prove the extracted publication end](scanner.md) separately. We test the
+historical backward block search in Rust and the installed PyTorch selector,
+and have proved neither equivalent to this scan.
 
 ### What the statements mean
 
@@ -256,7 +256,7 @@ statements without entering the Comparator challenge. The scan and its
 conclusion read only samples below `n`, and the fuel `n − 4` (which truncates
 to zero for `n ≤ 3`) keeps every evaluated window inside the reversed prefix,
 so truncated subtraction never applies to the reversed sample index `n − 1 − j`.
-The hypothesis `5 ≤ n` is redundant. With four or fewer samples both
+With four or fewer samples both
 publication models report no activity, while the McGill rule tests the sum of
 the available samples. Every hypothesis of the magnitude bound is necessary.
 The two-impulse onset grid includes a separate negative control for the
@@ -331,7 +331,7 @@ exactly when the sum of magnitudes exceeds 200 counts. The
 [gate theorem](../formal/aeneas/GateRefinement.lean) uses the
 [exact magnitude theorem](../formal/aeneas/MagnitudeRefinement.lean)
 and the model’s unbounded integer predicate. Its scope excludes decoding,
-partial windows, [scanner selection](https://github.com/turian/verify2fmodel/issues/4)
+partial windows, [which windows a scanner visits](scanner.md)
 and the [installed PyTorch gate](https://github.com/turian/verify2fmodel/issues/51).
 
 We [test the native gate](../formal/rust/tests/scalar.rs) at 199, 200, 201

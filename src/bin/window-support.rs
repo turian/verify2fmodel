@@ -1,8 +1,10 @@
 //! Supply PCM, then verify actual scalar CPU reads and inputs to the real FFT.
 #[path = "../../verification/spectral_samples.rs"]
 mod signals;
+#[path = "../../verification/records.rs"]
+mod records;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeSet, env, f64::consts::PI, fs::File, io::{BufRead, BufReader, Write},
@@ -13,14 +15,14 @@ const HOP: usize = 1024;
 const WIDTH: usize = 2048;
 type Result<T> = std::result::Result<T, String>;
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Call {
     samples: [Vec<f64>; 1],
     weighted: [[Vec<f64>; 1]; 1],
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Observation {
     reads: Vec<(String, usize, usize, isize, usize)>,
@@ -28,6 +30,12 @@ struct Observation {
     features: [[f64; 2]; 1],
     scores: [f64; 2],
     pcm: [String; 2],
+}
+
+/// The observer adds runtime details that we print but do not check.
+#[derive(Deserialize, Serialize)]
+struct Header {
+    wheel: String,
 }
 
 struct Case {
@@ -171,15 +179,16 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let mut child = Command::new(python).args(["-IB", &script, &wheel])
         .stdin(File::open(file)?).stdout(Stdio::piped()).spawn()?;
     let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
-    let header: serde_json::Value = serde_json::from_str(&lines.next().ok_or("missing identity")??)?;
-    if header["wheel"] != WHEEL { return Err("wrong wheel digest".into()); }
-    println!("Observed {header}");
+    let identity = lines.next().ok_or("missing identity")??;
+    let header: Header = records::decode(identity.as_bytes())?;
+    if header.wheel != WHEEL { return Err("wrong wheel digest".into()); }
+    println!("Observed {identity}");
     let saved: serde_json::Value = serde_json::from_str(include_str!("../../verification/frame_edges.json"))?;
     let mut base = None;
     let mut counts = [0usize; 5];
     let mut smallest = [f64::INFINITY; 3];
     for c in &cases {
-        let mut row: Observation = serde_json::from_str(&lines.next().ok_or("missing observation")??)?;
+        let mut row: Observation = records::decode(lines.next().ok_or("missing observation")??.as_bytes())?;
         let (all, stored) = check(c, &row).map_err(|e| format!("{}: {e}", c.label))?;
         if c.label == "dense 2048" { controls(c, &mut row)?; }
         if c.label.starts_with("baseline ") {
@@ -216,4 +225,25 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     println!("Smallest nonzero absolute differences (max feature, raw, clipped): {smallest:?}");
     println!("{} cases. Pulses, weighted, features changed, raw changed, clipped changed: {counts:?}", cases.len());
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn repeated_wheels_and_positional_transforms_are_not_evidence() {
+        let decode = |json: &str| records::decode::<Header>(json.as_bytes());
+        assert_eq!(decode(r#"{"wheel":"a","torch":"2"}"#).unwrap().wheel, "a");
+        let repeated = r#"{"wheel":"b","wheel":"a"}"#;
+        assert_eq!(serde_json::from_str::<serde_json::Value>(repeated).unwrap()["wheel"], "a");
+        assert!(decode(repeated).is_err());
+
+        let good = r#"{"reads":[["reference",0,0,0,2]],
+            "calls":[{"samples":[[1.0]],"weighted":[[[0.5]]]}],
+            "features":[[0.0,0.0]],"scores":[118.5,100.0],"pcm":["a","b"]}"#;
+        assert!(records::decode::<Observation>(good.as_bytes()).is_ok());
+        let bad = records::positional::<Observation>(good, "/calls/0", &["samples", "weighted"]);
+        assert!(records::decode::<Observation>(bad.as_bytes()).is_err());
+    }
 }

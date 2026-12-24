@@ -1757,6 +1757,15 @@ fn fake_synthetic_observer(
 }
 
 #[test]
+fn an_exact_replay_keeps_the_sign_of_zero() {
+    let row = |adb: f64| Actual::from([("DE_0".into(), json!({"batch": {"adb_b": adb}}))]);
+    assert!(identical(&row(0.0), &row(0.0)));
+    assert_eq!(row(0.0), row(-0.0));
+    assert!(!identical(&row(0.0), &row(-0.0)));
+    assert!(!identical(&row(0.0), &Actual::new()));
+}
+
+#[test]
 fn measure_rejected_report_faults_and_synthetic_harness_enforce_controls() {
     // rejected() checks exact error reason.
     assert!(rejected(Ok(()), "x").is_err());

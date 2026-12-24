@@ -95,15 +95,8 @@ private theorem scan_correct (l r : Channel) (n d k : Nat) (width : d + k + 4 = 
         (ih (d + 1) (by omega))
 
 /-- We return the greatest qualifying original-time inclusive end, or none
-exactly when no complete window on either channel exceeds 200 PCM counts. -/
-theorem reverse_correct (l r : Channel) (n : Nat) (h : 5 ≤ n) :
-    Correct l r n (upper l r n) := by
-  have ok := scan_correct l r n 0 (n - 4) (by omega)
-  rw [show n - 4 + 4 = n by omega] at ok
-  exact ok
-
-/-- The reverse scan is correct for every prefix length `n`, including `n ≤ 4`
-where no complete five-sample window exists and `upper` returns `none`. -/
+exactly when no complete window on either channel exceeds 200 PCM counts. This
+covers every prefix length `n`, including `n ≤ 4`, where no complete window exists. -/
 theorem reverse_correct_any_length (l r : Channel) (n : Nat) :
     Correct l r n (upper l r n) := by
   by_cases h : 5 ≤ n
@@ -165,7 +158,6 @@ theorem correct_exchange (l r : Channel) (n : Nat) (result : Option Nat) :
     · rintro ⟨hu, greatest⟩
       exact ⟨(elig u).2 hu, fun e he => greatest e ((elig e).1 he)⟩
 
-#print axioms reverse_correct
 #print axioms reverse_correct_any_length
 #print axioms hit_comm
 #print axioms scan_exchange

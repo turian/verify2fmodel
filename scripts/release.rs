@@ -10,6 +10,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 mod cuda_matrix;
+mod required_steps;
 
 const REPO: &str = "turian/verify2fmodel";
 const PASS: u8 = 0;
@@ -25,47 +26,48 @@ struct Workflow {
     file: &'static str,
     events: &'static [&'static str],
     jobs: &'static [&'static str],
-    steps: &'static [&'static str],
+    steps: Steps,
+}
+
+enum Steps {
+    Shared(&'static required_steps::Contract),
+    Fixed(&'static [&'static str]),
+}
+
+impl Workflow {
+    fn steps_at(&self, revision: &str) -> Vec<&'static str> {
+        match self.steps {
+            Steps::Shared(contract) => contract.steps_at(revision).collect(),
+            Steps::Fixed(names) => names.to_vec(),
+        }
+    }
 }
 
 const SUITE: Workflow = Workflow {
     scope: "suite",
-    file: "boundaries.yml",
+    file: required_steps::BOUNDARIES.file,
     events: &["push"],
-    jobs: &["boundaries"],
-    steps: &[
-        "Check the software citation and update policy",
-        "Check the read-only release evidence reader",
-        "Check the source context and repository export",
-        "Check detection and clipping margins in six pinned traces",
-        "Check the offline ODAQ comparison controls",
-        "Check Lake package metadata and independent consumer import",
-        "Check the source digests, Rust fixtures, Lean statements and threshold mutation",
-        "Replay the model and reject a weaker theorem in a clean sandbox",
-    ],
+    jobs: &[required_steps::BOUNDARIES.job],
+    steps: Steps::Shared(&required_steps::BOUNDARIES),
 };
+// A push that leaves the extraction inputs alone starts no run. The release
+// runbook then dispatches one on main, as we did for 0.9.1.
 const EXTRACTION: Workflow = Workflow {
     scope: "extraction",
-    file: "extraction.yml",
+    file: required_steps::EXTRACTION.file,
     events: &["push", "workflow_dispatch"],
-    jobs: &["Check the extracted PCM16 gate and its mutation in Lean"],
-    steps: &[
-        "Read the extraction pins separately from the core toolchains",
-        "Stage the paired Charon and Aeneas binaries",
-        "Check the compiler used by Charon",
-        "Build the release's Lean backend in the temporary directory",
-        "Replay the source, extraction, equality counterexample and restoration",
-    ],
+    jobs: &[required_steps::EXTRACTION.job],
+    steps: Steps::Shared(&required_steps::EXTRACTION),
 };
 const ODAQ: Workflow = Workflow {
     scope: "odaq-full",
     file: "odaq.yml",
     events: &["workflow_dispatch"],
     jobs: &["compare", "ODAQ original-driver comparison"],
-    steps: &[
+    steps: Steps::Fixed(&[
         "Fetch the original programs and stage the same full-length recordings as Zimtohrli",
         "Replay joint-stereo CPU scoring against the original McGill driver",
-    ],
+    ]),
 };
 
 // Manifest, installed development wheel, historical McGill release, in Inputs-line order.
@@ -629,7 +631,7 @@ fn check(options: &Options<'_>, api: impl Fn(&str, bool) -> Evidence<String>) ->
         return Ok((BLOCKED, format!("missing successful {scope} job {url}")));
     }
     let steps = rows(job, "steps")?;
-    for &name in workflow.steps {
+    for name in workflow.steps_at(revision) {
         let mut verdicts = Vec::new();
         for step in steps {
             if field(step, "name")? == name {
@@ -2028,7 +2030,7 @@ mod tests {
             "status":"completed", "conclusion":"success",
         });
         let steps: Vec<_> = workflow
-            .steps
+            .steps_at(SHA)
             .iter()
             .map(|s| json!({"name":s,"conclusion":"success"}))
             .collect();
@@ -2059,41 +2061,88 @@ mod tests {
         options.revision = OTHER;
         assert_eq!(read(&options, &run, &page, None), FAIL);
         options.revision = SHA;
-        for required in [
-            "Check the source context and repository export",
-            "Check detection and clipping margins in six pinned traces",
-            "Check Lake package metadata and independent consumer import",
-        ] {
-            let i = SUITE
-                .steps
-                .iter()
-                .position(|&name| name == required)
-                .expect("missing required boundary step");
-            let mut skipped = page.clone();
-            skipped["jobs"][0]["steps"][i]["conclusion"] = json!("skipped");
-            assert_eq!(read(&options, &run, &skipped, None), BLOCKED);
-            let mut deleted = page.clone();
-            deleted["jobs"][0]["steps"]
-                .as_array_mut()
-                .unwrap()
-                .remove(i);
-            assert_eq!(read(&options, &run, &deleted, None), BLOCKED);
-        }
-        for i in 0..SUITE.steps.len() {
-            let mut changed = page.clone();
-            changed["jobs"][0]["steps"][i]["conclusion"] = json!("skipped");
-            assert_eq!(read(&options, &run, &changed, None), BLOCKED);
-            changed["jobs"][0]["steps"]
-                .as_array_mut()
-                .unwrap()
-                .remove(i);
-            assert_eq!(read(&options, &run, &changed, None), BLOCKED);
-        }
         page["jobs"][0]["run_attempt"] = json!(1);
         assert_eq!(read(&options, &run, &page, None), FAIL);
         run["status"] = json!("in_progress");
         run["conclusion"] = Value::Null;
         assert_eq!(read(&options, &run, &page, None), PENDING);
+    }
+
+    #[test]
+    fn contracts_match_the_workflows_they_read() {
+        for (contract, text) in [
+            (&required_steps::BOUNDARIES, include_str!("../.github/workflows/boundaries.yml")),
+            (&required_steps::EXTRACTION, include_str!("../.github/workflows/extraction.yml")),
+        ] {
+            let workflow: Value = serde_yaml_ng::from_str(text).unwrap();
+            assert_eq!(workflow["name"], contract.workflow);
+            let jobs = workflow["jobs"].as_object().unwrap();
+            assert_eq!(jobs.len(), 1, "{}", contract.file);
+            let (id, job) = jobs.iter().next().unwrap();
+            assert_eq!(job["name"].as_str().unwrap_or(id), contract.job);
+            let named: Vec<_> = job["steps"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|step| step["name"].as_str())
+                .collect();
+            let required: Vec<_> = contract.steps_at(SHA).collect();
+            assert_eq!(named, required, "{} and scripts/required_steps.rs differ", contract.file);
+        }
+    }
+
+    #[test]
+    fn each_required_step_must_succeed_exactly_once() {
+        let revisions = required_steps::RELEASES.map(|(_, sha)| sha);
+        for workflow in [&SUITE, &EXTRACTION] {
+            for revision in revisions.into_iter().chain([SHA]) {
+                let (mut options, mut run, mut page) = fixture(workflow);
+                options.revision = revision;
+                run["head_sha"] = json!(revision);
+                page["jobs"][0]["head_sha"] = json!(revision);
+                let names = workflow.steps_at(revision);
+                page["jobs"][0]["steps"] = names
+                    .iter()
+                    .map(|name| json!({"name":name,"conclusion":"success"}))
+                    .collect();
+                assert_eq!(read(&options, &run, &page, None), PASS);
+                for (i, name) in names.iter().enumerate() {
+                    for change in ["delete", "skip", "rename", "duplicate"] {
+                        let mut changed = page.clone();
+                        let steps = changed["jobs"][0]["steps"].as_array_mut().unwrap();
+                        match change {
+                            "delete" => drop(steps.remove(i)),
+                            "skip" => steps[i]["conclusion"] = json!("skipped"),
+                            "rename" => steps[i]["name"] = json!(format!("{name} again")),
+                            _ => steps.push(steps[i].clone()),
+                        }
+                        let code = read(&options, &run, &changed, None);
+                        assert_eq!(code, BLOCKED, "{change} '{name}' at {revision}");
+                    }
+                }
+                assert_eq!(read(&options, &run, &page, None), PASS);
+            }
+        }
+    }
+
+    #[test]
+    fn releases_keep_the_steps_their_own_workflows_ran() {
+        let count = |workflow: &Workflow, sha| workflow.steps_at(sha).len();
+        let counts = required_steps::RELEASES
+            .map(|(_, sha)| (count(&SUITE, sha), count(&EXTRACTION, sha)));
+        // The named steps in each tag's own workflow files.
+        assert_eq!(counts, [(9, 5), (9, 5), (12, 5), (12, 5), (12, 5), (13, 6), (14, 6)]);
+        // Any unlisted revision needs every step, including one between two releases.
+        assert_eq!((count(&SUITE, SHA), count(&EXTRACTION, SHA)), (14, 7));
+        for contract in [&required_steps::BOUNDARIES, &required_steps::EXTRACTION] {
+            for (before, name) in contract.steps {
+                assert!(
+                    before.is_empty()
+                        || required_steps::RELEASES.iter().any(|(version, _)| version == before),
+                    "unknown release {before} for '{name}'"
+                );
+            }
+        }
     }
 
     #[test]

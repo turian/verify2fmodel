@@ -5,10 +5,14 @@ use std::process::{Command, ExitCode, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+#[path = "../../scripts/required_steps.rs"]
+mod required_steps;
+use required_steps::Contract;
+
 const REPO: &str = "turian/verify2fmodel";
 const RUNS: &str = "https://github.com/turian/verify2fmodel/actions/runs/";
-const BOUNDARIES: &str = "Replay the pinned boundary model";
-const EXTRACTION: &str = "Rust five-sample gate extraction";
+const BOUNDARIES: &str = required_steps::BOUNDARIES.workflow;
+const EXTRACTION: &str = required_steps::EXTRACTION.workflow;
 const LABELS: [&str; 4] = ["PASS", "FAIL", "BLOCKED", "PENDING"];
 const FAIL: u8 = 1;
 const BLOCKED: u8 = 2;
@@ -90,43 +94,17 @@ fn receipt_id<'a>(line: &'a str, code: i32, head: &str) -> Option<&'a str> {
         .then_some(id)
 }
 
-fn required(workflow: &str) -> (&'static str, &'static [&'static str]) {
+fn required(workflow: &str) -> &'static Contract {
     match workflow {
-        BOUNDARIES => (
-            "boundaries",
-            &[
-                "Check the software citation and update policy",
-                "Check all tracked Markdown links",
-                "Check the read-only release evidence reader",
-                "Check the source context and repository export",
-                "Check detection and clipping margins in six pinned traces",
-                "Check the offline ODAQ comparison controls",
-                "Check Lake package metadata and independent consumer import",
-                "Check the source digests, Rust fixtures, Lean statements and threshold mutation",
-                "Replay the model and reject a weaker theorem in a clean sandbox",
-            ],
-        ),
-        EXTRACTION => (
-            "Check the extracted PCM16 gate and its mutation in Lean",
-            &[
-                "Read the extraction pins separately from the core toolchains",
-                "Stage the paired Charon and Aeneas binaries",
-                "Check the compiler used by Charon",
-                "Build the release's Lean backend in the temporary directory",
-                "Replay the source, extraction, equality counterexample and restoration",
-            ],
-        ),
+        BOUNDARIES => &required_steps::BOUNDARIES,
+        EXTRACTION => &required_steps::EXTRACTION,
         _ => unreachable!("only the two suite workflows are requested"),
     }
 }
 
 // Match the release reader's newest main push, including its attempt.
 fn main_push(workflow: &str, head: &str) -> Option<(String, String)> {
-    let file = match workflow {
-        BOUNDARIES => "boundaries.yml",
-        EXTRACTION => "extraction.yml",
-        _ => return None,
-    };
+    let file = required(workflow).file;
     let output = Command::new("gh")
         .args([
             "run",
@@ -163,7 +141,7 @@ fn main_push(workflow: &str, head: &str) -> Option<(String, String)> {
 }
 
 fn details(workflow: &str, id: &str) -> Option<String> {
-    let (job, _) = required(workflow);
+    let job = required(workflow).job;
     let query = format!(
         r#"([.databaseId,.headSha,.event,.headBranch,.workflowName,.url,.attempt,.status,.conclusion] | @tsv),
            (.jobs[] | select(.name == {job:?}) | (["job",.status,.conclusion] | @tsv),
@@ -234,7 +212,7 @@ fn step_status(
     if *conclusion != "success" {
         return BLOCKED;
     }
-    for step in required(workflow).1 {
+    for step in required(workflow).steps_at(head) {
         let result = exactly_one(&format!("step\t{step}\t"));
         if result != 0 {
             return result;
@@ -337,7 +315,7 @@ mod tests {
         let mut view = format!(
             "{id}\t{head}\tpush\tmain\t{workflow}\t{RUNS}{id}\t1\tcompleted\tsuccess\njob\tcompleted\tsuccess\n"
         );
-        for step in required(workflow).1 {
+        for step in required(workflow).steps_at(head) {
             view.push_str(&format!("step\t{step}\tcompleted\tsuccess\n"));
         }
         Some(view)
@@ -501,9 +479,11 @@ mod tests {
                 (Some(view.replace("push\tmain", "pull_request\tfeature")), 0),
                 (Some(view.clone()), 0),
             ];
-            for step in required(workflow).1 {
+            for step in required(workflow).steps_at(head) {
                 let row = format!("step\t{step}\tcompleted\tsuccess\n");
                 cases.push((Some(view.replace(&row, "")), BLOCKED));
+                let renamed = format!("step\t{step} again\tcompleted\tsuccess\n");
+                cases.push((Some(view.replace(&row, &renamed)), BLOCKED));
                 cases.push((Some(format!("{view}{row}")), BLOCKED));
                 cases.push((
                     Some(view.replace(&row, &row.replace("success", "skipped"))),
@@ -562,7 +542,7 @@ mod tests {
                 ),
                 Err("cannot identify the main push for this workflow")
             );
-            let first_step = format!("step\t{}\t", required(workflow).1[0]);
+            let first_step = format!("step\t{}\t", required(workflow).steps[0].1);
             for (bakery_status, evidence, expected) in [
                 (0, None, BLOCKED),
                 (0, Some(push.replace("success", "failure")), FAIL),
