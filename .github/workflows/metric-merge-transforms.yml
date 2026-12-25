@@ -10,6 +10,7 @@ on:
       - verification/metric_merge_transforms.rs
       - verification/observation_input.rs
       - verification/records.rs
+      - src/json.rs
   push:
     branches: [main]
     paths: *inputs
