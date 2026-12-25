@@ -35,7 +35,7 @@ enum Failure {
     /// Backward raises an error that holds these words.
     Raises(&'static str),
     /// Backward returns another input gradient, without an error. With `totals`, the
-    /// running totals are wrong too.
+    /// running totals also roll back to before the batch of two.
     WrongGradient { totals: bool },
 }
 
@@ -173,7 +173,7 @@ fn case_verdict(case: &Case, known_wrong: bool, pair: &Pair) -> Result<()> {
         (Some(Failure::Raises(words)), Some(error), None) if error.contains(words) => Ok(()),
         (Some(Failure::WrongGradient { totals }), None, Some(state))
             if state.sha256 != plain.sha256
-                && (state.total, state.update_count) == case.counts
+                && (state.total, state.update_count) == (case.counts.0 - if totals { 2 } else { 0 }, case.counts.1)
                 && (state.sum != plain.sum) == totals
                 && (state.compute != plain.compute) == totals => Ok(()),
         (Some(failure), ..) => Err(format!("expected the known failure {failure:?}")),
@@ -324,6 +324,7 @@ mod tests {
                     let state = state(&mut pair.checkpointed);
                     state.sha256 = "wrong".into();
                     if totals {
+                        state.total -= 2;
                         state.sum = float_bits::hex(1.0);
                         state.compute = float_bits::hex(2.0);
                     }

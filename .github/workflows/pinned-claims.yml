@@ -667,7 +667,7 @@ jobs:
           set -o pipefail &&
           (cd "$GITHUB_WORKSPACE/checkpoint-metric-product" && uv build --no-sources --wheel --out-dir "$RUNNER_TEMP/checkpoint-metric") &&
           wheel="checkpoint-metric/torch2fmodel-0.9.6-py3-none-any.whl" &&
-          sha256sum "$wheel" &&
+          echo "76e969700e3e8140e83c19b35b919e83b716597adba5b12b762f68958baba093  $wheel" | sha256sum --strict --check &&
           uv pip install --python env/bin/python --no-deps --no-index --reinstall "$wheel" &&
           observer="$GITHUB_WORKSPACE/checkpoint-metric-observer/experiments/verification/selective_checkpoint_metric.py" &&
           verifier="$GITHUB_WORKSPACE/verifier/target/debug/selective-checkpoint-metric-claims" &&
