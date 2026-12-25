@@ -1377,6 +1377,15 @@ mod tests {
             "devbox run -- uv run -w PIN tool",
             "devbox run -- timeout 5 uv run --with PIN tool",
             "x=`uv run -w PIN`",
+            r#"args="--with PIN"; uv run $args tool"#,
+            r#"export UV_ARGS='--with PIN tool'"#,
+            r#"export UV_ARGS='--with=PIN'"#,
+            r#"args+=" --with PIN"; uv run $args tool"#,
+            r#"echo "UV_ARGS=--with PIN tool" >> "$GITHUB_ENV""#,
+            r###"echo "## Result $(uv run --with PIN tool)" >> "$GITHUB_STEP_SUMMARY""###,
+            r#"echo "issue #5: $(uv run --with PIN tool)""#,
+            r#"devbox run -- "$UV" run --with PIN tool"#,
+            r#"devbox run -- "${UV}" run -w PIN tool"#,
         ] {
             let inv = run(&wrapped.replace("PIN", "good==1.0")).unwrap();
             assert!(inv.contains(&("PyPI", "good".into(), "1.0".into())), "{wrapped}");
@@ -1384,8 +1393,18 @@ mod tests {
                 assert!(run(&wrapped.replace("PIN", bad)).is_err(), "{wrapped}: {bad}");
             }
         }
+        // The raw scan still counts a pin that no reading of the command reaches.
+        let unread = run("devbox run -- $RUNNER --with good==1.0 tool").unwrap();
+        assert!(unread.contains(&("PyPI", "good".into(), "1.0".into())));
         // After `--`, the arguments of a tool other than uv belong to that tool.
         run("uv run --with good==1.0 tool -- -w ignored").unwrap();
+    }
+
+    // The shell does not split words at a non-breaking space.
+    #[test]
+    fn non_breaking_spaces_end_the_re_reading() {
+        let text = "jobs:\n  c:\n    steps:\n      - run: |\n          echo a\u{a0}b \"c\u{a0}d\"\n";
+        Inventory::default().workflow(text).unwrap();
     }
 
     #[test]
