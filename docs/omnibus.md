@@ -108,7 +108,10 @@ On the [control change](https://github.com/turian/verify2fmodel/pull/69),
 the boundary job took 5 minutes 13 seconds and extraction took 2 minutes
 7 seconds. These wall times include setup on separate GitHub-hosted runners.
 The boundary job includes offline ODAQ controls and the [Lake package metadata
-and independent consumer check](../scripts/check_lake.rs). We run the
+and independent consumer check](../scripts/check_lake.rs). That check runs Lake
+inside bubblewrap without network access. CI requires the sandbox. Elsewhere, a
+machine without a usable bubblewrap needs `CHECK_LAKE_UNSANDBOXED=1`, which
+builds with network access. We run the
 [waveform study](../adapters/odaq/README.md) separately.
 
 For maintainers with Rust, `bakery` and GitHub access, `make verify`, `make test` and `make check`
