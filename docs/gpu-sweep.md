@@ -26,6 +26,9 @@ checks. A successful standalone scan establishes only the static inventory.
 
 ## Replay a historical example
 
+The archived 0.9.5 summaries predate the observer. We keep their reader for
+this example only.
+
 We use an isolated directory on a build worker and set `WHEEL` to the
 [0.9.5 wheel](https://pypi.org/project/torch2fmodel/0.9.5/#files).
 The [example index](../verification/gpu-sweep-example.json) identifies
@@ -51,6 +54,53 @@ device substitutions. Its stricter rules take precedence. These files
 contain aggregate observations. We cannot establish the observer revision
 from them, so `observer_commit` must be null or absent. The comparison
 does not replay individual samples or establish two-L40S isolation.
+
+## Observe a wheel on each device
+
+The [torch2fmodel observer](https://github.com/turian/torch2fmodel/blob/f9f3e88872d87070956e48bc159e31147f8d7a89/experiments/verification/observe_gpu_sweep.py)
+runs outside the installed package. We give it inputs only: three one-second
+cases at 48 kHz (added noise, a two-sample average and an identical pair),
+each with a reference, a degraded signal and a gradient direction. The
+samples are dyadic, so no platform math library takes part.
+
+```sh
+cargo run --locked --bin release -- gpu-sweep-inputs > inputs.f32
+python -I "$OBSERVER/observe_gpu_sweep.py" "$WHEEL" < inputs.f32 > "$SKU.json"
+```
+
+It reports the raw and clipped scores, both features, the retained frame
+count and the gradient of the raw score along the direction, on the CPU and
+on the CUDA device, one case at a time and as a reversed batch. We set
+`observer_commit` to `f9f3e88872d87070956e48bc159e31147f8d7a89` and pin
+each `SKU.json` in `files`. A missing or different revision blocks the check.
+
+The [reader](../scripts/gpu_sweep/scores.rs) computes every verdict from
+those numbers:
+
+- each raw score equals our own evaluation of the published calibration on
+  the reported features, and the clipped score is its clamp to 0 to 100;
+- the identical pair has zero features, and the degraded pairs stay distinct
+  from it;
+- every call agrees with the CPU single call within `4e-8` for scores,
+  `1e-8` for the modulation difference, `1e-9` for ADB and
+  `1e-10 + 1e-6 |slope|` for the directional gradient, with equal frame counts.
+
+The requested device comes from the filename, and the recorded name and
+compute capability must match it. The reader also prints whether
+`libnvrtc` was mapped. A mapping does not show that the scorer used it.
+
+These checks cannot detect a score that is wrong in the same way on the CPU
+and on CUDA while it still obeys the calibration. Reference parity stays with
+the release matrix's other jobs. The observer also reports its own numbers,
+so the index pin cannot prove that they were measured.
+
+### One-device rehearsal
+
+The [T4 record](../verification/gpu-sweep-rehearsal/T4.json) comes from the
+observer above on the published 0.9.6 wheel with PyTorch 2.13.0+cu126. The
+reader accepts it as one device, and the matrix stays **BLOCKED** because the
+other devices have no evidence. `libnvrtc` was already mapped before we
+scored anything.
 
 ## How to interpret a new result
 
