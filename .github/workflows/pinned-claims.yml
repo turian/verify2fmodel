@@ -15,6 +15,7 @@ on:
       - verification/pooled_detection.rs
       - verification/metric_state.rs
       - verification/metric_sync_reset.rs
+      - verification/metric_dist_sync.rs
       - verification/observation_input.rs
       - verification/records.rs
       - verification/waveform_gradient.rs
@@ -23,6 +24,7 @@ on:
       - verification/exact_models.rs
       - verification/later_derivatives.rs
       - verification/draft_export_first.rs
+      - verification/selective_checkpoint_first.rs
       - verification/missing_rows.rs
       - verification/waveform_invariants.rs
       - src/calibration.rs
@@ -113,7 +115,7 @@ jobs:
           rustc --version --verbose | grep -Fx "release: $rust"
       - name: Build the claim binaries
         working-directory: verifier
-        run: cargo build --locked --bin detection-autograd-claims --bin metric-state-claims --bin waveform-gradient-claims --bin exact-model-claims --bin later-derivative-claims --bin missing-row-claims --bin draft-export-first-claims --bin invariant-claims --bin traced-scoring-claims --bin toolchains
+        run: cargo build --locked --bin detection-autograd-claims --bin metric-state-claims --bin waveform-gradient-claims --bin exact-model-claims --bin later-derivative-claims --bin missing-row-claims --bin draft-export-first-claims --bin selective-checkpoint-first-claims --bin invariant-claims --bin traced-scoring-claims --bin toolchains
       - name: Run planted negative controls for all claim binaries
         working-directory: verifier
         run: >-
@@ -369,6 +371,29 @@ jobs:
           "$verifier" inputs --contract sync-reset |
           env/bin/python -I "$observer" --wheel "$wheel" |
           "$verifier" check --wheel "$wheel" --observer "$observer"
+      - name: Get the separately pinned two-rank observer
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: turian/torch2fmodel
+          ref: 339e891d55d1f0fad1fd99bd0491278a4c6919aa
+          path: dist-observer
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /experiments/verification/metric_dist_sync.py
+            /experiments/verification/installation.py
+          persist-credentials: false
+      - name: Replay a batch rejected on one of two ranks, a known failure in 0.9.6
+        working-directory: ${{ runner.temp }}
+        env:
+          TORCH2FMODEL_EXPECTED_VERSION: "0.9.6"
+        run: >-
+          set -o pipefail &&
+          wheel="wheel/torch2fmodel-0.9.6-py3-none-any.whl" &&
+          observer="$GITHUB_WORKSPACE/dist-observer/experiments/verification/metric_dist_sync.py" &&
+          verifier="$GITHUB_WORKSPACE/verifier/target/debug/metric-state-claims" &&
+          "$verifier" inputs --contract dist-sync |
+          env/bin/python -I "$observer" --wheel "$wheel" |
+          "$verifier" check --wheel "$wheel" --observer "$observer"
       - name: Get the separately pinned huge-modulation observer
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -485,6 +510,29 @@ jobs:
           "$verifier" inputs |
           env/bin/python -IB "$observer" --wheel "$wheel" |
           "$verifier" check "$wheel" "$observer"
+      - name: Get the separately pinned selective checkpoint observer
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: turian/torch2fmodel
+          ref: 9ef5452fd5f93502cc23c22e4b323bc56e6170fd
+          path: selective-observer
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /experiments/verification/selective_checkpoint_first.py
+            /experiments/verification/installation.py
+          persist-credentials: false
+      - name: Replay a first selective checkpoint, a known failure in 0.9.6
+        working-directory: ${{ runner.temp }}
+        env:
+          TORCH2FMODEL_EXPECTED_VERSION: "0.9.6"
+        run: >-
+          set -o pipefail &&
+          wheel="wheel/torch2fmodel-0.9.6-py3-none-any.whl" &&
+          observer="$GITHUB_WORKSPACE/selective-observer/experiments/verification/selective_checkpoint_first.py" &&
+          verifier="$GITHUB_WORKSPACE/verifier/target/debug/selective-checkpoint-first-claims" &&
+          "$verifier" inputs |
+          env/bin/python -IB "$observer" --wheel "$wheel" |
+          "$verifier" check "$wheel" "$observer"
       - name: Install pinned Lean and build the model
         working-directory: verifier
         run: |
@@ -567,6 +615,19 @@ jobs:
           "$verifier" inputs |
           env/bin/python -IB "$observer" --wheel "$wheel" |
           "$verifier" check "$wheel" "$observer"
+      # The draft_export step above installed the wheel that builds real constant tables.
+      - name: Require the gradient from a first selective checkpoint on the fixed development wheel
+        working-directory: ${{ runner.temp }}
+        env:
+          TORCH2FMODEL_EXPECTED_VERSION: "0.9.6"
+        run: >-
+          set -o pipefail &&
+          wheel="draft-export/torch2fmodel-0.9.6-py3-none-any.whl" &&
+          observer="$GITHUB_WORKSPACE/selective-observer/experiments/verification/selective_checkpoint_first.py" &&
+          verifier="$GITHUB_WORKSPACE/verifier/target/debug/selective-checkpoint-first-claims" &&
+          "$verifier" inputs |
+          env/bin/python -IB "$observer" --wheel "$wheel" |
+          "$verifier" check "$wheel" "$observer"
       - name: Get the separately pinned missing-row observer
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -583,7 +644,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: turian/torch2fmodel
-          ref: 734e01556dfafa728765dd49ebf2c9b8b4267851
+          ref: 9e9c095ec128376321f7df752b5a6d07e679cd75
           path: before-missing-fix
           persist-credentials: false
       - name: Get the torch2fmodel source with the missing-row fix
