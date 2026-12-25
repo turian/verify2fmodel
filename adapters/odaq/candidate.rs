@@ -14,7 +14,7 @@ use std::process::Command;
 
 // The reviewed verifier pins the candidate release version and observer revisions.
 pub const CANDIDATE_VERSION: &str = "0.9.6";
-pub const PINNED_OBSERVER_SHA: &str = "1be924f9123d69a8c0b8a310e7c750f53eb7ef38";
+pub const PINNED_OBSERVER_SHA: &str = "9e9c095ec128376321f7df752b5a6d07e679cd75";
 // This driver imports the scorer from torch2fmodel.score. The older 0.9.0
 // checkout calls a package-root alias absent from newer wheels.
 pub const PINNED_HISTORICAL_PRODUCT_SHA: &str = "f22e46423100923636dc121b35275674caaffcab";
@@ -973,7 +973,7 @@ pub(crate) mod tests {
 
     #[test]
     fn pinned_observer_sha_matches_workflows() {
-        const SUPERSEDED_OBSERVER_SHA: &str = "9d1aa538863a90aaac8ad196da80fe7e1642a872";
+        const SUPERSEDED_OBSERVER_SHA: &str = "1be924f9123d69a8c0b8a310e7c750f53eb7ef38";
         assert_ne!(PINNED_OBSERVER_SHA, SUPERSEDED_OBSERVER_SHA);
 
         let workflows = [
@@ -991,7 +991,7 @@ pub(crate) mod tests {
             verify_observers_checkout_pin(name, workflow, PINNED_OBSERVER_SHA)
                 .unwrap_or_else(|err| panic!("PINNED_OBSERVER_SHA out of sync: {err}"));
 
-            // Planted negative control 1: superseded 9d1aa538 SHA must fail both as expected SHA
+            // Planted negative control 1: superseded SHA must fail both as expected SHA
             // and when substituted into the workflow's observers checkout step.
             let err = verify_observers_checkout_pin(name, workflow, SUPERSEDED_OBSERVER_SHA)
                 .expect_err("superseded observer SHA must fail against live workflow");
@@ -1004,7 +1004,7 @@ pub(crate) mod tests {
         }
 
         // Planted negative control 2: placing PINNED_OBSERVER_SHA on a non-observers step
-        // while leaving `path: observers` on superseded 9d1aa538 would fool a naive substring
+        // while leaving `path: observers` on the superseded SHA would fool a naive substring
         // check, yet must fail step-scoped YAML verification.
         let odaq_misplaced = workflows[0]
             .1

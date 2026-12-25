@@ -127,14 +127,18 @@ cross-repo prerequisites in three steps, strictly in order.
 1. **Observer compatibility in torch2fmodel.** We confirm that the pinned
    `observers` checkout in [torch2fmodel](https://github.com/turian/torch2fmodel)
    works with the next candidate. If any observer change is required, we merge
-   that reviewed commit to torch2fmodel `main` first. Two earlier updates matter here.
+   that reviewed commit to torch2fmodel `main` first. Three earlier updates matter here.
    At [`9d1aa538`](https://github.com/turian/torch2fmodel/commit/9d1aa538863a90aaac8ad196da80fe7e1642a872),
    `experiments/verification/installation.py` began accepting any strict
    `X.Y.Z` release pin from `TORCH2FMODEL_EXPECTED_VERSION`. At
    [`1be924f9`](https://github.com/turian/torch2fmodel/commit/1be924f9123d69a8c0b8a310e7c750f53eb7ef38),
    `observe.py`, `observe_gate.py`, `odaq.py`, and `test_observation.py` began
    importing internal helpers from `torch2fmodel` submodules, so the same
-   observers work across both `0.9.x` and `1.0` wheels.
+   observers work across both `0.9.x` and `1.0` wheels. At
+   [`9e9c095e`](https://github.com/turian/torch2fmodel/commit/9e9c095ec128376321f7df752b5a6d07e679cd75),
+   `observe_gate.py` began to look behind the decorator on
+   `score_from_features`, so it still compares the installed `score.py` with
+   the wheel now that the decorator lives in `_compile.py`.
    We also verify the separate `product` checkout. Its
    [ODAQ score adapter](https://github.com/turian/torch2fmodel/blob/f22e46423100923636dc121b35275674caaffcab/experiments/odaq/score_stage.py)
    must import the scorer from `torch2fmodel.score` for candidates that
@@ -410,7 +414,8 @@ publication. The product checks its own release requirements separately.
 A receipt relabelled consistently to another version is still a `VALID RECEIPT`
 unless we give `--expected-version`. The boundary job compares each committed
 schema 2 receipt with the version in its directory name. It runs this reader on
-receipts made with the current observer and driver, starting with 0.9.5.
+receipts made with the current observer and driver. No published release has one
+yet: 0.9.5 and 0.9.6 used observer `1be924f9`.
 
 With `--receipt-out`, `--save-answers` and `--reuse-answers <SHA256>` runs can
 emit a standalone `schema_version: 2` release receipt. `make odaq-release` does
@@ -460,7 +465,7 @@ following directories and files.
   as `extras/mcgill.tar.gz`. We use clean Git checkouts at the
   [pinned commits](../adapters/odaq/candidate.rs) under `product/`
   ([score adapter and McGill driver](https://github.com/turian/torch2fmodel/tree/f22e46423100923636dc121b35275674caaffcab))
-  and `observers/` ([wheel observer](https://github.com/turian/torch2fmodel/tree/1be924f9123d69a8c0b8a310e7c750f53eb7ef38)).
+  and `observers/` ([wheel observer](https://github.com/turian/torch2fmodel/tree/9e9c095ec128376321f7df752b5a6d07e679cd75)).
   We retain Git metadata and use sparse checkouts of
   `/.gitignore` and `/experiments/` so the transfer contains no symlinks.
   The transfer copies files and omits empty directories. If a detached
