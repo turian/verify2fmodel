@@ -76,7 +76,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: turian/torch2fmodel
-          ref: ${{ inputs.source_sha || '491f4d35d0210c5cdd0daead2003980547bd8a46' }}
+          ref: ${{ github.repository == 'turian/torch2fmodel' && inputs.source_sha || '491f4d35d0210c5cdd0daead2003980547bd8a46' }}
           path: product
           persist-credentials: false
       - name: Get the separately pinned installed-wheel observers

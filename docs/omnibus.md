@@ -483,9 +483,10 @@ It also rejects a lockfile source outside a registry, and in workflows a uv `--w
 package without an exact version or a requirements file passed with `--with-requirements`.
 We also reject a checkout of another repository that names no full commit. The one
 exception is the torch2fmodel candidate that a caller must name in `source_sha`. We
-accept it only when no other event can supply that value or leave the ref empty, and
-when the same job runs the `bundle` reader for torch2fmodel. That reader requires the
-full commit of the calling run.
+accept it only when torch2fmodel is the caller, no other event can supply that value,
+and the same job runs the `bundle` reader. That reader requires the full commit of the
+calling run. A called workflow must check out verify2fmodel at `job.workflow_sha`, the
+commit its caller pinned.
 We review security updates separately.
 
 Run `make audit` in a trusted checkout with uv and curl. We look
