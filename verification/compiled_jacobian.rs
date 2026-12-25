@@ -1,4 +1,5 @@
-//! Compiled Jacobians over the score, which PyTorch before 2.12 returns as zeros.
+//! Compiled Jacobians over the score, which PyTorch before 2.12 can return as zeros.
+//! torch2fmodel 0.9.6 passes the zeros on. A later release must raise an error there instead.
 //! See "PyTorch returns zero for a compiled Jacobian over torch2fmodel" in docs/reference-bugs.md.
 use super::*;
 
@@ -8,6 +9,12 @@ pub(super) const OBSERVER: &str =
     "3cc8418417822eec83c1a975612cd6c420776ef60d3a3d771ec83b398ee77e43";
 const RECIPE: &str = "compiled-jacobian-recipe-v1";
 const OBSERVATION: &str = "compiled-jacobian-observation-v1";
+/// Adds the scorer's refusal, with no compiled Jacobian beside it.
+const REFUSAL_OBSERVATION: &str = "compiled-jacobian-observation-v2";
+/// The last release that returned PyTorch's zeros without an error.
+const LAST_SILENT: (u32, u32, u32) = (0, 9, 6);
+/// What the error of a later release must say.
+const REFUSAL: &str = "can return a zero gradient";
 const SAMPLES: usize = 4096;
 const PROBE: [f64; 7] = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
 const OFFSET: f64 = 100.0;
@@ -30,7 +37,9 @@ struct Observation {
     torch: String,
     torch2fmodel_version: String,
     square_before: Vec<F64Obs>,
-    compiled: Vec<F64Obs>,
+    compiled: Option<Vec<F64Obs>>,
+    #[serde(default)]
+    refusal: Option<String>,
     eager: Vec<F64Obs>,
     square_after: Vec<F64Obs>,
     square_restored: Vec<F64Obs>,
@@ -111,6 +120,19 @@ fn affected(torch: &str) -> Result<bool, String> {
     }
 }
 
+/// Whether this release still returns PyTorch's zeros without an error.
+fn silent(version: &str) -> Result<bool, String> {
+    let parts: Vec<u32> = version
+        .split('.')
+        .map(str::parse)
+        .collect::<Result<_, _>>()
+        .map_err(|_| format!("unreadable torch2fmodel version {version:?}"))?;
+    match parts[..] {
+        [major, minor, patch] => Ok((major, minor, patch) <= LAST_SILENT),
+        _ => Err(format!("unreadable torch2fmodel version {version:?}")),
+    }
+}
+
 fn verdict(obs: &Observation) -> Result<String, String> {
     let known = affected(&obs.torch)?;
     // Without these, a broken probe could look like the known failure.
@@ -130,7 +152,25 @@ fn verdict(obs: &Observation) -> Result<String, String> {
             "eager: norm {norm} disagrees with the slope {slope}"
         ));
     }
-    let compiled = decode("compiled", &obs.compiled, SAMPLES)?;
+    let must_refuse = known && !silent(&obs.torch2fmodel_version)?;
+    let compiled = match (&obs.compiled, &obs.refusal) {
+        (Some(_), None) if must_refuse => {
+            return Err(format!(
+                "refusal: torch2fmodel {} returned a compiled Jacobian on PyTorch {} instead of an error",
+                obs.torch2fmodel_version, obs.torch
+            ));
+        }
+        (Some(compiled), None) => decode("compiled", compiled, SAMPLES)?,
+        // The refused call can still spoil PyTorch's next one, so we do not read `square_after`.
+        (None, Some(message)) if must_refuse && message.contains(REFUSAL) => {
+            return Ok(format!(
+                "PASS torch2fmodel {} on PyTorch {}, which refuses a compiled Jacobian",
+                obs.torch2fmodel_version, obs.torch
+            ));
+        }
+        (None, Some(message)) => return Err(format!("refusal: unexpected error {message:?}")),
+        _ => return Err("refusal: expected either a compiled Jacobian or an error".into()),
+    };
     if known {
         if compiled.iter().any(|&c| c != 0.0) {
             return Err(format!(
@@ -170,7 +210,12 @@ pub(super) fn check(opts: &CheckCliOptions, buf: &str) -> Result<String, String>
     let obs: Observation = records::decode(buf.as_bytes())
         .map_err(|e| format!("invalid compiled observation: {e}"))?;
     let sha = format!("{:x}", Sha256::digest(recipe()));
-    if obs.schema != OBSERVATION || obs.recipe_sha256 != sha {
+    let schema = if obs.refusal.is_some() {
+        obs.schema == REFUSAL_OBSERVATION
+    } else {
+        [OBSERVATION, REFUSAL_OBSERVATION].contains(&obs.schema.as_str())
+    };
+    if !schema || obs.recipe_sha256 != sha {
         return Err(format!("expected {OBSERVATION} and compiled recipe {sha}"));
     }
     if obs.python.is_empty() {
@@ -211,7 +256,8 @@ fn observation(torch: &str, lost: bool) -> Observation {
         torch: torch.into(),
         torch2fmodel_version: VERSION.into(),
         square_before: encode(&diagonal),
-        compiled: if lost { zeros(SAMPLES) } else { encode(&eager) },
+        compiled: Some(if lost { zeros(SAMPLES) } else { encode(&eager) }),
+        refusal: None,
         eager: encode(&eager),
         square_after: if lost {
             zeros(n * n)
@@ -235,7 +281,51 @@ pub(super) fn controls() -> Result<usize, String> {
     if !verdict(&lost)?.starts_with("KNOWN FAILURE") {
         return Err("the known zeros were not reported as a known failure".into());
     }
+    // The next release raises an error on an affected PyTorch.
+    let refused = Observation {
+        schema: REFUSAL_OBSERVATION.into(),
+        torch2fmodel_version: "0.9.7".into(),
+        compiled: None,
+        refusal: Some(format!("PyTorch 2.11.0+cpu {REFUSAL}, without an error")),
+        ..lost.clone()
+    };
+    let message = verdict(&refused)?;
+    if !message.starts_with("PASS") || !message.contains("refuses") {
+        return Err("the refusal of a later release did not pass".into());
+    }
     let planted = [
+        (
+            "silent zeros from a later release",
+            Observation {
+                torch2fmodel_version: refused.torch2fmodel_version.clone(),
+                ..lost.clone()
+            },
+            "refusal: torch2fmodel",
+        ),
+        (
+            "an unrelated error from a later release",
+            Observation {
+                refusal: Some("shape mismatch".into()),
+                ..refused.clone()
+            },
+            "refusal: unexpected",
+        ),
+        (
+            "a refusal on a fixed PyTorch",
+            Observation {
+                torch: right.torch.clone(),
+                ..refused.clone()
+            },
+            "refusal: unexpected",
+        ),
+        (
+            "a refusal beside a compiled Jacobian",
+            Observation {
+                compiled: lost.compiled.clone(),
+                ..refused.clone()
+            },
+            "refusal: expected either",
+        ),
         (
             "zeros on a fixed PyTorch",
             Observation {
@@ -271,7 +361,7 @@ pub(super) fn controls() -> Result<usize, String> {
         (
             "a zero eager Jacobian",
             Observation {
-                eager: lost.compiled.clone(),
+                eager: lost.compiled.clone().unwrap(),
                 ..lost.clone()
             },
             "eager:",
@@ -301,6 +391,6 @@ mod tests {
 
     #[test]
     fn planted_mistakes_are_rejected() {
-        assert_eq!(controls().unwrap(), 6);
+        assert_eq!(controls().unwrap(), 10);
     }
 }
