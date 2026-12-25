@@ -8,6 +8,7 @@ on:
     paths: &inputs
       - .github/workflows/afsp-sanitizer.yml
       - src/bin/afsp-sanitizer-run.rs
+      - verification/pcm16_wav.rs
       - rust-toolchain.toml
       - Cargo.toml
       - Cargo.lock

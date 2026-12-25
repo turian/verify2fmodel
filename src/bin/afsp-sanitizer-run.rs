@@ -14,6 +14,9 @@ use std::process::{Command, ExitCode, ExitStatus, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
+#[path = "../../verification/pcm16_wav.rs"]
+mod pcm16_wav;
+
 #[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 #[cfg(unix)]
@@ -221,29 +224,7 @@ fn parse_afsp_output(stdout: &str) -> ParsedAfspMetrics {
 /// Encode canonical 44-byte-header 48 kHz 16-bit PCM RIFF/WAVE bytes from interleaved samples.
 fn encode_pcm16_wav(channels: u16, frames: usize, interleaved: &[i16]) -> Vec<u8> {
     assert_eq!(interleaved.len(), usize::from(channels) * frames);
-    let data_bytes = u32::try_from(interleaved.len() * 2).expect("WAV payload fits in u32");
-    let riff_size = 36u32 + data_bytes;
-    let block_align = channels * 2;
-    let byte_rate = 48_000u32 * u32::from(block_align);
-
-    let mut wav = Vec::with_capacity(44 + interleaved.len() * 2);
-    wav.extend_from_slice(b"RIFF");
-    wav.extend_from_slice(&riff_size.to_le_bytes());
-    wav.extend_from_slice(b"WAVE");
-    wav.extend_from_slice(b"fmt ");
-    wav.extend_from_slice(&16u32.to_le_bytes());
-    wav.extend_from_slice(&1u16.to_le_bytes());
-    wav.extend_from_slice(&channels.to_le_bytes());
-    wav.extend_from_slice(&48_000u32.to_le_bytes());
-    wav.extend_from_slice(&byte_rate.to_le_bytes());
-    wav.extend_from_slice(&block_align.to_le_bytes());
-    wav.extend_from_slice(&16u16.to_le_bytes());
-    wav.extend_from_slice(b"data");
-    wav.extend_from_slice(&data_bytes.to_le_bytes());
-    for &sample in interleaved {
-        wav.extend_from_slice(&sample.to_le_bytes());
-    }
-    wav
+    pcm16_wav::pcm16_wav(channels, interleaved)
 }
 
 /// Generate the canonical tie-free 1 kHz sine wave (`amplitude = 16384.0` matches `adapters/mcgill/claims.rs`).
@@ -1120,6 +1101,30 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_generator_keeps_its_bytes() {
+        let got: Vec<_> = [
+            sine_wav(2, 8192, f64::from(i16::MAX)),
+            constant_wav(2, 4096, i16::MIN),
+            alternating_wav(2, 4096, i16::MAX, i16::MIN),
+            square_wav(2, 4096, 24, i16::MAX),
+            impulse_wav(2, 4096, 2048, i16::MIN),
+        ]
+        .iter()
+        .map(|wav| sha256_hex(wav))
+        .collect();
+        assert_eq!(
+            got,
+            [
+                "c209551f5619d310cbfe45c48ee6af612d502ee856c80ad64da202c3cc76de04",
+                "da49dfa3d76d6681001afd5bfdfb98ba704be3be7ca4c239e30decb7278151c1",
+                "7fceb35cbc6d8fffef9381057f0e869f41444ece0440299b5145a1f080e0e4cc",
+                "9ea4ac24de103881d8a6543a3fc76c2c38565143f749f5847826eff3a7ea501d",
+                "0786ebe2982d762b418f118451d623441ac49f829d43eb7a8d8d568440237b4a",
+            ]
+        );
+    }
 
     #[test]
     fn witness_sine_wavs_match_pinned_mcgill_claims_digests() {

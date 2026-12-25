@@ -17,6 +17,7 @@ on:
       - verification/metric_sync_reset.rs
       - verification/metric_dist_sync.rs
       - verification/observation_input.rs
+      - verification/pinned_observation.rs
       - verification/records.rs
       - verification/waveform_gradient.rs
       - verification/waveform_sweeps.rs

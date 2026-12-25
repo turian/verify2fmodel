@@ -9,6 +9,9 @@ use std::error::Error;
 use std::process::{Command, ExitCode};
 use std::{env, fs, io};
 
+mod mutant_verdict;
+use mutant_verdict::{survivor_problems, unviable_problem};
+
 type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
 
 const VERSION: &str = "cargo-mutants 27.1.0";
@@ -157,26 +160,16 @@ fn judge(listed: &str, out: &Outcomes, slice: &Slice, expected: &[&str]) -> Resu
     if out.caught.trim().is_empty() {
         problems.push("the tests caught no mutant".into());
     }
-    // cargo-mutants reports any failed build as unviable, including a killed compiler.
-    // Healthy slices have stayed under 7%.
-    let (unviable, total) = (out.unviable.lines().count(), listed.lines().count());
-    if unviable * 10 > total {
-        problems.push(format!("{unviable} of {total} mutants did not compile"));
-    }
+    problems.extend(unviable_problem(
+        out.unviable.lines().count(),
+        listed.lines().count(),
+    ));
     let mut survivors = BTreeMap::<String, i64>::new();
     for name in out.missed.lines().chain(out.timeout.lines()) {
         *survivors.entry(key(name)?).or_default() += 1;
     }
-    for &line in expected.iter().filter(|l| belongs(l, slice)) {
-        *survivors.entry(line.into()).or_default() -= 1;
-    }
-    for (name, n) in survivors {
-        if n > 0 {
-            problems.push(format!("UNEXPECTED survivor (x{n}): {name}"));
-        } else if n < 0 {
-            problems.push(format!("STALE expectation (x{}): {name}", -n));
-        }
-    }
+    let reviewed = expected.iter().copied().filter(|l| belongs(l, slice));
+    problems.extend(survivor_problems(survivors, reviewed));
     Ok(problems)
 }
 

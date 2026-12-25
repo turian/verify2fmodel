@@ -1,6 +1,7 @@
 //! Totals and means of `TwoFModel` around a manual sync and an interrupted reset.
 //! See "torch2fmodel returns a cached mean after a manual sync" in docs/reference-bugs.md.
 use super::*;
+use pinned_observation::Header;
 
 pub(super) const VERSION: &str = "0.9.6";
 pub(super) const WHEEL: &str = "7fea34e7aa0f0e4c7074a2c9ff05ed06b271ae646525ae1cc4cdcc6f9e5ac12f";
@@ -163,25 +164,18 @@ fn verdict(version: &str, seen: &Observed) -> Result<String, String> {
 }
 
 pub(super) fn check(opts: &CheckCliOptions, buf: &str) -> Result<String, String> {
-    if opts.pin_policy == PinPolicy::CandidateFormat {
-        return Err("the sync-reset check requires the pinned release wheel and observer".into());
-    }
-    let obs: Observation = records::decode(buf.as_bytes())
-        .map_err(|e| format!("invalid sync-reset observation: {e}"))?;
-    let sha = format!("{:x}", Sha256::digest(recipe()));
-    if obs.schema != OBSERVATION || obs.recipe_sha256 != sha {
-        return Err(format!("expected {OBSERVATION} and sync-reset recipe {sha}"));
-    }
-    if obs.python.is_empty() || obs.torch.is_empty() || obs.torchmetrics.is_empty() {
-        return Err("missing runtime metadata".into());
-    }
-    verify_provenance(
-        &obs.torch2fmodel_version,
-        None,
-        None,
-        &resolve_cli_provenance(opts)?,
-        PinPolicy::SyncResetRelease,
-    )?;
+    let claim = pinned_observation::Claim {
+        command: "the sync-reset check",
+        name: "sync-reset",
+        schema: OBSERVATION,
+        release: PinPolicy::SyncResetRelease,
+    };
+    let (obs, sha) = pinned_observation::open(opts, buf, &claim, recipe(), |o: &Observation| Header {
+        schema_accepted: o.schema == OBSERVATION,
+        recipe_sha256: &o.recipe_sha256,
+        runtime: vec![&o.python, &o.torch, &o.torchmetrics],
+        version: &o.torch2fmodel_version,
+    })?;
     let result = verdict(&obs.torch2fmodel_version, &obs.observed)?;
     Ok(format!(
         "{result}\non wheel {WHEEL}, observer {OBSERVER}, recipe {sha}, Python {}, torch {}, torchmetrics {}",
@@ -277,5 +271,46 @@ mod tests {
     #[test]
     fn planted_mistakes_are_rejected() {
         assert_eq!(controls().unwrap(), 10);
+    }
+
+    #[test]
+    fn a_check_accepts_only_the_pinned_release_and_complete_evidence() {
+        let opts = |pin_policy, wheel: &str| CheckCliOptions {
+            wheel_path: None,
+            wheel_sha256: Some(wheel.into()),
+            observer_path: None,
+            observer_sha256: Some(OBSERVER.into()),
+            installation_sha256: Some(PINNED_INSTALLATION_HELPER_SHA256.into()),
+            pin_policy,
+        };
+        let pinned = opts(PinPolicy::SyncResetRelease, WHEEL);
+        let good = serde_json::to_value(Observation {
+            schema: OBSERVATION.into(),
+            recipe_sha256: format!("{:x}", Sha256::digest(recipe())),
+            python: "3".into(),
+            torch: "2".into(),
+            torchmetrics: "1".into(),
+            torch2fmodel_version: VERSION.into(),
+            observed: wrong(),
+        })
+        .unwrap();
+        assert!(check(&pinned, &good.to_string()).unwrap().starts_with("KNOWN FAILURE"));
+        let refused = |field: &str, value: &str| {
+            let mut bad = good.clone();
+            bad[field] = value.into();
+            check(&pinned, &bad.to_string()).unwrap_err()
+        };
+        for field in ["schema", "recipe_sha256"] {
+            assert!(refused(field, "other").starts_with("expected "), "{field}");
+        }
+        for field in ["python", "torch", "torchmetrics"] {
+            assert_eq!(refused(field, ""), "missing runtime metadata", "{field}");
+        }
+        assert!(refused("torch2fmodel_version", "0.0.0").contains("torch2fmodel_version mismatch"));
+        assert!(check(&pinned, "{}").unwrap_err().starts_with("invalid sync-reset observation: "));
+        let candidate = opts(PinPolicy::CandidateFormat, WHEEL);
+        assert!(check(&candidate, &good.to_string()).unwrap_err().contains("requires the pinned"));
+        let other = opts(PinPolicy::SyncResetRelease, &"0".repeat(64));
+        assert!(check(&other, &good.to_string()).unwrap_err().contains("wheel_sha256 mismatch"));
     }
 }

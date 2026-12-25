@@ -1,6 +1,7 @@
 //! Derivatives of the raw score by a huge AvgModDiff1B.
 //! See "torch2fmodel underflows the gradient of huge features" in docs/reference-bugs.md.
 use super::*;
+use pinned_observation::Header;
 
 pub(super) const VERSION: &str = "0.9.6";
 pub(super) const WHEEL: &str = "7fea34e7aa0f0e4c7074a2c9ff05ed06b271ae646525ae1cc4cdcc6f9e5ac12f";
@@ -135,27 +136,18 @@ fn verdict(version: &str, observed: &Derivatives) -> Result<String, String> {
 }
 
 pub(super) fn check(opts: &CheckCliOptions, buf: &str) -> Result<String, String> {
-    if opts.pin_policy == PinPolicy::CandidateFormat {
-        return Err("huge-check requires the pinned release wheel and observer".into());
-    }
-    let obs: Observation = records::decode(buf.as_bytes())
-        .map_err(|e| format!("invalid huge-modulation observation: {e}"))?;
-    let sha = format!("{:x}", Sha256::digest(recipe()));
-    if obs.schema != OBSERVATION || obs.recipe_sha256 != sha {
-        return Err(format!(
-            "expected {OBSERVATION} and huge-modulation recipe {sha}"
-        ));
-    }
-    if obs.python.is_empty() || obs.torch.is_empty() {
-        return Err("missing runtime metadata".into());
-    }
-    verify_provenance(
-        &obs.torch2fmodel_version,
-        None,
-        None,
-        &resolve_cli_provenance(opts)?,
-        PinPolicy::HugeRelease,
-    )?;
+    let claim = pinned_observation::Claim {
+        command: "huge-check",
+        name: "huge-modulation",
+        schema: OBSERVATION,
+        release: PinPolicy::HugeRelease,
+    };
+    let (obs, sha) = pinned_observation::open(opts, buf, &claim, recipe(), |o: &Observation| Header {
+        schema_accepted: o.schema == OBSERVATION,
+        recipe_sha256: &o.recipe_sha256,
+        runtime: vec![&o.python, &o.torch],
+        version: &o.torch2fmodel_version,
+    })?;
     let result = verdict(&obs.torch2fmodel_version, &obs.derivatives)?;
     Ok(format!(
         "{result}\non wheel {WHEEL}, observer {OBSERVER}, recipe {sha}, Python {}, torch {}",

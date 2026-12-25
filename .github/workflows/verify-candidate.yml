@@ -35,6 +35,7 @@ on:
       - verification/metric_state.rs
       - verification/metric_merge_transforms.rs
       - verification/observation_input.rs
+      - verification/pinned_observation.rs
       - verification/records.rs
       - rust-toolchain.toml
       - formal/inputs.sha256
