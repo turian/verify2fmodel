@@ -70,9 +70,7 @@ jobs:
           observer/experiments/verification/observe_window.py
           "$RUNNER_TEMP/torch2fmodel-0.9.6-py3-none-any.whl"
       - name: Compare retained frames on fixed and rotating references
-        run: |
-          for seed in 20261223 "$GITHUB_RUN_ID"; do
-            target/debug/endpoint-sweep "$RUNNER_TEMP/env/bin/python" \
-              observer/experiments/verification/observe_gate.py \
-              "$RUNNER_TEMP/torch2fmodel-0.9.6-py3-none-any.whl" "$seed"
-          done
+        run: >-
+          target/debug/endpoint-sweep "$RUNNER_TEMP/env/bin/python"
+          observer/experiments/verification/observe_gate.py
+          "$RUNNER_TEMP/torch2fmodel-0.9.6-py3-none-any.whl" 20261223 "$GITHUB_RUN_ID"
