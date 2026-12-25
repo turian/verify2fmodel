@@ -1,5 +1,5 @@
 use super::super::{cuda_matrix, json};
-use super::{Blocked, Check, Coverage, Failed, Index, Path, Value, scores};
+use super::{Blocked, Check, Coverage, Failed, Index, Path, Value, isolation, scores};
 
 pub(super) const PRODUCT: &str = "torch2fmodel";
 pub(super) const LIMIT: &str = "Observations compare CUDA with the CPU, not with the reference. Legacy CUDA summaries do not bind the observer revision.";
@@ -17,15 +17,23 @@ pub(super) fn replay(dir: &Path, index: &Index, coverage: &mut Coverage) -> Chec
         return Err(Blocked("missing or stale GPU sweep observer".into()));
     }
     if index.files.keys().any(|name| {
-        !coverage
-            .policy
-            .cells
-            .iter()
-            .any(|c| name == &format!("{}.json", c.sku))
+        name != isolation::NAME
+            && !coverage
+                .policy
+                .cells
+                .iter()
+                .any(|c| name == &format!("{}.json", c.sku))
     }) {
         return Err(Blocked("unexpected GPU evidence attachment".into()));
     }
     for name in index.files.keys() {
+        if name == isolation::NAME {
+            let record = index.attachment(dir, name)?;
+            let (before, after) = isolation::check(record, &index.wheel_sha256)?;
+            coverage.isolated = true;
+            eprintln!("NOTE two-L40S libnvrtc mapped before scoring: {before}, after: {after}");
+            continue;
+        }
         // The filename records the request independently of the observed device.
         let sku = name.trim_end_matches(".json");
         let device = scores::check(index.attachment(dir, name)?, sku, &index.wheel_sha256)?;
@@ -69,7 +77,7 @@ fn summaries(dir: &Path, index: &Index, coverage: &mut Coverage) -> Check<()> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::super::{Coverage, capabilities, digest, inputs, run, tests::Bundle};
     use super::*;
     use serde_json::json;
@@ -84,7 +92,7 @@ mod tests {
 
     // The rehearsal relabeled for every device. It exercises the reader and is
     // never run evidence.
-    fn synthetic() -> Bundle {
+    pub(in super::super) fn synthetic() -> Bundle {
         let wheel = capabilities::fixture(|_| {});
         let mut bundle = Bundle::new();
         std::fs::write(bundle.dir.join("wheel"), &wheel).unwrap();

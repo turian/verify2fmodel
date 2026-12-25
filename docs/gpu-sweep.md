@@ -102,6 +102,30 @@ reader accepts it as one device, and the matrix stays **BLOCKED** because the
 other devices have no evidence. `libnvrtc` was already mapped before we
 scored anything.
 
+## Check two L40S devices
+
+A sweep may also pin `L40S-2.json`: the `ISOLATION` JSON printed by the
+[torch2fmodel isolation probe](https://github.com/turian/torch2fmodel/blob/cd4a7f10062df3f80d324ef8402ac6cecd580112/experiments/cuda/modal_isolation.py).
+We accept it only when the recorded probe revision is
+`cd4a7f10062df3f80d324ef8402ac6cecd580112`, so we launch the probe with that
+revision as `--probe`. The [reader](../scripts/gpu_sweep/isolation.rs) requires:
+
+- the pinned wheel, the cu130 runtime and two distinct L40S devices;
+- all seven measurements in the probe's order;
+- on the peer device, unchanged allocation count, live bytes, reserved bytes and
+  cuFFT plan count, and on the target a new allocation and plan;
+- the other device current at each call, apart from the checkpoint replay;
+- bit-equal scores and equal gradient digests in every measurement, with both
+  active lanes inside the clamp and the silent pair at 100;
+- at least 18 passing tests and the rejected stray allocation, as reported.
+
+The probe reports these numbers itself. We see no raw gradient, only its digest,
+and we do not check the scores against a reference or the release commit that
+supplied the tests. We have no archived record from a real run of this probe.
+The reader's controls use a synthetic record laid out as the probe prints it.
+The release gate separately reads a summary of the same probe, described in the
+[release guide](release.md).
+
 ## How to interpret a new result
 
 Use the SHA-256 of an independently reviewed `sweep.json` from the approval
@@ -122,8 +146,9 @@ submitted B300 observation.
   Only this scoped check can exit 0. We never use it to authorize publication.
 - Full verification remains **BLOCKED** even after a successful partial
   replay. We scan the pinned wheel after complete architecture coverage.
-  We still need the shared run receipt, L40S ODAQ and sanitizer results, dual-L40S
-  isolation, the old-runtime job and the driver-580 controls. We accept
+  We still need the shared run receipt, L40S ODAQ and sanitizer results, an
+  `L40S-2.json` record when the sweep has none, the old-runtime job and the
+  driver-580 controls. We accept
   no reuse claim. A PyPI reinstall and periodic monitoring remain separate.
 
 We exercise the reader and its negative controls with
