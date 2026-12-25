@@ -1413,6 +1413,7 @@ mod tests {
             "devbox run -- uv run -w PIN tool",
             "devbox run -- timeout 5 uv run --with PIN tool",
             "x=`uv run -w PIN`",
+            "uv run --python `cat .python-version` -w PIN tool",
             r#"args="--with PIN"; uv run $args tool"#,
             r#"export UV_ARGS='--with PIN tool'"#,
             r#"export UV_ARGS='--with=PIN'"#,
@@ -1441,6 +1442,26 @@ mod tests {
     fn non_breaking_spaces_end_the_re_reading() {
         let text = "jobs:\n  c:\n    steps:\n      - run: |\n          echo a\u{a0}b \"c\u{a0}d\"\n";
         Inventory::default().workflow(text).unwrap();
+    }
+
+    // A backslash at the end of a comment must not take the next entry with it.
+    #[test]
+    fn a_comment_does_not_hide_the_next_requirement() {
+        for text in [
+            "foo==1.0 # note \\\nbar==2.0\n",
+            "foo==1.0 \\\n    # note \\\nbar==2.0\n",
+        ] {
+            let mut inv = Inventory::default();
+            inv.requirements(text).unwrap();
+            assert_eq!(
+                inv.packages,
+                BTreeSet::from([
+                    ("PyPI", "bar".into(), "2.0".into()),
+                    ("PyPI", "foo".into(), "1.0".into()),
+                ]),
+                "{text}"
+            );
+        }
     }
 
     #[test]
