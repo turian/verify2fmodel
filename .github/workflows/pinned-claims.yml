@@ -306,7 +306,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: turian/torch2fmodel
-          ref: 886dc45818484d91a8c7f5474e42246741ff06cf
+          ref: d3329e2181ef4bcfbbee22c1aa984cb43b9c1892
           path: nested-observer
           sparse-checkout-cone-mode: false
           sparse-checkout: |
@@ -398,7 +398,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: turian/torch2fmodel
-          ref: d8ecfe9bc9ad24f188166be91930ce877347681e
+          ref: d3329e2181ef4bcfbbee22c1aa984cb43b9c1892
           path: huge-observer
           sparse-checkout-cone-mode: false
           sparse-checkout: |
@@ -585,7 +585,7 @@ jobs:
           set -o pipefail &&
           (cd "$GITHUB_WORKSPACE/derivative-product" && uv build --no-sources --wheel --out-dir "$RUNNER_TEMP/fixed") &&
           wheel="fixed/torch2fmodel-0.9.6-py3-none-any.whl" &&
-          sha256sum "$wheel" &&
+          echo "dc962c224551e7deba78a813989efdd83c19e371fd78953dbc23dd80430cdca6  $wheel" | sha256sum --strict --check &&
           uv pip install --python env/bin/python --no-deps --no-index --reinstall "$wheel" &&
           observer="$GITHUB_WORKSPACE/model-observer/experiments/verification/later_derivatives.py" &&
           verifier="$GITHUB_WORKSPACE/verifier/target/debug/later-derivative-claims" &&
@@ -608,7 +608,7 @@ jobs:
           set -o pipefail &&
           (cd "$GITHUB_WORKSPACE/traced-product" && uv build --no-sources --wheel --out-dir "$RUNNER_TEMP/traced") &&
           wheel="traced/torch2fmodel-0.9.6-py3-none-any.whl" &&
-          sha256sum "$wheel" &&
+          echo "a45081feddac63d4d01a8ecc474c916624c88938d9bbbf0be8d415f1a5288023  $wheel" | sha256sum --strict --check &&
           uv pip install --python env/bin/python --no-deps --no-index --reinstall "$wheel" &&
           observer="$GITHUB_WORKSPACE/traced-observer/experiments/verification/traced_scoring.py" &&
           verifier="$GITHUB_WORKSPACE/verifier/target/debug/traced-scoring-claims" &&
@@ -631,7 +631,7 @@ jobs:
           set -o pipefail &&
           (cd "$GITHUB_WORKSPACE/draft-export-product" && uv build --no-sources --wheel --out-dir "$RUNNER_TEMP/draft-export") &&
           wheel="draft-export/torch2fmodel-0.9.6-py3-none-any.whl" &&
-          sha256sum "$wheel" &&
+          echo "952164235d2de877c7401a3658ddb51fbfeac5ac9058b551e421c1968e3a8e77  $wheel" | sha256sum --strict --check &&
           uv pip install --python env/bin/python --no-deps --no-index --reinstall "$wheel" &&
           observer="$GITHUB_WORKSPACE/draft-export-observer/experiments/verification/draft_export_first.py" &&
           verifier="$GITHUB_WORKSPACE/verifier/target/debug/draft-export-first-claims" &&

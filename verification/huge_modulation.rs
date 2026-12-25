@@ -5,7 +5,7 @@ use super::*;
 pub(super) const VERSION: &str = "0.9.6";
 pub(super) const WHEEL: &str = "7fea34e7aa0f0e4c7074a2c9ff05ed06b271ae646525ae1cc4cdcc6f9e5ac12f";
 pub(super) const OBSERVER: &str =
-    "93d9251ac08cf042043b8203217d08c7b65ac30abb9c0ddc12617f9eb5de8b1e";
+    "57308417766639c4d6e1c6c9ae54f8796186d513ae0efd8bfa60e0cc047f85ed";
 const RECIPE: &str = "huge-modulation-recipe-v1";
 const OBSERVATION: &str = "huge-modulation-observation-v1";
 
@@ -238,5 +238,21 @@ mod tests {
     #[test]
     fn planted_mistakes_are_rejected() {
         assert_eq!(controls().unwrap(), 4);
+    }
+
+    /// The old observer encoder labelled every value "finite".
+    #[test]
+    fn nonfinite_bits_labelled_finite_are_rejected() {
+        for x in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let planted = F64Obs {
+                value: Some(x),
+                bits: format!("{:016x}", x.to_bits()),
+                kind: "finite".into(),
+            };
+            let error = planted.decode("planted").expect_err("accepted as finite");
+            assert!(error.contains("disagrees with bits"), "{error}");
+            let right = F64Obs::from_f64(x).decode("right").unwrap();
+            assert_eq!(right.to_bits(), x.to_bits());
+        }
     }
 }
