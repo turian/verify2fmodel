@@ -136,6 +136,10 @@ name = "draft-export-first-claims"
 path = "verification/draft_export_first.rs"
 
 [[bin]]
+name = "selective-checkpoint-first-claims"
+path = "verification/selective_checkpoint_first.rs"
+
+[[bin]]
 name = "constant-table-claims"
 path = "verification/constant_tables.rs"
 
