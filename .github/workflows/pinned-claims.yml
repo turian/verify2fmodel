@@ -305,7 +305,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: turian/torch2fmodel
-          ref: 886dc45818484d91a8c7f5474e42246741ff06cf
+          ref: d3329e2181ef4bcfbbee22c1aa984cb43b9c1892
           path: nested-observer
           sparse-checkout-cone-mode: false
           sparse-checkout: |
@@ -397,7 +397,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: turian/torch2fmodel
-          ref: d8ecfe9bc9ad24f188166be91930ce877347681e
+          ref: d3329e2181ef4bcfbbee22c1aa984cb43b9c1892
           path: huge-observer
           sparse-checkout-cone-mode: false
           sparse-checkout: |

@@ -5,7 +5,7 @@ use super::*;
 pub(super) const VERSION: &str = "0.9.6";
 pub(super) const WHEEL: &str = "7fea34e7aa0f0e4c7074a2c9ff05ed06b271ae646525ae1cc4cdcc6f9e5ac12f";
 pub(super) const OBSERVER: &str =
-    "52578434827ecba97fa97d7be4dfa5207d3f314dfba7f2dbbb7bd9bcf63cf46b";
+    "38fba569cfcd5b43bf6983edb9f3bc3c2bf5b1aeb839cb420068224528292c1a";
 const RECIPE: &str = "nested-forward-recipe-v1";
 const OBSERVATION: &str = "nested-forward-observation-v1";
 
