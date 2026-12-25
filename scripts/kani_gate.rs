@@ -14,9 +14,9 @@ const VERSION: &str = "0.68.0";
 const HARNESS: &str = "formal/kani/scan.rs";
 const SOURCES: [&str; 3] = [HARNESS, "formal/rust/src/lib.rs", "verification/observe.rs"];
 
-/// A devbox has no `kani-verifier` launcher. Its `kani` is this script, without the
-/// comments, from turian-2027/devbox `provision/files/kani-launcher`. It only runs the
-/// bundle's driver, so it cannot download anything.
+/// A devbox has no `kani-verifier` launcher. Its `kani` is this script, without
+/// the comments, from turian-2027/devbox `provision/files/kani-launcher`. It only runs
+/// the bundle's driver, so it cannot download anything or write a report itself.
 const DEVBOX_BUNDLE: &str = "/usr/local/lib/devbox-verification/kani-0.68.0";
 const DEVBOX_LAUNCHER: [&str; 5] = [
     "#!/bin/bash",
@@ -26,11 +26,20 @@ const DEVBOX_LAUNCHER: [&str; 5] = [
     r#"exec -a "${0##*/}" "$kani/bin/kani-driver" "$@""#,
 ];
 
-fn devbox_launcher(script: &str) -> bool {
-    let code = script
-        .lines()
-        .filter(|line| line.starts_with("#!") || !line.starts_with('#'));
-    code.eq(DEVBOX_LAUNCHER)
+/// Whether these are exactly the devbox script's commands, with no other.
+fn devbox_launcher(program: &[u8]) -> bool {
+    std::str::from_utf8(program).is_ok_and(|script| {
+        script
+            .split_terminator('\n')
+            .filter(|line| line.starts_with("#!") || !line.starts_with('#'))
+            .eq(DEVBOX_LAUNCHER)
+    })
+}
+
+/// `cargo install` builds a native binary: ELF, or 64-bit Mach-O on a Mac. Anything
+/// else at its path, a script with or without `#!` included, is not what it recorded.
+fn native(program: &[u8]) -> bool {
+    program.starts_with(b"\x7fELF") || program.starts_with(&[0xcf, 0xfa, 0xed, 0xfe])
 }
 
 /// File, original text, mistake, harness that must fail and its failed assertion.
@@ -140,18 +149,22 @@ fn run(program: &Path) -> Result {
 /// The `kani` to run, found without running it. The launcher installs its own
 /// version's bundle on any run, `--version` included, when that bundle is missing.
 /// So we read its version from Cargo's install record and look for the bundle.
-/// A devbox's script needs only its driver.
+/// A devbox's script needs only its driver. Any other script is refused.
 fn pinned_kani(path: &OsStr, kani_home: &Path, devbox_bundle: &Path) -> Result<PathBuf> {
     let program = env::split_paths(path)
         .map(|directory| directory.join("kani"))
         .find(|candidate| candidate.is_file())
         .ok_or("no kani on PATH")?
         .canonicalize()?;
-    if fs::read_to_string(&program).is_ok_and(|text| devbox_launcher(&text)) {
+    let bytes = fs::read(&program)?;
+    if devbox_launcher(&bytes) {
         if !devbox_bundle.join("bin/kani-driver").is_file() {
             return Err(format!("no kani-driver in {}", devbox_bundle.display()).into());
         }
         return Ok(program);
+    }
+    if !native(&bytes) {
+        return Err(format!("{} is not the devbox script or a binary", program.display()).into());
     }
     let record = program
         .ancestors()
@@ -229,7 +242,7 @@ mod tests {
         let root = env::temp_dir().join(format!("kani-gate-{}", std::process::id()));
         let (bin, home) = (root.join("bin"), root.join("home"));
         fs::create_dir_all(&bin).unwrap();
-        fs::write(bin.join("kani"), "").unwrap();
+        fs::write(bin.join("kani"), b"\x7fELF").unwrap();
         let record = |version: &str| {
             let line = format!("\"kani-verifier {version} (registry+x)\" = [\"kani\"]\n");
             fs::write(root.join(".crates.toml"), format!("[v1]\n{line}")).unwrap();
@@ -261,6 +274,16 @@ mod tests {
         ] {
             fs::write(bin.join("kani"), other).unwrap();
             assert!(!found());
+        }
+        // A record does not vouch for a script at the path of Cargo's binary.
+        record(VERSION);
+        for other in [
+            format!("{script}curl example.org\n"),
+            // Without `#!`, `execvp` hands the file to /bin/sh.
+            "curl example.org\n".to_owned(),
+        ] {
+            fs::write(bin.join("kani"), &other).unwrap();
+            assert!(!found(), "{other}");
         }
         fs::remove_dir_all(&root).unwrap();
     }
