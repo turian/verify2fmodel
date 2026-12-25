@@ -503,11 +503,21 @@ impl Inventory {
 
     fn run_pins(&mut self, script: &str) -> Result<()> {
         for args in shell_commands(script) {
-            let uv = is_uv_command(&args);
+            // A quoted string can hold a whole command, as in `bash -c '...'`.
+            for arg in args.iter().filter(|arg| arg.contains(char::is_whitespace)) {
+                self.run_pins(arg)?;
+            }
+            let mut uv = is_uv_command(&args);
             let mut iter = args.iter();
             while let Some(arg) = iter.next() {
                 if arg == "--" {
-                    break;
+                    // A wrapper such as `devbox run --` can hand the rest to uv.
+                    let is_uv = |arg: &String| is_uv_command(std::slice::from_ref(arg));
+                    if !iter.as_slice().iter().any(is_uv) {
+                        break;
+                    }
+                    uv = true;
+                    continue;
                 }
                 if let Some("--with-requirements" | "--with-editable") = arg.split('=').next() {
                     return Err(format!("{arg}: pin each package with --with name==version").into());
@@ -671,7 +681,7 @@ fn shell_commands(script: &str) -> Vec<Vec<String>> {
                     commands.push(std::mem::take(&mut args));
                 }
             }
-            '\n' | ';' | '|' | '&' | '(' | ')' => {
+            '\n' | ';' | '|' | '&' | '(' | ')' | '`' => {
                 if in_token {
                     args.push(std::mem::take(&mut current));
                     in_token = false;
