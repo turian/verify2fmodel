@@ -25,16 +25,37 @@ pub(crate) const MODULES: &[&str] = &[
     "temporal.py",
     "waveform.py",
 ];
+/// Modules that first ship in a release after the named one. torch2fmodel 0.9.6 lacks
+/// them, and every later wheel must carry them.
+const ADDED: &[(&str, [u32; 3])] = &[
+    ("_compile.py", [0, 9, 6]),
+    ("experimental.py", [0, 9, 6]),
+];
+
+/// The exact modules of one release. A version that is not three plain numbers
+/// gets no later module.
+pub(crate) fn modules(version: &str) -> impl Iterator<Item = &'static str> + Clone {
+    let parts = version
+        .split('.')
+        .map(|part| part.parse::<u32>().ok().filter(|n| n.to_string() == part))
+        .collect::<Option<Vec<_>>>()
+        .and_then(|parts| <[u32; 3]>::try_from(parts).ok());
+    let added = ADDED
+        .iter()
+        .filter(move |(_, after)| parts.is_some_and(|parts| parts > *after))
+        .map(|&(name, _)| name);
+    MODULES.iter().copied().chain(added)
+}
 pub(crate) const FILE: &str = "gpu-capabilities.json";
 pub(crate) const MANIFEST: &str = concat!(
     r#"{"schema":"gpu-capabilities-v1","tier":"base","kernels":[]}"#,
     "\n"
 );
 
-fn inventory() -> BTreeSet<String> {
-    let info = format!("{PACKAGE}-{VERSION}.dist-info");
+fn inventory(version: &str) -> BTreeSet<String> {
+    let info = format!("{PACKAGE}-{version}.dist-info");
     let mut names = BTreeSet::new();
-    for name in MODULES.iter().copied().chain(["py.typed", FILE]) {
+    for name in modules(version).chain(["py.typed", FILE]) {
         names.insert(format!("{PACKAGE}/{name}"));
     }
     for name in [
@@ -74,14 +95,19 @@ fn source(code: &str) -> Result<(), &'static str> {
 }
 
 pub(crate) fn check(bytes: &[u8]) -> Result<(), &'static str> {
+    check_version(bytes, VERSION)
+}
+
+/// The version comes from the reviewed verifier, never from the wheel.
+fn check_version(bytes: &[u8], version: &str) -> Result<(), &'static str> {
     let invalid = "invalid GPU wheel";
     let mut wheel = ZipArchive::new(Cursor::new(bytes)).map_err(|_| invalid)?;
     if wheel.has_duplicate_names() || wheel.offset() != 0 || !wheel.comment().is_empty() {
         return Err(invalid);
     }
-    let mut required = inventory();
+    let mut required = inventory(version);
     let prefix = format!("{PACKAGE}/");
-    let info = format!("{PACKAGE}-{VERSION}.dist-info/");
+    let info = format!("{PACKAGE}-{version}.dist-info/");
     for i in 0..wheel.len() {
         let mut file = wheel.by_index(i).map_err(|_| invalid)?;
         let path = file.name().map_err(|_| invalid)?.into_owned();
@@ -128,10 +154,18 @@ pub(crate) fn check(bytes: &[u8]) -> Result<(), &'static str> {
 pub(crate) fn fixture(
     edit: impl FnOnce(&mut std::collections::BTreeMap<String, String>),
 ) -> Vec<u8> {
+    fixture_version(VERSION, edit)
+}
+
+#[cfg(test)]
+fn fixture_version(
+    version: &str,
+    edit: impl FnOnce(&mut std::collections::BTreeMap<String, String>),
+) -> Vec<u8> {
     use std::io::Write;
     use zip::{ZipWriter, write::SimpleFileOptions};
     let mut files = std::collections::BTreeMap::new();
-    for name in inventory() {
+    for name in inventory(version) {
         let text = match name.rsplit('/').next().unwrap() {
             "py.typed" => "",
             FILE => MANIFEST,
@@ -175,4 +209,46 @@ fn wheel_controls() {
         assert!(check(&extra).is_err());
     }
     check(&fixture(|_| {})).unwrap();
+}
+
+#[test]
+fn later_modules_follow_the_reviewed_version() {
+    for (name, _) in ADDED {
+        let module = format!("{PACKAGE}/{name}");
+        let added = |files: &mut std::collections::BTreeMap<String, String>| {
+            files.insert(module.clone(), "# fixture".into());
+        };
+        assert_eq!(
+            check(&fixture(added)),
+            Err("unexpected GPU wheel member"),
+            "{VERSION} never shipped {name}"
+        );
+        for later in ["0.9.7", "0.10.0", "1.0.0"] {
+            check_version(&fixture_version(later, |_| {}), later).unwrap();
+            let missing = fixture_version(later, |files| {
+                assert!(files.remove(&module).is_some());
+            });
+            assert_eq!(
+                check_version(&missing, later),
+                Err("incomplete GPU wheel inventory")
+            );
+        }
+    }
+    for odd in ["0.9.6", "0.9.5", "1.0.0rc1", "0.9.07", "1.0"] {
+        assert!(modules(odd).eq(MODULES.iter().copied()), "{odd}");
+    }
+}
+
+/// Rehearse the next inventory on a wheel built from torch2fmodel source. Nothing
+/// built this way qualifies a release.
+#[test]
+#[ignore = "needs LATER_WHEEL and LATER_VERSION, a wheel built from a source checkout"]
+fn a_built_later_wheel_passes() {
+    let version = std::env::var("LATER_VERSION").expect("LATER_VERSION");
+    let bytes = std::fs::read(std::env::var_os("LATER_WHEEL").expect("LATER_WHEEL")).unwrap();
+    assert!(
+        modules(&version).count() > MODULES.len(),
+        "not a later version"
+    );
+    check_version(&bytes, &version).unwrap();
 }

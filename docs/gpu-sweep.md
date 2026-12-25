@@ -15,7 +15,8 @@ reviewed digest. We read the same bytes as the full sweep.
 cargo run --locked --bin release -- verify-gpu-wheel "$WHEEL" "$WHEEL_SHA256"
 ```
 
-We require the exact module list, empty typing marker, metadata filenames
+We require the exact module list of the reviewed version (releases after 0.9.6
+add `_compile.py` and `experimental.py`), empty typing marker, metadata filenames
 and the canonical `torch2fmodel/gpu-capabilities.json` document.
 The [source scan](../scripts/gpu_sweep/capabilities.rs) checks
 the base tier and rejects any CUDA kernel definition.
