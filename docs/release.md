@@ -96,6 +96,10 @@ manual run does not replace it.
 
 If registration takes time, we repeat only the lookup. We set `check_run`
 and `check_attempt` from the row titled `Check $tag at $ref`.
+GitHub runs one of these checks per branch or tag at a time and keeps at most
+one more waiting. On `main`, a third dispatch cancels the waiting one; off
+`main`, a new dispatch also cancels the running one. If our row ends as
+`cancelled`, we dispatch again and take `check_run` from the new row.
 The [read-only check](../.github/workflows/check-release.yml)
 checks the versions and both proof receipts (requiring the boundary workflow's Lake metadata and independent consumer import check), installs the public Git revision,
 tests valid and deliberately wrong submissions, and builds a separate Lake

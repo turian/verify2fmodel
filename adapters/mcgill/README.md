@@ -87,6 +87,17 @@ pins, with two exact exceptions in [claims.rs](claims.rs).
   byte lengths, prefix identity, SHA-256 digests, and pinned runtime contract on
   every test run. The live fail-closed WAV ingestion guard is tracked separately
   in [verify2fmodel#258](https://github.com/turian/verify2fmodel/issues/258).
+  **Why we keep `OPENBLAS_CORETYPE=Haswell`.** The setting did not move a bit:
+  `Haswell`, `Sandybridge`, `Nehalem`, `SSE2`, `Cooperlake` and `Zen` all
+  agreed at `0 ULP` in those sandboxes, so the `0 ULP` result does not rest on
+  it. We keep it because the recorded runtime contract names it, and it stops
+  OpenBLAS from choosing kernels by host on inputs we did not measure. The
+  cost is that Haswell kernels need AVX2, and forcing them on an x86-64 host
+  without it raises `SIGILL`. The live ODAQ replay already refuses such a host
+  before it starts Octave, because its [FMA check](../odaq/guards.rs) requires
+  AVX2, so the setting excludes no further host there. A reader repeating the
+  witness by hand on such a host must unset it, and that run is outside the
+  measured configuration.
 - **`PQopt.DataBounds` default and dead-branch typo (`PQevalAudio.m:27,148`).**
   `PQevalAudio.m` sets `PQopt.DataBounds = 1` unconditionally on line `27`.
   `PQopt.DataBounds = 0` is reachable only by editing the driver, where line
