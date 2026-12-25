@@ -426,9 +426,8 @@ impl Inventory {
         let mut lines = text.lines().peekable();
         while let Some(raw) = lines.next() {
             let line = raw.trim_end_matches('\r');
-            if logical.is_empty() && line.trim_start().starts_with('#') {
-                continue;
-            }
+            // A backslash inside a comment does not continue the entry.
+            let line = line.split_once('#').map_or(line, |(code, _)| code);
             if let Some(prefix) = line.strip_suffix('\\') {
                 logical.push_str(prefix);
                 logical.push(' ');
@@ -439,9 +438,9 @@ impl Inventory {
                 logical.push_str(line);
             }
             let entry = logical.trim();
-            if !entry.is_empty() && !entry.starts_with('#') {
-                let before_comment = entry.split([';', '#']).next().unwrap_or_default();
-                let mut parts = before_comment.split_whitespace();
+            if !entry.is_empty() {
+                let before_marker = entry.split(';').next().unwrap_or_default();
+                let mut parts = before_marker.split_whitespace();
                 let spec = parts.next().unwrap_or_default();
                 let (name, version) = pinned(spec)?;
                 for extra in parts {
@@ -667,6 +666,14 @@ fn shell_commands(script: &str, comments: bool) -> Vec<Vec<String>> {
     let mut chars = script.chars().peekable();
     while let Some(ch) = chars.next() {
         match ch {
+            '`' => {
+                // The backquoted text is its own command. The outer command keeps
+                // one word in its place.
+                in_token = true;
+                let inner: String = chars.by_ref().take_while(|&c| c != '`').collect();
+                commands.extend(shell_commands(&inner, comments));
+                current.push('$');
+            }
             '\'' => {
                 in_token = true;
                 for c in chars.by_ref() {
@@ -713,7 +720,7 @@ fn shell_commands(script: &str, comments: bool) -> Vec<Vec<String>> {
                     commands.push(std::mem::take(&mut args));
                 }
             }
-            '\n' | ';' | '|' | '&' | '(' | ')' | '`' => {
+            '\n' | ';' | '|' | '&' | '(' | ')' => {
                 if in_token {
                     args.push(std::mem::take(&mut current));
                     in_token = false;
