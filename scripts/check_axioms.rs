@@ -695,7 +695,7 @@ const FILE_SPECS: [FileSpec; 40] = [
 // Each word bypasses the kernel, hides an implementation, adds an axiom, reopens
 // auto-bound names, adds a Lean token or invokes metaprogramming commands or
 // attributes. With the option `doc.verso`, Lean runs code blocks in comments.
-const ESCAPES: [&str; 70] = [
+const ESCAPES: [&str; 72] = [
     "register_option",
     "register_builtin_option",
     "notation",
@@ -766,19 +766,22 @@ const ESCAPES: [&str; 70] = [
     "polyrith",
     "Linarith",
     "Lean",
+    "library_suggestions",
+    "solver",
 ];
 
 // We refuse these anywhere, as in `term_parser` or `run_tacq`. In a syntax
 // quotation, HTML or JSX, a parser may read a bare quote as plain text. Some
 // tactics, such as `aesop` and `linarith`, run code that their caller supplies.
-const ESCAPE_PARTS: [&str; 17] = [
+const ESCAPE_PARTS: [&str; 18] = [
     "`(", "html", "jsx", "Jsx", "_parser", "simproc", "grind_propagator", "by_elab", "run_",
     "register_", "declare_", "preprocess", "oracle", "aesop", "linarith", "polyrith", "Linarith",
+    "library_suggestions",
 ];
 
-// An imported library can add syntax and commands that run code. We trust that the
-// accepted libraries offer no such command beyond the words above. We read some of
-// their sources to choose those words, so the list is not proof.
+// An imported library can add syntax and commands that run code. We assume,
+// and have not proved, that Lean and the accepted libraries offer no such command
+// beyond the words above. We read only some of their sources to choose the words.
 const ALLOWED_IMPORTS: [&str; 4] = ["Std", "Aeneas", "Mathlib.Data.Nat.Find", "PcmStart"];
 const IMPORT_ERROR: &str = "import outside the reviewed list";
 
@@ -2469,6 +2472,9 @@ mod tests {
             ("#register_spec_info _g", "register_"),
             ("declare_config_elab _a _g", "declare_"),
             ("open Lean Meta", "Lean"),
+            ("set_library_suggestions _g", "library_suggestions"),
+            ("set_option _o.solver _g", "solver"),
+            ("set_option «_o».«solver» _g", "solver"),
             ("def _a : «Lean».MetaM Unit := _g", "Lean"),
             ("register_option _o : Bool := _g", "register_option"),
             ("register_builtin_option _o : Bool := _g", "register_builtin_option"),
