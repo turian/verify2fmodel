@@ -502,10 +502,21 @@ impl Inventory {
     }
 
     fn run_pins(&mut self, script: &str) -> Result<()> {
-        for args in shell_commands(script) {
-            // A quoted string can hold a whole command, as in `bash -c '...'`.
-            for arg in args.iter().filter(|arg| arg.contains(char::is_whitespace)) {
-                self.run_pins(arg)?;
+        self.command_pins(script, true)
+    }
+
+    fn command_pins(&mut self, script: &str, comments: bool) -> Result<()> {
+        for args in shell_commands(script, comments) {
+            // A word can hold a command or arguments, as in `bash -c '...'` and
+            // `UV_ARGS='...'`. A `#` inside it does not start a comment.
+            for arg in &args {
+                let inner = match arg.split_once('=') {
+                    Some((_, value)) if is_env_assignment(arg) => value,
+                    _ => arg,
+                };
+                if inner.len() < arg.len() || inner.contains(BLANKS) {
+                    self.command_pins(inner, false)?;
+                }
             }
             let mut uv = is_uv_command(&args);
             let mut iter = args.iter();
@@ -554,9 +565,27 @@ impl Inventory {
         }
     }
 
+    /// Count each `--with name==version` in the file's text. This also reaches
+    /// pins that reading the commands misses.
+    fn raw_pins(&mut self, text: &str) -> Result<()> {
+        for tail in text.split("--with ").skip(1) {
+            let spec = tail.trim_start().trim_start_matches(['\'', '"']);
+            let spec = spec
+                .split(|c: char| !(name_char(c) || matches!(c, '=' | '+')))
+                .next()
+                .unwrap_or_default();
+            if spec.contains("==") {
+                let (name, version) = pinned(spec)?;
+                self.pypi(&name.to_lowercase(), public_version(version)?)?;
+            }
+        }
+        Ok(())
+    }
+
     fn workflow(&mut self, text: &str) -> Result<()> {
         let doc = yaml(text)?;
         self.text_pins(&doc)?;
+        self.raw_pins(text)?;
         let on = &doc["on"];
         let tests_pull_request = on.get("pull_request").is_some()
             || on == "pull_request"
@@ -627,7 +656,10 @@ impl Inventory {
     }
 }
 
-fn shell_commands(script: &str) -> Vec<Vec<String>> {
+// The characters that separate words. A non-breaking space is not one.
+const BLANKS: [char; 4] = [' ', '\t', '\r', '\n'];
+
+fn shell_commands(script: &str, comments: bool) -> Vec<Vec<String>> {
     let mut commands = Vec::new();
     let mut args = Vec::new();
     let mut current = String::new();
@@ -671,7 +703,7 @@ fn shell_commands(script: &str) -> Vec<Vec<String>> {
                     current.push(next);
                 }
             }
-            '#' if !in_token => {
+            '#' if comments && !in_token => {
                 for c in chars.by_ref() {
                     if c == '\n' {
                         break;
@@ -715,6 +747,7 @@ fn is_env_assignment(token: &str) -> bool {
     let Some((name, _)) = token.split_once('=') else {
         return false;
     };
+    let name = name.strip_suffix('+').unwrap_or(name);
     let mut bytes = name.bytes();
     bytes
         .next()
@@ -747,7 +780,10 @@ fn is_uv_command(args: &[String]) -> bool {
     }) else {
         return false;
     };
-    matches!(program.rsplit('/').next(), Some("uv" | "uvx"))
+    // A variable such as `$UV` or `${UV}` names the program too.
+    let name = program.rsplit('/').next().unwrap_or_default();
+    let name = name.trim_matches(['$', '{', '}']).to_ascii_lowercase();
+    matches!(name.as_str(), "uv" | "uvx")
 }
 
 fn has_dependencies(table: &Value, keys: &[&str]) -> Result<bool> {
