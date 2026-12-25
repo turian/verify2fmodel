@@ -55,6 +55,34 @@ fn workspace_checkout(step: &Value) -> bool {
         })
 }
 
+fn has_event(on: &Value, name: &str) -> bool {
+    on.get(name).is_some()
+        || on == name
+        || on
+            .as_array()
+            .is_some_and(|events| events.iter().any(|event| event == name))
+}
+
+// A pull request must test its merge commit. In a called workflow, `github` describes
+// the caller, so a checkout that names this repository must use the called commit.
+fn check_workspace_ref(step: &Value, on: &Value) -> Result<()> {
+    let called = has_event(on, "workflow_call");
+    let reference = step["with"].get("ref");
+    let by_name = step["with"]["repository"]
+        .as_str()
+        .is_some_and(|repo| repo != "${{ github.repository }}");
+    if called && by_name {
+        if reference.is_none_or(|r| r != "${{ job.workflow_sha }}") {
+            return Err("a called workflow must check itself out at job.workflow_sha".into());
+        }
+    } else if (called || has_event(on, "pull_request"))
+        && reference.is_some_and(|r| r != "${{ github.sha }}")
+    {
+        return Err("PR and called checkouts must use the run's merge commit".into());
+    }
+    Ok(())
+}
+
 // Without a full commit, another repository's checkout follows a branch or tag.
 // A ref may name one `env` entry; the innermost definition wins.
 fn pinned_ref(step: &Value, job: &Value, document: &Value) -> bool {
@@ -82,11 +110,16 @@ fn full_commit(reference: &str) -> bool {
 }
 
 // A called workflow may check out the candidate its caller names. We accept that only
-// where the caller must name one, no other event can supply it, and the same job runs
-// the `bundle` reader for torch2fmodel. That reader refuses a `source_sha` other than
-// the full commit of the calling run.
+// where torch2fmodel is the caller and must name one, no other event can supply it, and
+// the same job runs the `bundle` reader for torch2fmodel. That reader refuses a
+// `source_sha` other than the full commit of the calling run.
 fn candidate_ref(step: &Value, job: &Value, on: &Value) -> bool {
     const PRODUCT: &str = "github.repository == 'turian/torch2fmodel'";
+    // The two workflows run the reader from different directories.
+    const BUNDLE: [&str; 2] = [
+        r#"cd "$RUNNER_TEMP/replay" && "$GITHUB_WORKSPACE/verifier/target/debug/bundle""#,
+        "$GITHUB_WORKSPACE/target/debug/bundle",
+    ];
     let source = &on["workflow_call"]["inputs"]["source_sha"];
     let dispatched = on["workflow_dispatch"]["inputs"]
         .as_object()
@@ -103,26 +136,24 @@ fn candidate_ref(step: &Value, job: &Value, on: &Value) -> bool {
             step["if"] == PRODUCT
                 && step.get("continue-on-error").is_none()
                 && step["env"]["CANDIDATE"] == "${{ toJSON(inputs) }}"
-                && step["run"].as_str().is_some_and(|run| {
-                    run.trim_end_matches('"').ends_with("/target/debug/bundle")
-                })
+                && step["run"]
+                    .as_str()
+                    .is_some_and(|run| BUNDLE.contains(&run))
         })
     });
-    let Some(rest) = step["with"]["ref"]
-        .as_str()
-        .and_then(|s| s.strip_prefix("${{ inputs.source_sha"))
-        .and_then(|s| s.strip_suffix(" }}"))
-    else {
+    let Some(reference) = step["with"]["ref"].as_str() else {
         return false;
     };
-    let only_called = on.as_object().is_some_and(|events| events.len() == 1);
-    // On any other event the input is empty, and an empty ref follows the default branch.
+    // Any other caller skips the reader, so it must skip this checkout or get our commit.
     bundled
-        && if rest.is_empty() {
-            only_called || step["if"] == PRODUCT
+        && if reference == "${{ inputs.source_sha }}" {
+            step["if"] == PRODUCT
         } else {
-            rest.strip_prefix(" || '")
-                .and_then(|s| s.strip_suffix('\''))
+            reference
+                .strip_prefix("${{ ")
+                .and_then(|s| s.strip_prefix(PRODUCT))
+                .and_then(|s| s.strip_prefix(" && inputs.source_sha || '"))
+                .and_then(|s| s.strip_suffix("' }}"))
                 .is_some_and(full_commit)
         }
 }
@@ -548,11 +579,6 @@ impl Inventory {
         let doc = yaml(text)?;
         self.text_pins(&doc)?;
         let on = &doc["on"];
-        let tests_pull_request = on.get("pull_request").is_some()
-            || on == "pull_request"
-            || on
-                .as_array()
-                .is_some_and(|events| events.iter().any(|event| event == "pull_request"));
         let mut jobs = Vec::new();
         if let Some(value) = doc.get("jobs") {
             jobs.extend(value.as_object().ok_or("invalid jobs")?.values());
@@ -571,7 +597,9 @@ impl Inventory {
                     // GitHub ignores the case of input names; the checks below do not.
                     if checkout(step)
                         && step["with"].as_object().is_some_and(|inputs| {
-                            inputs.keys().any(|k| k.bytes().any(|b| b.is_ascii_uppercase()))
+                            inputs
+                                .keys()
+                                .any(|k| k.bytes().any(|b| b.is_ascii_uppercase()))
                         })
                     {
                         return Err("checkout input names must be lowercase".into());
@@ -583,14 +611,8 @@ impl Inventory {
                     {
                         return Err("another repository's checkout must name a full commit".into());
                     }
-                    if tests_pull_request
-                        && workspace_checkout(step)
-                        && let Some(reference) = step["with"].get("ref")
-                        && reference != "${{ github.sha }}"
-                        && !(on.get("workflow_call").is_some()
-                            && reference == "${{ job.workflow_sha }}")
-                    {
-                        return Err("PR checkout must use the merge commit".into());
+                    if workspace_checkout(step) {
+                        check_workspace_ref(step, on)?;
                     }
                     if let Some(script) = step.get("run") {
                         string(script)?;
@@ -1167,6 +1189,45 @@ mod tests {
     }
 
     #[test]
+    fn called_workflows_check_out_the_called_commit() {
+        const OWN: &str = concat!("turian/", env!("CARGO_PKG_NAME"));
+        const CALLED: &str = "${{ job.workflow_sha }}";
+        const RUN: &str = "${{ github.sha }}";
+        const CALLER: &str = "${{ github.repository }}";
+        let check = |on: &str, repository: Option<&str>, reference: Option<&str>| {
+            let mut step = format!("uses: actions/checkout@{SHA}, with: {{path: self");
+            for (key, value) in [("repository", repository), ("ref", reference)] {
+                if let Some(value) = value {
+                    step += &format!(", {key}: '{value}'");
+                }
+            }
+            Inventory::default().workflow(&format!(
+                "on: {on}\njobs: {{check: {{steps: [{{{step}}}}}]}}}}\n"
+            ))
+        };
+        for on in [
+            "workflow_call",
+            "[workflow_call, push]",
+            "{workflow_call: null}",
+            "{workflow_call: null, pull_request: null}",
+        ] {
+            check(on, Some(OWN), Some(CALLED)).unwrap();
+            for bad in [None, Some("main"), Some(RUN), Some(SHA)] {
+                let error = check(on, Some(OWN), bad).unwrap_err();
+                assert!(error.to_string().contains("workflow_sha"), "{on} {bad:?}");
+            }
+            for repository in [None, Some(CALLER)] {
+                check(on, repository, None).unwrap();
+                check(on, repository, Some(RUN)).unwrap();
+                for bad in ["main", CALLED, SHA] {
+                    let error = check(on, repository, Some(bad)).unwrap_err();
+                    assert!(error.to_string().contains("merge commit"), "{on} {bad}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn other_repository_checkouts_name_a_commit() {
         let workflow = format!(
             "env: {{PIN: main}}\njobs:\n  check:\n    env: {{PIN: {SHA}}}\n    steps:\n      - uses: actions/checkout@{SHA}\n        with:\n          repository: other/observer\n          ref: {SHA}\n"
@@ -1215,6 +1276,12 @@ mod tests {
             refused(good, "CANDIDATE: ${{ toJSON(inputs) }}", "CANDIDATE: '{}'");
             refused(good, "target/debug/bundle\"\n", "target/debug/other\"\n");
         }
+        refused(CALLED, "run: cd \"$RUNNER_TEMP/replay\" && ", "run: echo ");
+        refused(
+            ODAQ,
+            "run: \"$GITHUB_WORKSPACE/target/debug/bundle",
+            "run: \"echo $GITHUB_WORKSPACE/target/debug/bundle",
+        );
         // Only here is the command a plain YAML scalar that can take a suffix.
         refused(CALLED, "target/debug/bundle\"\n", "target/debug/bundle\" || true\n");
         for input in ["source_sha", "Source_SHA"] {
@@ -1226,15 +1293,36 @@ mod tests {
                 ),
             );
         }
-        let start = CALLED.find("${{ inputs.source_sha || '").unwrap();
+        const GUARD: &str = "github.repository == 'turian/torch2fmodel' && ";
+        let start = CALLED
+            .find(&format!("${{{{ {GUARD}inputs.source_sha || '"))
+            .unwrap();
         let fallback = CALLED[start..].lines().next().unwrap();
+        // Without the guard, any caller could name a branch and skip the reader.
+        let unguarded = fallback.replace(GUARD, "");
+        let other_caller = fallback.replace("torch2fmodel", "other");
+        let branch = format!("${{{{ {GUARD}inputs.source_sha || 'main' }}}}");
+        let moving = format!("${{{{ {GUARD}inputs.source_sha || github.ref }}}}");
         for bad in [
+            unguarded.as_str(),
+            &other_caller,
+            &branch,
+            &moving,
             "${{ inputs.source_sha }}",
-            "${{ inputs.source_sha || 'main' }}",
-            "${{ inputs.source_sha || github.ref }}",
             "${{ inputs.ref }}",
         ] {
             refused(CALLED, fallback, bad);
+        }
+        // The same holds when `workflow_call` is the only event.
+        let mut called_only = yaml(CALLED).unwrap();
+        called_only["on"]
+            .as_object_mut()
+            .unwrap()
+            .retain(|event, _| event == "workflow_call");
+        let called_only = serde_json::to_string(&called_only).unwrap();
+        Inventory::default().workflow(&called_only).unwrap();
+        for bad in [unguarded.as_str(), "${{ inputs.source_sha }}"] {
+            refused(&called_only, fallback, bad);
         }
         let conditional = "        if: *candidate\n        uses: actions/checkout@";
         refused(ODAQ, conditional, "        uses: actions/checkout@");
