@@ -317,7 +317,9 @@ A `TwoFModel` subclass can add its own state. In 0.9.5 and 0.9.6, `merge_state()
 | `update`, `forward`, `compute`, `reset`, `merge_state`, `.to("cpu")`, `sync` with `unsync` | 0.9.2 to 0.9.6 |
 | `load_state_dict`, direct or through a parent module | 0.9.3 to 0.9.6 |
 
-**Claim.** [`metric-merge-transform-claims`](../verification/metric_merge_transforms.rs) requires these failures from the published 0.9.6 wheel and reports them as a known failure. A candidate wheel, checked with `--candidate`, must be right. Planted mistakes include a refused merge, a dropped subclass state and a wrapper left by each operation under each transform.
+**Claim.** [`metric-merge-transform-claims`](../verification/metric_merge_transforms.rs) requires these failures from the published 0.9.6 wheel and reports them as a known failure. A candidate wheel, checked with `--candidate`, must be right. Planted mistakes include a refused merge, a dropped subclass state, an `unsync()` that was not refused and a wrapper left by each operation under each transform.
+
+The claim also calls `unsync()` with nothing synced, which must raise `TorchMetricsUserError` and leave state unwrapped. The published 0.9.6 wheel does (`MEASURED`, CPU). After [9942c40](https://github.com/turian/torch2fmodel/commit/9942c40), which no release contains, the refused call left wrappers behind, and the claim rejects a wheel built that way (`MEASURED`, CPU). Releases before 0.9.6 are `UNMEASURED` for this call, and we expect the same result because `torch2fmodel` did not override `unsync()` in any of them.
 
 `clone`, `deepcopy` or unpickling inside a transform still makes a metric that holds wrappers, as a plain `torch.nn.Module` buffer copied there does, and we claim nothing else for it. CUDA, 0.9.0 and 0.9.1 are `UNMEASURED`.
 
