@@ -13,6 +13,7 @@
 //! not rerun McGill; `mcgill_claims --write-preference-wavs DIR` writes the
 //! files for a replay.
 
+use super::pcm16_wav::pcm16_wav;
 use sha2::{Digest, Sha256};
 use verify2fmodel::april_2020_raw;
 
@@ -111,30 +112,6 @@ fn scaled(reference: &[i16], percent: i32) -> Vec<i16> {
         .collect()
 }
 
-/// Canonical 44-byte header, mono 48 kHz PCM16.
-fn wav(samples: &[i16]) -> Vec<u8> {
-    let data = 2 * samples.len() as u32;
-    let mut bytes = Vec::with_capacity(44 + data as usize);
-    bytes.extend(b"RIFF");
-    bytes.extend((36 + data).to_le_bytes());
-    bytes.extend(b"WAVEfmt ");
-    bytes.extend(16_u32.to_le_bytes());
-    for half in [1_u16, 1] {
-        bytes.extend(half.to_le_bytes());
-    }
-    bytes.extend(48_000_u32.to_le_bytes());
-    bytes.extend(96_000_u32.to_le_bytes());
-    for half in [2_u16, 16] {
-        bytes.extend(half.to_le_bytes());
-    }
-    bytes.extend(b"data");
-    bytes.extend(data.to_le_bytes());
-    for sample in samples {
-        bytes.extend(sample.to_le_bytes());
-    }
-    bytes
-}
-
 fn sha256(bytes: &[u8]) -> String {
     Sha256::digest(bytes)
         .iter()
@@ -168,7 +145,7 @@ fn check(score: impl Fn(f64, f64) -> Option<f64>) -> Result<(), String> {
 fn check_inputs() -> Result<(), String> {
     let reference = reference();
     for row in &MCGILL {
-        let digest = sha256(&wav(&scaled(&reference, row.percent)));
+        let digest = sha256(&pcm16_wav(1, &scaled(&reference, row.percent)));
         if digest != row.wav_sha256 {
             return Err(format!("{} WAV digest {digest}", row.name));
         }
@@ -256,7 +233,7 @@ pub fn write_wavs(directory: &std::path::Path) -> std::io::Result<()> {
     let reference = reference();
     for row in &MCGILL {
         let path = directory.join(format!("{}.wav", row.name));
-        std::fs::write(path, wav(&scaled(&reference, row.percent)))?;
+        std::fs::write(path, pcm16_wav(1, &scaled(&reference, row.percent)))?;
     }
     Ok(())
 }

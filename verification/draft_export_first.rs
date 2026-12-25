@@ -11,7 +11,6 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use sha2::{Digest, Sha256};
 use std::{env, io::{self, Write}, path::Path, process::ExitCode};
 
 mod float_bits;
@@ -105,22 +104,15 @@ fn plant(results: &Results) -> Result<usize> {
 }
 
 fn check(wheel: &Path, observer: &Path, input: impl io::Read) -> Result<String> {
-    for (path, want) in [
-        (observer.to_owned(), OBSERVER),
-        (observer.with_file_name("installation.py"), INSTALLATION),
-    ] {
-        let seen = observation_input::sha256_file(&path)?;
-        if seen != want {
-            return Err(format!("{}: sha256 {seen}, expected {want}", path.display()));
-        }
-    }
-    let wheel = observation_input::sha256_file(wheel)?;
-    let text = observation_input::observation::<1>(input).map_err(|e| e.to_string())?;
-    let obs: Observation =
-        records::decode(text.as_bytes()).map_err(|e| format!("invalid observation: {e}"))?;
-    if obs.schema != SCHEMA || obs.recipe_sha256 != format!("{:x}", Sha256::digest(recipe())) {
-        return Err("the observation is not for these inputs".into());
-    }
+    let (wheel, obs) = observation_input::claim::<Observation, 1>(
+        wheel,
+        observer,
+        [OBSERVER, INSTALLATION],
+        input,
+        SCHEMA,
+        recipe(),
+        |o| (&o.schema, &o.recipe_sha256),
+    )?;
     let known_wrong = wheel == WRONG_WHEEL;
     verdict(known_wrong, &obs.results)?;
     let result = if known_wrong {

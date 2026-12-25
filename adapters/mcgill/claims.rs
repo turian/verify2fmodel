@@ -4,6 +4,8 @@
 
 #[path = "../../verification/records.rs"]
 mod records;
+#[path = "../../verification/pcm16_wav.rs"]
+mod pcm16_wav;
 mod reference_preference;
 
 use serde::{Deserialize, Serialize};
@@ -642,29 +644,14 @@ fn check_octave_measurement(
 /// The minimum distance of any sample from a half-integer is `0.008765`, so
 /// rounding is tie-free across Rust, Python, and GNU Octave.
 fn generate_witness_sine_wav(n_samples: usize) -> Vec<u8> {
-    let data_bytes = (n_samples * 2) as u32;
-    let riff_size = 36u32 + data_bytes;
-    let mut wav = Vec::with_capacity(44 + n_samples * 2);
-    wav.extend_from_slice(b"RIFF");
-    wav.extend_from_slice(&riff_size.to_le_bytes());
-    wav.extend_from_slice(b"WAVE");
-    wav.extend_from_slice(b"fmt ");
-    wav.extend_from_slice(&16u32.to_le_bytes()); // PCM fmt chunk size
-    wav.extend_from_slice(&1u16.to_le_bytes()); // PCM format
-    wav.extend_from_slice(&1u16.to_le_bytes()); // mono
-    wav.extend_from_slice(&48_000u32.to_le_bytes()); // sample rate
-    wav.extend_from_slice(&(48_000u32 * 2).to_le_bytes()); // byte rate
-    wav.extend_from_slice(&2u16.to_le_bytes()); // block align
-    wav.extend_from_slice(&16u16.to_le_bytes()); // bits per sample
-    wav.extend_from_slice(b"data");
-    wav.extend_from_slice(&data_bytes.to_le_bytes());
-    for n in 0..n_samples {
-        let raw = 16_384.0_f64
-            * (2.0_f64 * std::f64::consts::PI * 1000.0_f64 * (n as f64) / 48_000.0_f64).sin();
-        let sample = raw.round() as i16;
-        wav.extend_from_slice(&sample.to_le_bytes());
-    }
-    wav
+    let samples: Vec<i16> = (0..n_samples)
+        .map(|n| {
+            let raw = 16_384.0_f64
+                * (2.0_f64 * std::f64::consts::PI * 1000.0_f64 * (n as f64) / 48_000.0_f64).sin();
+            raw.round() as i16
+        })
+        .collect();
+    pcm16_wav::pcm16_wav(1, &samples)
 }
 
 fn check_pin_summary(

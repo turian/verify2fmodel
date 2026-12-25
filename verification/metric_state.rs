@@ -258,6 +258,7 @@ fn is_lower_hex_sha256(s: &str) -> bool {
 mod metric_dist_sync;
 mod metric_sync_reset;
 mod observation_input;
+mod pinned_observation;
 mod records;
 use observation_input::sha256_file;
 

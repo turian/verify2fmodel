@@ -9,6 +9,7 @@ on:
       - weekly/**
       - src/calibration.rs
       - src/bin/mutation-audit.rs
+      - scripts/mutant_verdict.rs
 
 permissions:
   contents: read

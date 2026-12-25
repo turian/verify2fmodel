@@ -2,6 +2,7 @@
 //! torch2fmodel 0.9.6 passes the zeros on. A later release must raise an error there instead.
 //! See "PyTorch returns zero for a compiled Jacobian over torch2fmodel" in docs/reference-bugs.md.
 use super::*;
+use pinned_observation::Header;
 
 pub(super) const VERSION: &str = "0.9.6";
 pub(super) const WHEEL: &str = "7fea34e7aa0f0e4c7074a2c9ff05ed06b271ae646525ae1cc4cdcc6f9e5ac12f";
@@ -204,30 +205,22 @@ fn verdict(obs: &Observation) -> Result<String, String> {
 }
 
 pub(super) fn check(opts: &CheckCliOptions, buf: &str) -> Result<String, String> {
-    if opts.pin_policy == PinPolicy::CandidateFormat {
-        return Err("compiled-check requires the pinned release wheel and observer".into());
-    }
-    let obs: Observation = records::decode(buf.as_bytes())
-        .map_err(|e| format!("invalid compiled observation: {e}"))?;
-    let sha = format!("{:x}", Sha256::digest(recipe()));
-    let schema = if obs.refusal.is_some() {
-        obs.schema == REFUSAL_OBSERVATION
-    } else {
-        [OBSERVATION, REFUSAL_OBSERVATION].contains(&obs.schema.as_str())
+    let claim = pinned_observation::Claim {
+        command: "compiled-check",
+        name: "compiled",
+        schema: OBSERVATION,
+        release: PinPolicy::CompiledRelease,
     };
-    if !schema || obs.recipe_sha256 != sha {
-        return Err(format!("expected {OBSERVATION} and compiled recipe {sha}"));
-    }
-    if obs.python.is_empty() {
-        return Err("missing runtime metadata".into());
-    }
-    verify_provenance(
-        &obs.torch2fmodel_version,
-        None,
-        None,
-        &resolve_cli_provenance(opts)?,
-        PinPolicy::CompiledRelease,
-    )?;
+    let (obs, sha) = pinned_observation::open(opts, buf, &claim, recipe(), |o: &Observation| Header {
+        schema_accepted: if o.refusal.is_some() {
+            o.schema == REFUSAL_OBSERVATION
+        } else {
+            [OBSERVATION, REFUSAL_OBSERVATION].contains(&o.schema.as_str())
+        },
+        recipe_sha256: &o.recipe_sha256,
+        runtime: vec![&o.python],
+        version: &o.torch2fmodel_version,
+    })?;
     let result = verdict(&obs)?;
     Ok(format!(
         "{result}\non wheel {WHEEL}, observer {OBSERVER}, recipe {sha}, Python {}",

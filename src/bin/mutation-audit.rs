@@ -3,18 +3,21 @@
 //! `FUNCTIONS` names, separated by spaces, the functions that must each have a
 //! mutant that compiled. `SURVIVORS` lists the known surviving changes, one
 //! `file: description` per line, repeated once for each identical change. We
-//! drop line and column so that unrelated edits do not move the list.
+//! drop line and column so that unrelated edits do not move the list. A listed
+//! change that no longer survives fails too, so that the list stays true.
 
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::process::ExitCode;
 
+#[path = "../../scripts/mutant_verdict.rs"]
+mod mutant_verdict;
+use mutant_verdict::{survivor_problems, unviable_problem};
+
 #[derive(Debug, Default)]
 struct Report {
     counts: String,
     errors: Vec<String>,
-    /// Listed survivors that did not survive this run.
-    stale: Vec<String>,
 }
 
 fn count(run: &Value, key: &str) -> Result<u64, String> {
@@ -84,10 +87,7 @@ fn judge(outcomes: &str, functions: &str, survivors: &str) -> Result<Report, Str
     if timeout != 0 {
         errors.push(format!("{timeout} mutants timed out"));
     }
-    // Earlier hosted runs stayed under 7%. A failing runner reports unviable.
-    if unviable.saturating_mul(4) > total {
-        errors.push(format!("{unviable} of {total} mutants did not compile"));
-    }
+    errors.extend(unviable_problem(unviable as usize, total as usize));
     if functions.split_whitespace().next().is_none() {
         errors.push("FUNCTIONS names no function".into());
     }
@@ -101,25 +101,8 @@ fn judge(outcomes: &str, functions: &str, survivors: &str) -> Result<Report, Str
         }
     }
 
-    for line in survivors
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-    {
-        *survived.entry(line.into()).or_default() -= 1;
-    }
-    for (change, excess) in survived {
-        if excess > 0 {
-            report
-                .errors
-                .push(format!("new survivor ({excess}): {change}"));
-        } else if excess < 0 {
-            report.stale.push(format!(
-                "listed survivor did not survive ({}): {change}",
-                -excess
-            ));
-        }
-    }
+    let reviewed = survivors.lines().map(str::trim).filter(|l| !l.is_empty());
+    errors.extend(survivor_problems(survived, reviewed));
     Ok(report)
 }
 
@@ -138,9 +121,6 @@ fn main() -> ExitCode {
         ..Report::default()
     });
     println!("{}", report.counts);
-    for line in &report.stale {
-        println!("::warning::{line}");
-    }
     for line in &report.errors {
         println!("::error::{line}");
     }
@@ -191,39 +171,46 @@ mod tests {
             .errors
     }
 
-    const GOOD: [(&str, &str); 4] = [
+    // One in ten does not compile, which is the most we accept.
+    const GOOD: [(&str, &str); 10] = [
         ("walk", "CaughtMutant"),
         ("Grid::check", "CaughtMutant"),
         ("walk", "MissedMutant"),
         ("walk", "Unviable"),
+        ("walk", "CaughtMutant"),
+        ("walk", "CaughtMutant"),
+        ("walk", "CaughtMutant"),
+        ("walk", "CaughtMutant"),
+        ("walk", "CaughtMutant"),
+        ("walk", "CaughtMutant"),
     ];
 
     #[test]
     fn a_run_with_only_the_listed_survivor_passes() {
         let report = judge(&outcomes(&GOOD), "walk check", KNOWN).unwrap();
         assert!(report.errors.is_empty(), "{:?}", report.errors);
-        assert!(report.stale.is_empty(), "{:?}", report.stale);
     }
 
     #[test]
     fn a_new_or_repeated_survivor_fails() {
         assert_eq!(
             errors(&GOOD, "walk check", ""),
-            [format!("new survivor (1): {KNOWN}")]
+            [format!("UNEXPECTED survivor (x1): {KNOWN}")]
         );
         let mut twice = GOOD.to_vec();
         twice.push(("walk", "MissedMutant"));
         assert_eq!(
             errors(&twice, "walk check", KNOWN),
-            [format!("new survivor (1): {KNOWN}")]
+            [format!("UNEXPECTED survivor (x1): {KNOWN}")]
         );
     }
 
     #[test]
-    fn a_caught_listed_survivor_is_reported_as_stale() {
-        let report = judge(&outcomes(&GOOD[..2]), "walk check", KNOWN).unwrap();
-        assert!(report.errors.is_empty(), "{:?}", report.errors);
-        assert_eq!(report.stale.len(), 1);
+    fn a_caught_listed_survivor_fails_as_stale() {
+        assert_eq!(
+            errors(&GOOD[..2], "walk check", KNOWN),
+            [format!("STALE expectation (x1): {KNOWN}")]
+        );
     }
 
     #[test]
@@ -238,6 +225,15 @@ mod tests {
             errors(&unbuilt, "walk check", KNOWN)
                 .contains(&"no mutant of check compiled and ran".into())
         );
+    }
+
+    #[test]
+    fn more_than_a_tenth_unviable_fails() {
+        let mut run = vec![("walk", "CaughtMutant"); 18];
+        run.extend([("walk", "Unviable"); 2]);
+        assert!(errors(&run, "walk", "").is_empty());
+        run[0].1 = "Unviable";
+        assert_eq!(errors(&run, "walk", ""), ["3 of 20 mutants did not compile"]);
     }
 
     #[test]
