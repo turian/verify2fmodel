@@ -708,6 +708,9 @@ impl LakeRunner {
             "--unshare-user",
             "--unshare-net",
             "--die-with-parent",
+            "--new-session",
+            "--cap-drop",
+            "ALL",
             "--ro-bind",
             "/",
             "/",
@@ -1568,6 +1571,49 @@ mod tests {
         assert!(LakeRunner::select(Some("bwrap".into()), true, false, broken).is_err());
         let runner = LakeRunner::select(Some("bwrap".into()), true, false, works).unwrap();
         assert_eq!(runner.bwrap, Some(PathBuf::from("bwrap")));
+    }
+
+    /// The isolation options that a bubblewrap command line lacks.
+    fn missing_isolation(args: &[&str]) -> Vec<&'static str> {
+        // Words after `--` belong to the sandboxed program.
+        let end = args.iter().position(|a| *a == "--").unwrap_or(args.len());
+        let options = &args[..end];
+        let mut missing: Vec<_> = [
+            "--unshare-user",
+            "--unshare-net",
+            "--die-with-parent",
+            "--new-session",
+        ]
+        .into_iter()
+        .filter(|flag| !options.contains(flag))
+        .collect();
+        if !options.windows(2).any(|w| w == ["--cap-drop", "ALL"]) {
+            missing.push("--cap-drop ALL");
+        }
+        missing
+    }
+
+    #[test]
+    fn the_sandbox_keeps_every_isolation_option() {
+        let args = LakeRunner::bwrap_args(Path::new("/scratch"), &[], "lake", &["build"]);
+        let args: Vec<_> = args.iter().map(|a| a.to_str().unwrap()).collect();
+        assert_eq!(missing_isolation(&args), Vec::<&str>::new());
+        assert!(!args.contains(&"--share-net") && !args.contains(&"--cap-add"));
+        // Planted mistake: leave out one option at a time.
+        for flag in [
+            "--unshare-user",
+            "--unshare-net",
+            "--die-with-parent",
+            "--new-session",
+            "--cap-drop",
+        ] {
+            let planted: Vec<_> = args.iter().copied().filter(|a| *a != flag).collect();
+            let missing = missing_isolation(&planted);
+            assert!(
+                matches!(missing[..], [one] if one.starts_with(flag)),
+                "{flag}: {missing:?}"
+            );
+        }
     }
 
     #[test]
