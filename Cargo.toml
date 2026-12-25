@@ -148,6 +148,10 @@ name = "selective-checkpoint-first-claims"
 path = "verification/selective_checkpoint_first.rs"
 
 [[bin]]
+name = "draft-export-gradient-claims"
+path = "verification/draft_export_gradient.rs"
+
+[[bin]]
 name = "selective-checkpoint-metric-claims"
 path = "verification/selective_checkpoint_metric.rs"
 
