@@ -2074,6 +2074,36 @@ mod tests {
         }
     }
 
+    /// Count the `uv build` commands whose output no recorded hash checks before
+    /// the next installation.
+    fn unchecked_builds(workflow: &str) -> usize {
+        let checks = ["sha256sum --strict --check", "sha256sum --check", "sha256sum -c "];
+        workflow
+            .split("uv build")
+            .skip(1)
+            .filter(|after| {
+                let before = after.split("uv pip install").next().unwrap_or_default();
+                !checks.iter().any(|check| before.contains(check))
+            })
+            .count()
+    }
+
+    #[test]
+    fn every_development_wheel_is_checked_against_a_recorded_hash() {
+        for workflow in [
+            include_str!("../.github/workflows/pinned-claims.yml"),
+            include_str!("../.github/workflows/verify-candidate.yml"),
+            include_str!("../.github/workflows/odaq.yml"),
+        ] {
+            assert!(workflow.contains("uv build"));
+            assert_eq!(unchecked_builds(workflow), 0);
+        }
+        let printed_only = "uv build --wheel && sha256sum \"$wheel\" && uv pip install \"$wheel\"";
+        assert_eq!(unchecked_builds(printed_only), 1);
+        let checked_after = "uv build && uv pip install w && sha256sum --strict --check";
+        assert_eq!(unchecked_builds(checked_after), 1);
+    }
+
     #[test]
     fn a_workflow_runs_every_claim_binary() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));

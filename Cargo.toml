@@ -23,6 +23,14 @@ serde_yaml_ng = "=0.10.0"
 toml = "=1.2.3"
 zip = { version = "=9.9.0", default-features = false, features = ["deflate"] }
 
+# One debug test in several binaries deflates a full-size ZIP member. We optimize only
+# these dependencies, never our own code.
+[profile.dev.package.zlib-rs]
+opt-level = 3
+
+[profile.dev.package.crc32fast]
+opt-level = 3
+
 [[bin]]
 name = "dependencies"
 path = "scripts/dependencies.rs"
@@ -142,6 +150,10 @@ path = "verification/selective_checkpoint_first.rs"
 [[bin]]
 name = "draft-export-gradient-claims"
 path = "verification/draft_export_gradient.rs"
+
+[[bin]]
+name = "selective-checkpoint-metric-claims"
+path = "verification/selective_checkpoint_metric.rs"
 
 [[bin]]
 name = "constant-table-claims"

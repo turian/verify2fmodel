@@ -1332,15 +1332,17 @@ fn committed_receipts_match_their_release_and_a_relabelled_one_fails() {
         let pins = ReceiptPins { version: Some(version), ..Default::default() };
         assert_eq!(pins.check("", &doc).unwrap(), "VALID RECEIPT", "{version}");
         // The reader accepts only the current observer and driver pins, so it refuses
-        // these three. List a release here when a later pin supersedes its receipt.
-        let superseded = matches!(version, "0.9.2" | "0.9.3" | "0.9.4");
+        // these five. List a release here when a later pin supersedes its receipt.
+        let superseded = matches!(version, "0.9.2" | "0.9.3" | "0.9.4" | "0.9.5" | "0.9.6");
         let expected = if superseded { ExitCode::FAILURE } else { ExitCode::SUCCESS };
         let (receipt, sidecar) = (dir.join("odaq.json"), dir.join("odaq.sha256"));
         assert_eq!(verify(&receipt, &sidecar, Some(version)), expected, "{version}");
     }
 
-    // Relabel the version, both filenames and the sidecar together.
+    // Give the 0.9.6 record the current observer pin, which alone makes it readable.
+    // Then relabel the version, both filenames and the sidecar together.
     let mut doc = read("0.9.6");
+    doc["observer_sha"] = json!(candidate::PINNED_OBSERVER_SHA);
     doc["candidate"]["version"] = json!("0.9.5");
     doc["candidate"]["wheel_filename"] = json!(candidate::wheel_filename("0.9.5"));
     doc["candidate"]["sdist_filename"] = json!(candidate::sdist_filename("0.9.5"));

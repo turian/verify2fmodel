@@ -25,6 +25,7 @@ on:
       - verification/later_derivatives.rs
       - verification/draft_export_first.rs
       - verification/selective_checkpoint_first.rs
+      - verification/selective_checkpoint_metric.rs
       - verification/draft_export_gradient.rs
       - verification/waveform_invariants.rs
       - src/calibration.rs
@@ -115,7 +116,7 @@ jobs:
           rustc --version --verbose | grep -Fx "release: $rust"
       - name: Build the claim binaries
         working-directory: verifier
-        run: cargo build --locked --bin detection-autograd-claims --bin metric-state-claims --bin waveform-gradient-claims --bin exact-model-claims --bin later-derivative-claims --bin draft-export-first-claims --bin draft-export-gradient-claims --bin selective-checkpoint-first-claims --bin invariant-claims --bin traced-scoring-claims --bin toolchains
+        run: cargo build --locked --bin detection-autograd-claims --bin metric-state-claims --bin waveform-gradient-claims --bin exact-model-claims --bin later-derivative-claims --bin draft-export-first-claims --bin draft-export-gradient-claims --bin selective-checkpoint-first-claims --bin selective-checkpoint-metric-claims --bin invariant-claims --bin traced-scoring-claims --bin toolchains
       - name: Run planted negative controls for all claim binaries
         working-directory: verifier
         run: >-
@@ -306,7 +307,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: turian/torch2fmodel
-          ref: 886dc45818484d91a8c7f5474e42246741ff06cf
+          ref: d3329e2181ef4bcfbbee22c1aa984cb43b9c1892
           path: nested-observer
           sparse-checkout-cone-mode: false
           sparse-checkout: |
@@ -398,7 +399,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: turian/torch2fmodel
-          ref: d8ecfe9bc9ad24f188166be91930ce877347681e
+          ref: d3329e2181ef4bcfbbee22c1aa984cb43b9c1892
           path: huge-observer
           sparse-checkout-cone-mode: false
           sparse-checkout: |
@@ -533,6 +534,29 @@ jobs:
           "$verifier" inputs |
           env/bin/python -IB "$observer" --wheel "$wheel" |
           "$verifier" check "$wheel" "$observer"
+      - name: Get the separately pinned checkpointed metric observer
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: turian/torch2fmodel
+          ref: e5df29b43078a35e4621eee9afc8bac5c3a344fc
+          path: checkpoint-metric-observer
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /experiments/verification/selective_checkpoint_metric.py
+            /experiments/verification/installation.py
+          persist-credentials: false
+      - name: Replay the metric under a selective checkpoint, a known failure in 0.9.6
+        working-directory: ${{ runner.temp }}
+        env:
+          TORCH2FMODEL_EXPECTED_VERSION: "0.9.6"
+        run: >-
+          set -o pipefail &&
+          wheel="wheel/torch2fmodel-0.9.6-py3-none-any.whl" &&
+          observer="$GITHUB_WORKSPACE/checkpoint-metric-observer/experiments/verification/selective_checkpoint_metric.py" &&
+          verifier="$GITHUB_WORKSPACE/verifier/target/debug/selective-checkpoint-metric-claims" &&
+          "$verifier" inputs |
+          env/bin/python -IB "$observer" --wheel "$wheel" |
+          "$verifier" check "$wheel" "$observer"
       - name: Get the separately pinned draft_export gradient observer
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -585,7 +609,7 @@ jobs:
           set -o pipefail &&
           (cd "$GITHUB_WORKSPACE/derivative-product" && uv build --no-sources --wheel --out-dir "$RUNNER_TEMP/fixed") &&
           wheel="fixed/torch2fmodel-0.9.6-py3-none-any.whl" &&
-          sha256sum "$wheel" &&
+          echo "dc962c224551e7deba78a813989efdd83c19e371fd78953dbc23dd80430cdca6  $wheel" | sha256sum --strict --check &&
           uv pip install --python env/bin/python --no-deps --no-index --reinstall "$wheel" &&
           observer="$GITHUB_WORKSPACE/model-observer/experiments/verification/later_derivatives.py" &&
           verifier="$GITHUB_WORKSPACE/verifier/target/debug/later-derivative-claims" &&
@@ -608,7 +632,7 @@ jobs:
           set -o pipefail &&
           (cd "$GITHUB_WORKSPACE/traced-product" && uv build --no-sources --wheel --out-dir "$RUNNER_TEMP/traced") &&
           wheel="traced/torch2fmodel-0.9.6-py3-none-any.whl" &&
-          sha256sum "$wheel" &&
+          echo "a45081feddac63d4d01a8ecc474c916624c88938d9bbbf0be8d415f1a5288023  $wheel" | sha256sum --strict --check &&
           uv pip install --python env/bin/python --no-deps --no-index --reinstall "$wheel" &&
           observer="$GITHUB_WORKSPACE/traced-observer/experiments/verification/traced_scoring.py" &&
           verifier="$GITHUB_WORKSPACE/verifier/target/debug/traced-scoring-claims" &&
@@ -631,7 +655,7 @@ jobs:
           set -o pipefail &&
           (cd "$GITHUB_WORKSPACE/draft-export-product" && uv build --no-sources --wheel --out-dir "$RUNNER_TEMP/draft-export") &&
           wheel="draft-export/torch2fmodel-0.9.6-py3-none-any.whl" &&
-          sha256sum "$wheel" &&
+          echo "952164235d2de877c7401a3658ddb51fbfeac5ac9058b551e421c1968e3a8e77  $wheel" | sha256sum --strict --check &&
           uv pip install --python env/bin/python --no-deps --no-index --reinstall "$wheel" &&
           observer="$GITHUB_WORKSPACE/draft-export-observer/experiments/verification/draft_export_first.py" &&
           verifier="$GITHUB_WORKSPACE/verifier/target/debug/draft-export-first-claims" &&
@@ -652,6 +676,29 @@ jobs:
           env/bin/python -IB "$observer" --wheel "$wheel" |
           "$verifier" check "$wheel" "$observer"
       # When a release includes this fix, replace this development build with its wheel.
+      - name: Get the torch2fmodel source that keeps the metric in step with selective checkpointing
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: turian/torch2fmodel
+          ref: dc207ca4a5476d32b633a4fa5bcbcb41da903b7d
+          path: checkpoint-metric-product
+          persist-credentials: false
+      - name: Require the metric under a selective checkpoint on the fixed development wheel
+        working-directory: ${{ runner.temp }}
+        env:
+          TORCH2FMODEL_EXPECTED_VERSION: "0.9.6"
+        run: >-
+          set -o pipefail &&
+          (cd "$GITHUB_WORKSPACE/checkpoint-metric-product" && uv build --no-sources --wheel --out-dir "$RUNNER_TEMP/checkpoint-metric") &&
+          wheel="checkpoint-metric/torch2fmodel-0.9.6-py3-none-any.whl" &&
+          echo "76e969700e3e8140e83c19b35b919e83b716597adba5b12b762f68958baba093  $wheel" | sha256sum --strict --check &&
+          uv pip install --python env/bin/python --no-deps --no-index --reinstall "$wheel" &&
+          observer="$GITHUB_WORKSPACE/checkpoint-metric-observer/experiments/verification/selective_checkpoint_metric.py" &&
+          verifier="$GITHUB_WORKSPACE/verifier/target/debug/selective-checkpoint-metric-claims" &&
+          "$verifier" inputs |
+          env/bin/python -IB "$observer" --wheel "$wheel" |
+          "$verifier" check "$wheel" "$observer"
+      # When a release includes this fix, replace this development build with its wheel.
       - name: Get the torch2fmodel source that keeps the derivatives in draft_export programs
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -667,7 +714,7 @@ jobs:
           set -o pipefail &&
           (cd "$GITHUB_WORKSPACE/draft-export-gradient-product" && uv build --no-sources --wheel --out-dir "$RUNNER_TEMP/draft-export-gradient") &&
           wheel="draft-export-gradient/torch2fmodel-0.9.6-py3-none-any.whl" &&
-          sha256sum "$wheel" &&
+          echo "c80367d63dc90a675f93d3efaac3b7bd825019cc8d1719ee79e1152daee0209f  $wheel" | sha256sum --strict --check &&
           uv pip install --python env/bin/python --no-deps --no-index --reinstall "$wheel" &&
           observer="$GITHUB_WORKSPACE/draft-export-gradient-observer/experiments/verification/draft_export_gradient.py" &&
           verifier="$GITHUB_WORKSPACE/verifier/target/debug/draft-export-gradient-claims" &&

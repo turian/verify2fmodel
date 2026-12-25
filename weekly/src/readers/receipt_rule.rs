@@ -115,11 +115,13 @@ const MARKERS: [&str; 41] = [
     "\\appdata\\",
 ];
 
-/// Index of the first release recorded under the current observer and product pins.
-const CURRENT: usize = 3;
+/// Index of the first release recorded under the current product pin.
+const SEEDS: usize = 3;
+/// Index of the first release recorded under the current observer pin too. None is yet.
+const CURRENT: usize = 5;
 
 /// The reader takes receipts for its own pins only, so it refuses releases
-/// 0.9.2 to 0.9.4. The rule must give the same verdict on all five.
+/// 0.9.2 to 0.9.6. The rule must give the same verdict on all five.
 pub fn archived_receipts_get_the_expected_verdict() {
     for (release, (receipt, digest)) in ARCHIVED.into_iter().enumerate() {
         let case = Case {
@@ -691,9 +693,10 @@ fn relink(u: &mut Unstructured, receipt: &mut Value) {
 }
 
 pub fn case(u: &mut Unstructured) -> Case {
-    // Seed from acceptable receipts, so edits probe both verdicts.
-    let (archived, _) = choose(u, &ARCHIVED[CURRENT..]);
+    // Seed from receipts that the current pins accept, so edits probe both verdicts.
+    let (archived, _) = choose(u, &ARCHIVED[SEEDS..]);
     let mut receipt: Value = serde_json::from_str(archived).expect("archived receipt");
+    receipt["observer_sha"] = PINNED_OBSERVER_SHA.into();
     for _ in 0..pick(u, 3) {
         relink(u, &mut receipt);
     }

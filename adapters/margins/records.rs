@@ -65,26 +65,36 @@ fn read_record(root: Option<&Path>, (path, size, oid): (&str, u64, &str)) -> Res
             .take(size + 1)
             .read_to_end(&mut data)?;
     } else {
-        let mut curl = Command::new("curl")
-            .args(["-qfsS", "--max-time", "30", "--max-filesize"])
-            .arg(size.to_string())
-            .arg(format!(
-                "https://raw.githubusercontent.com/turian/torch2fmodel/{REVISION}/{path}"
-            ))
-            .stdout(Stdio::piped())
-            .spawn()?;
-        let read = curl
-            .stdout
-            .take()
-            .unwrap()
-            .take(size + 1)
-            .read_to_end(&mut data);
-        if !curl.wait()?.success() {
-            return Err(format!("Could not download {path}").into());
-        }
-        read?;
+        let url =
+            format!("https://raw.githubusercontent.com/turian/torch2fmodel/{REVISION}/{path}");
+        data = download(&url, size, 5)?;
     }
     verify_blob(&data, path, size, oid)?;
+    Ok(data)
+}
+
+/// Retry transient failures, such as HTTP 503, three times. The caller checks the
+/// blob, so a body repeated by a retry after a partial transfer is still rejected.
+fn download(url: &str, size: u64, delay: u64) -> Result<Vec<u8>> {
+    let mut curl = Command::new("curl")
+        .args(["-qfsS", "--retry", "3", "--retry-delay"])
+        .arg(delay.to_string())
+        .args(["--max-time", "30", "--max-filesize"])
+        .arg(size.to_string())
+        .arg(url)
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let mut data = Vec::new();
+    let read = curl
+        .stdout
+        .take()
+        .unwrap()
+        .take(size + 1)
+        .read_to_end(&mut data);
+    if !curl.wait()?.success() {
+        return Err(format!("Could not download {url}").into());
+    }
+    read?;
     Ok(data)
 }
 
@@ -325,6 +335,40 @@ mod tests {
             .err()
             .unwrap();
         assert!(err.to_string().contains("instrumented"));
+    }
+
+    #[test]
+    fn retry_a_503_but_not_forever() {
+        use std::net::TcpListener;
+
+        let serve = |statuses: &'static [&'static str]| {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("http://{}/sample", listener.local_addr().unwrap());
+            std::thread::spawn(move || {
+                for (status, stream) in statuses.iter().zip(listener.incoming()) {
+                    let mut stream = stream.unwrap();
+                    let mut request = Vec::new();
+                    let mut byte = [0];
+                    while !request.ends_with(b"\r\n\r\n") {
+                        stream.read_exact(&mut byte).unwrap();
+                        request.push(byte[0]);
+                    }
+                    let body = if status.starts_with("200") { "hello\n" } else { "" };
+                    write!(
+                        stream,
+                        "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .unwrap();
+                }
+            });
+            url
+        };
+        const BUSY: &str = "503 Service Unavailable";
+        let url = serve(&[BUSY, "200 OK"]);
+        assert_eq!(download(&url, 6, 1).unwrap(), b"hello\n");
+        let url = serve(&[BUSY, BUSY, BUSY, BUSY, "200 OK"]);
+        assert!(download(&url, 6, 1).is_err());
     }
 
     #[test]

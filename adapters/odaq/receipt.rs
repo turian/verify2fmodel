@@ -1166,6 +1166,7 @@ pub fn verify_release_receipt_files(
 mod tests {
     use super::*;
     use std::fs;
+    use std::sync::LazyLock;
 
     #[test]
     fn partial_receipt() {
@@ -1600,14 +1601,22 @@ mod tests {
         }
     }
 
-    const ARCHIVED: &str = include_str!("../../results/torch2fmodel/0.9.6/odaq.json");
+    /// The 0.9.6 record with the current observer pin in place of the superseded one.
+    static ARCHIVED: LazyLock<String> = LazyLock::new(|| {
+        let recorded = include_str!("../../results/torch2fmodel/0.9.6/odaq.json");
+        let mut receipt: Value = serde_json::from_str(recorded).unwrap();
+        assert_eq!(receipt_line(&receipt).unwrap(), recorded);
+        receipt["observer_sha"] = json!(super::super::candidate::PINNED_OBSERVER_SHA);
+        receipt_line(&receipt).unwrap()
+    });
 
     #[test]
     fn archived_receipt_digest_line_rejects_every_single_character_edit() {
         let read = |text: &str, name| {
             verify_release_receipt_bytes(ARCHIVED.as_bytes(), Some(text), name).is_ok()
         };
-        let exact = include_str!("../../results/torch2fmodel/0.9.6/odaq.sha256");
+        let exact = format!("{}  odaq.json\n", sha256_hex(ARCHIVED.as_bytes()));
+        let exact = exact.as_str();
         assert!(read(exact, Some("odaq.json")));
         // Negative control: the previous reader compared this line, without its carriage return.
         let carriage_return = exact.replace('\n', "\r\n");
@@ -1852,10 +1861,10 @@ mod tests {
             fs::create_dir_all(dir.join(name)).unwrap();
         }
         let digest = format!("{}  odaq.json\n", sha256_hex(ARCHIVED.as_bytes()));
-        fs::write(dir.join("real/odaq.json"), ARCHIVED).unwrap();
+        fs::write(dir.join("real/odaq.json"), ARCHIVED.as_bytes()).unwrap();
         fs::write(dir.join("real/odaq.sha256"), &digest).unwrap();
         fs::write(dir.join("receipt-link/odaq.sha256"), &digest).unwrap();
-        fs::write(dir.join("digest-link/odaq.json"), ARCHIVED).unwrap();
+        fs::write(dir.join("digest-link/odaq.json"), ARCHIVED.as_bytes()).unwrap();
         for file in ["receipt-link/odaq.json", "digest-link/odaq.sha256"] {
             let target = dir.join("real").join(Path::new(file).file_name().unwrap());
             std::os::unix::fs::symlink(target, dir.join(file)).unwrap();

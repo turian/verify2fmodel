@@ -1008,8 +1008,32 @@ fn noncode(s: &str, boundary: bool) -> Audit<usize> {
     Ok(0)
 }
 
+// One space for each character, so columns still count characters.
 fn mask(code: &mut String, slice: &str) {
-    code.extend(slice.chars().map(|c| if c == '\n' { c } else { ' ' }));
+    for (i, line) in slice.split('\n').enumerate() {
+        if i > 0 {
+            code.push('\n');
+        }
+        code.push_str(&" ".repeat(line.chars().count()));
+    }
+}
+
+// The length of the leading run that `scan_code` would copy one character at a time.
+// It stops at any byte that can start a token or that a brace count needs. The audit
+// rescans every file for each planted escape, so this loop also keeps debug tests short.
+fn plain_run(text: &str, mut boundary: bool) -> usize {
+    let bytes = text.as_bytes();
+    let mut n = 0;
+    while n < bytes.len() {
+        match bytes[n] {
+            b'r' if boundary => break,
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_' => boundary = false,
+            b'-' | b'/' | b'"' | b'\'' | b'{' | b'}' | 128.. => break,
+            _ => boundary = true,
+        }
+        n += 1;
+    }
+    n
 }
 
 const AMBIGUOUS_STRING: &str = "ambiguous Lean string";
@@ -1073,7 +1097,14 @@ fn scan_code<'a>(
 ) -> Audit<&'a str> {
     let mut boundary = true;
     let mut braces = 0usize;
-    while let Some(c) = text.chars().next() {
+    loop {
+        let run = plain_run(text, boundary);
+        if run > 0 {
+            code.push_str(&text[..run]);
+            boundary = !text[..run].ends_with(word);
+            text = &text[run..];
+        }
+        let Some(c) = text.chars().next() else { break };
         if stop_on_brace {
             if c == '{' {
                 braces += 1;
@@ -1860,6 +1891,23 @@ fn main() -> std::process::ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn runs_of_plain_text_stop_at_every_token() {
+        for (text, code) in [
+            ("ar\"x\" r\"y\" z", "ar         z"),
+            ("(r#\"a\"b\"# r1", "(         r1"),
+            ("ab'c' 'd' e", "ab'c'     e"),
+            ("a--é\nb/-é\n-/c", "a   \nb   \n  c"),
+            ("é\"é\"a-b/c", "é   a-b/c"),
+        ] {
+            assert_eq!(code_only(text).unwrap(), code, "{text}");
+        }
+        assert!(escape_free("probe", "partial' xpartial partial1 «a».partial'").is_ok());
+        for text in ["(partial)", "a.partial", "é partial", "partial"] {
+            require_rejection(escape_free("probe", text), "probe: uses partial").unwrap();
+        }
+    }
 
     #[test]
     fn only_the_challenge_theorem_body_can_be_a_stub() {
