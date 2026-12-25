@@ -1110,10 +1110,10 @@ fn verify_bs1387_table6_overlap_witnesses(
             ));
         }
     }
-    if mcgill_pou_breaks != vec![40, 164, 197, 198] {
+    let witness_bins = BAND_EDGE_WITNESSES.map(|(bin, _)| bin);
+    if mcgill_pou_breaks != witness_bins {
         return Err(format!(
-            "McGill partition-of-unity violations mismatch: expected [40, 164, 197, 198], observed {:?}",
-            mcgill_pou_breaks
+            "McGill partition-of-unity violations mismatch: expected {witness_bins:?}, observed {mcgill_pou_breaks:?}"
         ));
     }
 
@@ -1127,6 +1127,10 @@ fn verify_bs1387_table6_overlap_witnesses(
 
     Ok((mcgill_bins, mcgill_weights))
 }
+
+/// `(bin, band)` of each `band-edges.tsv` row, one for each McGill
+/// partition-of-unity break.
+const BAND_EDGE_WITNESSES: [(usize, usize); 4] = [(40, 28), (164, 66), (197, 70), (198, 70)];
 
 fn band_edge_hz_to_ticks(hz: f64) -> Result<i64, String> {
     let mhz = (hz * 1000.0_f64).round();
@@ -1182,6 +1186,14 @@ fn verify_band_edges_tsv(
                 line_idx + 1
             )
         })?;
+        if let Some(&(want_bin, want_band)) = BAND_EDGE_WITNESSES.get(line_idx)
+            && (bin, band) != (want_bin, want_band)
+        {
+            return Err(format!(
+                "band-edges.tsv line {} expected bin {want_bin} band {want_band}, found bin {bin} band {band}",
+                line_idx + 1
+            ));
+        }
         if band >= BASIC_BANDS || bin >= SPECTRUM_BINS {
             return Err(format!(
                 "band-edges.tsv line {} out-of-range (bin={bin}, band={band})",
@@ -1218,7 +1230,7 @@ fn verify_band_edges_tsv(
         }
         rows += 1;
     }
-    if rows != 4 {
+    if rows != BAND_EDGE_WITNESSES.len() {
         return Err(format!(
             "band-edges.tsv expected 4 witness rows, found {rows}"
         ));
@@ -2634,6 +2646,23 @@ mod tests {
         .expect_err("dropping a row from band-edges.tsv must fail");
         assert!(
             err.contains("expected 4 witness rows"),
+            "unexpected error: {err}"
+        );
+
+        // Each row below is consistent with both band tables, yet bins 197 and
+        // 198 are no longer witnessed.
+        let first = BAND_EDGES_TSV.lines().next().unwrap();
+        let repeated = [first; 4].join("\n");
+        let err = verify_band_edges_tsv(
+            &repeated,
+            &BANDS_HZ,
+            &BS1387_TABLE6_HZ,
+            &mcgill_overlap,
+            &itu_overlap,
+        )
+        .expect_err("repeating one row in band-edges.tsv must fail");
+        assert!(
+            err.contains("expected bin 164 band 66"),
             "unexpected error: {err}"
         );
     }
