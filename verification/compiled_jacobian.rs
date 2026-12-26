@@ -3,6 +3,7 @@
 //! We replay the published 0.9.6 and 0.9.8 wheels.
 //! See "PyTorch returns zero for a compiled Jacobian over torch2fmodel" in docs/reference-bugs.md.
 use super::*;
+use features::Features;
 use pinned_observation::Header;
 
 pub(super) const VERSION: &str = "0.9.6";
@@ -17,7 +18,20 @@ const REFUSAL_OBSERVATION: &str = "compiled-jacobian-observation-v2";
 const LAST_SILENT: (u32, u32, u32) = (0, 9, 6);
 /// What the error of a later release must say.
 const REFUSAL: &str = "can return a zero gradient";
-const SAMPLES: usize = 4096;
+
+/// A clip's length, and the features of its pair.
+struct Clip {
+    samples: usize,
+    features: Option<Features>,
+}
+
+/// The clip we send, then the clip of our older records, whose AvgModDiff1B is 0. The features are
+/// from the published 0.9.6 and 0.9.8 wheels on PyTorch 2.8.0, 2.13.0, 2.14.1 and 2.16.0, each
+/// with AVX-512, AVX2 and scalar code. Only the last bits differed.
+const CLIPS: [Clip; 2] = [
+    Clip { samples: 28672, features: Some((17.10524226745734, 2.4223632557850734)) },
+    Clip { samples: 4096, features: None },
+];
 const PROBE: [f64; 7] = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
 const OFFSET: f64 = 100.0;
 /// Small enough to cross none of the score's jumps: at 1e-4 the difference crosses one.
@@ -49,9 +63,9 @@ struct Observation {
 }
 
 /// PCM16 values from the high bits of a linear congruential generator.
-fn noise(seed: u64, amplitude: u64) -> Vec<i64> {
+fn noise(seed: u64, amplitude: u64, samples: usize) -> Vec<i64> {
     let mut state = seed;
-    (0..SAMPLES)
+    (0..samples)
         .map(|_| {
             state = (state * 1_103_515_245 + 12_345) % (1 << 31);
             ((state >> 16) % (2 * amplitude + 1)) as i64 - amplitude as i64
@@ -59,11 +73,16 @@ fn noise(seed: u64, amplitude: u64) -> Vec<i64> {
         .collect()
 }
 
+/// The recipe we send.
 pub(super) fn recipe() -> Vec<u8> {
-    let reference = noise(1, 8000);
+    recipe_of(&CLIPS[0])
+}
+
+fn recipe_of(clip: &Clip) -> Vec<u8> {
+    let reference = noise(1, 8000, clip.samples);
     let degraded: Vec<i64> = reference
         .iter()
-        .zip(noise(2, 2000))
+        .zip(noise(2, 2000, clip.samples))
         .map(|(r, n)| (r * 3).div_euclid(4) + n)
         .collect();
     let recipe = json!({
@@ -135,7 +154,7 @@ fn silent(version: &str) -> Result<bool, String> {
     }
 }
 
-fn verdict(obs: &Observation) -> Result<String, String> {
+fn verdict(clip: &Clip, obs: &Observation) -> Result<String, String> {
     let known = affected(&obs.torch)?;
     // Without these, a broken probe could look like the known failure.
     square("a**2 before", &obs.square_before, false)?;
@@ -144,7 +163,7 @@ fn verdict(obs: &Observation) -> Result<String, String> {
         &obs.square_restored,
         false,
     )?;
-    let eager = decode("eager", &obs.eager, SAMPLES)?;
+    let eager = decode("eager", &obs.eager, clip.samples)?;
     let scores = decode("scores", &obs.scores, 2)?;
     let norm = eager.iter().map(|g| g * g).sum::<f64>().sqrt();
     // The scores are at +step and -step along the eager Jacobian of OFFSET - score.
@@ -154,6 +173,10 @@ fn verdict(obs: &Observation) -> Result<String, String> {
             "eager: norm {norm} disagrees with the slope {slope}"
         ));
     }
+    if let Some(features) = clip.features {
+        // Both scores are one small step from the pair's own, on opposite sides.
+        features::check((scores[0] + scores[1]) / 2.0, features).map_err(|e| format!("scores: {e}"))?;
+    }
     let must_refuse = known && !silent(&obs.torch2fmodel_version)?;
     let compiled = match (&obs.compiled, &obs.refusal) {
         (Some(_), None) if must_refuse => {
@@ -162,7 +185,7 @@ fn verdict(obs: &Observation) -> Result<String, String> {
                 obs.torch2fmodel_version, obs.torch
             ));
         }
-        (Some(compiled), None) => decode("compiled", compiled, SAMPLES)?,
+        (Some(compiled), None) => decode("compiled", compiled, clip.samples)?,
         // The refused call can still spoil PyTorch's next one, so we do not read `square_after`.
         (None, Some(message)) if must_refuse && message.contains(REFUSAL) => {
             return Ok(format!(
@@ -212,7 +235,8 @@ pub(super) fn check(opts: &CheckCliOptions, buf: &str) -> Result<String, String>
         schema: OBSERVATION,
         release: PinPolicy::CompiledRelease,
     };
-    let (obs, sha, wheel) = pinned_observation::open(opts, buf, &claim, recipe(), |o: &Observation| Header {
+    let recipes = CLIPS.each_ref().map(recipe_of);
+    let (obs, sha, wheel, index) = pinned_observation::open_any(opts, buf, &claim, &recipes, |o: &Observation| Header {
         schema_accepted: if o.refusal.is_some() {
             o.schema == REFUSAL_OBSERVATION
         } else {
@@ -222,14 +246,23 @@ pub(super) fn check(opts: &CheckCliOptions, buf: &str) -> Result<String, String>
         runtime: vec![&o.python],
         version: &o.torch2fmodel_version,
     })?;
-    let result = verdict(&obs)?;
+    let clip = &CLIPS[index];
+    let result = verdict(clip, &obs)?;
+    let older = if clip.features.is_none() { features::OLDER } else { "" };
     Ok(format!(
-        "{result}\non wheel {wheel}, observer {OBSERVER}, recipe {sha}, Python {}",
+        "{result}{older}\non wheel {wheel}, observer {OBSERVER}, recipe {sha}, Python {}",
         obs.python
     ))
 }
 
-fn observation(torch: &str, lost: bool) -> Observation {
+/// Scores one step on each side of a pair's own, along a Jacobian whose norm is 1.
+fn beside(score: f64) -> Vec<F64Obs> {
+    [score - STEP, score + STEP].map(F64Obs::from_f64).to_vec()
+}
+
+fn observation(clip: &Clip, torch: &str, lost: bool) -> Result<Observation, String> {
+    // Only the older clip takes any score.
+    let score = clip.features.map_or(Ok(50.0), |features| features::expected(features, true))?;
     let encode = |v: &[f64]| v.iter().map(|&x| F64Obs::from_f64(x)).collect::<Vec<_>>();
     let n = PROBE.len();
     let diagonal: Vec<f64> = (0..n * n)
@@ -241,16 +274,16 @@ fn observation(torch: &str, lost: bool) -> Observation {
             }
         })
         .collect();
-    let eager = vec![1.0 / 64.0; SAMPLES];
+    let eager = vec![1.0 / (clip.samples as f64).sqrt(); clip.samples];
     let zeros = |len| encode(&vec![0.0; len]);
-    Observation {
+    Ok(Observation {
         schema: OBSERVATION.into(),
         recipe_sha256: String::new(),
         python: "3".into(),
         torch: torch.into(),
         torch2fmodel_version: VERSION.into(),
         square_before: encode(&diagonal),
-        compiled: Some(if lost { zeros(SAMPLES) } else { encode(&eager) }),
+        compiled: Some(if lost { zeros(clip.samples) } else { encode(&eager) }),
         refusal: None,
         eager: encode(&eager),
         square_after: if lost {
@@ -259,20 +292,21 @@ fn observation(torch: &str, lost: bool) -> Observation {
             encode(&diagonal)
         },
         square_restored: encode(&diagonal),
-        // A norm of 1.
-        scores: encode(&[50.0 - STEP, 50.0 + STEP]),
-    }
+        scores: beside(score),
+    })
 }
 
 /// Plant wrong results on fixed and affected PyTorch releases, and broken probes.
 /// Require each rejection and return how many we planted.
 pub(super) fn controls() -> Result<usize, String> {
-    let right = observation("2.12.0+cpu", false);
-    let lost = observation("2.11.0+cpu", true);
-    if !verdict(&right)?.starts_with("PASS") {
+    let clip = &CLIPS[0];
+    let features = clip.features.ok_or("the clip we send has no pinned features")?;
+    let right = observation(clip, "2.12.0+cpu", false)?;
+    let lost = observation(clip, "2.11.0+cpu", true)?;
+    if !verdict(clip, &right)?.starts_with("PASS") {
         return Err("the right Jacobians did not pass".into());
     }
-    if !verdict(&lost)?.starts_with("KNOWN FAILURE") {
+    if !verdict(clip, &lost)?.starts_with("KNOWN FAILURE") {
         return Err("the known zeros were not reported as a known failure".into());
     }
     // The next release raises an error on an affected PyTorch.
@@ -283,11 +317,11 @@ pub(super) fn controls() -> Result<usize, String> {
         refusal: Some(format!("PyTorch 2.11.0+cpu {REFUSAL}, without an error")),
         ..lost.clone()
     };
-    let message = verdict(&refused)?;
+    let message = verdict(clip, &refused)?;
     if !message.starts_with("PASS") || !message.contains("refuses") {
         return Err("the refusal of a later release did not pass".into());
     }
-    let planted = [
+    let mut planted = vec![
         (
             "silent zeros from a later release",
             Observation {
@@ -369,8 +403,11 @@ pub(super) fn controls() -> Result<usize, String> {
             "eager:",
         ),
     ];
+    for (name, score) in features::STUCK {
+        planted.push((name, Observation { scores: beside(score(features)), ..right.clone() }, "scores:"));
+    }
     for (name, obs, reason) in &planted {
-        match verdict(obs) {
+        match verdict(clip, obs) {
             Ok(message) => return Err(format!("accepted {name}: {message}")),
             Err(message) if message.starts_with(*reason) => println!("rejected {name}"),
             Err(message) => return Err(format!("{name} failed for another reason: {message}")),
@@ -385,6 +422,27 @@ mod tests {
 
     #[test]
     fn planted_mistakes_are_rejected() {
-        assert_eq!(controls().unwrap(), 10);
+        assert_eq!(controls().unwrap(), 12);
+    }
+
+    #[test]
+    fn we_still_read_older_records() {
+        let older = &CLIPS[1];
+        assert_eq!(format!("{:x}", Sha256::digest(recipe_of(older))), "1f08501e2b3cacafe315768d909333b04a82049140473d7e086ca6167ac57af2");
+        let lost = observation(older, "2.8.0+cpu", true).unwrap();
+        assert!(verdict(older, &lost).unwrap().starts_with("KNOWN FAILURE"));
+        let right = observation(older, "2.13.0+cpu", false).unwrap();
+        assert!(verdict(older, &right).unwrap().starts_with("PASS"));
+        // A record of one clip does not pass for the other.
+        assert!(verdict(&CLIPS[0], &right).is_err());
+    }
+
+    #[test]
+    fn a_feature_of_zero_fails_the_claim() {
+        let right = observation(&CLIPS[0], "2.13.0+cpu", false).unwrap();
+        for features in [(0.0, 2.42), (17.1, 0.0)] {
+            let hidden = Clip { samples: CLIPS[0].samples, features: Some(features) };
+            assert!(verdict(&hidden, &right).unwrap_err().contains("hardly moves the score"));
+        }
     }
 }

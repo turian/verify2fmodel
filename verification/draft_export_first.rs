@@ -5,7 +5,7 @@
 //! The observer in the torch2fmodel repository reports a type and two numbers, and no verdict.
 //! The published 0.9.6 wheel must return a fake tensor that leaves a real total at zero.
 //! Any other wheel must return a tensor that the total receives, and must then fail with
-//! each planted mistake.
+//! each planted mistake. We pin both features of the pair, so the score must also be right.
 //!
 //! Reference probe: not applicable, because McGill PQevalAudio has no tracer or export.
 
@@ -13,10 +13,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::{env, io::{self, Write}, path::Path, process::ExitCode};
 
+mod features;
 mod float_bits;
 mod observation_input;
 mod records;
 
+use features::Features;
 use float_bits::float;
 
 type Result<T> = std::result::Result<T, String>;
@@ -27,9 +29,25 @@ const OBSERVER: &str = "361f7d72f9d3178293adeb45e6b621656834facc714ba15552b2368e
 const INSTALLATION: &str = "de559a0d4ebe18dd8a2679a06103b7219a89e2d330f520d08c79266810608b5b";
 const SCHEMA: &str = "draft-export-first-observation-v1";
 
-fn recipe() -> Vec<u8> {
+/// A clip's length, and the features of its pair.
+struct Clip {
+    samples: u32,
+    features: Option<Features>,
+}
+
+/// The clip we send, then the short clip of our older records, whose AvgModDiff1B is 0. The known
+/// failure of 0.9.6 does not depend on the clip, so CI sends that wheel the short one, which exports
+/// faster. The features are
+/// from the published 0.9.8 wheel on PyTorch 2.8.0, 2.13.0, 2.14.1 and 2.16.0, each with AVX-512,
+/// AVX2 and scalar code. All twelve runs agreed.
+const CLIPS: [Clip; 2] = [
+    Clip { samples: 28672, features: Some((29.751387444868723, 2.530425032405193)) },
+    Clip { samples: 8192, features: None },
+];
+
+fn recipe(clip: &Clip) -> Vec<u8> {
     let recipe = json!({
-        "schema": "draft-export-first-recipe-v1", "samples": 8192,
+        "schema": "draft-export-first-recipe-v1", "samples": clip.samples,
         "reference_seed": 0, "noise_seed": 1
     });
     let mut bytes = serde_json::to_vec(&recipe).unwrap();
@@ -57,12 +75,14 @@ struct Observation {
     results: Results,
 }
 
-fn verdict(known_wrong: bool, results: &Results) -> Result<()> {
+fn verdict(clip: &Clip, known_wrong: bool, results: &Results) -> Result<()> {
     let score = float(&results.score)?;
     let total = float(&results.total)?;
-    // A clipped score of 0 or 100 could not show a dropped or a stale value.
-    if !(score > 1.0 && score < 90.0) {
-        return Err(format!("the score {score} cannot tell right from wrong"));
+    match clip.features {
+        Some(features) => features::check(score, features)?,
+        None if score > 1.0 && score < 90.0 => {}
+        // A clipped score of 0 or 100 could not show a dropped or a stale value.
+        None => return Err(format!("the score {score} cannot tell right from wrong")),
     }
     let (kind, want) = if known_wrong { ("FakeTensor", 0.0_f64) } else { ("Tensor", score) };
     if results.score_type != kind {
@@ -88,39 +108,50 @@ const MISTAKES: [(&str, fn(&mut Results)); 4] = [
     }),
 ];
 
-fn plant(results: &Results) -> Result<usize> {
+fn plant(clip: &Clip, results: &Results) -> Result<usize> {
     for (mistake, change) in MISTAKES {
         let mut wrong = results.clone();
         change(&mut wrong);
-        match verdict(false, &wrong) {
+        match verdict(clip, false, &wrong) {
             Ok(()) => return Err(format!("accepted {mistake}")),
             Err(reason) => println!("rejected {mistake}: {reason}"),
         }
     }
-    if verdict(true, results).is_ok() {
+    let stuck = clip.features.map(|features| features::STUCK.map(|(name, score)| (name, score(features))));
+    for (mistake, score) in stuck.iter().flatten() {
+        let bits = float_bits::hex(*score);
+        let wrong = Results { score: bits.clone(), total: bits, ..results.clone() };
+        match verdict(clip, false, &wrong) {
+            Err(reason) if reason.starts_with("the score is ") => println!("rejected {mistake}: {reason}"),
+            other => return Err(format!("{mistake}: expected another score, got {other:?}")),
+        }
+    }
+    if verdict(clip, true, results).is_ok() {
         return Err("accepted right results as the known failure".into());
     }
-    Ok(MISTAKES.len() + 1)
+    Ok(MISTAKES.len() + stuck.iter().flatten().count() + 1)
 }
 
 fn check(wheel: &Path, observer: &Path, input: impl io::Read) -> Result<String> {
-    let (wheel, obs) = observation_input::claim::<Observation, 1>(
+    let (wheel, obs, index) = observation_input::claim_any::<Observation, 1>(
         wheel,
         observer,
         [OBSERVER, INSTALLATION],
         input,
         SCHEMA,
-        recipe(),
+        &CLIPS.each_ref().map(recipe),
         |o| (&o.schema, &o.recipe_sha256),
     )?;
+    let clip = &CLIPS[index];
     let known_wrong = wheel == WRONG_WHEEL;
-    verdict(known_wrong, &obs.results)?;
+    verdict(clip, known_wrong, &obs.results)?;
     let result = if known_wrong {
         "KNOWN FAILURE: the score is fake and a real total ignores it".to_owned()
     } else {
-        format!("PASS the score is real, {} planted mistakes rejected", plant(&obs.results)?)
+        format!("PASS the score is real, {} planted mistakes rejected", plant(clip, &obs.results)?)
     };
-    Ok(format!("{result}\non torch2fmodel {}, wheel {wheel}, observer {OBSERVER}, Python {}, torch {}",
+    let older = if clip.features.is_none() { features::OLDER } else { "" };
+    Ok(format!("{result}{older}\non torch2fmodel {}, wheel {wheel}, observer {OBSERVER}, Python {}, torch {}",
                obs.torch2fmodel_version, obs.python, obs.torch))
 }
 
@@ -128,11 +159,12 @@ fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let result = match args[..] {
-        ["inputs"] => io::stdout().write_all(&recipe()).map_err(|e| e.to_string()),
+        ["inputs"] => io::stdout().write_all(&recipe(&CLIPS[0])).map_err(|e| e.to_string()),
+        ["inputs", "short"] => io::stdout().write_all(&recipe(&CLIPS[1])).map_err(|e| e.to_string()),
         ["check", wheel, observer] => {
             check(Path::new(wheel), Path::new(observer), io::stdin().lock()).map(|text| println!("{text}"))
         }
-        _ => Err("usage: draft-export-first-claims inputs | check WHEEL OBSERVER < observation".into()),
+        _ => Err("usage: draft-export-first-claims inputs [short] | check WHEEL OBSERVER < observation".into()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -146,23 +178,52 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sha2::{Digest, Sha256};
 
-    fn results(score_type: &str, total: f64) -> Results {
-        Results { score_type: score_type.into(), score: float_bits::hex(49.5), total: float_bits::hex(total) }
+    const SENT: &Clip = &CLIPS[0];
+    const OLDER: &Clip = &CLIPS[1];
+
+    fn results(score_type: &str, score: f64, total: f64) -> Results {
+        Results { score_type: score_type.into(), score: float_bits::hex(score), total: float_bits::hex(total) }
+    }
+
+    /// The score of each clip. Only the older one takes any score between 1 and 90.
+    fn scores() -> [(&'static Clip, f64); 2] {
+        [(SENT, features::expected(SENT.features.unwrap(), true).unwrap()), (OLDER, 49.5)]
     }
 
     #[test]
     fn a_fake_score_fails_and_a_real_one_passes() {
-        verdict(true, &results("FakeTensor", 0.0)).unwrap();
-        verdict(false, &results("Tensor", 49.5)).unwrap();
-        assert!(verdict(false, &results("FakeTensor", 0.0)).is_err());
-        assert!(verdict(true, &results("Tensor", 49.5)).is_err());
+        for (clip, score) in scores() {
+            verdict(clip, true, &results("FakeTensor", score, 0.0)).unwrap();
+            verdict(clip, false, &results("Tensor", score, score)).unwrap();
+            assert!(verdict(clip, false, &results("FakeTensor", score, 0.0)).is_err());
+            assert!(verdict(clip, true, &results("Tensor", score, score)).is_err());
+        }
+        assert!(verdict(SENT, false, &results("Tensor", 49.5, 49.5)).is_err());
+    }
+
+    #[test]
+    fn a_feature_of_zero_fails_the_claim() {
+        for features in [(0.0, 2.53), (29.75, 0.0)] {
+            let hidden = Clip { samples: 0, features: Some(features) };
+            let score = verify2fmodel::april_2020_raw(features.0, features.1).unwrap().min(89.0);
+            let reason = verdict(&hidden, false, &results("Tensor", score, score)).unwrap_err();
+            assert!(reason.contains("hardly moves the score"), "{reason}");
+        }
     }
 
     #[test]
     fn every_planted_mistake_is_rejected() {
-        assert_eq!(plant(&results("Tensor", 49.5)).unwrap(), 5);
-        assert!(plant(&results("FakeTensor", 0.0)).is_err());
+        for ((clip, score), planted) in scores().into_iter().zip([7, 5]) {
+            assert_eq!(plant(clip, &results("Tensor", score, score)).unwrap(), planted);
+            assert!(plant(clip, &results("FakeTensor", score, 0.0)).is_err());
+        }
+    }
+
+    #[test]
+    fn we_still_read_older_records() {
+        assert_eq!(format!("{:x}", Sha256::digest(recipe(OLDER))), "9ace9cde2c3a7a340b9f6fa11dd3a9801710aeb47543abb66e5b107d8fd79527");
     }
 
     #[test]

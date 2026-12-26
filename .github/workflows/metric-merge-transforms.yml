@@ -11,8 +11,11 @@ on:
       - verification/observation_input.rs
       - verification/records.rs
       - verification/scoring_context.rs
+      - verification/features.rs
       - verification/float_bits.rs
       - src/json.rs
+      - src/calibration.rs
+      - src/lib.rs
   push:
     branches: [main]
     paths: *inputs
