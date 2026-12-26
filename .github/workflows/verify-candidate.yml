@@ -67,7 +67,7 @@ jobs:
     outputs:
       receipt_sha256: ${{ steps.replay.outputs.receipt_sha256 }}
     env:
-      TORCH2FMODEL_EXPECTED_VERSION: ${{ github.repository == 'turian/torch2fmodel' && '0.9.6' || '0.9.0' }}
+      TORCH2FMODEL_EXPECTED_VERSION: ${{ github.repository == 'turian/torch2fmodel' && '0.9.7' || '0.9.0' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -245,7 +245,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: turian/torch2fmodel
-          ref: f07d7ecf8633effd5c0cda6433f0d732b6ab8e1d
+          ref: 7072af14747bd14578e33f43861e168e95abdaa5
           path: odaq-snapshot
           persist-credentials: false
       - name: Reproduce the missing scorer and verify the candidate with the pinned ODAQ driver
@@ -292,7 +292,7 @@ jobs:
         shell: bash
         env:
           WHEEL_SHA: ${{ github.repository == 'turian/verify2fmodel' && '2989e0cf7995253ff23c9b40abcc4ab5854bfa5f2ab65affb3e8aefc470c93f2' || inputs.wheel_sha256 }}
-          TORCH2FMODEL_EXPECTED_VERSION: ${{ github.repository == 'turian/torch2fmodel' && '0.9.6' || '0.9.5' }}
+          TORCH2FMODEL_EXPECTED_VERSION: ${{ github.repository == 'turian/torch2fmodel' && '0.9.7' || '0.9.5' }}
         run: >-
           set -o pipefail &&
           wheel="torch2fmodel-$TORCH2FMODEL_EXPECTED_VERSION-py3-none-any.whl" &&

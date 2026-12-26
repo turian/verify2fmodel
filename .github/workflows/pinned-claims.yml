@@ -293,6 +293,16 @@ jobs:
           sha256sum --strict --check &&
           cd "$RUNNER_TEMP" &&
           uv pip install --python env/bin/python --no-deps --no-index --reinstall wheel/torch2fmodel-0.9.6-py3-none-any.whl
+      - name: Replay metric-state v2 on the published 0.9.6 wheel, which has no limit on a sum
+        working-directory: ${{ runner.temp }}
+        env:
+          TORCH2FMODEL_EXPECTED_VERSION: "0.9.6"
+        run: >-
+          set -o pipefail &&
+          wheel="wheel/torch2fmodel-0.9.6-py3-none-any.whl" &&
+          observer="$GITHUB_WORKSPACE/metric-observer/experiments/verification/metric_state_v2.py" &&
+          env/bin/python -IB "$observer" --wheel "$wheel" < metric-v2-recipe.json |
+          "$GITHUB_WORKSPACE/verifier/target/debug/metric-state-claims" check --allow-candidate-pins --wheel "$wheel" --observer "$observer"
       - name: Replay second derivatives with a batched backward, a known failure in 0.9.6
         working-directory: ${{ runner.temp }}
         env:

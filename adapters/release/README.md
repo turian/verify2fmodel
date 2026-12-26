@@ -28,20 +28,21 @@ We hash that UTF-8 line including its final LF to obtain `receipt_sha256`.
 | `private` | The product can rehearse on a branch. We check the caller's exact qualification bundle and use the candidate's own locked configuration. |
 | `public` | We require the same handoff on `main` with public metadata. A change of archive bytes or verifier revision requires a separate receipt. |
 
-The current candidate adapter pins **0.9.6** (`adapters/release/bundle.rs`) in
+The current candidate adapter pins **0.9.7** (`adapters/release/bundle.rs`) in
 the source archive, wheel metadata and CPU evidence. We keep the
-[0.9.5 replay](../../results/torch2fmodel/0.9.5/independent.json) separate.
+[0.9.6 replay](../../results/torch2fmodel/0.9.6/independent.json) separate.
 The two historical controls still require **0.9.0**. We select the
 version from the caller before reading the archives. We use the same version
 when observing the original, altered and restored installations. The public
-0.9.0 through 0.9.5 qualifications remain reproducible at
+0.9.0 through 0.9.6 qualifications remain reproducible at
 their respective verifier commits
 ([0.9.0](https://github.com/turian/verify2fmodel/tree/ad8246a21c2c8f405012b760e1a99446313bfd60),
 [0.9.1](https://github.com/turian/verify2fmodel/tree/a2efe7f6944db7355dfbcae6abcd4850d427b6fb),
 [0.9.2](https://github.com/turian/verify2fmodel/tree/45e503bca75abf91a4b5e00f4bb18bdb5660937a),
-[0.9.3](https://github.com/turian/verify2fmodel/tree/9fcf88afb2f29c078e3ee48acfb4229c23eed460)
-[0.9.4](https://github.com/turian/verify2fmodel/tree/7203f19ed245f73e13342d222744a7abdb26c145)
-and [0.9.5](https://github.com/turian/verify2fmodel/tree/d88ce5b60887bd612db66b2e46b6a0ee1f0255a8)).
+[0.9.3](https://github.com/turian/verify2fmodel/tree/9fcf88afb2f29c078e3ee48acfb4229c23eed460),
+[0.9.4](https://github.com/turian/verify2fmodel/tree/7203f19ed245f73e13342d222744a7abdb26c145),
+[0.9.5](https://github.com/turian/verify2fmodel/tree/d88ce5b60887bd612db66b2e46b6a0ee1f0255a8)
+and [0.9.6](https://github.com/turian/verify2fmodel/tree/b94d743c3895a2790ea007cdc9e10a8bfbc13f9b)).
 
 For [development builds with separate Torch floors](https://github.com/turian/torch2fmodel/pull/515)
 we check the wheel, `PKG-INFO` and both source project files together.
