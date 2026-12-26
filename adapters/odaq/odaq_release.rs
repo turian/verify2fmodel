@@ -8,16 +8,19 @@ mod checks;
 #[path = "../../verification/fixtures.rs"]
 mod fixtures;
 #[allow(dead_code)]
+mod output;
+#[allow(dead_code)]
 mod receipt;
 #[allow(dead_code)]
 mod source;
 #[cfg(test)]
 mod observer_control;
 
+use output::OUTPUT_LOST;
 use std::env;
 use std::ffi::OsString;
 use std::fs;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::Instant;
@@ -671,6 +674,41 @@ fn verify_and_publish_outputs(
     Ok(digest)
 }
 
+/// A verified receipt that is now in the output directory.
+#[derive(Debug)]
+struct Released {
+    digest: String,
+    output_lost: bool,
+}
+
+/// Whether a finished replay lost some of its output. Any other nonzero exit is a failure.
+fn replay_outcome(code: Option<i32>) -> StepResult<bool> {
+    match code {
+        Some(0) => Ok(false),
+        Some(code) if code == i32::from(OUTPUT_LOST) => Ok(true),
+        _ => Err((FAIL, "ODAQ full release replay failed".to_owned())),
+    }
+}
+
+/// Report the outcome and choose the exit code. Lost output is never a PASS, but its receipt
+/// stays published. Nothing here panics when a write fails.
+fn report(result: StepResult<Released>, out: &mut impl Write, err: &mut impl Write) -> u8 {
+    let (code, message) = match result {
+        Ok(Released { digest, output_lost }) => {
+            if !output_lost
+                && writeln!(out, "PASS odaq-release {digest}").and_then(|()| out.flush()).is_ok()
+            {
+                return 0;
+            }
+            (OUTPUT_LOST, format!("FAIL some output was lost. We verified and published receipt {digest}"))
+        }
+        Err((BLOCKED, message)) => (BLOCKED, format!("BLOCKED {message}")),
+        Err((code, message)) => (code, format!("FAIL {message}")),
+    };
+    let _ = writeln!(err, "{message}");
+    code
+}
+
 trait Runner {
     fn prepare_python(
         &self,
@@ -706,7 +744,7 @@ trait Runner {
         verified: &candidate::VerifiedCandidate,
         python: &Path,
         args: &[OsString],
-    ) -> StepResult<()>;
+    ) -> StepResult<bool>;
 }
 
 // The octave worker accepts at most 128 MiB per file and cannot fetch
@@ -959,7 +997,7 @@ impl Runner for RealRunner {
         verified: &candidate::VerifiedCandidate,
         python: &Path,
         args: &[OsString],
-    ) -> StepResult<()> {
+    ) -> StepResult<bool> {
         let mut replay = build_replay_command(
             &self.replay_bin,
             work,
@@ -972,10 +1010,7 @@ impl Runner for RealRunner {
         let status = replay
             .status()
             .map_err(|_| (BLOCKED, "cannot run replay_odaq".to_owned()))?;
-        if !status.success() {
-            return Err((FAIL, "ODAQ full release replay failed".to_owned()));
-        }
-        Ok(())
+        replay_outcome(status.code())
     }
 }
 
@@ -986,7 +1021,7 @@ fn run_release_with(
     os: &str,
     pins: &Pins<'_>,
     runner: &impl Runner,
-) -> StepResult<String> {
+) -> StepResult<Released> {
     check_os(os)?;
     let cwd = receipt::resolve_existing_prefix(cwd);
     let config = config.resolved_against(&cwd);
@@ -1133,9 +1168,9 @@ fn run_release_with(
         &staged_receipt,
         &staged_sha256,
     );
-    runner.run_replay(&work.0, &config, &verified, &python, &args)?;
+    let output_lost = runner.run_replay(&work.0, &config, &verified, &python, &args)?;
 
-    verify_and_publish_outputs(
+    let digest = verify_and_publish_outputs(
         &staged_receipt,
         &staged_sha256,
         &stage,
@@ -1144,10 +1179,11 @@ fn run_release_with(
         &verifier_sha,
         &observer_sha,
         &verified,
-    )
+    )?;
+    Ok(Released { digest, output_lost })
 }
 
-fn run_release(config: &Config, cwd: &Path) -> StepResult<String> {
+fn run_release(config: &Config, cwd: &Path) -> StepResult<Released> {
     let verifier_root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let runner = RealRunner::from_current_exe()?;
     run_release_with(
@@ -1207,17 +1243,8 @@ fn main() -> ExitCode {
             return ExitCode::from(code);
         }
     };
-    match run_release(&config, &cwd) {
-        Ok(digest) => {
-            println!("PASS odaq-release {digest}");
-            ExitCode::SUCCESS
-        }
-        Err((code, message)) => {
-            let label = if code == BLOCKED { "BLOCKED" } else { "FAIL" };
-            eprintln!("{label} {message}");
-            ExitCode::from(code)
-        }
-    }
+    let result = run_release(&config, &cwd);
+    ExitCode::from(report(result, &mut std::io::stdout(), &mut std::io::stderr()))
 }
 
 #[cfg(test)]
@@ -1370,6 +1397,7 @@ mod tests {
         verifier_sha: String,
         action: ReplayAction,
         fail_check_stage: bool,
+        output_lost: bool,
         record: Mutex<StubRecord>,
     }
 
@@ -1379,6 +1407,7 @@ mod tests {
                 verifier_sha,
                 action,
                 fail_check_stage: false,
+                output_lost: false,
                 record: Mutex::new(StubRecord::default()),
             }
         }
@@ -1528,7 +1557,7 @@ mod tests {
             verified: &candidate::VerifiedCandidate,
             _python: &Path,
             args: &[OsString],
-        ) -> StepResult<()> {
+        ) -> StepResult<bool> {
             {
                 let mut rec = self.record.lock().unwrap();
                 rec.replay_args.push(args.to_vec());
@@ -1538,7 +1567,7 @@ mod tests {
             let sha_path =
                 arg_value(args, "--receipt-sha256-out").expect("missing --receipt-sha256-out");
             match self.action {
-                ReplayAction::WriteNothing => Ok(()),
+                ReplayAction::WriteNothing => Ok(self.output_lost),
                 ReplayAction::WriteTampered => {
                     fs::write(&receipt_path, b"{\"verdict\":\"FAIL\"}\n").unwrap();
                     fs::write(
@@ -1549,7 +1578,7 @@ mod tests {
                         ),
                     )
                     .unwrap();
-                    Ok(())
+                    Ok(self.output_lost)
                 }
                 ReplayAction::WriteValid => {
                     let doc = make_valid_receipt(
@@ -1561,7 +1590,7 @@ mod tests {
                         },
                     );
                     receipt::write_release_receipt(&doc, &receipt_path, &sha_path).unwrap();
-                    Ok(())
+                    Ok(self.output_lost)
                 }
             }
         }
@@ -1836,6 +1865,14 @@ mod tests {
         assert!(!out.join("odaq.json").exists());
         assert!(!out.join("odaq.sha256").exists());
 
+        // A replay that lost its output still has its receipt checked.
+        let mut lost_runner = StubRunner::new(v_head.clone(), ReplayAction::WriteTampered);
+        lost_runner.output_lost = true;
+        let (code, msg) =
+            run_release_with(&cfg, &verifier, &root.0, "linux", &pins, &lost_runner).unwrap_err();
+        assert_eq!(code, FAIL);
+        assert!(msg.contains("post-flight receipt verification failed"), "{msg}");
+
         // 7. Pre-existing odaq.json or odaq.sha256 in OUT_DIR blocks start.
         for stale in ["odaq.json", "odaq.sha256"] {
             let p = out.join(stale);
@@ -1859,6 +1896,47 @@ mod tests {
         );
         assert!(!out.join("odaq.json").exists());
         assert!(!out.join("odaq.sha256").exists());
+    }
+
+    #[test]
+    fn lost_output_keeps_the_receipt_but_is_never_a_pass() {
+        let exit = |code: &str| {
+            let status = Command::new("sh").args(["-c", &format!("exit {code}")]).status().unwrap();
+            replay_outcome(status.code())
+        };
+        assert_eq!((exit("0"), exit("4")), (Ok(false), Ok(true)));
+        for code in ["1", "2", "3", "101"] {
+            assert_eq!(exit(code).unwrap_err().0, FAIL);
+        }
+        assert_eq!(replay_outcome(None).unwrap_err().0, FAIL);
+
+        struct Full;
+        impl Write for Full {
+            fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+                Err(std::io::ErrorKind::StorageFull.into())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let released = |output_lost| Ok(Released { digest: "d".repeat(64), output_lost });
+        let seen = |result| {
+            let (mut out, mut err) = (Vec::new(), Vec::new());
+            let code = report(result, &mut out, &mut err);
+            (code, String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap())
+        };
+        let digest = "d".repeat(64);
+        assert_eq!(seen(released(false)), (0, format!("PASS odaq-release {digest}\n"), String::new()));
+        let (code, out, err) = seen(released(true));
+        assert_eq!((code, out.as_str()), (OUTPUT_LOST, ""));
+        assert!(err.starts_with("FAIL ") && err.contains(&digest), "{err}");
+        assert_eq!(seen(Err((BLOCKED, "x".into()))), (BLOCKED, String::new(), "BLOCKED x\n".into()));
+        assert_eq!(seen(Err((FAIL, "x".into()))), (FAIL, String::new(), "FAIL x\n".into()));
+        // The parent's own PASS line can be lost too.
+        let mut err = Vec::new();
+        assert_eq!(report(released(false), &mut Full, &mut err), OUTPUT_LOST);
+        assert!(String::from_utf8(err).unwrap().contains(&digest));
+        assert_eq!(report(released(true), &mut Full, &mut Full), OUTPUT_LOST);
     }
 
     #[test]

@@ -348,6 +348,8 @@ The target does the following.
 - It refuses to overwrite an existing receipt in `OUT_DIR` (or `DEVBOX_OUT_DIR`).
 - It writes the cleared canonical `schema_version: 2` receipt (`odaq.json` and
   `odaq.sha256`) into `OUT_DIR`.
+- If a closed pipe or a full disk loses some of its output, it still verifies and
+  publishes the receipt, then reports `FAIL` with exit code 4 instead of `PASS`.
 
 We configure the standalone `odaq_release` binary through the environment.
 It accepts `-h` or `--help` for usage and rejects run arguments with exit 2.

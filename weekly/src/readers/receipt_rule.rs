@@ -17,6 +17,8 @@ pub enum Planted {
     UnrelatedMaxima,
     /// Forget that a token may start an absolute or home-relative path.
     PathToken,
+    /// Require only that the total covers the replay, as the reader once did.
+    TotalCoversReplay,
 }
 
 pub const PLANTED: &[Planted] = &[
@@ -24,6 +26,7 @@ pub const PLANTED: &[Planted] = &[
     Planted::CarriageReturn,
     Planted::UnrelatedMaxima,
     Planted::PathToken,
+    Planted::TotalCoversReplay,
 ];
 
 macro_rules! archived {
@@ -490,7 +493,16 @@ fn receipt_holds(value: &Value, planted: Option<Planted>) -> Option<()> {
             .values()
             .all(|t| t.as_f64().is_some_and(f64::is_sign_positive)),
     )?;
-    require(timings["total_s"].as_f64()? + 1e-6 >= timings["replay_s"].as_f64()?)
+    let seconds = |names: &[&str]| -> Option<f64> { names.iter().map(|k| timings[*k].as_f64()).sum() };
+    let (total, replay) = (seconds(&["total_s"])?, seconds(&["replay_s"])?);
+    if matches!(planted, Some(Planted::TotalCoversReplay)) {
+        return require(total + 1e-6 >= replay);
+    }
+    // The parts fill the total, and both scoring phases happen inside the replay.
+    require(
+        (total - seconds(&["setup_s", "acquire_s", "replay_s"])?).abs() <= 1e-5
+            && seconds(&["cpu_s", "mcgill_s"])? <= replay + 1e-5,
+    )
 }
 
 fn pick(u: &mut Unstructured, count: usize) -> usize {

@@ -1,7 +1,6 @@
 //! Report only aggregate work, after each successful group.
+use super::output::say;
 use serde_json::Value;
-use std::io::{self, Write};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 // Latest timestamp representable with a four-digit UTC year (9999-12-31 23:59:59 UTC).
@@ -33,21 +32,6 @@ fn utc(seconds: u64) -> String {
         "{year:04}-{month:02}-{day:02} {} UTC",
         duration((seconds % 86_400) as f64)
     )
-}
-
-static OUTPUT_FAILED: AtomicBool = AtomicBool::new(false);
-
-/// Print one line without `println!`, which panics when the reader has gone away and
-/// would lose hours of replay. The driver reports a failed write once its receipt is safe.
-pub fn say(message: &str) {
-    let mut out = io::stdout();
-    if writeln!(out, "{message}").and_then(|()| out.flush()).is_err() {
-        OUTPUT_FAILED.store(true, Ordering::Relaxed);
-    }
-}
-
-pub fn output_failed() -> bool {
-    OUTPUT_FAILED.load(Ordering::Relaxed)
 }
 
 pub struct Progress {

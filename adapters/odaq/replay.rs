@@ -9,6 +9,7 @@ mod devbox_run;
 #[path = "../../verification/fixtures.rs"]
 mod fixtures;
 mod guards;
+mod output;
 mod progress;
 mod receipt;
 #[cfg(test)]
@@ -19,7 +20,8 @@ use candidate::VerifiedCandidate;
 #[cfg(test)]
 use candidate::parse_identity;
 use checks::{cpu_summary, identity, original_summary};
-use progress::{Progress, output_failed, say};
+use output::{OUTPUT_LOST, output_lost, say};
+use progress::Progress;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
@@ -1842,17 +1844,18 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     };
     let mut replay_env = ReplayEnv::live();
-    match run(args, &mut replay_env) {
-        Ok(()) if output_failed() => {
-            let _ = writeln!(std::io::stderr(), "ODAQ finished, but its output could not be written");
-            ExitCode::FAILURE
-        }
-        Ok(()) => ExitCode::SUCCESS,
-        Err(error) => {
-            eprintln!("ODAQ failed: {error}");
-            ExitCode::FAILURE
-        }
-    }
+    ExitCode::from(finish(run(args, &mut replay_env)))
+}
+
+/// Report the outcome once every file is written, and choose the exit code.
+fn finish(result: Result<()>) -> u8 {
+    let (code, message) = match result {
+        Ok(()) if !output_lost() => return 0,
+        Ok(()) => (OUTPUT_LOST, "ODAQ finished, but some of its output was lost".to_owned()),
+        Err(error) => (1, format!("ODAQ failed: {error}")),
+    };
+    let _ = writeln!(std::io::stderr(), "{message}");
+    code
 }
 
 #[cfg(test)]
