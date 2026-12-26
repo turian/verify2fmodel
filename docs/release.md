@@ -261,6 +261,10 @@ for each release separately. Both archives fail all eight comparisons.
 For [0.9.7](../results/torch2fmodel/0.9.7/README.md) the L40S and B200 each gave
 the other count, with the same coordinate and maximum as before. The A10 and
 RTX PRO 6000 repeated their 0.9.6 counts. All eight comparisons fail again.
+For [0.9.8](../results/torch2fmodel/0.9.8/README.md) all eight devices pass, and we
+hold that archive to eight passes. The A10 reported 25,308,430,336 bytes of memory,
+where every earlier A10 and A10G reported 23,707,451,392. The logs do not say why.
+On a later release we accept either size for an A10 and only the smaller for an A10G.
 On a later release we accept an A10G with 80 streaming multiprocessors or an
 A10 with 72, and we reject crossed pairs. A failed sustained gradient must carry
 a count observed on that model. The L40S, B200 and RTX PRO 6000 have each given
@@ -276,7 +280,8 @@ platform, so we check none there.
 The command audits evidence and reports the failure count. For example,
 the [0.9.5 archive](../results/torch2fmodel/0.9.5/cuda.json) records **eight
 failed configurations**. Where a consumer requires full CUDA parity, we add
-`--require-passing`. That command exits unsuccessfully on the archive. A
+`--require-passing`. That command exits unsuccessfully on that archive and
+successfully on the [0.9.8 archive](../results/torch2fmodel/0.9.8/cuda.json). A
 valid archive alone cannot establish training suitability. The
 [T4 worker excerpt](../verification/cuda-t4-aggregates-0.9.5.txt) contains
 nine public aggregate lines from the original log. We use it to reproduce
@@ -429,8 +434,8 @@ unless we give `--expected-version`. The boundary job compares each committed
 schema 2 receipt with the version in its directory name. It runs this reader on
 receipts made with the current observer and driver. The 0.9.7 receipt is the first
 that we record for a release. The 0.9.5 and 0.9.6 receipts used observer `1be924f9`.
-The 0.9.8 candidate keeps this observer. It still needs a fresh McGill comparison,
-because the 0.9.7 run saved no answers and its receipt has no `answers_sha256`.
+The 0.9.8 receipt uses the same observer. Its McGill comparison is fresh, because the
+0.9.7 run saved no answers. The 0.9.8 run saved none either.
 
 With `--receipt-out`, `--save-answers` and `--reuse-answers <SHA256>` runs can
 emit a standalone `schema_version: 2` release receipt. `make odaq-release` does
