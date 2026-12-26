@@ -62,7 +62,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ (github.repository == 'turian/torch2fmodel' || inputs.extend) && 355 || 65 }}
     env:
-      TORCH2FMODEL_EXPECTED_VERSION: ${{ github.repository == 'turian/torch2fmodel' && '0.9.7' || '0.9.0' }}
+      TORCH2FMODEL_EXPECTED_VERSION: ${{ github.repository == 'turian/torch2fmodel' && '0.9.8' || '0.9.0' }}
       OMP_NUM_THREADS: '1'
       MKL_NUM_THREADS: '1'
       OPENBLAS_NUM_THREADS: '1'

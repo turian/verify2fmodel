@@ -8,7 +8,7 @@ const SOURCE: &str = "0d820c6c2084be42e36869e0f654bdd11589ef0c";
 const WHEEL: &str = "e8ead8c463b9357d0e18efb0abb847fcc230f6bcb6526660eee403bd5acf2525";
 const SDIST: &str = "9f31437d279961f733bdc5b0c52b5987a4081d6b5897f62b1dac3927a507f7c8";
 const OLD_DRIVER: &str = "491f4d35d0210c5cdd0daead2003980547bd8a46";
-const SNAPSHOT: &str = "7072af14747bd14578e33f43861e168e95abdaa5";
+const SNAPSHOT: &str = "6c354bcdd09e8c8a1ef83daf3ca1d4702c1335d5";
 
 fn build(source: &Path, dist: &Path) -> Result<()> {
     let built = Command::new("uv")
@@ -83,7 +83,7 @@ fn installed_candidate() -> Result<()> {
         let path = runtime.join(file);
         let original = fs::read_to_string(&path)?;
         assert_ne!(candidate::sha256_hex(original.as_bytes()), digest);
-        let updated = original.replace("version = \"0.9.6\"", &format!("version = \"{version}\""));
+        let updated = original.replace("version = \"0.9.7\"", &format!("version = \"{version}\""));
         assert_eq!(candidate::sha256_hex(updated.as_bytes()), digest, "{file}");
         fs::write(path, updated)?;
     }

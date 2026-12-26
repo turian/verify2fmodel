@@ -7,7 +7,7 @@ use zip::ZipArchive;
 
 const PACKAGE: &str = "torch2fmodel";
 // The product candidate advances before the verifier package version.
-pub(crate) const VERSION: &str = "0.9.7";
+pub(crate) const VERSION: &str = "0.9.8";
 pub(crate) const MODULES: &[&str] = &[
     "__init__.py",
     "_basic_bands.py",
@@ -223,7 +223,7 @@ fn later_modules_follow_the_reviewed_version() {
             Err("unexpected GPU wheel member"),
             "0.9.6 never shipped {name}"
         );
-        for later in ["0.9.7", "0.10.0", "1.0.0"] {
+        for later in ["0.9.7", "0.9.8", "0.10.0", "1.0.0"] {
             check_version(&fixture_version(later, |_| {}), later).unwrap();
             let missing = fixture_version(later, |files| {
                 assert!(files.remove(&module).is_some());
