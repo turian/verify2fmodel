@@ -42,7 +42,7 @@ their respective verifier commits
 [0.9.3](https://github.com/turian/verify2fmodel/tree/9fcf88afb2f29c078e3ee48acfb4229c23eed460),
 [0.9.4](https://github.com/turian/verify2fmodel/tree/7203f19ed245f73e13342d222744a7abdb26c145),
 [0.9.5](https://github.com/turian/verify2fmodel/tree/d88ce5b60887bd612db66b2e46b6a0ee1f0255a8)
-and [0.9.6](https://github.com/turian/verify2fmodel/tree/4027c278849eea331e97e2326c8dcb72dd9714fb)).
+and [0.9.6](https://github.com/turian/verify2fmodel/tree/b94d743c3895a2790ea007cdc9e10a8bfbc13f9b)).
 
 For [development builds with separate Torch floors](https://github.com/turian/torch2fmodel/pull/515)
 we check the wheel, `PKG-INFO` and both source project files together.

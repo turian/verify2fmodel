@@ -2654,7 +2654,7 @@ fn run_check_with_options(opts: &CheckCliOptions, stdin_json: &str) -> Result<St
                 None => String::new(),
             };
             Ok(format!(
-                "PASS metric-state-claims verified contract v2 (4 invariants, recipe {sha}, candidate pins (unpinned), wheel_sha256 {}, observer_sha256 {}{helper_note}, torch2fmodel {}, torch {}, torchmetrics {})",
+                "PASS metric-state-claims verified contract v2 (5 invariants, recipe {sha}, candidate pins (unpinned), wheel_sha256 {}, observer_sha256 {}{helper_note}, torch2fmodel {}, torch {}, torchmetrics {})",
                 prov.wheel_sha256.as_deref().unwrap_or("unprovided"),
                 prov.observer_sha256.as_deref().unwrap_or("unprovided"),
                 obs.torch2fmodel_version,

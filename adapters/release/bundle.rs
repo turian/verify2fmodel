@@ -1650,7 +1650,7 @@ metrics = ["torchmetrics>=1.7"]
                 WHEEL
             );
             assert!(Replay::new(identity.clone(), verifier, digest.clone()).is_err());
-            for other in ["0.9.0", "0.9.1", "0.9.2", "0.9.3", "0.9.4", "0.9.5"] {
+            for other in ["0.9.0", "0.9.1", "0.9.2", "0.9.3", "0.9.4", "0.9.5", "0.9.6"] {
                 let mut mixed = identity.clone();
                 mixed["version"] = json!(other);
                 assert!(Replay::new(mixed, REPO, digest.clone()).is_err());
@@ -1878,6 +1878,7 @@ metrics = ["torchmetrics>=1.7"]
             ("version", json!("0.9.2")),
             ("version", json!("0.9.4")),
             ("version", json!("0.9.5")),
+            ("version", json!("0.9.6")),
             ("distribution", json!("other")),
             (
                 "artifacts",

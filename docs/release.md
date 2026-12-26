@@ -210,7 +210,7 @@ At each release, once the files are on PyPI, we add the new wheel and source arc
 
 We also validate distribution dependency metadata in [bundle.rs](../adapters/release/bundle.rs)
 for both wheel `METADATA` and sdist `PKG-INFO`, `pyproject.toml`, and `pyproject.toml.orig`.
-For [0.9.6](https://github.com/turian/verify2fmodel/issues/410) we require
+From [0.9.6](https://github.com/turian/verify2fmodel/issues/410) on we require
 Python 3.11 or later, Torch 2.8 or later below Python 3.15 and Torch 2.15 or
 later from Python 3.15. Only the `metrics` extra adds `torchmetrics>=1.7`.
 We require both `python_full_version` markers. We run the

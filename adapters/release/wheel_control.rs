@@ -274,6 +274,7 @@ mod tests {
             "torch2fmodel-0.9.2-py3-none-any.whl".to_owned(),
             "torch2fmodel-0.9.3-py3-none-any.whl".to_owned(),
             "torch2fmodel-0.9.4-py3-none-any.whl".to_owned(),
+            "torch2fmodel-0.9.6-py3-none-any.whl".to_owned(),
         ] {
             assert!(rewrite(release, Path::new(&wrong_wheel), &valid, "inclusive").is_err());
         }
@@ -316,6 +317,11 @@ mod tests {
             archive(&[
                 headers,
                 (FRAMES, site),
+                ("torch2fmodel-0.9.6.dist-info/RECORD", &rows),
+            ]),
+            archive(&[
+                headers,
+                (FRAMES, site),
                 (record, &rows.replace("0.9.7", "0.9.0")),
             ]),
             archive(&[
@@ -337,6 +343,11 @@ mod tests {
                 headers,
                 (FRAMES, site),
                 (record, &rows.replace("0.9.7", "0.9.4")),
+            ]),
+            archive(&[
+                headers,
+                (FRAMES, site),
+                (record, &rows.replace("0.9.7", "0.9.6")),
             ]),
             archive(&[
                 (
