@@ -71,6 +71,9 @@ const HUGE: (usize, usize) = (4096, 1 << 18);
 const GROWTH: i64 = 256 * 1024;
 /// A silent pair scores 100, the top of the clipped scale.
 const SILENT_SCORE: f64 = 100.0;
+/// PyTorch's vectorized power can round the last few elements of an array differently, so a
+/// score can move in its last bit with its place in a batch. We measured at most 7.2e-15.
+const BATCH_TOLERANCE: f64 = 1e-9;
 /// The largest disagreement we measured between slope and difference was 0.4%.
 const SLOPE_TOLERANCE: f64 = 0.02;
 
@@ -300,12 +303,16 @@ fn recorded(seen: &[Recorded]) -> Result<()> {
 }
 
 fn shared(seen: &Shared) -> Result<()> {
-    let mut reversed = seen.reversed.clone();
+    let read = |words: &[String]| words.iter().map(|word| float(word)).collect::<Result<Vec<_>>>();
+    let (alone, together, mut reversed) = (read(&seen.alone)?, read(&seen.together)?, read(&seen.reversed)?);
     reversed.reverse();
-    if seen.alone.len() != ENDS.len() || seen.together != seen.alone || reversed != seen.alone {
+    // Written so that a NaN fails.
+    let close = |x: f64, y: f64| (x - y).abs() <= BATCH_TOLERANCE;
+    let agree = |seen: &[f64]| seen.len() == alone.len() && seen.iter().zip(&alone).all(|(x, y)| close(*x, *y));
+    if alone.len() != ENDS.len() || !agree(&together) || !agree(&reversed) {
         return Err("shared: a score depends on the other estimates".into());
     }
-    if seen.alone.iter().skip(1).any(|score| *score == seen.alone[0]) {
+    if alone.iter().skip(1).any(|score| close(*score, alone[0])) {
         return Err("shared: equal scores cannot show a mixed-up lane".into());
     }
     if seen.before.len() != 2 || seen.before != seen.after {
@@ -562,6 +569,15 @@ mod tests {
     fn every_planted_mistake_is_rejected() {
         assert_eq!(plant(false, &right()).unwrap(), 22);
         assert_eq!(plant(true, &open()).unwrap(), 22);
+    }
+
+    #[test]
+    fn a_batch_may_move_only_the_last_bits_of_a_score() {
+        for (shift, accepted) in [(7.2e-15, true), (1e-6, false), (f64::NAN, false)] {
+            let mut seen = right();
+            seen.shared.together[2] = float_bits::hex(3.0 + shift);
+            assert_eq!(verdict(false, &seen).is_ok(), accepted, "{shift}");
+        }
     }
 
     #[test]
