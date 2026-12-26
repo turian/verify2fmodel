@@ -30,7 +30,7 @@ const WRONG_WHEELS: [&str; 2] = [
     "7fea34e7aa0f0e4c7074a2c9ff05ed06b271ae646525ae1cc4cdcc6f9e5ac12f",
     "e73454930953aa0e42197754b760e3ee28b7c917ba10cb3b8afc838ea652a804",
 ];
-const OBSERVER: &str = "26b89089606cbd036bd96078ea2efd0380f387cea527a368ae37c5020aabdace";
+const OBSERVER: &str = "349488fb35dc2e799865ceb7aacebee29b78ba553eec9e2576e1c0fccfdeed9e";
 const INSTALLATION: &str = "79b46fd18b3516de2961ba2782ce68d404440090a8df5209af844b86693ce8d8";
 const SCHEMA: &str = "tie-gradient-observation-v1";
 
@@ -42,6 +42,10 @@ const STEP: f64 = 1e-3;
 const CUT: f64 = 1.0 / (1u64 << 40) as f64;
 /// A published wheel changes at least 13,000 samples of each tied signal.
 const WRONG_SAMPLES: usize = 1000;
+/// It changes the sign of at least 170 level differences where only the first samples are scaled.
+const WRONG_SIGNS: u64 = 100;
+/// Frames and bands of one channel, each with one level difference.
+const LEVEL_SIGNS: u64 = 32 * 109;
 
 struct Case {
     name: &'static str,
@@ -120,6 +124,7 @@ fn recipe() -> Vec<u8> {
 struct Run {
     score: String,
     gradient: String,
+    level_signs_changed: u64,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -132,13 +137,15 @@ struct Slope {
 
 /// `runs` starts with the run that moves nothing. `comparisons` counts the tensors of
 /// differences that the wheel's rule read, and `largest_shift` is how far our noise moved
-/// one of them, as a fraction of its scale.
+/// one of them, as a fraction of its scale. Each run counts the level differences whose
+/// sign our noise changed, of `level_signs` in all.
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Outcome {
     name: String,
     runs: Vec<Run>,
     comparisons: u64,
+    level_signs: u64,
     largest_shift: Option<String>,
     slopes: Vec<Slope>,
 }
@@ -187,6 +194,9 @@ fn case_verdict(case: &Case, known_wrong: bool, outcome: &Outcome) -> Result<()>
     if outcome.runs.len() != 1 + SEEDS.len() {
         return Err(format!("expected {} runs, observed {}", 1 + SEEDS.len(), outcome.runs.len()));
     }
+    if outcome.level_signs != LEVEL_SIGNS * case.channels as u64 || outcome.runs[0].level_signs_changed != 0 {
+        return Err(format!("the observer read {} level differences", outcome.level_signs));
+    }
     let score = float(&outcome.runs[0].score)?;
     let count = SAMPLES * case.channels;
     let expected = samples(&outcome.runs[0].gradient, count)?;
@@ -199,6 +209,14 @@ fn case_verdict(case: &Case, known_wrong: bool, outcome: &Outcome) -> Result<()>
         // A NaN fails too.
         if !((moved - score).abs() <= 1e-9) {
             return Err(format!("rounding moved the score from {score} to {moved}"));
+        }
+        let signs = run.level_signs_changed;
+        if known_wrong && case.changed < SAMPLES {
+            if signs < WRONG_SIGNS {
+                return Err(format!("expected the known failure, but rounding changed {signs} level signs"));
+            }
+        } else if signs != 0 {
+            return Err(format!("rounding changed the sign of {signs} level differences"));
         }
         let changed = failed(&samples(&run.gradient, count)?, &expected);
         if known_wrong && case.tied {
@@ -250,7 +268,7 @@ fn word(x: f64) -> String {
 }
 
 /// Mistakes to plant in each right case: a name, and what happens to it.
-const MISTAKES: [(&str, fn(&mut Outcome)); 8] = [
+const MISTAKES: [(&str, fn(&mut Outcome)); 9] = [
     ("one changed gradient sample", |o| o.runs[2].gradient.replace_range(..16, &word(1.0))),
     ("a zero gradient in every run", |o| {
         for run in &mut o.runs {
@@ -258,6 +276,7 @@ const MISTAKES: [(&str, fn(&mut Outcome)); 8] = [
         }
     }),
     ("a score that rounding moves", |o| o.runs[1].score = float_bits::hex(50.5)),
+    ("a level difference whose sign follows rounding", |o| o.runs[1].level_signs_changed = 1),
     ("a missing run", |o| o.runs.truncate(2)),
     ("rounding noise that never arrived", |o| o.largest_shift = Some(float_bits::hex(0.0))),
     ("an error above the cut", |o| o.largest_shift = Some(float_bits::hex(2.0 * CUT))),
@@ -348,7 +367,8 @@ mod tests {
             .iter()
             .map(|case| Outcome {
                 name: case.name.into(),
-                runs: vec![Run { score: float_bits::hex(49.5), gradient: word(1e-4).repeat(SAMPLES * case.channels) }; 3],
+                runs: vec![Run { score: float_bits::hex(49.5), gradient: word(1e-4).repeat(SAMPLES * case.channels), level_signs_changed: 0 }; 3],
+                level_signs: LEVEL_SIGNS * case.channels as u64,
                 comparisons: case.comparisons(),
                 largest_shift: Some(float_bits::hex(1e-15)),
                 slopes: vec![
@@ -368,8 +388,9 @@ mod tests {
         for (case, outcome) in CASES.iter().zip(&mut results) {
             outcome.comparisons = 0;
             outcome.largest_shift = None;
-            if case.tied {
-                for run in &mut outcome.runs[1..] {
+            for run in &mut outcome.runs[1..] {
+                run.level_signs_changed = if case.changed < SAMPLES { WRONG_SIGNS } else { 0 };
+                if case.tied {
                     run.gradient.replace_range(..16 * WRONG_SAMPLES, &word(-1e-4).repeat(WRONG_SAMPLES));
                 }
             }
@@ -415,7 +436,7 @@ mod tests {
             results: vec![right().remove(0)],
         })
         .unwrap();
-        let planted = records::positional::<Observation>(&good, "/results/0/runs/0", &["score", "gradient"]);
+        let planted = records::positional::<Observation>(&good, "/results/0/runs/0", &["score", "gradient", "level_signs_changed"]);
         assert!(records::decode::<Observation>(planted.as_bytes()).is_err());
         records::decode::<Observation>(good.as_bytes()).unwrap();
     }

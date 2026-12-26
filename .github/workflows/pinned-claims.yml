@@ -574,7 +574,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: turian/torch2fmodel
-          ref: 95186b2809b75fc8afb856a2e2e316591245a9d0
+          ref: 92bf57f0684ea207ed39771025e8a9d876767381
           path: tie-product
           persist-credentials: false
       - name: Replay gradients that rounding chooses, a known failure in 0.9.6
