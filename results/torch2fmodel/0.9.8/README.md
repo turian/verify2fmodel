@@ -38,7 +38,7 @@ The scorer changed and the tolerance did not. 0.9.8 treats two values that diffe
 
 ## What does a CUDA pass not show?
 
-- **Other signals.** We compared three gradients, on a sustained and an asymmetric signal. A real difference close to the limit of 2⁻⁴⁰ can fall on either side of it on two devices, and one of them then returns a zero slope. [The theorem](../../../formal/lean/Model.lean) allows this. We did not measure how close the differences on these signals come to the limit.
+- **Other signals.** We compared three gradients, on a sustained and an asymmetric signal. A real difference close to the limit of 2⁻⁴⁰ can fall on either side of it on two devices, and one of them then treats the values as tied. It returns a zero slope for an absolute value and half to each side of a maximum. [The theorem](../../../formal/lean/Model.lean) allows this. We did not measure how close the differences on these signals come to the limit.
 - **Other systems.** Each GPU ran once, with one driver and one of two PyTorch versions. The B300 row is advisory.
 - **Usefulness.** Agreement between devices does not show that a gradient helps training or follows listeners.
 

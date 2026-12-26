@@ -1,6 +1,6 @@
 # verify2fmodel 0.9.8
 
-We use this release with [torch2fmodel 0.9.8](https://github.com/turian/torch2fmodel/releases/tag/v0.9.8). torch2fmodel keeps the public names, defaults and scores of 0.9.7. Its [gradients change where two values tie](https://github.com/turian/torch2fmodel/blob/dc05426c0b66759633b018f057d9515a0b4e5025/PACKAGE.md). The [qualification record](../results/torch2fmodel/0.9.8/README.md) gives the CPU results and the first CUDA comparisons in which all eight GPUs pass.
+We use this release with [torch2fmodel 0.9.8](https://github.com/turian/torch2fmodel/releases/tag/v0.9.8). torch2fmodel keeps the public names, defaults and scores of 0.9.7. Its [gradients change where two values tie](https://github.com/turian/torch2fmodel/blob/dc05426c0b66759633b018f057d9515a0b4e5025/PACKAGE.md). The [qualification record](../results/torch2fmodel/0.9.8/README.md) gives the CPU results and the CUDA comparisons, which all eight GPUs pass for the first time in a release.
 
 ## Use the verifier
 

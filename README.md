@@ -296,8 +296,8 @@ On a sustained stereo signal, we compared
 individual CPU gradients in historical torch2fmodel 0.9.0. Of 131,072 sample
 positions, 29,165 exceeded tolerance on CPU and 59,804 on an NVIDIA A100.
 Separate directional derivative checks with fixed branch decisions passed.
-Through [0.9.7](results/torch2fmodel/0.9.7/README.md) all eight GPUs still differed
-from the CPU, at 41,954 or 46,720 positions. We traced this to
+From 0.9.3 through [0.9.7](results/torch2fmodel/0.9.7/README.md) all eight GPUs
+still differed from the CPU, at 41,954 or 46,720 positions. We traced this to
 [rounding that chose a gradient](docs/reference-bugs.md#torch2fmodel-lets-rounding-choose-a-gradient)
 where two values are almost equal. 0.9.8 treats such values as tied. Its sustained
 and asymmetric gradients pass with zero failed coordinates on
