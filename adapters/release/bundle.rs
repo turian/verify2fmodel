@@ -315,12 +315,6 @@ impl Release {
         for i in 0..zip.len() {
             let file = zip.by_index_raw(i)?;
             let name = file.name()?.into_owned();
-            if file.unix_mode().is_some_and(|m| {
-                let kind = m & 0o170000;
-                kind != 0 && kind != 0o100000 && kind != 0o040000
-            }) {
-                return Err(format!("unsafe wheel entry type {name}").into());
-            }
             let is_dir = file.is_dir();
             check_wheel_path(&name, &info_dir, &info, is_dir)?;
             if !is_dir && !members.insert(name) {
@@ -364,24 +358,19 @@ impl Release {
     }
 }
 
+/// Whether every tool gives this name to the same file. Only a directory's name may end in
+/// a slash.
+fn plain_name(name: &str, is_dir: bool) -> bool {
+    let name = if is_dir { name.strip_suffix('/').unwrap_or(name) } else { name };
+    !name.contains(|c: char| c == '\\' || c.is_control())
+        && !name.split('/').any(|part| matches!(part, "" | "." | ".."))
+}
+
 fn check_wheel_path(name: &str, info_dir: &str, info_prefix: &str, is_dir: bool) -> Result<()> {
-    if name.is_empty() || name.starts_with('/') || name.contains(['\\', '\0', '\r', '\n']) {
+    if !plain_name(name, is_dir) {
         return Err(format!("unsafe wheel path {name}").into());
     }
-    let trimmed = if is_dir {
-        name.strip_suffix('/').unwrap_or(name)
-    } else {
-        if name.ends_with('/') {
-            return Err(format!("unsafe wheel path {name}").into());
-        }
-        name
-    };
-    if trimmed
-        .split('/')
-        .any(|component| component.is_empty() || matches!(component, "." | ".."))
-    {
-        return Err(format!("unsafe wheel path {name}").into());
-    }
+    let trimmed = if is_dir { name.strip_suffix('/').unwrap_or(name) } else { name };
     if trimmed.to_ascii_lowercase().ends_with(".pth") {
         return Err(format!("unsafe wheel path {name}").into());
     }
@@ -879,7 +868,7 @@ fn check_archive_headers(zip: &mut Archive<'_>, data: &[u8], strict_wheel: bool)
             return Err("artifact members: non-UTF-8 ZIP name".into());
         }
         let name = member.name()?;
-        if member.name_raw() != name.as_bytes() {
+        if member.name_raw() != name.as_bytes() || member.is_dir() != name.ends_with('/') {
             return Err("artifact members: inconsistent ZIP names".into());
         }
         if member.central_header_start() != cd_pos as u64 {
@@ -954,6 +943,8 @@ fn check_archive_headers(zip: &mut Archive<'_>, data: &[u8], strict_wheel: bool)
                 || local_uncomp != central_uncomp
                 || (local_comp != u32::MAX && u64::from(local_comp) != member.compressed_size())
                 || (local_uncomp != u32::MAX && u64::from(local_uncomp) != member.size())
+                // A stored member has one length.
+                || (local_method == 0 && member.compressed_size() != member.size())
                 || (rel_offset != u32::MAX && u64::from(rel_offset) != member.header_start())
             {
                 return Err("artifact members: mismatched local and central ZIP headers".into());
@@ -963,6 +954,13 @@ fn check_archive_headers(zip: &mut Archive<'_>, data: &[u8], strict_wheel: bool)
             }
             if name.ends_with('/') && (member.size(), member.compressed_size()) != (0, 0) {
                 return Err("artifact members: ZIP directory entry is not empty".into());
+            }
+            // Some tools read a member's type from these bits, and others from its name.
+            let external = le_u32(central_header, 38);
+            let kind = (external >> 16) & 0o170000;
+            let expected = if name.ends_with('/') { 0o040000 } else { 0o100000 };
+            if (kind != 0 && kind != expected) || (!name.ends_with('/') && external & 0x10 != 0) {
+                return Err(format!("unsafe wheel entry type {name}").into());
             }
             let comp_len = usize::try_from(member.compressed_size())?;
             let data_start = local_extra_start
@@ -1038,11 +1036,16 @@ fn check_pax(kind: u8, mut body: &[u8], fields: &mut HashMap<String, String>) ->
     let digits = |value: &str, most| value.len() <= most && value.bytes().all(|b| b.is_ascii_digit());
     while !body.is_empty() {
         let space = body.iter().position(|&b| b == b' ').ok_or(bad)?;
-        let length: usize = std::str::from_utf8(&body[..space])?.parse()?;
+        let length = std::str::from_utf8(&body[..space])?;
+        if !digits(length, 20) {
+            return Err(bad.into());
+        }
+        let length: usize = length.parse()?;
         let record = body.get(space + 1..length).and_then(|r| r.strip_suffix(b"\n")).ok_or(bad)?;
         let (key, value) = std::str::from_utf8(record)?.split_once('=').ok_or(bad)?;
         let known = match (kind, key) {
-            (b'x', "path") => !value.contains('\0'),
+            // We check every entry's name in `check_sdist_end`.
+            (b'x', "path") => true,
             (b'x', "size" | "uid" | "gid") => digits(value, 20),
             // Python writes these when a name is not ASCII.
             (b'x', "uname" | "gname") => value.len() <= 64 && !value.contains(char::is_control),
@@ -1059,10 +1062,20 @@ fn check_pax(kind: u8, mut body: &[u8], fields: &mut HashMap<String, String>) ->
     Ok(())
 }
 
-/// Require one gzip member holding one tar archive with only zeros after its end.
+/// An sdist entry as our own reader sees it.
+#[derive(Clone, Debug)]
+struct SdistEntry {
+    name: String,
+    directory: bool,
+    contents: Vec<u8>,
+}
+
+/// Require one gzip member holding one tar archive with only zeros after its end, and return
+/// its entries.
 /// Unpackers disagree about anything later, so `tar` could hide it from us.
 /// The end check must read entry names, lengths and headers the way tar tools do.
-fn check_sdist_end(data: &[u8]) -> Result<()> {
+fn check_sdist_end(data: &[u8]) -> Result<Vec<SdistEntry>> {
+    let mut entries = Vec::new();
     let mut stream = GzDecoder::new(data);
     let mut raw = Vec::new();
     stream.by_ref().take(MAX_MEMBER + 1).read_to_end(&mut raw)?;
@@ -1131,22 +1144,29 @@ fn check_sdist_end(data: &[u8]) -> Result<()> {
                 return Err("unexpected sdist extended header".into());
             }
             kind @ (b'x' | b'g') => check_pax(kind, body, &mut fields)?,
-            // The GNU form of a long name.
-            b'L' if text(body) => {
-                let name = body.split(|&b| b == 0).next().unwrap_or_default();
-                fields.insert("path".into(), String::from_utf8_lossy(name).into_owned());
+            // The GNU form of a long name, which ends in one NUL.
+            b'L' => {
+                let name = body.strip_suffix(b"\0").filter(|name| !name.contains(&0));
+                let name = name.ok_or("unexpected sdist entry length or type")?;
+                fields.insert("path".into(), std::str::from_utf8(name)?.into());
             }
             // Only a regular file has contents. The caller refuses links and devices.
             kind @ b'0'..=b'6' if kind == b'0' || size == 0 => {
-                let short = header[..100].split(|&b| b == 0).next().unwrap_or_default();
-                let name = fields.get("path").map_or(short, String::as_bytes);
-                // A directory's name ends in a slash.
-                if size != 0 && matches!(name.last(), None | Some(b'/')) {
-                    return Err("unexpected sdist entry length or type".into());
+                let field = |at: std::ops::Range<usize>| std::str::from_utf8(header[at].split(|&b| b == 0).next().unwrap_or_default());
+                let short = field(0..100)?;
+                let name = match (fields.remove("path"), field(345..500)?) {
+                    (Some(path), _) => path,
+                    (None, "") => short.to_owned(),
+                    (None, prefix) => format!("{prefix}/{short}"),
+                };
+                let directory = kind == b'5';
+                if !plain_name(&name, directory) {
+                    return Err(format!("unsafe sdist path {name}").into());
                 }
                 if fields.get("size").is_some_and(|field| field.parse() != Ok(size)) {
                     return Err("inconsistent sdist entry length".into());
                 }
+                entries.push(SdistEntry { name, directory, contents: body.to_vec() });
                 fields.clear();
             }
             _ => return Err("unexpected sdist entry length or type".into()),
@@ -1154,6 +1174,18 @@ fn check_sdist_end(data: &[u8]) -> Result<()> {
     }
     if !fields.is_empty() || !zero(&raw[pos..]) {
         return Err("data after the end of the sdist".into());
+    }
+    Ok(entries)
+}
+
+/// Require that `tar`, which reads the files that we check, sees the names and contents that
+/// we saw.
+fn check_listing(data: &[u8], names: &[&str], modes: &[&str], entries: &[SdistEntry]) -> Result<()> {
+    let ours = entries.iter().map(|entry| (entry.name.trim_end_matches('/'), entry.directory));
+    let theirs = names.iter().zip(modes).map(|(name, mode)| (name.trim_end_matches('/'), mode.starts_with('d')));
+    let contents: Vec<_> = entries.iter().flat_map(|entry| &entry.contents).copied().collect();
+    if !ours.eq(theirs) || tar(data, &["-xOzf", "-"])? != contents {
+        return Err("tar reads the sdist differently".into());
     }
     Ok(())
 }
@@ -1254,7 +1286,7 @@ fn check_release_sdist(release: Release, data: &[u8]) -> Result<Dependencies> {
     let base = release.base();
     let root = format!("{base}/");
     let listing = tar(data, &["-tzf", "-"])?;
-    check_sdist_end(data)?;
+    let entries = check_sdist_end(data)?;
     let names: Vec<_> = std::str::from_utf8(&listing)?.lines().collect();
     let verbose = tar(data, &["-tvzf", "-"])?;
     let modes: Vec<_> = std::str::from_utf8(&verbose)?.lines().collect();
@@ -1267,14 +1299,8 @@ fn check_release_sdist(release: Release, data: &[u8]) -> Result<Dependencies> {
     {
         return Err("unexpected sdist entry type".into());
     }
-    if names.iter().any(|&name| {
-        let trimmed = name.strip_suffix('/').unwrap_or(name);
-        (name != base && !name.starts_with(&root))
-            || name.contains('\\')
-            || trimmed
-                .split('/')
-                .any(|component| component.is_empty() || matches!(component, "." | ".."))
-    }) {
+    check_listing(data, &names, &modes, &entries)?;
+    if names.iter().any(|&name| name != base && !name.starts_with(&root)) {
         return Err(format!("expected sdist root {root}").into());
     }
     let mut dependencies = None;
@@ -1291,6 +1317,10 @@ fn check_release_sdist(release: Release, data: &[u8]) -> Result<Dependencies> {
             return Err(format!("expected one sdist {path}").into());
         }
         let bytes = tar(data, &["-xOzf", "-", &path])?;
+        // The listing holds this name once.
+        if !entries.iter().any(|entry| entry.name == path && entry.contents == bytes) {
+            return Err("tar reads the sdist differently".into());
+        }
         let observed = if file == "PKG-INFO" {
             release.metadata_dependencies(&bytes)?
         } else {
@@ -2769,17 +2799,28 @@ metrics = ["torchmetrics>=1.7"]
             // What Python writes for a large user number and a name that is not ASCII.
             ("x", b'x', "", "15 uid=2500000\n14 uname=zo\u{eb}\n".as_bytes()),
             file(b"ab"),
-            ("torch2fmodel-0.9.8/b/", b'0', "", b""),
+            ("torch2fmodel-0.9.8/b/", b'5', "", b""),
         ])?;
         let bad = "unexpected sdist extended header";
         let path = b"24 path=torch2fmodel/ab\n".as_slice();
         for (kind, record) in [(b'x', b"9 size=2\n".as_slice()), (b'x', b""), (b'L', b"a\0"), (b'g', b"")] {
             rejected(pack(&[("x", b'x', "", path), ("y", kind, "", record), file(b"ab")]), bad);
         }
-        let directory = "unexpected sdist entry length or type";
-        rejected(pack(&[("torch2fmodel-0.9.8/b/", b'0', "", b"ab")]), directory);
-        rejected(pack(&[("x", b'x', "", b"24 path=torch2fmodel/b/\n"), file(b"ab")]), directory);
-        rejected(pack(&[("L", b'L', "", b"torch2fmodel/b/\0"), file(b"ab")]), directory);
+        // Every way to name an entry follows the same rule.
+        for name in ["", "/p", "p//b", "./p", "p/.", "p/../b", "p\\b", "p\nb", "p\tb", "p\u{85}b", "p/"] {
+            let length = (name.len() + 7..).find(|n| *n == name.len() + 7 + n.to_string().len());
+            let path = format!("{} path={name}\n", length.unwrap());
+            for contents in [b"".as_slice(), b"ab"] {
+                let long = format!("{name}\0");
+                rejected(pack(&[(name, b'0', "", contents)]), "unsafe sdist path");
+                rejected(pack(&[("x", b'x', "", path.as_bytes()), ("a", b'0', "", contents)]), "unsafe sdist path");
+                rejected(pack(&[("L", b'L', "", long.as_bytes()), ("a", b'0', "", contents)]), "unsafe sdist path");
+            }
+        }
+        let user = format!("75 uname={}\n", "u".repeat(65));
+        for record in [user.as_str(), "10 uid=+5\n", "13 mtime=now\n", "+13 path=p/b\n"] {
+            rejected(pack(&[("x", b'x', "", record.as_bytes()), file(b"ab")]), bad);
+        }
         let long = format!("49 mtime=1.{}\n", "7".repeat(37));
         rejected(pack(&[("x", b'x', "", long.as_bytes()), file(b"ab")]), bad);
         for (kind, record) in [
@@ -2792,7 +2833,7 @@ metrics = ["torchmetrics>=1.7"]
         }
         rejected(pack(&[("x", b'x', "", b"9 size=3\n"), file(b"ab")]), "inconsistent sdist entry length");
         rejected(pack(&[file(b"ab"), ("x", b'x', "", b"9 size=2\n")]), "data after the end of the sdist");
-        for (kind, data) in [(b'5', b"ab".as_slice()), (b'7', b""), (b'S', b""), (b'L', b"a\0b")] {
+        for (kind, data) in [(b'5', b"ab".as_slice()), (b'7', b""), (b'S', b""), (b'L', b"a\0b"), (b'L', b"a\0\0"), (b'L', b"a"), (b'L', b"")] {
             rejected(pack(&[("a", kind, "", data)]), "unexpected sdist entry length or type");
         }
 
@@ -2826,7 +2867,12 @@ metrics = ["torchmetrics>=1.7"]
         hidden[110] = b'a';
         let mut prefixed = gnu.clone();
         prefixed[345] = b'a';
-        for (changed, accepted) in [(binary, true), (gnu, true), (hidden, false), (prefixed, false)] {
+        // A number too large for any tool, and the oldest header form.
+        let mut huge = binary.clone();
+        huge[110] = 1;
+        let mut oldest = raw.clone();
+        oldest[257..265].fill(0);
+        for (changed, accepted) in [(binary, true), (gnu, true), (hidden, false), (prefixed, false), (huge, false), (oldest, false)] {
             let mut out = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
             out.write_all(&changed)?;
             assert_eq!(check_sdist_end(&out.finish()?).is_ok(), accepted);
@@ -2865,13 +2911,35 @@ metrics = ["torchmetrics>=1.7"]
             "torch2fmodel-0.9.8/./extra.py",
             "torch2fmodel-0.9.8/../escape.py",
             "torch2fmodel-0.9.8/sub\\file.py",
+            "../PKG-INFO",
         ] {
             let mut entries = base_entries.clone();
             let poisoned = b"Name: torch2fmodel\nVersion: 0.9.0\n";
             let kind = if bad_path.ends_with('/') { b'5' } else { b'0' };
             let data: &[u8] = if kind == b'5' { b"" } else { poisoned };
             entries.push((bad_path, kind, "", data));
-            rejected(check_sdist(&ustar_gzip(&entries)?), "expected sdist root");
+            rejected(check_sdist(&ustar_gzip(&entries)?), "unsafe sdist path");
+        }
+        let mut outside = base_entries.clone();
+        outside.push(("torch2fmodel/file.py", b'0', "", b""));
+        rejected(check_sdist(&ustar_gzip(&outside)?), "expected sdist root");
+
+        // `tar` must see exactly the entries that we saw.
+        let data = ustar_gzip(&base_entries)?;
+        let seen = check_sdist_end(&data)?;
+        let (names, modes) = (seen.iter().map(|entry| entry.name.as_str()).collect::<Vec<_>>(), ["d", "-", "-", "-"]);
+        check_listing(&data, &names, &modes, &seen)?;
+        let changes: [fn(&mut Vec<SdistEntry>); 5] = [
+            |seen| seen[1].name.push('b'),
+            |seen| seen[1].contents.truncate(3),
+            |seen| seen[1].directory = true,
+            |seen| seen.truncate(3),
+            |seen| seen.push(seen[1].clone()),
+        ];
+        for change in changes {
+            let mut changed = seen.clone();
+            change(&mut changed);
+            rejected(check_listing(&data, &names, &modes, &changed), "tar reads the sdist differently");
         }
 
         for (name, kind, target) in [
@@ -2929,6 +2997,7 @@ metrics = ["torchmetrics>=1.7"]
             "torch2fmodel//evil.py",
             "/etc/passwd",
             "torch2fmodel\\evil.py",
+            "torch2fmodel/evil\t.py",
             "evil.pth",
             "torch2fmodel/EVIL.PTH",
         ] {
@@ -2937,6 +3006,30 @@ metrics = ["torchmetrics>=1.7"]
                 CANDIDATE.check_wheel(wheel_path, &bytes),
                 "unsafe wheel path",
             );
+        }
+
+        // A stored member that declares another length.
+        let name = format!("{}/METADATA", CANDIDATE.info());
+        let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+        zip.start_file(name, SimpleFileOptions::default().compression_method(CompressionMethod::Stored))?;
+        zip.write_all(MINIMAL_METADATA)?;
+        let mut stored = zip.finish()?.into_inner();
+        check_wheel_headers(&mut ZipArchive::new(Cursor::new(stored.as_slice()))?, &stored)?;
+        let central = usize::try_from(ZipArchive::new(Cursor::new(stored.as_slice()))?.central_directory_start())?;
+        for at in [22, central + 24] {
+            stored[at] ^= 1;
+        }
+        rejected(
+            check_wheel_headers(&mut ZipArchive::new(Cursor::new(stored.as_slice()))?, &stored),
+            "mismatched local and central ZIP headers",
+        );
+        // A file marked as a directory, in each of the two places.
+        for (at, byte) in [(38, 0x10), (41, 0x40)] {
+            let mut marked = valid.clone();
+            let mut zip = ZipArchive::new(Cursor::new(valid.as_slice()))?;
+            let central = usize::try_from(zip.by_name("torch2fmodel/a,b")?.central_header_start())?;
+            marked[central + at] = byte;
+            rejected(CANDIDATE.check_wheel(wheel_path, &marked), "unsafe wheel entry type");
         }
 
         let info = CANDIDATE.info();
