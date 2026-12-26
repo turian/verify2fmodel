@@ -1,23 +1,28 @@
 #![forbid(unsafe_code)]
-//! Bugs once found in torchzimtohrli, asked of torch2fmodel. See "Bugs found in
+//! Questions that bugs in torchzimtohrli raised about torch2fmodel. See "Bugs found in
 //! torchzimtohrli that we also check here" in docs/reference-bugs.md.
 //!
 //! The observer in the torch2fmodel repository makes each unusual call beside an ordinary
 //! one and reports both, with no verdict. We require that
 //!
 //! 1. an invalid call on a huge view is refused before the view is copied;
-//! 2. plain waveforms score alike inside and outside `torch.func`, and a refused call
-//!    leaves nothing behind that changes the next one;
+//! 2. plain waveforms score alike inside and outside `torch.func`, and the ordinary calls
+//!    in between keep the score and gradient that we pinned, so a refused first call
+//!    leaves no wrong table behind;
 //! 3. a metric used inside `functionalize` keeps its totals;
-//! 4. a NaN, infinite or huge cotangent of one lane leaves every other lane's gradient alone;
+//! 4. a NaN, infinite or huge cotangent of one lane leaves every other lane's gradient alone.
+//!    The torchzimtohrli bug behind this question let a bad cotangent reach earlier frames of
+//!    the same lane. The observer reports one digest per lane, so we do not check that;
 //! 5. forward mode over a recorded backward pass gives the right derivative;
 //! 6. estimates sharing one reference score as they do alone, and no input changes;
-//! 7. a very small degradation keeps its gradient; and
+//! 7. a very small degradation keeps the gradient of its raw score. The public score is clipped
+//!    at 100 and has a zero gradient there, which here means from 0.1 dB down; and
 //! 8. a low-precision default dtype does not round the metric's running sum.
 //!
 //! One bug is open: a metric copied inside `functionalize`, or its `state_dict()` taken there,
-//! holds arbitrary totals. PyTorch's own `deepcopy` of a tensor causes it. The wheels in
-//! `OPEN_WHEELS` must show it, and every other wheel must be right.
+//! holds arbitrary totals. PyTorch's own `deepcopy` of a tensor causes it. Arbitrary memory can
+//! happen to be right, so the wheels in `OPEN_WHEELS` may return anything there. Every other
+//! wheel must be right.
 //!
 //! Reference probe: not applicable, because McGill PQevalAudio has no transforms, batches,
 //! gradients or metric state.
@@ -34,7 +39,7 @@ use float_bits::float;
 
 type Result<T> = std::result::Result<T, String>;
 
-/// Published wheels whose copies we measured to be wrong. A later wheel must be right.
+/// Published wheels whose copies we measured to be wrong. Any other wheel must be right.
 const OPEN_WHEELS: [&str; 1] = ["beffe8a35140e857d7495a2cc843c8a1ac873bb9085a1398a72231ad498baded"];
 const OBSERVER: &str = "7e904305d60cea1dd9cda7781022a29daf714904db0b2fd7e16314e592d86f2e";
 const INSTALLATION: &str = "79b46fd18b3516de2961ba2782ce68d404440090a8df5209af844b86693ce8d8";
@@ -71,11 +76,21 @@ const HUGE: (usize, usize) = (4096, 1 << 18);
 const GROWTH: i64 = 256 * 1024;
 /// A silent pair scores 100, the top of the clipped scale.
 const SILENT_SCORE: f64 = 100.0;
-/// A score can move in its last bit with its place in a batch, we suspect because PyTorch's
-/// vectorized power rounds the last few elements of an array differently.
-const BATCH_TOLERANCE: f64 = 1e-9;
-/// The largest disagreement we measured between slope and difference was 0.4%.
-const SLOPE_TOLERANCE: f64 = 0.02;
+/// The ordinary raw scores of the four lanes, added up. The published 0.9.8 wheel gave these bits
+/// on PyTorch 2.8.0, 2.14.1 and 2.16.0, each with AVX-512, AVX2 and scalar code.
+const ORDINARY_TOTAL: f64 = 210.88405286205364;
+/// The largest absolute value in the gradient of that total. The same nine runs agreed to 3e-16
+/// of it. The digests of the whole gradient differ between them, so we cannot pin those.
+const ORDINARY_PEAK: f64 = 0.01185607524785258;
+/// For a score, or a sum of four. A score can move in its last bit, 7e-15, with its place in a
+/// batch, we suspect because PyTorch's vectorized power rounds the last few elements of an array
+/// differently. This allows over 10,000 times that. A window 1% too large moves the total by 0.12.
+const SCORE_TOLERANCE: f64 = 1e-9;
+/// For the peak and for derivatives that should equal the gradient, as a fraction of the peak.
+const GRADIENT_TOLERANCE: f64 = 1e-9;
+/// The largest disagreement we measured between slope and difference was 2.2e-8. One last bit of
+/// one score moves the difference by up to 1.8e-7, at 0.001 dB. This allows about 50 of them.
+const SLOPE_TOLERANCE: f64 = 1e-5;
 
 fn recipe() -> Vec<u8> {
     let recipe = json!({
@@ -228,10 +243,12 @@ fn refused(seen: &[Refused]) -> Result<()> {
 
 fn transforms(seen: &[Transformed]) -> Result<()> {
     let ordinary = &seen.first().ok_or("transforms: no rows")?.after;
-    // The four lanes' scores add to the value of an interior score, not a clipped one.
+    // This call follows the functionalize row, which may have left something wrong behind, so we
+    // compare it with a pinned value. Written so that a NaN fails.
     let score = float(&ordinary.score)?;
-    if !score.is_finite() || score == 0.0 {
-        return Err(format!("transforms: the ordinary score is {score}"));
+    let pinned = (score - ORDINARY_TOTAL).abs() <= SCORE_TOLERANCE;
+    if !pinned {
+        return Err(format!("transforms: the ordinary total is {score}, not {ORDINARY_TOTAL}"));
     }
     for (name, row) in rows("transforms", &TRANSFORMS, seen, |w, s| *w == s.transform)? {
         if row.after != *ordinary {
@@ -239,7 +256,8 @@ fn transforms(seen: &[Transformed]) -> Result<()> {
         }
         match (&row.error, &row.seen) {
             (None, Some(inside)) if inside == ordinary => {}
-            // PyTorch has no functionalize rule for custom gradients and says so.
+            // PyTorch has no functionalize rule for custom gradients and says so. The observer
+            // reports only the type, so any other RuntimeError passes here too.
             (Some(error), None) if *name == "functionalize" && error == "RuntimeError" => {}
             _ => return Err(format!("transforms {name}: {:?} {:?}, not {ordinary:?}", row.error, row.seen)),
         }
@@ -247,20 +265,21 @@ fn transforms(seen: &[Transformed]) -> Result<()> {
     Ok(())
 }
 
-fn state(open: bool, seen: &[State]) -> Result<()> {
+/// Return whether the open bug showed. A listed wheel's copy may hold anything but a wrapper.
+fn state(open: bool, seen: &[State]) -> Result<bool> {
+    let mut showed = false;
     for ((transform, operation, total, bug), row) in
         rows("state", &STATE, seen, |w, s| w.0 == s.transform && w.1 == s.operation)?
     {
         let right = row.error.is_none()
-            && !row.wrapped
             && row.total == Some(*total)
             && row.mean.as_deref().map(float).transpose()? == Some(SILENT_SCORE);
-        if right == (open && *bug) {
-            return Err(format!("state {transform} {operation}: {}, observed {row:?}",
-                if right { "expected the open bug" } else { "expected one plain silent mean" }));
+        if row.wrapped || !(right || open && *bug) {
+            return Err(format!("state {transform} {operation}: expected one plain silent mean, observed {row:?}"));
         }
+        showed |= !right;
     }
-    Ok(())
+    Ok(showed)
 }
 
 fn cotangents(seen: &[Cotangent]) -> Result<()> {
@@ -293,8 +312,13 @@ fn recorded(seen: &[Recorded]) -> Result<()> {
     {
         let peak = float(&row.peak)?;
         let difference = row.difference.as_deref().map(float).transpose()?;
-        let close = difference.is_some_and(|d| d <= 1e-9 * peak);
-        if row.error.is_some() || !close || !(peak > 0.0 && peak.is_finite()) {
+        // The transforms above score the same waveforms, so this is their ordinary gradient.
+        let pinned = (peak - ORDINARY_PEAK).abs() <= GRADIENT_TOLERANCE * ORDINARY_PEAK;
+        if !pinned {
+            return Err(format!("recorded: the ordinary gradient peaks at {peak}, not {ORDINARY_PEAK}"));
+        }
+        let close = difference.is_some_and(|d| d <= GRADIENT_TOLERANCE * peak);
+        if row.error.is_some() || !close {
             return Err(format!("recorded {transform}, checkpoint {checkpoint}: {:?}, off by {difference:?} of {peak}",
                 row.error));
         }
@@ -307,7 +331,7 @@ fn shared(seen: &Shared) -> Result<()> {
     let (alone, together, mut reversed) = (read(&seen.alone)?, read(&seen.together)?, read(&seen.reversed)?);
     reversed.reverse();
     // Written so that a NaN fails.
-    let close = |x: f64, y: f64| (x - y).abs() <= BATCH_TOLERANCE;
+    let close = |x: f64, y: f64| (x - y).abs() <= SCORE_TOLERANCE;
     let agree = |seen: &[f64]| seen.len() == alone.len() && seen.iter().zip(&alone).all(|(x, y)| close(*x, *y));
     if alone.len() != ENDS.len() || !agree(&together) || !agree(&reversed) {
         return Err("shared: a score depends on the other estimates".into());
@@ -349,20 +373,22 @@ fn dtypes(seen: &[Dtype]) -> Result<()> {
     Ok(())
 }
 
-fn verdict(open: bool, seen: &Observed) -> Result<()> {
+/// Return whether the open bug showed.
+fn verdict(open: bool, seen: &Observed) -> Result<bool> {
     refused(&seen.refused)?;
     transforms(&seen.transforms)?;
-    state(open, &seen.state)?;
+    let showed = state(open, &seen.state)?;
     cotangents(&seen.cotangents)?;
     recorded(&seen.recorded)?;
     shared(&seen.shared)?;
     small(&seen.small)?;
-    dtypes(&seen.dtypes)
+    dtypes(&seen.dtypes)?;
+    Ok(showed)
 }
 
 /// Mistakes to plant in an accepted observation: a name, how the rejection starts, and the change.
 type Mistake = (&'static str, &'static str, fn(&mut Observed));
-const MISTAKES: [Mistake; 21] = [
+const MISTAKES: [Mistake; 24] = [
     ("an accepted sample rate", "refused sample rate", |o| o.refused[2].error = None),
     ("a view copied before its refusal", "refused complex", |o| o.refused[0].growth = 4 << 20),
     ("a wrong score inside jvp", "transforms jvp", |o| {
@@ -378,6 +404,15 @@ const MISTAKES: [Mistake; 21] = [
     ("a wrong score inside functionalize", "transforms functionalize", |o| {
         o.transforms[0].error = None;
         o.transforms[0].seen = Some(Scored { score: float_bits::hex(1.0), gradient: "x".into() });
+    }),
+    // The total that we measured with a window 1% too large.
+    ("a window that functionalize left 1% too large", "transforms: the ordinary total", |o| {
+        for row in &mut o.transforms {
+            row.after.score = float_bits::hex(210.7633487060217);
+            if let Some(seen) = &mut row.seen {
+                seen.score = row.after.score.clone();
+            }
+        }
     }),
     ("tables that a transform left broken", "transforms grad", |o| {
         o.transforms[1].after.gradient = "other".into();
@@ -398,12 +433,20 @@ const MISTAKES: [Mistake; 21] = [
         o.recorded[0].error = Some("RuntimeError".into());
         o.recorded[0].difference = None;
     }),
+    ("an ordinary gradient 1% too large", "recorded: the ordinary gradient", |o| {
+        for row in &mut o.recorded {
+            row.peak = float_bits::hex(float(&row.peak).unwrap() * 1.01);
+        }
+    }),
     ("a zero derivative inside a checkpoint", "recorded jacfwd, checkpoint true", |o| {
         o.recorded[3].difference = Some(o.recorded[3].peak.clone());
     }),
     ("a score that depends on its batch", "shared: a score", |o| o.shared.together.swap(0, 1)),
     ("an input changed in place", "shared: scoring", |o| o.shared.after[1] = "changed".into()),
     ("a zero gradient at 0.01 dB", "small 0.01", |o| o.small[2].slope = float_bits::hex(0.0)),
+    ("a gradient 0.01% too large at 0.001 dB", "small 0.001", |o| {
+        o.small[3].slope = float_bits::hex(float(&o.small[3].slope).unwrap() * 1.0001);
+    }),
     ("a NaN gradient at 1 dB", "small 1 ", |o| o.small[0].slope = float_bits::hex(f64::NAN)),
     ("a sum held in bfloat16", "dtypes bfloat16", |o| o.dtypes[0].sum_dtype = "torch.bfloat16".into()),
     ("a sum rounded to float16", "dtypes float16", |o| {
@@ -411,20 +454,41 @@ const MISTAKES: [Mistake; 21] = [
     }),
 ];
 
+/// What a right copy of the metric inside `functionalize` reports.
+fn right_copies(seen: &mut Observed) {
+    for ((.., total, bug), row) in STATE.iter().zip(&mut seen.state) {
+        if *bug {
+            (row.error, row.wrapped, row.total) = (None, false, Some(*total));
+            row.mean = Some(float_bits::hex(SILENT_SCORE));
+        }
+    }
+}
+
 fn plant(open: bool, seen: &Observed) -> Result<usize> {
+    let reject = |open, name: &str, reason: &str, wrong: &Observed| match verdict(open, wrong) {
+        Err(message) if message.starts_with(reason) => Ok(()),
+        Err(message) => Err(format!("{name} failed for another reason: {message}")),
+        Ok(_) => Err(format!("accepted {name}")),
+    };
     for (name, reason, change) in MISTAKES {
         let mut wrong = seen.clone();
         change(&mut wrong);
-        match verdict(open, &wrong) {
-            Err(message) if message.starts_with(reason) => {}
-            Err(message) => return Err(format!("{name} failed for another reason: {message}")),
-            Ok(()) => return Err(format!("accepted {name}")),
+        reject(open, name, reason, &wrong)?;
+    }
+    // On a wheel that is not listed, either wrong copy alone must fail. We start from right
+    // copies, because a listed wheel's own copies may be wrong or, by chance, right.
+    let mut planted = MISTAKES.len();
+    for (at, (_, operation, _, bug)) in STATE.iter().enumerate() {
+        if *bug {
+            let mut wrong = seen.clone();
+            right_copies(&mut wrong);
+            wrong.state[at].total = Some(94044129936450);
+            let reason = format!("state functionalize {operation}");
+            reject(false, "an arbitrary total in a later wheel's copy", &reason, &wrong)?;
+            planted += 1;
         }
     }
-    if verdict(!open, seen).is_ok() {
-        return Err("the open bug and its fix look alike".into());
-    }
-    Ok(MISTAKES.len() + 1)
+    Ok(planted)
 }
 
 fn check(wheel: &Path, observer: &Path, input: impl io::Read) -> Result<String> {
@@ -438,9 +502,13 @@ fn check(wheel: &Path, observer: &Path, input: impl io::Read) -> Result<String> 
         |o| (&o.schema, &o.recipe_sha256),
     )?;
     let open = OPEN_WHEELS.contains(&wheel.as_str());
-    verdict(open, &obs.observed)?;
+    let showed = verdict(open, &obs.observed)?;
     let planted = plant(open, &obs.observed)?;
-    let bug = if open { "\nKNOWN FAILURE: a metric copied inside functionalize holds arbitrary totals" } else { "" };
+    let bug = match (open, showed) {
+        (true, true) => "\nKNOWN FAILURE: a metric copied inside functionalize holds arbitrary totals",
+        (true, false) => "\nKNOWN FAILURE NOT SEEN: both copies inside functionalize happened to be right",
+        (false, _) => "",
+    };
     Ok(format!(
         "PASS eight shared claims, {planted} planted mistakes rejected{bug}\non torch2fmodel {}, wheel {wheel}, observer {OBSERVER}, Python {}, torch {}, torchmetrics {}",
         obs.torch2fmodel_version, obs.python, obs.torch, obs.torchmetrics
@@ -472,7 +540,7 @@ mod tests {
 
     fn right() -> Observed {
         let hex = float_bits::hex;
-        let ordinary = Scored { score: hex(120.0), gradient: "g".into() };
+        let ordinary = Scored { score: hex(ORDINARY_TOTAL), gradient: "g".into() };
         let scores: Vec<_> = (1..=ENDS.len()).map(|n| hex(n as f64)).collect();
         let digests = vec!["estimates".to_owned(), "reference".to_owned()];
         Observed {
@@ -516,7 +584,7 @@ mod tests {
             recorded: RECORDED
                 .map(|(transform, checkpoint)| Recorded {
                     transform: transform.into(), checkpoint, error: None,
-                    peak: hex(2.0), difference: Some(hex(1e-16)),
+                    peak: hex(ORDINARY_PEAK), difference: Some(hex(1e-16)),
                 })
                 .into(),
             shared: Shared {
@@ -553,22 +621,45 @@ mod tests {
 
     #[test]
     fn right_results_pass_and_the_open_bug_belongs_to_listed_wheels() {
-        verdict(false, &right()).unwrap();
-        verdict(true, &open()).unwrap();
-        assert!(verdict(false, &open()).unwrap_err().starts_with("state functionalize deepcopy"));
-        assert!(verdict(true, &right()).unwrap_err().contains("expected the open bug"));
-        // One copy that stays wrong is enough to fail a later wheel.
+        assert!(!verdict(false, &right()).unwrap());
+        assert!(verdict(true, &open()).unwrap());
+        // Each copy on a listed wheel may be wrong or, by chance, right. No other wheel may be
+        // wrong, and no other row may be wrong on any wheel.
+        assert!(!verdict(true, &right()).unwrap());
         for (at, (.., bug)) in STATE.iter().enumerate() {
             let mut one = right();
-            one.state[at] = open().state[at].clone();
-            assert_eq!(verdict(false, &one).is_err(), *bug);
+            one.state[at].total = Some(94044129936450);
+            assert!(verdict(false, &one).is_err());
+            assert_eq!(verdict(true, &one).is_ok(), *bug);
+            one.state[at].wrapped = true;
+            assert!(verdict(true, &one).is_err());
         }
     }
 
     #[test]
     fn every_planted_mistake_is_rejected() {
-        assert_eq!(plant(false, &right()).unwrap(), 22);
-        assert_eq!(plant(true, &open()).unwrap(), 22);
+        assert_eq!(plant(false, &right()).unwrap(), 26);
+        // Neither, one or both copies on a listed wheel can happen to be right.
+        let mut one = open();
+        one.state[8] = right().state[8].clone();
+        for seen in [open(), one, right()] {
+            assert_eq!(plant(true, &seen).unwrap(), 26);
+        }
+    }
+
+    #[test]
+    fn an_ordinary_call_must_reach_the_pinned_score_and_gradient() {
+        for (error, accepted) in [(1e-14, true), (1e-8, false), (f64::NAN, false)] {
+            let mut seen = right();
+            for row in &mut seen.transforms {
+                row.after.score = float_bits::hex(ORDINARY_TOTAL + error);
+                row.seen = row.seen.as_ref().map(|_| row.after.clone());
+            }
+            assert_eq!(verdict(false, &seen).is_ok(), accepted, "score, {error}");
+            let mut seen = right();
+            seen.recorded[1].peak = float_bits::hex(ORDINARY_PEAK * (1.0 + error));
+            assert_eq!(verdict(false, &seen).is_ok(), accepted, "gradient, {error}");
+        }
     }
 
     #[test]
