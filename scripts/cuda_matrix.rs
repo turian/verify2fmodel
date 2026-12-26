@@ -55,7 +55,7 @@ fn later_release(version: &str) -> bool {
         .split('.')
         .map(|part| part.parse::<u32>().ok().filter(|n| n.to_string() == part))
         .collect::<Option<Vec<_>>>()
-        .is_some_and(|parts| parts.len() == 3 && parts > vec![0, 9, 6])
+        .is_some_and(|parts| parts.len() == 3 && parts > vec![0, 9, 7])
 }
 
 fn forward(entry: &Value) -> Result<(), String> {
@@ -125,13 +125,20 @@ fn gradients(entry: &Value, failed: bool, version: &str) -> Result<(), String> {
         }
         if failure {
             // These are recorded failures, `true` for the larger count. The A10
-            // count follows the observed model. The RTX PRO 6000 gave one count
-            // in each archive, so a later release may repeat either.
+            // count follows the observed model. The L40S, B200 and RTX PRO 6000
+            // have each given both counts across the archives, so a later release
+            // may repeat either. Each archive keeps the count that it observed.
             let observed: &[bool] = match (entry["sku"].as_str(), version) {
-                (Some("A100-40GB" | "L40S"), _) => &[true],
+                (Some("A100-40GB"), _) => &[true],
                 (Some("A10"), _) if entry["runtime"]["gpu"] == "NVIDIA A10G" => &[true],
-                (Some("RTX-PRO-6000"), "0.9.6") => &[true],
-                (Some("RTX-PRO-6000"), v) if v != "0.9.5" => &[false, true],
+                (Some("L40S"), "0.9.5" | "0.9.6")
+                | (Some("B200"), "0.9.7")
+                | (Some("RTX-PRO-6000"), "0.9.6" | "0.9.7") => &[true],
+                (Some("L40S" | "B200" | "RTX-PRO-6000"), v)
+                    if !matches!(v, "0.9.5" | "0.9.6" | "0.9.7") =>
+                {
+                    &[false, true]
+                }
                 _ => &[false],
             };
             let matches = observed.iter().any(|&larger| {
@@ -175,6 +182,11 @@ pub fn check(gpu: &Value, manifest: &Value) -> Result<usize, String> {
             "4dd804dd2b6ff36ed18f032e4fe5b8afd9873e18",
             "7fea34e7aa0f0e4c7074a2c9ff05ed06b271ae646525ae1cc4cdcc6f9e5ac12f",
         ),
+        (
+            "0.9.7",
+            "17aa34191aa67fa0516f4dd1eb80c5671df5779a",
+            "e73454930953aa0e42197754b760e3ee28b7c917ba10cb3b8afc838ea652a804",
+        ),
     ];
     let archived = archives.iter().any(|&(v, commit, sha)| {
         version == v && source == commit && digest == sha
@@ -207,7 +219,7 @@ pub fn check(gpu: &Value, manifest: &Value) -> Result<usize, String> {
         // Fresh evidence may come from either A10 model, each with its own
         // multiprocessor count. Archives keep the model that they observed.
         let (name, sm) = match (version, sku) {
-            ("0.9.6", "A10") => ("NVIDIA A10", 72),
+            ("0.9.6" | "0.9.7", "A10") => ("NVIDIA A10", 72),
             (_, "A10") if fresh && runtime["gpu"] == "NVIDIA A10" => ("NVIDIA A10", 72),
             _ => (name, sm),
         };
@@ -281,11 +293,14 @@ pub fn check(gpu: &Value, manifest: &Value) -> Result<usize, String> {
         "0.9.5" => ("L4:2", "NVIDIA L4", 23712694272_u64),
         _ => ("L40S:2", "NVIDIA L40S", 47719186432_u64),
     };
-    // A new release uses the isolation probe on the qualified wheel. It runs the
+    // Since 0.9.7 we use the isolation probe on the qualified wheel. It runs the
     // 17 tests of the suite and one metric test, and the suite may grow. It prints
     // its own commit and the planted peer allocation, but no platform.
     // https://github.com/turian/torch2fmodel/blob/cd4a7f10062df3f80d324ef8402ac6cecd580112/experiments/cuda/modal_isolation.py
-    let tests = if fresh {
+    let isolated = !matches!(version, "0.9.5" | "0.9.6");
+    let tests = if version == "0.9.7" {
+        18
+    } else if fresh {
         smoke["checks"]["passing_tests"]
             .as_u64()
             .unwrap_or(0)
@@ -293,7 +308,7 @@ pub fn check(gpu: &Value, manifest: &Value) -> Result<usize, String> {
     } else {
         16
     };
-    if fresh && (!hex(&smoke["harness"], 40) || smoke["stray_allocation_rejected"] != true) {
+    if isolated && (!hex(&smoke["harness"], 40) || smoke["stray_allocation_rejected"] != true) {
         return Err("two-device receipt lacks the isolation probe's identity or control".into());
     }
     if smoke["sku"] != sku
@@ -306,7 +321,7 @@ pub fn check(gpu: &Value, manifest: &Value) -> Result<usize, String> {
         || smoke["image"] != CU130
         || smoke["torch"] != "2.14.1+cu130"
         || smoke["driver"] != "620.70.10"
-        || (archived && smoke["platform"] != "Linux-4.19.0-gvisor-x86_64-with-glibc2.39")
+        || (!isolated && smoke["platform"] != "Linux-4.19.0-gvisor-x86_64-with-glibc2.39")
         || smoke["cuda"] != "13.0"
         || smoke["python"] != "3.12.3"
         || smoke["devices"]
@@ -406,10 +421,13 @@ fn a_substituted_identity_is_rejected_in_the_new_archive() {
 fn add_ordinary_calls(gpu: &mut Value) {
     for row in gpu["modal_sweep"].as_array_mut().unwrap() {
         for g in row["gradients"].as_array_mut().unwrap() {
-            let mut call = json!({"score_equal": true, "gradient":
-                {"failed": 0, "max_abs": 0.0, "index": [0, 0], "scalar": 0.0, "batch": 0.0}});
+            let component = json!(
+                {"failed": 0, "max_abs": 0.0, "index": [0, 0], "scalar": 0.0, "batch": 0.0});
+            let mut call = json!({"score_equal": true, "gradient": component,
+                "feature_gradients": {"AvgModDiff1B": component, "ADBB": component}});
             if g["fixture"] == "asymmetric" {
                 call["detached_carry_failures"] = json!(7);
+                call["detached_carry_feature_failures"] = json!({"AvgModDiff1B": 8, "ADBB": 9});
             }
             g["ordinary_call"] = call;
         }
@@ -463,17 +481,17 @@ fn a_later_release_needs_its_own_isolation_run() {
         add_ordinary_calls(&mut gpu);
         (gpu, manifest)
     };
-    for version in ["0.9.7", "0.9.10"] {
+    for version in ["0.9.8", "0.9.10"] {
         let (gpu, manifest) = candidate(version);
         assert_eq!(check(&gpu, &manifest), Ok(8), "{version}");
     }
-    for version in ["0.9.4", "0.9.5", "0.9.6", "0.9.7rc1", "0.9.07", "1.0", "1.0.0.0"] {
+    for version in ["0.9.4", "0.9.5", "0.9.6", "0.9.7", "0.9.8rc1", "0.9.08", "1.0", "1.0.0.0"] {
         let (gpu, manifest) = candidate(version);
         let error = check(&gpu, &manifest).unwrap_err();
         assert!(error.contains("manifest"), "{version}: {error}");
     }
 
-    let (gpu, manifest) = candidate("0.9.7");
+    let (gpu, manifest) = candidate("0.9.8");
     let mut grown = gpu.clone();
     grown["multi_gpu_smoke"]["checks"]["passing_tests"] = json!(19);
     assert_eq!(check(&grown, &manifest), Ok(8));
@@ -507,6 +525,86 @@ fn a_later_release_needs_its_own_isolation_run() {
         changed["modal_sweep"][row]["gradients"][0]["raw"]["failed"] = json!(count);
         let error = check(&changed, &manifest).unwrap_err();
         assert!(error.contains("failure witness changed"), "{row}: {error}");
+    }
+}
+
+/// The 0.9.7 archive keeps its own counts and isolation receipt. A later
+/// release may repeat either count only where both have been observed.
+#[test]
+fn the_0_9_7_archive_keeps_its_counts_and_isolation_run() {
+    let read = |text: &str| super::json(text).unwrap();
+    let gpu = read(include_str!("../results/torch2fmodel/0.9.7/cuda.json"));
+    let manifest = read(include_str!(
+        "../results/torch2fmodel/0.9.7/qualification.json"
+    ));
+    assert_eq!(check(&gpu, &manifest), Ok(8));
+    let counts: Vec<_> = gpu["modal_sweep"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["gradients"][0]["raw"]["failed"].as_u64().unwrap())
+        .collect();
+    assert_eq!(
+        counts,
+        [41954, 41954, 46720, 41954, 41954, 46720, 46720, 41954]
+    );
+
+    let wheel = "torch2fmodel-0.9.8-py3-none-any.whl";
+    let mut later = manifest.clone();
+    later["version"] = json!("0.9.8");
+    later["source_sha"] = json!("b".repeat(40));
+    later["artifacts"][wheel] = json!({"sha256": "a".repeat(64)});
+    let mut fresh = gpu.clone();
+    for row in fresh["modal_sweep"].as_array_mut().unwrap() {
+        row["runtime"]["wheel"] = json!(wheel);
+        row["runtime"]["version"] = json!("0.9.8");
+        row["runtime"]["commit"] = later["source_sha"].clone();
+        row["runtime"]["sha256"] = json!("a".repeat(64));
+    }
+    fresh["runtime"] = fresh["modal_sweep"][2]["runtime"].clone();
+    let smoke = &mut fresh["multi_gpu_smoke"];
+    smoke["wheel"] = json!(wheel);
+    smoke["wheel_sha256"] = json!("a".repeat(64));
+    smoke["commit"] = later["source_sha"].clone();
+    assert_eq!(check(&fresh, &later), Ok(8));
+
+    // Give each configuration the other pattern, complete with its coordinate.
+    for (row, both) in [false, false, false, true, false, true, true, false]
+        .into_iter()
+        .enumerate()
+    {
+        let donor = if counts[row] == 46720 { 0 } else { 2 };
+        let swap = |record: &Value| {
+            let mut changed = record.clone();
+            changed["modal_sweep"][row]["gradients"] =
+                record["modal_sweep"][donor]["gradients"].clone();
+            if row == 2 {
+                changed["qualification"]["gradients"] =
+                    changed["modal_sweep"][2]["gradients"].clone();
+            }
+            changed
+        };
+        let error = check(&swap(&gpu), &manifest).unwrap_err();
+        assert!(error.contains("failure witness changed"), "{row}: {error}");
+        let later_result = check(&swap(&fresh), &later);
+        if both {
+            assert_eq!(later_result, Ok(8), "{row}");
+        } else {
+            let error = later_result.unwrap_err();
+            assert!(error.contains("failure witness changed"), "{row}: {error}");
+        }
+    }
+
+    for (field, value) in [
+        ("/checks/passing_tests", json!(17)),
+        ("/checks/passing_tests", json!(19)),
+        ("/harness", Value::Null),
+        ("/stray_allocation_rejected", json!(false)),
+    ] {
+        let mut changed = gpu.clone();
+        *changed["multi_gpu_smoke"].pointer_mut(field).unwrap() = value;
+        let error = check(&changed, &manifest).unwrap_err();
+        assert!(error.contains("two-device"), "{field}: {error}");
     }
 }
 

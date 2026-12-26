@@ -21,7 +21,7 @@ two release-path sources.
   `PINNED_MCGILL_SHA256` in [adapters/odaq/receipt.rs](../odaq/receipt.rs) and
   `PINNED_MCGILL` in [adapters/odaq/replay.rs](../odaq/replay.rs), and
 - the newest committed release record under
-  `results/torch2fmodel/*/odaq.json` ([0.9.6](../../results/torch2fmodel/0.9.6/odaq.json)).
+  `results/torch2fmodel/*/odaq.json` ([0.9.7](../../results/torch2fmodel/0.9.7/odaq.json)).
 
 In the version 2 summary we distinguish the current `runtime_replay_url`
 and `pins_sha256` from the [original measurements](https://github.com/turian/verify2fmodel/blob/d88ce5b60887bd612db66b2e46b6a0ee1f0255a8/adapters/mcgill/characterization-summary.json)
