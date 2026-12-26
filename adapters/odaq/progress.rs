@@ -1,6 +1,6 @@
 //! Report only aggregate work, after each successful group.
+use super::output::say;
 use serde_json::Value;
-use std::io::{self, Write};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 // Latest timestamp representable with a four-digit UTC year (9999-12-31 23:59:59 UTC).
@@ -34,11 +34,6 @@ fn utc(seconds: u64) -> String {
     )
 }
 
-fn report(message: &str) {
-    println!("{message}");
-    let _ = io::stdout().flush();
-}
-
 pub struct Progress {
     phase: String,
     total: usize,
@@ -59,7 +54,7 @@ impl Progress {
             work: (0..=(total - initial) as u64).collect(),
             start: Instant::now(),
         };
-        report(&progress.initial_message());
+        say(&progress.initial_message());
         progress
     }
 
@@ -115,7 +110,7 @@ impl Progress {
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs_f64();
-        report(&self.message(completed, elapsed, now));
+        say(&self.message(completed, elapsed, now));
     }
 
     fn message(&self, completed: usize, elapsed: f64, now: f64) -> String {

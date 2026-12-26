@@ -2243,6 +2243,28 @@ fn fake_study_observer(
     })
 }
 
+fn study_candidate(root: &Path, identity: Value) -> candidate::VerifiedCandidate {
+    candidate::VerifiedCandidate {
+        layout: candidate::Layout::QualifiedDist,
+        identity,
+        repository: candidate::REPOSITORY.to_owned(),
+        distribution: candidate::DISTRIBUTION.to_owned(),
+        version: candidate::CANDIDATE_VERSION.to_owned(),
+        mode: "public".to_owned(),
+        source_sha: "1".repeat(40),
+        verifier_sha: Some("2".repeat(40)),
+        wheel_path: root.join(candidate::wheel_filename(candidate::CANDIDATE_VERSION)),
+        wheel_filename: candidate::wheel_filename(candidate::CANDIDATE_VERSION),
+        wheel_sha256: "a".repeat(64),
+        sdist_filename: candidate::sdist_filename(candidate::CANDIDATE_VERSION),
+        sdist_sha256: "b".repeat(64),
+        run_id: Some("49720767660".to_owned()),
+        run_attempt: Some("1".to_owned()),
+        artifact_id: None,
+        artifact_digest: None,
+    }
+}
+
 #[test]
 fn study_enforces_toctou_checkout_stability_and_writes_verified_release_receipt() {
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -2265,25 +2287,7 @@ fn study_enforces_toctou_checkout_stability_and_writes_verified_release_receipt(
     fs::create_dir(&stage).unwrap();
 
     let wheel_sha = "a".repeat(64);
-    let cand = candidate::VerifiedCandidate {
-        layout: candidate::Layout::QualifiedDist,
-        identity: json!({}),
-        repository: candidate::REPOSITORY.to_owned(),
-        distribution: candidate::DISTRIBUTION.to_owned(),
-        version: candidate::CANDIDATE_VERSION.to_owned(),
-        mode: "public".to_owned(),
-        source_sha: "1".repeat(40),
-        verifier_sha: Some("2".repeat(40)),
-        wheel_path: root.join(candidate::wheel_filename(candidate::CANDIDATE_VERSION)),
-        wheel_filename: candidate::wheel_filename(candidate::CANDIDATE_VERSION),
-        wheel_sha256: wheel_sha.clone(),
-        sdist_filename: candidate::sdist_filename(candidate::CANDIDATE_VERSION),
-        sdist_sha256: "b".repeat(64),
-        run_id: Some("49720767660".to_owned()),
-        run_attempt: Some("1".to_owned()),
-        artifact_id: None,
-        artifact_digest: None,
-    };
+    let cand = study_candidate(&root, json!({}));
 
     // 1. TOCTOU negative control: mutating the verifier checkout mid-replay MUST fail.
     let (rows_small, expected_small) = build_study_fixture(false);
@@ -3629,4 +3633,97 @@ fn synthetic_regrouping_compares_batch_with_batch() {
     };
     synthetic(observer(4e-10)).unwrap();
     assert_eq!(synthetic(observer(6e-10)).unwrap_err().to_string(), "adb_b");
+}
+
+/// Finish a full study in this process, as `main` does, after the parent has set up our output.
+#[test]
+#[ignore = "another test starts it as a child process"]
+fn full_study_child() {
+    let Some(root) = std::env::var_os("VERIFY2FMODEL_STUDY").map(PathBuf::from) else {
+        return;
+    };
+    let standalone = std::env::var_os("VERIFY2FMODEL_STANDALONE").is_some();
+    println!("READY");
+    std::io::stdin().read_line(&mut String::new()).unwrap();
+    let identity = json!({
+        "source_sha": "1".repeat(40), "verifier_sha": "2".repeat(40), "run_id": "1",
+        "run_attempt": "1", "artifact_id": "5", "artifact_digest": "d",
+        "wheel_sha256": "a".repeat(64), "sdist_sha256": "b".repeat(64), "mode": "public"
+    });
+    let cand = study_candidate(&root, identity);
+    let (rows, expected) = build_study_fixture(true);
+    let observer = fake_study_observer(
+        None,
+        rows.clone(),
+        expected,
+        candidate::PINNED_HISTORICAL_PRODUCT_SHA.to_owned(),
+        PINNED_MCGILL.to_owned(),
+        || {},
+    );
+    let args = Options {
+        product: root.clone(),
+        candidate: Some(root.join("cand")),
+        stage: root.join("stage"),
+        workers: 32,
+        wheel_only: false,
+        timing: false,
+        extend: true,
+        compare: false,
+        answers: None,
+        receipt_out: standalone.then(|| root.join("odaq.json")),
+        receipt_sha256_out: standalone.then(|| root.join("odaq.sha256")),
+        setup_seconds: 1.25,
+        acquire_seconds: 2.5,
+    };
+    let mut env = ReplayEnv::live();
+    env.stage_pin = Some(receipt::PINNED_MANIFEST_SHA256.to_owned());
+    env.stage_manifest_override = Some(rows);
+    env.provenance_hook = Some(Box::new(|| {
+        Ok(("3".repeat(40), candidate::PINNED_OBSERVER_SHA.to_owned()))
+    }));
+    env.build_commit = "3".repeat(40);
+    env.summary_path = Some(root.join("summary"));
+    env.outputs_path = Some(root.join("outputs"));
+    let result = study(&args, None, observer, &cand.wheel_sha256, Some(&cand), &env);
+    std::process::exit(super::finish(result.map(drop)).into());
+}
+
+#[test]
+fn a_closed_output_keeps_the_receipt_and_has_its_own_exit_code() {
+    use std::io::{BufRead, BufReader};
+    use std::process::{Command, Stdio};
+    for (standalone, files) in [(true, ["odaq.json", "odaq.sha256"]), (false, ["summary", "outputs"])] {
+        for (close, expected) in [(false, 0), (true, 4)] {
+            let root = std::env::temp_dir()
+                .join(format!("odaq-closed-output-{}-{standalone}-{close}", std::process::id()));
+            fs::create_dir_all(root.join("stage")).unwrap();
+            let mut command = Command::new(std::env::current_exe().unwrap());
+            command
+                .args(["--ignored", "--exact", "--nocapture", "replay_tests::full_study_child"])
+                .env("VERIFY2FMODEL_STUDY", &root)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped());
+            if standalone {
+                command.env("VERIFY2FMODEL_STANDALONE", "1");
+            }
+            let mut child = command.spawn().unwrap();
+            let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+            assert!(lines.by_ref().any(|line| line.unwrap().contains("READY")));
+            let open = (!close).then_some(lines);
+            drop(child.stdin.take());
+            let printed = open.map(|lines| lines.map(|line| line.unwrap()).collect::<Vec<_>>());
+            let label = format!("standalone {standalone}, closed {close}");
+            assert_eq!(child.wait().unwrap().code(), Some(expected), "{label}");
+            for name in files {
+                assert!(fs::metadata(root.join(name)).unwrap().len() > 0, "{label}: {name}");
+            }
+            if standalone {
+                receipt::verify_release_receipt_files(&root.join(files[0]), Some(&root.join(files[1]))).unwrap();
+            }
+            if let Some(printed) = printed {
+                assert!(printed.last().unwrap().contains("receipt "), "{label}: {:?}", printed.last());
+            }
+            fs::remove_dir_all(root).unwrap();
+        }
+    }
 }
