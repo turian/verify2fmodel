@@ -580,7 +580,7 @@ fn a_later_release_can_pass_with_tied_signs() {
         ("/gradients/0/raw/failed", json!(1), "gradient bound or count"),
         ("/gradients/0/branch_changes/signed dB", json!({"count": 1}), "sustained branch changes"),
         ("/gradients/1/branch_changes/envelope change", json!({"count": 1}), "asymmetric branch changes"),
-        ("/verdict", json!("FAIL"), ""),
+        ("/verdict", json!("FAIL"), "frozen failure witness changed"),
     ] {
         let mut changed = gpu.clone();
         let (parent, key) = field.rsplit_once('/').unwrap();

@@ -574,7 +574,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: turian/torch2fmodel
-          ref: 08c1b2834a54b524e86f1819020719e88f880f0b
+          ref: 95186b2809b75fc8afb856a2e2e316591245a9d0
           path: tie-product
           persist-credentials: false
       - name: Replay gradients that rounding chooses, a known failure in 0.9.6
@@ -762,7 +762,7 @@ jobs:
           set -o pipefail &&
           (cd "$GITHUB_WORKSPACE/tie-product" && uv build --no-sources --wheel --out-dir "$RUNNER_TEMP/tie") &&
           wheel="tie/torch2fmodel-0.9.7-py3-none-any.whl" &&
-          echo "c72ea48906e65822253365efebc4593df7d6c2b8643319eb3a962728a96a2561  $wheel" | sha256sum --strict --check &&
+          echo "695f0a21ca96128fd974b71de19e3ba3ae02eec047b7322f35298d3902a9160b  $wheel" | sha256sum --strict --check &&
           uv pip install --python env/bin/python --no-deps --no-index --reinstall "$wheel" &&
           observer="$GITHUB_WORKSPACE/tie-product/experiments/verification/tie_gradients.py" &&
           verifier="$GITHUB_WORKSPACE/verifier/target/debug/tie-gradient-claims" &&
