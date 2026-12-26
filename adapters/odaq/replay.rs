@@ -9,6 +9,7 @@ mod devbox_run;
 #[path = "../../verification/fixtures.rs"]
 mod fixtures;
 mod guards;
+mod output;
 mod progress;
 mod receipt;
 #[cfg(test)]
@@ -19,6 +20,7 @@ use candidate::VerifiedCandidate;
 #[cfg(test)]
 use candidate::parse_identity;
 use checks::{cpu_summary, identity, original_summary};
+use output::{OUTPUT_LOST, output_lost, say};
 use progress::Progress;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -1016,10 +1018,10 @@ fn synthetic(mut observer: Observer) -> Result<()> {
         t.sort_by(f64::total_cmp);
         (t[1] + t[2]) / 2.0
     });
-    println!("Synthetic regrouping (lanes 1, 2 then 0) matched the full batch.");
-    println!(
+    say("Synthetic regrouping (lanes 1, 2 then 0) matched the full batch.");
+    say(&format!(
         "Synthetic stereo exact replay and 14 controls passed. CPU threads {threads}, four-run medians. Two passes (2 batch, 6 scalar) {two:.3}s. One pass (1 batch, 3 scalar) {one:.3}s."
-    );
+    ));
     Ok(())
 }
 
@@ -1066,7 +1068,7 @@ fn report(
     cpu: Option<&Value>,
 ) -> Result<Value> {
     let summary = original_summary(group, rows, actual, name, cpu)?;
-    println!("{name} {summary}");
+    say(&format!("{name} {summary}"));
     Ok(summary)
 }
 
@@ -1080,7 +1082,7 @@ fn complete_originals(
 ) -> Result<Expected> {
     if let Some(saved) = saved {
         answers::check_pilot(&saved, &expected)?;
-        println!("Private comparison only. McGill originals: 4 fresh, 190 reused.");
+        say("Private comparison only. McGill originals: 4 fresh, 190 reused.");
         return Ok(saved);
     }
     let mut progress = Progress::new(
@@ -1315,7 +1317,7 @@ impl ReplayEnv {
             hook.lock().unwrap().push(line.to_owned());
             return;
         }
-        println!("{line}");
+        say(line);
     }
 
     fn answers_source(
@@ -1472,13 +1474,13 @@ fn study(
     let cpu = cpu_summary(&pairs, &actual, !args.timing)?;
     let cpu_s = cpu_start.elapsed().as_secs_f64();
     let maxima = &cpu["max_abs"];
-    println!(
+    say(&format!(
         "CPU scalar/batch {} pairs, {references} references, {} distinct pairs, {maxima}",
         actual.len(),
         identities.len()
-    );
+    ));
     if !args.timing {
-        println!("CPU by condition {cpu}");
+        say(&format!("CPU by condition {cpu}"));
     }
     let mcgill_start = Instant::now();
     let expected = originals(&pilot, parse_originals(&observer.read_line()?)?)?;
@@ -1538,9 +1540,9 @@ fn study(
             Some(answers::Mode::Save) => {
                 let source = provenance.as_ref().ok_or("McGill answer provenance")?;
                 let digest = answers::save(&args.stage, source, &expected)?;
-                println!(
+                say(&format!(
                     "Saved private McGill answers. McGill originals: 194 fresh. Answer SHA-256 {digest}"
-                );
+                ));
                 Some(digest)
             }
             _ => None,
@@ -1587,13 +1589,13 @@ fn study(
         if let answers::Mode::Save = mode {
             let source = provenance.as_ref().ok_or("McGill answer provenance")?;
             let digest = answers::save(&args.stage, source, &expected)?;
-            println!(
+            say(&format!(
                 "Private comparison only. McGill originals: 194 fresh. Answer SHA-256 {digest}"
-            );
+            ));
         }
     } else if args.timing {
         let timing = receipt::timing_receipt(wheel, pin, &runtime, &remaining, elapsed)?;
-        println!("ODAQ TIMING ONLY {timing}");
+        say(&format!("ODAQ TIMING ONLY {timing}"));
     } else if let Some(verified) = candidate {
         let receipt = receipt::candidate_receipt(
             &verified.identity,
@@ -1640,7 +1642,7 @@ fn pass(
     let mut observer = env.start(&args.product, &wheel)?;
     let lock = parse_lock(&observer.read_line()?)?;
     verify_observer_lock(&lock, &digest)?;
-    println!("Installed wheel verified {digest}");
+    say(&format!("Installed wheel verified {digest}"));
     if args.wheel_only {
         synthetic(observer)?;
         Ok(None)
@@ -1655,13 +1657,13 @@ fn run(args: Options, env: &mut ReplayEnv) -> Result<()> {
     if args.compare {
         let trial = first.ok_or("missing full cold comparison")?;
         let cold = start.elapsed().as_secs_f64();
-        println!("Cold comparison (194 fresh) passed in {cold:.3}s. Starting warm replay.");
+        say(&format!("Cold comparison (194 fresh) passed in {cold:.3}s. Starting warm replay."));
         let start = Instant::now();
         pass(&args, Some(&trial), env)?;
         let warm = start.elapsed().as_secs_f64();
-        println!(
+        say(&format!(
             "ODAQ parity only. 210 trials, both CPU modes, 4 fresh and 190 reused. Cold {cold:.3}s, warm {warm:.3}s."
-        );
+        ));
     }
     Ok(())
 }
@@ -1842,13 +1844,18 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     };
     let mut replay_env = ReplayEnv::live();
-    match run(args, &mut replay_env) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(error) => {
-            eprintln!("ODAQ failed: {error}");
-            ExitCode::FAILURE
-        }
-    }
+    ExitCode::from(finish(run(args, &mut replay_env)))
+}
+
+/// Report the outcome once every file is written, and choose the exit code.
+fn finish(result: Result<()>) -> u8 {
+    let (code, message) = match result {
+        Ok(()) if !output_lost() => return 0,
+        Ok(()) => (OUTPUT_LOST, "ODAQ finished, but some of its output was lost".to_owned()),
+        Err(error) => (1, format!("ODAQ failed: {error}")),
+    };
+    let _ = writeln!(std::io::stderr(), "{message}");
+    code
 }
 
 #[cfg(test)]

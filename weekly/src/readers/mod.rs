@@ -9,6 +9,9 @@ mod candidate;
 mod checks;
 #[path = "../../../verification/fixtures.rs"]
 mod fixtures;
+#[path = "../../../adapters/odaq/output.rs"]
+#[allow(dead_code)]
+mod output;
 #[path = "../../../adapters/odaq/receipt.rs"]
 mod receipt;
 #[path = "../../../adapters/odaq/source.rs"]

@@ -7,6 +7,7 @@ use super::candidate::{
 };
 use super::checks::{TIMED_PAIRS, identity as pcm_identity, limits};
 use super::fixtures;
+use super::output::say;
 use super::source;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -338,8 +339,6 @@ pub fn write_receipt(receipt: &Value, summary: &Path, outputs: &Path) -> Result<
     }
     let line = receipt_line(receipt)?;
     let digest = format!("{:x}", Sha256::digest(line.as_bytes()));
-    print!("ODAQ release receipt {digest} {line}");
-    std::io::stdout().flush().map_err(|_| "receipt log")?;
     let append = |path: &Path, text: String| {
         OpenOptions::new()
             .create(true)
@@ -353,6 +352,7 @@ pub fn write_receipt(receipt: &Value, summary: &Path, outputs: &Path) -> Result<
     )
     .map_err(|_| "receipt summary")?;
     append(outputs, format!("receipt_sha256={digest}\n")).map_err(|_| "receipt output")?;
+    say(&format!("ODAQ release receipt {digest} {}", line.trim_end()));
     Ok(())
 }
 
@@ -913,9 +913,13 @@ pub fn validate_release_receipt_value(receipt: &Value) -> Result<()> {
             return Err("receipt timings".into());
         }
     }
-    let replay_s = timings["replay_s"].as_f64().unwrap();
-    let total_s = timings["total_s"].as_f64().unwrap();
-    if total_s + 1e-6 < replay_s {
+    // Each time is rounded to a microsecond.
+    let [setup, acquire, replay, cpu, mcgill, total] =
+        ["setup_s", "acquire_s", "replay_s", "cpu_s", "mcgill_s", "total_s"]
+            .map(|key| timings[key].as_f64().unwrap());
+    // Written so that a NaN from overflow fails.
+    let total_holds = (total - (setup + acquire + replay)).abs() <= 1e-5;
+    if !total_holds || cpu + mcgill > replay + 1e-5 {
         return Err("receipt timings".into());
     }
 
@@ -1099,8 +1103,7 @@ pub fn write_release_receipt(
         let _ = fs::remove_file(receipt_path);
         return Err(err);
     }
-    print!("ODAQ replay receipt {digest} {line}");
-    std::io::stdout().flush().map_err(|_| "receipt log")?;
+    say(&format!("ODAQ replay receipt {digest} {}", line.trim_end()));
     Ok(digest)
 }
 
@@ -2037,6 +2040,8 @@ mod tests {
             ),
             ("/timings_s/replay_s", json!(-1.0), "receipt timings"),
             ("/timings_s/total_s", json!(1.0), "receipt timings"),
+            ("/timings_s/total_s", json!(669.5), "receipt timings"),
+            ("/timings_s/cpu_s", json!(96.5), "receipt timings"),
             ("/candidate/source_sha", json!("9".repeat(40)), "receipt candidate digests"),
         ] {
             let mut mutated = valid.clone();
