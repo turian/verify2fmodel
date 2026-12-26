@@ -57,6 +57,22 @@ pub fn claim<T: DeserializeOwned + Serialize, const MAX_MIB: u32>(
     recipe: Vec<u8>,
     header: impl FnOnce(&T) -> (&str, &str),
 ) -> Result<(String, T), String> {
+    claim_any::<T, MAX_MIB>(wheel, observer, [observer_sha256, installation_sha256], input, schema, &[recipe], header)
+        .map(|(wheel, obs, _)| (wheel, obs))
+}
+
+/// As `claim`, for a claim that also reads the records of its older recipes. Also returns
+/// which recipe the observation answers.
+#[allow(dead_code)]
+pub fn claim_any<T: DeserializeOwned + Serialize, const MAX_MIB: u32>(
+    wheel: &Path,
+    observer: &Path,
+    [observer_sha256, installation_sha256]: [&str; 2],
+    input: impl Read,
+    schema: &str,
+    recipes: &[Vec<u8>],
+    header: impl FnOnce(&T) -> (&str, &str),
+) -> Result<(String, T, usize), String> {
     for (path, want) in [
         (observer.to_owned(), observer_sha256),
         (observer.with_file_name("installation.py"), installation_sha256),
@@ -71,10 +87,11 @@ pub fn claim<T: DeserializeOwned + Serialize, const MAX_MIB: u32>(
     let obs: T = super::records::decode(text.as_bytes())
         .map_err(|e| format!("invalid observation: {e}"))?;
     let (seen_schema, seen_recipe) = header(&obs);
-    if seen_schema != schema || seen_recipe != format!("{:x}", Sha256::digest(recipe)) {
-        return Err("the observation is not for these inputs".into());
+    let answers = recipes.iter().position(|recipe| seen_recipe == format!("{:x}", Sha256::digest(recipe)));
+    match answers {
+        Some(index) if seen_schema == schema => Ok((wheel, obs, index)),
+        _ => Err("the observation is not for these inputs".into()),
     }
-    Ok((wheel, obs))
 }
 
 #[cfg(test)]

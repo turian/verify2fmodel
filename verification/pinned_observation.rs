@@ -47,21 +47,34 @@ pub(super) fn open<T: DeserializeOwned + Serialize>(
     recipe: Vec<u8>,
     header: impl FnOnce(&T) -> Header<'_>,
 ) -> Result<(T, String, String), String> {
+    open_any(opts, buf, claim, &[recipe], header).map(|(obs, sha, wheel, _)| (obs, sha, wheel))
+}
+
+/// As `open`, for a claim that also reads the records of its older recipes, which follow the
+/// one it sends. Also returns which recipe the observation answers.
+pub(super) fn open_any<T: DeserializeOwned + Serialize>(
+    opts: &CheckCliOptions,
+    buf: &str,
+    claim: &Claim,
+    recipes: &[Vec<u8>],
+    header: impl FnOnce(&T) -> Header<'_>,
+) -> Result<(T, String, String, usize), String> {
     let Claim { command, name, schema, release } = *claim;
     if opts.pin_policy == PinPolicy::CandidateFormat {
         return Err(format!("{command} requires the pinned release wheel and observer"));
     }
     let obs: T = records::decode(buf.as_bytes())
         .map_err(|e| format!("invalid {name} observation: {e}"))?;
-    let sha = format!("{:x}", Sha256::digest(recipe));
+    let digests: Vec<_> = recipes.iter().map(|recipe| format!("{:x}", Sha256::digest(recipe))).collect();
     let seen = header(&obs);
-    if !seen.schema_accepted || seen.recipe_sha256 != sha {
-        return Err(format!("expected {schema} and {name} recipe {sha}"));
-    }
+    let answers = digests.iter().position(|sha| seen.recipe_sha256 == sha);
+    let (Some(index), true) = (answers, seen.schema_accepted) else {
+        return Err(format!("expected {schema} and {name} recipe {}", digests[0]));
+    };
     if seen.runtime.iter().any(|version| version.is_empty()) {
         return Err("missing runtime metadata".into());
     }
     let files = verify_provenance(seen.version, None, None, &resolve_cli_provenance(opts)?, release)?;
     let wheel = files.wheel_sha256.ok_or("missing wheel_sha256")?;
-    Ok((obs, sha, wheel))
+    Ok((obs, digests[index].clone(), wheel, index))
 }

@@ -26,6 +26,11 @@
 //! features of each scored pair, work out the score from them, and refuse a pinned feature that
 //! hardly moves it.
 //!
+//! The observer reports one peak for the ordinary gradient of all four lanes, and otherwise only
+//! digests, which differ between machines. The peak is in the second lane, so we pin the size of
+//! that lane's gradient only. An error of 1% in another lane's gradient, the same in every call,
+//! would pass here. To close this, the observer must report one peak for each lane.
+//!
 //! One bug is open: a metric copied inside `functionalize`, or its `state_dict()` taken there,
 //! holds arbitrary totals. PyTorch's own `deepcopy` of a tensor causes it. Arbitrary memory can
 //! happen to be right, so the wheels in `OPEN_WHEELS` may return anything there. Every other
@@ -38,10 +43,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::{env, io::{self, Write}, path::Path, process::ExitCode};
 
+mod features;
 mod float_bits;
 mod observation_input;
 mod records;
 
+use features::{Features, SCORE_TOLERANCE, expected, without_adb, without_modulation};
 use float_bits::float;
 use verify2fmodel::april_2020_raw;
 
@@ -75,17 +82,16 @@ const RECORDED: [(&str, bool); 4] = [("jvp", false), ("jvp", true), ("jacfwd", f
 /// The sample where each lane's reference ends. Lanes leave the batch at different frames, after
 /// 36, 28, 32 and 36 active ones.
 const ENDS: [usize; 4] = [36864, 28672, 32768, 36864];
-/// AvgModDiff1B and ADBB of one pair, as the published 0.9.8 wheel gave them on PyTorch 2.8.0,
-/// 2.14.1 and 2.16.0, each with AVX-512, AVX2 and scalar code. Only the last bits differed.
-type Features = (f64, f64);
-/// Of each lane with its own reference.
+/// The features of each lane with its own reference, as the published 0.9.8 wheel gave them on
+/// PyTorch 2.8.0, 2.14.1 and 2.16.0, each with AVX-512, AVX2 and scalar code. Only the last bits
+/// differed there, and in the features below.
 const LANES: [Features; 4] = [
     (7.61358635997345, 2.4258017453023113),
     (7.54673818709334, 2.412779064219496),
     (7.770052142487331, 2.4212919196765936),
     (7.333880050329629, 2.4153507011042046),
 ];
-/// Of each lane with the first lane's reference.
+/// The features of each lane with the first lane's reference.
 const SHARED: [Features; 4] = [
     (7.61358635997345, 2.4258017453023113),
     (154.63131854194145, 2.896632016114127),
@@ -100,9 +106,6 @@ const SMALL: [(f64, Features, bool); 4] = [
     (0.01, (0.00754644998242, 0.0), false),
     (0.001, (0.0061830578468974, 0.0), false),
 ];
-/// Each feature must move its score by at least this much. A feature that is wrong by 0.01% then
-/// moves the score by about 100 times `SCORE_TOLERANCE`.
-const VISIBLE: f64 = 1e-3;
 const DTYPES: [&str; 4] = ["bfloat16", "float16", "float32", "float64"];
 const UPDATES: i64 = 24;
 const REFUSED: [&str; 6] = ["complex", "integer", "sample rate", "shape", "chunk", "channel"];
@@ -116,10 +119,6 @@ const SILENT_SCORE: f64 = 100.0;
 /// features agreed to 3e-16 of it. The digests of the whole gradient differ between them, so we
 /// cannot pin those.
 const ORDINARY_PEAK: f64 = 3.215548172034501;
-/// For a score, or a sum of four. A score can move in its last bit, 7e-15, with its place in a
-/// batch, we suspect because PyTorch's vectorized power rounds the last few elements of an array
-/// differently. This allows over 10,000 times that. A window 1% too large moves the total by 0.12.
-const SCORE_TOLERANCE: f64 = 1e-9;
 /// For the peak and for derivatives that should equal the gradient, as a fraction of the peak.
 const GRADIENT_TOLERANCE: f64 = 1e-9;
 /// The largest disagreement we measured between slope and difference was 2.2e-8. One last bit of
@@ -138,22 +137,6 @@ fn recipe() -> Vec<u8> {
     let mut bytes = serde_json::to_vec(&recipe).unwrap();
     bytes.push(b'\n');
     bytes
-}
-
-/// The score that follows from pinned features. Fails when a feature that should count is so near
-/// 0 that the score would hide a mistake in it. Written so that a NaN fails.
-fn expected((modulation, adb): Features, adb_counts: bool) -> Result<f64> {
-    let score = |m, a| april_2020_raw(m, a).ok_or(format!("no score for features {m} and {a}"));
-    let right = score(modulation, adb)?;
-    for (name, without, counts) in
-        [("AvgModDiff1B", score(0.0, adb)?, true), ("ADBB", score(modulation, 0.0)?, adb_counts)]
-    {
-        let visible = (right - without).abs() >= VISIBLE;
-        if counts && !visible {
-            return Err(format!("{name} hardly moves the score, so mistakes in it would pass"));
-        }
-    }
-    Ok(right)
 }
 
 /// The raw scores of the four lanes, added up.
@@ -395,10 +378,7 @@ fn shared(seen: &Shared) -> Result<()> {
         return Err("shared: equal scores cannot show a mixed-up lane".into());
     }
     for (lane, (features, score)) in SHARED.iter().zip(&alone).enumerate() {
-        let right = expected(*features, true)?;
-        if !close(*score, right) {
-            return Err(format!("shared: estimate {lane} scores {score} alone, not {right}"));
-        }
+        features::check(*score, *features).map_err(|e| format!("shared: estimate {lane} alone: {e}"))?;
     }
     if seen.before.len() != 2 || seen.before != seen.after {
         return Err("shared: scoring changed an input".into());
@@ -453,15 +433,6 @@ fn verdict(open: bool, seen: &Observed) -> Result<bool> {
     small(&seen.small)?;
     dtypes(&seen.dtypes)?;
     Ok(showed)
-}
-
-/// The score of a pair when one feature is stuck at 0.
-fn without_modulation((_, adb): Features) -> f64 {
-    april_2020_raw(0.0, adb).unwrap()
-}
-
-fn without_adb((modulation, _): Features) -> f64 {
-    april_2020_raw(modulation, 0.0).unwrap()
 }
 
 /// Give one wrong ordinary total everywhere, as a mistake that every call shares would.
@@ -800,13 +771,7 @@ mod tests {
     }
 
     #[test]
-    fn a_feature_that_hides_its_mistakes_is_refused() {
-        // Our earlier clips had at most 20 active frames, so their AvgModDiff1B was 0.
-        for hidden in [(0.0, 2.429084941426913), (1e-6, 2.4), (7.6, 0.0), (7.6, 1e-6), (f64::NAN, 2.4)] {
-            assert!(expected(hidden, true).is_err(), "{hidden:?}");
-        }
-        assert!(expected((0.0, 0.0), false).is_err());
-        // The score follows both features where both count.
+    fn the_score_follows_both_features_where_both_count() {
         for lane in LANES.into_iter().chain(SHARED).chain([SMALL[0].1]) {
             let right = expected(lane, true).unwrap();
             for wrong in [(lane.0 * 1.0001, lane.1), (lane.0, lane.1 * 1.0001)] {

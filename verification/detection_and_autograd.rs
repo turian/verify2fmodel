@@ -87,6 +87,7 @@ fn is_lower_hex_sha256(s: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
+mod features;
 mod observation_input;
 mod pinned_observation;
 mod records;

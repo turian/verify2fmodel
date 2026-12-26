@@ -20,6 +20,7 @@ on:
       - verification/pinned_observation.rs
       - verification/records.rs
       - src/json.rs
+      - src/lib.rs
       - verification/waveform_gradient.rs
       - verification/waveform_sweeps.rs
       - src/bin/waveform-gradient-claims.rs
@@ -35,6 +36,7 @@ on:
       - formal/rust/src/lib.rs
       - adapters/mcgill/pins.json
       - verification/traced_scoring.rs
+      - verification/features.rs
       - verification/float_bits.rs
       - scripts/toolchains.rs
       - extraction.toml
@@ -521,7 +523,7 @@ jobs:
           wheel="wheel/torch2fmodel-0.9.6-py3-none-any.whl" &&
           observer="$GITHUB_WORKSPACE/draft-export-observer/experiments/verification/draft_export_first.py" &&
           verifier="$GITHUB_WORKSPACE/verifier/target/debug/draft-export-first-claims" &&
-          "$verifier" inputs |
+          "$verifier" inputs short |
           env/bin/python -IB "$observer" --wheel "$wheel" |
           "$verifier" check "$wheel" "$observer"
       - name: Get the separately pinned selective checkpoint observer
@@ -544,7 +546,7 @@ jobs:
           wheel="wheel/torch2fmodel-0.9.6-py3-none-any.whl" &&
           observer="$GITHUB_WORKSPACE/selective-observer/experiments/verification/selective_checkpoint_first.py" &&
           verifier="$GITHUB_WORKSPACE/verifier/target/debug/selective-checkpoint-first-claims" &&
-          "$verifier" inputs |
+          "$verifier" inputs short |
           env/bin/python -IB "$observer" --wheel "$wheel" |
           "$verifier" check "$wheel" "$observer"
       - name: Get the separately pinned checkpointed metric observer
