@@ -75,6 +75,7 @@ import Model
 #check @GradientBranch.spectral_power
 #check @GradientBranch.temporal_gap
 #check @GradientBranch.modulation_difference
+#check @GradientBranch.tie_rule
 #check @MetricState.checked_int64_add_precondition
 #check @MetricState.metric_state_consistency_preserved
 

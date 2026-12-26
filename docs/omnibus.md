@@ -213,8 +213,8 @@ changes in turn with the restored replay.
   squares and `score_bounds` to the unit argument (`Verification`).
 - `d01 = d12` added to `ScoreDistance.symmetric_quadratic_form`.
 - In `GradientBranch` we restrict `spectral_power` to a real first bin,
-  `temporal_gap` to unchanged excitation and `modulation_difference` to
-  equal change values.
+  `temporal_gap` to unchanged excitation, `modulation_difference` to
+  equal change values and `tie_rule` to zero error.
 
 The extra-axiom control replaces the proof of the one-sample bound
 `pcm16MagnitudeBound` with an undeclared axiom. In the initial
@@ -346,6 +346,7 @@ an executable comparison on the inputs we list, never a proof.
 | `PcmBounds`, `ReverseEndpoint`, `EndpointBridge` | The same Rust file | [Lean and Rust replay](../.github/check-boundaries.rs) of 35 recordings | Other inputs, and the Lean evaluator |
 | `MetricState`, `WeightedMean`, and from `Model` the score formula and the retained frames | The published torch2fmodel 0.9.6 wheel | [`exact-model-claims`](../verification/exact_models.rs) on 38 inputs, in [the wheel workflow](../.github/workflows/pinned-claims.yml) | Other inputs, rounding within the stated bounds, the Lean evaluator and its number parsing |
 | `BandGeometry` | Four bin weights of the same wheel, and [`band-edges.tsv`](../formal/lean/band-edges.tsv) | The same comparison, and `edge_witnesses` for the file | The other weights, which [`constant_tables.rs`](../verification/constant_tables.rs) checks without Lean |
+| `GradientBranch.tie_rule` from `Model` | The published torch2fmodel 0.9.6 wheel and a development wheel with the rule | [`tie-gradient-claims`](../verification/tie_gradients.rs) measures the error that the theorem assumes, in [the wheel workflow](../.github/workflows/pinned-claims.yml) | Other signals, and whether the PyTorch rule matches the definition of `slope` |
 | The rest of `Model` | Rust witnesses in [`numerical_claims.rs`](../verification/numerical_claims.rs), the accumulator in [`waveform_gradient.rs`](../verification/waveform_gradient.rs) and the distance check in [`score-laws.rs`](../src/bin/score-laws.rs) | Rust tests that restate the arithmetic. Nothing evaluates these Lean definitions | Whether the Rust and the model agree beyond those examples |
 | `PcmSaturation` | Rust witnesses in [`pcm16_saturation.rs`](../verification/pcm16_saturation.rs) | The same | The same |
 | `BoundsSpec` | No running code | Only the proof | Whether the code follows the model |

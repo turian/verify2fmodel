@@ -1935,4 +1935,33 @@ theorem modulation_difference (k c d x y : Rat) (hx : 0 < x) (hy : 0 < y) :
     (show k*d/y*y = k*d from Rat.div_mul_cancel (Rat.ne_of_gt hy))
   grind
 
+def slope (cut d : Rat) : Rat := if cut < d then 1 else if d < -cut then -1 else 0
+
+theorem tie_rule (cut error : Rat) (nonneg : 0 ≤ cut) :
+    (error ≤ cut ↔ ∀ exact a b : Rat, -error ≤ a - exact → a - exact ≤ error →
+      -error ≤ b - exact → b - exact ≤ error → 0 ≤ slope cut a * slope cut b) ∧
+    (∀ exact a b : Rat, -error ≤ a - exact → a - exact ≤ error →
+      -error ≤ b - exact → b - exact ≤ error → cut + error < exact →
+      slope cut a = 1 ∧ slope cut b = 1 ∧ slope cut (-a) = -1 ∧ slope cut (-b) = -1) ∧
+    (error ≤ cut → ∀ a : Rat, -error ≤ a → a ≤ error → slope cut a = 0) := by
+  have value (d : Rat) : cut < d ∧ slope cut d = 1 ∨ d < -cut ∧ slope cut d = -1 ∨
+      -cut ≤ d ∧ d ≤ cut ∧ slope cut d = 0 := by
+    unfold slope
+    grind
+  refine ⟨⟨fun _ exact a b _ _ _ _ => ?_, fun never => ?_⟩, fun exact a b _ _ _ _ _ => ?_,
+    fun _ a _ _ => ?_⟩
+  · rcases value a with ⟨_, ha⟩ | ⟨_, ha⟩ | ⟨_, _, ha⟩ <;>
+      rcases value b with ⟨_, hb⟩ | ⟨_, hb⟩ | ⟨_, _, hb⟩ <;> rw [ha, hb] <;> grind
+  · have := never 0 (-error) error
+    have := value error
+    have := value (-error)
+    grind
+  · have := value a
+    have := value b
+    have := value (-a)
+    have := value (-b)
+    grind
+  · have := value a
+    grind
+
 end GradientBranch

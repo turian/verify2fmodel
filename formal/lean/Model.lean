@@ -460,8 +460,41 @@ theorem modulation_difference (k c d x y : Rat) (hx : 0 < x) (hy : 0 < y) :
       rw [Rat.div_mul_cancel (Rat.ne_of_gt hy), Rat.div_mul_cancel (Rat.ne_of_gt hx)]
       grind
 
+/-- The derivative of |d| under our tie rule. It is zero when |d| ≤ cut. -/
+def slope (cut d : Rat) : Rat := if cut < d then 1 else if d < -cut then -1 else 0
+
+/-- Two devices compute the same difference within `error`. They never choose opposite
+slopes exactly when the cut is at least that error. They agree when the exact difference
+lies further than the error above the cut, and both slopes are zero at an exact tie.
+Between those cases one slope can be zero and the other one. -/
+theorem tie_rule (cut error : Rat) (nonneg : 0 ≤ cut) :
+    (error ≤ cut ↔ ∀ exact a b : Rat, -error ≤ a - exact → a - exact ≤ error →
+      -error ≤ b - exact → b - exact ≤ error → 0 ≤ slope cut a * slope cut b) ∧
+    (∀ exact a b : Rat, -error ≤ a - exact → a - exact ≤ error →
+      -error ≤ b - exact → b - exact ≤ error → cut + error < exact →
+      slope cut a = 1 ∧ slope cut b = 1 ∧ slope cut (-a) = -1 ∧ slope cut (-b) = -1) ∧
+    (error ≤ cut → ∀ a : Rat, -error ≤ a → a ≤ error → slope cut a = 0) := by
+  refine ⟨⟨?_, ?_⟩, ?_, ?_⟩
+  · intro enough exact a b _ _ _ _
+    unfold slope
+    split <;> split <;> (try split) <;> (try split) <;> grind
+  · intro never
+    refine Classical.byContradiction fun small => ?_
+    have opposite := never 0 error (-error) (by grind) (by grind) (by grind) (by grind)
+    have up : slope cut error = 1 := by unfold slope; grind
+    have down : slope cut (-error) = -1 := by unfold slope; grind
+    rw [up, down] at opposite
+    grind
+  · intro exact a b _ _ _ _ far
+    unfold slope
+    refine ⟨?_, ?_, ?_, ?_⟩ <;> grind
+  · intro enough a _ _
+    unfold slope
+    grind
+
 #print axioms spectral_power
 #print axioms temporal_gap
 #print axioms modulation_difference
+#print axioms tie_rule
 
 end GradientBranch

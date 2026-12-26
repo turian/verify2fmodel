@@ -203,6 +203,7 @@ const MODEL_PUBLIC: &[&str] = &[
     "GradientBranch.spectral_power",
     "GradientBranch.temporal_gap",
     "GradientBranch.modulation_difference",
+    "GradientBranch.tie_rule",
 ];
 const METRIC_STATE_PUBLIC: &[&str] = &[
     "MetricState.checked_int64_add_precondition",
@@ -333,6 +334,7 @@ const CHALLENGE_THEOREMS: &[&str] = &[
     "GradientBranch.spectral_power",
     "GradientBranch.temporal_gap",
     "GradientBranch.modulation_difference",
+    "GradientBranch.tie_rule",
 ];
 
 const CHALLENGE_PRIVATE: &[&str] = &[

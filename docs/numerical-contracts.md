@@ -159,6 +159,12 @@ rational numbers in [`GradientBranch`](../formal/lean/Model.lean).
   values. Applying the correction to the reference gives a difference of
   −2⁻⁵⁵ after rounding.
 
+torch2fmodel now [treats two values as tied](reference-bugs.md#torch2fmodel-lets-rounding-choose-a-gradient)
+when they differ by at most 2⁻⁴⁰ of their size. We ask how large that cut must be.
+In `GradientBranch.tie_rule` we prove that two devices never choose opposite slopes
+exactly when the cut is at least their error. We measure the error in the installed
+wheel, where it was about 500 times smaller than the cut.
+
 These examples establish neither a general error bound for rearranged
 expressions nor a unique derivative at an absolute-value kink. We do not
 model FFT rounding or certify an end-to-end gradient on either device.
