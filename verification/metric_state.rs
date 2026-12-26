@@ -79,7 +79,9 @@ const V2_MERGE_CASES: [(&str, &str); 15] = [
     ("merge_functorch_vmap", "RuntimeError"),
 ];
 
-/// The published releases that accept any finite sum and raise the old error types.
+/// Versions that accept any finite, non-negative sum and raise the old error types. The
+/// wheel called 0.9.4 here is the pinned development build. The published 0.9.4 cannot
+/// run this observer.
 const V2_WITHOUT_SUM_LIMIT: [&str; 3] = ["0.9.4", "0.9.5", "0.9.6"];
 /// A score is at most 100, and rounding a sum to bfloat16 raises it by at most 1/256.
 const V2_MAX_SUM_PER_EXAMPLE: f64 = 100.390625;
@@ -3899,7 +3901,7 @@ mod tests {
     }
 
     #[test]
-    fn contract_v2_recipe_is_unique_key_json_covering_all_four_invariants() {
+    fn contract_v2_recipe_is_unique_key_json_covering_all_five_invariants() {
         let bytes = canonical_contract_v2_recipe_bytes();
         let text = std::str::from_utf8(&bytes).expect("v2 recipe UTF-8");
         let parsed = parse_unique_json(text).expect("v2 recipe must be unique-key JSON");
