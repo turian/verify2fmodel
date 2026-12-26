@@ -2162,28 +2162,34 @@ mod tests {
     }
 
     /// GitHub reports a failed step or job as a success when it may continue on error.
-    fn may_hide_a_failure(workflow: &Value) -> bool {
+    /// A workflow has jobs, and a composite action has steps under `runs`.
+    fn may_hide_a_failure(file: &Value) -> bool {
         let set = |part: &Value| part.get("continue-on-error").is_some();
-        workflow["jobs"].as_object().unwrap().values().any(|job| {
-            set(job) || job["steps"].as_array().is_some_and(|steps| steps.iter().any(set))
-        })
+        let steps = |part: &Value| part["steps"].as_array().is_some_and(|steps| steps.iter().any(set));
+        steps(&file["runs"])
+            || file["jobs"].as_object().is_some_and(|jobs| jobs.values().any(|job| set(job) || steps(job)))
     }
 
     #[test]
     fn no_workflow_hides_a_failed_step_or_job() {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(".github/workflows");
-        let mut read = 0;
-        for entry in fs::read_dir(dir).unwrap() {
-            let path = entry.unwrap().path();
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut paths: Vec<_> = fs::read_dir(root.join(".github/workflows"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        assert!(!paths.is_empty());
+        paths.push(root.join("action.yml"));
+        for path in paths {
             let text = fs::read_to_string(&path).unwrap();
-            let mut workflow: Value = serde_yaml_ng::from_str(&text).unwrap();
-            assert!(!may_hide_a_failure(&workflow), "{}", path.display());
-            read += 1;
-            let job = workflow["jobs"].as_object_mut().unwrap().values_mut().next().unwrap();
-            job["continue-on-error"] = json!(true);
-            assert!(may_hide_a_failure(&workflow), "{}", path.display());
+            let mut file: Value = serde_yaml_ng::from_str(&text).unwrap();
+            assert!(!may_hide_a_failure(&file), "{}", path.display());
+            let part = match file["jobs"].as_object_mut() {
+                Some(jobs) => jobs.values_mut().next().unwrap(),
+                None => &mut file["runs"]["steps"][0],
+            };
+            part["continue-on-error"] = json!(true);
+            assert!(may_hide_a_failure(&file), "{}", path.display());
         }
-        assert!(read > 0);
         let step = json!({"jobs": {"a": {"steps": [{"run": "false", "continue-on-error": "${{ true }}"}]}}});
         assert!(may_hide_a_failure(&step));
     }
