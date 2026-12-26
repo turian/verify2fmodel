@@ -1,5 +1,5 @@
 name = "verify2fmodel"
-version = "0.9.7"
+version = "0.9.8"
 license = "Apache-2.0"
 licenseFiles = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
 description = "Lean proofs and Rust checks for activity detection in the 2f-model of audio quality"

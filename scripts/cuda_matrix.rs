@@ -1,5 +1,5 @@
 //! Bind the structured worker summaries to the separate qualification manifest.
-//! A historical failure is evidence of a regression, never a CUDA pass.
+//! A recorded failure stays a failure. All eight devices first passed in 0.9.8.
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
@@ -55,7 +55,7 @@ fn later_release(version: &str) -> bool {
         .split('.')
         .map(|part| part.parse::<u32>().ok().filter(|n| n.to_string() == part))
         .collect::<Option<Vec<_>>>()
-        .is_some_and(|parts| parts.len() == 3 && parts > vec![0, 9, 7])
+        .is_some_and(|parts| parts.len() == 3 && parts > vec![0, 9, 8])
 }
 
 fn forward(entry: &Value) -> Result<(), String> {
@@ -196,6 +196,11 @@ pub fn check(gpu: &Value, manifest: &Value) -> Result<usize, String> {
             "17aa34191aa67fa0516f4dd1eb80c5671df5779a",
             "e73454930953aa0e42197754b760e3ee28b7c917ba10cb3b8afc838ea652a804",
         ),
+        (
+            "0.9.8",
+            "dc05426c0b66759633b018f057d9515a0b4e5025",
+            "beffe8a35140e857d7495a2cc843c8a1ac873bb9085a1398a72231ad498baded",
+        ),
     ];
     let archived = archives.iter().any(|&(v, commit, sha)| {
         version == v && source == commit && digest == sha
@@ -228,9 +233,19 @@ pub fn check(gpu: &Value, manifest: &Value) -> Result<usize, String> {
         // Fresh evidence may come from either A10 model, each with its own
         // multiprocessor count. Archives keep the model that they observed.
         let (name, sm) = match (version, sku) {
-            ("0.9.6" | "0.9.7", "A10") => ("NVIDIA A10", 72),
+            ("0.9.6" | "0.9.7" | "0.9.8", "A10") => ("NVIDIA A10", 72),
             (_, "A10") if fresh && runtime["gpu"] == "NVIDIA A10" => ("NVIDIA A10", 72),
             _ => (name, sm),
+        };
+        // The A10 in 0.9.8 reported more memory than every A10 before it. The logs do
+        // not say why. A later release may bring either size, and no other.
+        let larger = 25308430336_u64;
+        let bytes = if name == "NVIDIA A10"
+            && (version == "0.9.8" || (fresh && runtime["gpu_bytes"] == larger))
+        {
+            larger
+        } else {
+            bytes
         };
         let (profile, cuda, torch) = if image == CU130 {
             ("cu130", "13.0", "2.14.1+cu130")
@@ -276,6 +291,10 @@ pub fn check(gpu: &Value, manifest: &Value) -> Result<usize, String> {
         }
         forward(entry)?;
         let failed = entry["verdict"] == "FAIL";
+        // Each archive keeps its verdicts: every device failed up to 0.9.7 and passed in 0.9.8.
+        if archived && failed == (version == "0.9.8") {
+            return Err(format!("{sku} inconsistent CUDA verdict"));
+        }
         if failed {
             failures += 1;
             if entry["exit_status"] != 1
@@ -288,8 +307,7 @@ pub fn check(gpu: &Value, manifest: &Value) -> Result<usize, String> {
             {
                 return Err(format!("{sku} frozen failure witness changed"));
             }
-        } else if archived
-            || entry["verdict"] != "PASS"
+        } else if entry["verdict"] != "PASS"
             || entry["exit_status"] != 0
             || !entry["first_divergence"].is_null()
         {
@@ -307,7 +325,7 @@ pub fn check(gpu: &Value, manifest: &Value) -> Result<usize, String> {
     // its own commit and the planted peer allocation, but no platform.
     // https://github.com/turian/torch2fmodel/blob/cd4a7f10062df3f80d324ef8402ac6cecd580112/experiments/cuda/modal_isolation.py
     let isolated = !matches!(version, "0.9.5" | "0.9.6");
-    let tests = if version == "0.9.7" {
+    let tests = if matches!(version, "0.9.7" | "0.9.8") {
         18
     } else if fresh {
         smoke["checks"]["passing_tests"]
@@ -490,17 +508,17 @@ fn a_later_release_needs_its_own_isolation_run() {
         add_ordinary_calls(&mut gpu);
         (gpu, manifest)
     };
-    for version in ["0.9.8", "0.9.10"] {
+    for version in ["0.9.9", "0.9.10"] {
         let (gpu, manifest) = candidate(version);
         assert_eq!(check(&gpu, &manifest), Ok(8), "{version}");
     }
-    for version in ["0.9.4", "0.9.5", "0.9.6", "0.9.7", "0.9.8rc1", "0.9.08", "1.0", "1.0.0.0"] {
+    for version in ["0.9.4", "0.9.5", "0.9.6", "0.9.7", "0.9.8", "0.9.9rc1", "0.9.09", "1.0", "1.0.0.0"] {
         let (gpu, manifest) = candidate(version);
         let error = check(&gpu, &manifest).unwrap_err();
         assert!(error.contains("manifest"), "{version}: {error}");
     }
 
-    let (gpu, manifest) = candidate("0.9.8");
+    let (gpu, manifest) = candidate("0.9.9");
     let mut grown = gpu.clone();
     grown["multi_gpu_smoke"]["checks"]["passing_tests"] = json!(19);
     assert_eq!(check(&grown, &manifest), Ok(8));
@@ -544,14 +562,14 @@ fn a_later_release_can_pass_with_tied_signs() {
     let mut gpu = super::json(include_str!("../results/torch2fmodel/0.9.6/cuda.json")).unwrap();
     let mut manifest =
         super::json(include_str!("../results/torch2fmodel/0.9.6/qualification.json")).unwrap();
-    let wheel = "torch2fmodel-0.9.8-py3-none-any.whl";
-    manifest["version"] = json!("0.9.8");
+    let wheel = "torch2fmodel-0.9.9-py3-none-any.whl";
+    manifest["version"] = json!("0.9.9");
     manifest["source_sha"] = json!("b".repeat(40));
     manifest["artifacts"][wheel] = json!({"sha256": "a".repeat(64)});
     let frames = |case| super::expected_frozen_frames(case).unwrap();
     for row in gpu["modal_sweep"].as_array_mut().unwrap() {
         row["runtime"]["wheel"] = json!(wheel);
-        row["runtime"]["version"] = json!("0.9.8");
+        row["runtime"]["version"] = json!("0.9.9");
         row["runtime"]["commit"] = json!("b".repeat(40));
         row["runtime"]["sha256"] = json!("a".repeat(64));
         row["verdict"] = json!("PASS");
@@ -613,15 +631,15 @@ fn the_0_9_7_archive_keeps_its_counts_and_isolation_run() {
         [41954, 41954, 46720, 41954, 41954, 46720, 46720, 41954]
     );
 
-    let wheel = "torch2fmodel-0.9.8-py3-none-any.whl";
+    let wheel = "torch2fmodel-0.9.9-py3-none-any.whl";
     let mut later = manifest.clone();
-    later["version"] = json!("0.9.8");
+    later["version"] = json!("0.9.9");
     later["source_sha"] = json!("b".repeat(40));
     later["artifacts"][wheel] = json!({"sha256": "a".repeat(64)});
     let mut fresh = gpu.clone();
     for row in fresh["modal_sweep"].as_array_mut().unwrap() {
         row["runtime"]["wheel"] = json!(wheel);
-        row["runtime"]["version"] = json!("0.9.8");
+        row["runtime"]["version"] = json!("0.9.9");
         row["runtime"]["commit"] = later["source_sha"].clone();
         row["runtime"]["sha256"] = json!("a".repeat(64));
     }
@@ -669,6 +687,112 @@ fn the_0_9_7_archive_keeps_its_counts_and_isolation_run() {
         *changed["multi_gpu_smoke"].pointer_mut(field).unwrap() = value;
         let error = check(&changed, &manifest).unwrap_err();
         assert!(error.contains("two-device"), "{field}: {error}");
+    }
+}
+
+/// All eight devices pass in 0.9.8. A changed row cannot stay in the archive, and
+/// a later release with one failed device is counted as one failure.
+#[test]
+fn the_0_9_8_archive_passes_on_every_device() {
+    let path = "results/torch2fmodel/0.9.8/cuda.json";
+    assert!(super::check_cuda_files(path, true).unwrap().contains("0/8 failed"));
+    let read = |text: &str| super::json(text).unwrap();
+    let gpu = read(include_str!("../results/torch2fmodel/0.9.8/cuda.json"));
+    let manifest = read(include_str!(
+        "../results/torch2fmodel/0.9.8/qualification.json"
+    ));
+    let previous = read(include_str!("../results/torch2fmodel/0.9.7/cuda.json"));
+    assert_eq!(check(&gpu, &manifest), Ok(0));
+    // Rounding still gives some compared values another sign than on the CPU.
+    let signs: Vec<_> = gpu["modal_sweep"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["gradients"][0]["branch_changes"]["envelope change"]["count"].as_u64().unwrap())
+        .collect();
+    assert_eq!(signs, [338, 338, 376, 376, 338, 338, 376, 376]);
+
+    // Row 0 is the T4. Give it the complete failure that it had in 0.9.7.
+    let fail = |record: &Value| {
+        let mut changed = record.clone();
+        for field in ["verdict", "exit_status", "first_divergence", "frozen_challenge", "gradients"] {
+            changed["modal_sweep"][0][field] = previous["modal_sweep"][0][field].clone();
+        }
+        changed
+    };
+    let error = check(&fail(&gpu), &manifest).unwrap_err();
+    assert!(error.contains("inconsistent CUDA verdict"), "{error}");
+    for (field, value, reason) in [
+        ("/verdict", json!("FAIL"), "inconsistent CUDA verdict"),
+        ("/exit_status", json!(1), "inconsistent CUDA verdict"),
+        ("/gradients/0/full_gradient_trial", json!("FAIL"), "gradient identity or verdict"),
+        ("/gradients/0/raw/failed", json!(1), "gradient bound or count"),
+        ("/gradients/0/ordinary_call/gradient/failed", json!(1), "expected 0 failed"),
+        ("/frozen_challenge/cases_passed", json!(["B", "C", "D", "E"]), "frozen_challenge"),
+        ("/runtime/sm_count", json!(41), "identity mismatch"),
+    ] {
+        let mut changed = gpu.clone();
+        *changed["modal_sweep"][0].pointer_mut(field).unwrap() = value;
+        let error = check(&changed, &manifest).unwrap_err();
+        assert!(error.contains(reason), "{field}: {error}");
+    }
+    for (field, value) in [
+        ("/checks/passing_tests", json!(17)),
+        ("/checks/passing_tests", json!(19)),
+        ("/harness", Value::Null),
+        ("/stray_allocation_rejected", json!(false)),
+    ] {
+        let mut changed = gpu.clone();
+        *changed["multi_gpu_smoke"].pointer_mut(field).unwrap() = value;
+        let error = check(&changed, &manifest).unwrap_err();
+        assert!(error.contains("two-device"), "{field}: {error}");
+    }
+
+    let wheel = "torch2fmodel-0.9.9-py3-none-any.whl";
+    let mut later = manifest.clone();
+    later["version"] = json!("0.9.9");
+    later["source_sha"] = json!("b".repeat(40));
+    later["artifacts"][wheel] = json!({"sha256": "a".repeat(64)});
+    let mut fresh = gpu.clone();
+    for row in fresh["modal_sweep"].as_array_mut().unwrap() {
+        row["runtime"]["wheel"] = json!(wheel);
+        row["runtime"]["version"] = json!("0.9.9");
+        row["runtime"]["commit"] = later["source_sha"].clone();
+        row["runtime"]["sha256"] = json!("a".repeat(64));
+    }
+    fresh["runtime"] = fresh["modal_sweep"][2]["runtime"].clone();
+    let smoke = &mut fresh["multi_gpu_smoke"];
+    smoke["wheel"] = json!(wheel);
+    smoke["wheel_sha256"] = json!("a".repeat(64));
+    smoke["commit"] = later["source_sha"].clone();
+    assert_eq!(check(&fresh, &later), Ok(0));
+    assert_eq!(check(&fail(&fresh), &later), Ok(1));
+
+    // Row 1 is the A10. The archive keeps its memory size and earlier archives keep
+    // theirs. A later A10 may have either, but an A10G only its own.
+    let resized = |record: &Value, bytes: u64| {
+        let mut changed = record.clone();
+        changed["modal_sweep"][1]["runtime"]["gpu_bytes"] = json!(bytes);
+        changed
+    };
+    let (smaller, larger) = (23707451392, 25308430336);
+    assert_eq!(gpu["modal_sweep"][1]["runtime"]["gpu_bytes"], larger);
+    assert_eq!(check(&resized(&fresh, smaller), &later), Ok(0));
+    let mut a10g = fresh.clone();
+    a10g["modal_sweep"][1]["runtime"]["gpu"] = json!("NVIDIA A10G");
+    a10g["modal_sweep"][1]["runtime"]["sm_count"] = json!(80);
+    assert_eq!(check(&resized(&a10g, smaller), &later), Ok(0));
+    let earlier = read(include_str!(
+        "../results/torch2fmodel/0.9.7/qualification.json"
+    ));
+    for (record, manifest) in [
+        (resized(&gpu, smaller), &manifest),
+        (resized(&previous, larger), &earlier),
+        (resized(&fresh, larger + 1), &later),
+        (a10g, &later),
+    ] {
+        let error = check(&record, manifest).unwrap_err();
+        assert!(error.contains("A10 CUDA runtime"), "{error}");
     }
 }
 

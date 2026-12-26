@@ -1519,6 +1519,7 @@ mod tests {
         check_candidate("0.9.5");
         check_candidate("0.9.6");
         check_candidate("0.9.7");
+        check_candidate("0.9.8");
     }
 
     fn check_candidate(version: &str) {
@@ -1770,7 +1771,7 @@ mod tests {
                 assert_eq!(gpu["multi_gpu_smoke"]["wheel_sha256"], hashes[wheel]);
                 (234, 37)
             }
-            "0.9.5" | "0.9.6" | "0.9.7" => {
+            "0.9.5" | "0.9.6" | "0.9.7" | "0.9.8" => {
                 // The worker reports its Octave version and the staged decoder banner.
                 assert_eq!(study["runtime"]["octave"], "GNU Octave, version 9.4.0");
                 assert_eq!(
@@ -1784,14 +1785,28 @@ mod tests {
                 assert_eq!(replay["schema_version"], 2);
                 assert_eq!(
                     replay["observer_sha"],
-                    if version == "0.9.7" {
+                    if matches!(version, "0.9.7" | "0.9.8") {
                         "9e9c095ec128376321f7df752b5a6d07e679cd75"
                     } else {
                         "1be924f9123d69a8c0b8a310e7c750f53eb7ef38"
                     }
                 );
                 assert_eq!(gpu["runtime"]["commit"], manifest["source_sha"]);
-                if version == "0.9.7" {
+                if version == "0.9.8" {
+                    // The byte-exact record above covers all eight attachments.
+                    assert_eq!(
+                        digest("record.sha256"),
+                        "9392cf157d51a923a3f5b41428d43f487f805ca4b2272610aad9315bf9c0e3f0"
+                    );
+                    assert_eq!(
+                        manifest["verifier"]["revision"],
+                        "09c150afcb68505cbbd8cb1aad3158e7966f6ec2"
+                    );
+                    assert_eq!(
+                        replay["gate_sha256"],
+                        "470ee54b91d4e688ea1adc8739e410c61d3599cfd1e27c332b600a81113228bd"
+                    );
+                } else if version == "0.9.7" {
                     // The byte-exact record above covers all eight attachments.
                     assert_eq!(
                         digest("record.sha256"),
@@ -1849,24 +1864,32 @@ mod tests {
                         "47a2a38bf477ba96e9168faff750c5a4d7cd437e938611d0d96835a9cd6e5b42"
                     );
                 }
-                assert_eq!(cuda_matrix::check(&gpu, &manifest).unwrap(), 8);
+                let passes = version == "0.9.8";
+                assert_eq!(cuda_matrix::check(&gpu, &manifest).unwrap(), if passes { 0 } else { 8 });
                 let sweep = rows(&gpu, "modal_sweep").unwrap();
                 assert_eq!(sweep.len(), 8);
                 for entry in sweep {
                     assert_eq!(entry["runtime"]["commit"], manifest["source_sha"]);
                     assert_eq!(entry["runtime"]["wheel"], wheel);
                     assert_eq!(entry["runtime"]["sha256"], hashes[wheel]);
-                    assert_eq!(entry["verdict"], "FAIL");
-                    assert_eq!(entry["exit_status"], 1);
-                    assert_eq!(entry["gradients"][0]["full_gradient_trial"], "FAIL");
+                    let verdict = if passes { "PASS" } else { "FAIL" };
+                    assert_eq!(entry["verdict"], verdict);
+                    assert_eq!(entry["exit_status"], if passes { 0 } else { 1 });
+                    assert_eq!(entry["gradients"][0]["full_gradient_trial"], verdict);
                     assert_eq!(entry["bilateral_finite_differences"]["status"], "PASS");
+                    let (failed, frames) = if passes {
+                        (json!([]), json!({"A":173,"B":173,"C":173,"D":173,"E":71}))
+                    } else {
+                        (json!(["A", "B", "C"]), json!({"D":173,"E":71}))
+                    };
                     let cases = &entry["frozen_challenge"];
-                    assert_eq!(cases["cases_failed"], json!(["A", "B", "C"]));
-                    assert_eq!(cases["retained_frames_passed"], json!({"D":173,"E":71}));
+                    assert_eq!(cases["cases_failed"], failed);
+                    assert_eq!(cases["retained_frames_passed"], frames);
                 }
                 assert_eq!(gpu["multi_gpu_smoke"]["verdict"], "PASS");
                 assert_eq!(gpu["multi_gpu_smoke"]["wheel_sha256"], hashes[wheel]);
                 match version {
+                    "0.9.8" => (513, 46),
                     "0.9.7" => (506, 46),
                     "0.9.6" => (335, 41),
                     _ => (317, 35),
@@ -1876,7 +1899,8 @@ mod tests {
         };
         assert_eq!(gpu["runtime"]["wheel"], wheel);
         assert_eq!(gpu["runtime"]["sha256"], hashes[wheel]);
-        assert_eq!(gpu["qualification"]["verdict"], "FAIL");
+        let verdict = if version == "0.9.8" { "PASS" } else { "FAIL" };
+        assert_eq!(gpu["qualification"]["verdict"], verdict);
         validate_cuda_receipt(&gpu, false).unwrap();
 
         let matrix = record("matrix.json");
@@ -1922,6 +1946,17 @@ mod tests {
                 assert_eq!(row["total_tests"], 282);
                 assert_eq!(row["skipped"], expected_skipped);
                 assert_eq!(row["expected_failures"], 3);
+            } else if version == "0.9.8" {
+                let (passed, skipped, base_skipped) = match py {
+                    "3.15.0" => (513, 55, 125),
+                    "3.14.0" => (518, 50, 120),
+                    _ => (520, 48, 118),
+                };
+                assert_eq!(row["tests"], passed);
+                assert_eq!(row["total_tests"], 571);
+                assert_eq!(row["skipped"], skipped);
+                assert_eq!(row["base_skipped"], base_skipped);
+                assert_eq!(row["expected_failures"], 3);
             } else if version == "0.9.7" {
                 let (passed, skipped, base_skipped) = match py {
                     "3.15.0" => (506, 55, 125),
@@ -1951,7 +1986,7 @@ mod tests {
                 assert_eq!(row["tests"], tests.len());
             }
             assert_eq!(row["examples"], examples);
-            assert_eq!(row["modules"], if version == "0.9.7" { 17 } else { 15 });
+            assert_eq!(row["modules"], if matches!(version, "0.9.7" | "0.9.8") { 17 } else { 15 });
             assert_eq!(row["checkout_rejected_and_restored"], true);
         }
         environments.sort_unstable();
@@ -1962,7 +1997,7 @@ mod tests {
             ("3.13.9", "2.13.0+cpu"),
             ("3.14.0", "2.13.0+cpu"),
         ];
-        if matches!(version, "0.9.6" | "0.9.7") {
+        if matches!(version, "0.9.6" | "0.9.7" | "0.9.8") {
             expected.push(("3.13.18", "2.14.1+cpu"));
             expected.push(("3.15.0", "2.15.0+cpu"));
         } else {
@@ -1975,7 +2010,7 @@ mod tests {
         assert_eq!(replay["profile"], "mcgill-v1r0-basic");
         assert_eq!(study["profile"], "mcgill-v1r0-basic");
         // ODAQ records the historical product checkout. The workflow pins the observer.
-        let historical = if matches!(version, "0.9.5" | "0.9.6" | "0.9.7") {
+        let historical = if matches!(version, "0.9.5" | "0.9.6" | "0.9.7" | "0.9.8") {
             "f22e46423100923636dc121b35275674caaffcab"
         } else {
             "491f4d35d0210c5cdd0daead2003980547bd8a46"
