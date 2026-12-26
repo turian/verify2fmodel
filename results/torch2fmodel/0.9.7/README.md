@@ -4,7 +4,7 @@ We tested the wheel and source distribution from [one public build](https://gith
 
 ## What passed on CPU?
 
-We installed both archives outside the checkout. Each passed all 46 quickstart examples. We checked the GPU declaration and all 17 installed modules against the wheel. Our [seven Linux installations](matrix.json) covered Python 3.11 through 3.15 and Torch 2.13.0, 2.14.1 and 2.15.0. With the metrics extra we ran 564 tests in each. The same 506 passed in all seven. Python 3.14 passed 511 and Python 3.11–3.13 passed 513. Each job reported three expected failures.
+We installed the wheel outside the checkout in every environment. It passed all 46 quickstart examples, and we checked the GPU declaration and all 17 installed modules against it. The build jobs did not install the source distribution, so we did that on [a separate Linux worker](https://modal.com/apps/turian/main/ap-FqX2ePy2AJtE2qyx6B5KxA) with Python 3.12.12 and Torch 2.13.0. It passed the same 46 examples and installed the same package files as the wheel. Our [seven Linux installations](matrix.json) covered Python 3.11 through 3.15 and Torch 2.13.0, 2.14.1 and 2.15.0. With the metrics extra we ran 564 tests in each. The same 506 passed in all seven. Python 3.14 passed 511 and Python 3.11–3.13 passed 513. Each job reported three expected failures.
 
 In the [CPU comparison](evidence.json) both scalar and batch scoring matched all 182 published SASSEC targets to three decimal places. The largest absolute raw and clipped differences from McGill were below 2.14 × 10⁻¹⁴ points. We checked 2,748 retained frames across six traces, five mono cases with a duplicated stereo control and 763 retained frames across five frozen cases. Both sustained and asymmetric samplewise gradients passed.
 
@@ -29,11 +29,11 @@ All eight [CUDA runs](cuda.json) failed the sustained samplewise gradient compar
 | Torch 2.14.1+cu130 | B300 (advisory) | 41,954 |
 | Torch 2.14.1+cu130 | B200, RTX PRO 6000 | 46,720 |
 
-These are the same two failure patterns as in 0.9.6, with the same coordinates and maxima. The L40S and B200 each gave the other pattern this time, so a GPU model does not fix the pattern. We have not traced the cause. The gradient differences stay below 2.7 × 10⁻⁶.
+These are the same two failure patterns as in 0.9.6, with the same coordinates and maxima. The L40S and B200 each gave the other pattern this time, so a GPU model does not fix the pattern. We have not traced the cause. The raw-score gradient differences stay below 2.7 × 10⁻⁶. The AvgModDiff1B gradient, which `cuda.json` does not store, differs by up to 2.93 × 10⁻⁶.
 
 Each GPU passed the 182 SASSEC pairs, six traces, both asymmetric cases and all three ADBB gradient comparisons. Both finite difference steps that preserved branch decisions passed. These directional checks cannot establish samplewise agreement. For the first time we also compared an ordinary call, with no stage of the scorer replaced, with the observed one. The score and the gradients of the score and both features agreed on every GPU. A planted cut in the state between tiles changed all three gradients and was detected.
 
-All [18 device tests](https://github.com/turian/torch2fmodel/blob/17aa34191aa67fa0516f4dd1eb80c5671df5779a/tests/test_cuda_multigpu.py) passed on two L40S GPUs with torchmetrics 1.9.0.
+All 18 device tests passed: [17 for two GPUs](https://github.com/turian/torch2fmodel/blob/17aa34191aa67fa0516f4dd1eb80c5671df5779a/tests/test_cuda_multigpu.py) and [one for the metric](https://github.com/turian/torch2fmodel/blob/17aa34191aa67fa0516f4dd1eb80c5671df5779a/tests/test_cuda_metric.py). They ran on two L40S GPUs with torchmetrics 1.9.0.
 
 ## How can we check the record?
 

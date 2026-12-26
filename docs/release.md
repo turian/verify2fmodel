@@ -428,7 +428,7 @@ A receipt relabelled consistently to another version is still a `VALID RECEIPT`
 unless we give `--expected-version`. The boundary job compares each committed
 schema 2 receipt with the version in its directory name. It runs this reader on
 receipts made with the current observer and driver. The 0.9.7 receipt is the first
-from a published release. The 0.9.5 and 0.9.6 receipts used observer `1be924f9`.
+that we record for a release. The 0.9.5 and 0.9.6 receipts used observer `1be924f9`.
 
 With `--receipt-out`, `--save-answers` and `--reuse-answers <SHA256>` runs can
 emit a standalone `schema_version: 2` release receipt. `make odaq-release` does
