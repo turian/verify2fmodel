@@ -3630,3 +3630,39 @@ fn synthetic_regrouping_compares_batch_with_batch() {
     synthetic(observer(4e-10)).unwrap();
     assert_eq!(synthetic(observer(6e-10)).unwrap_err().to_string(), "adb_b");
 }
+
+#[test]
+#[ignore = "another test starts it as a child process"]
+fn report_to_a_closed_pipe_child() {
+    if std::env::var_os("VERIFY2FMODEL_CLOSED_PIPE").is_none() {
+        return;
+    }
+    println!("READY");
+    std::io::stdin().read_line(&mut String::new()).unwrap();
+    let mut progress = super::Progress::new("CPU trials", 1, false, 0);
+    progress.update(1);
+    std::process::exit(if super::output_failed() { 42 } else { 0 });
+}
+
+#[test]
+fn a_closed_output_does_not_stop_the_replay() {
+    use std::io::{BufRead, BufReader};
+    use std::process::{Command, Stdio};
+    let run = |close: bool| {
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact", "--nocapture", "replay_tests::report_to_a_closed_pipe_child"])
+            .env("VERIFY2FMODEL_CLOSED_PIPE", "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+        assert!(lines.by_ref().any(|line| line.unwrap().contains("READY")));
+        let open = (!close).then_some(lines);
+        drop(child.stdin.take());
+        let code = child.wait().unwrap().code();
+        drop(open);
+        code
+    };
+    assert_eq!((run(false), run(true)), (Some(0), Some(42)));
+}

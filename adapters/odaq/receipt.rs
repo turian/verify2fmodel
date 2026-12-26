@@ -913,9 +913,11 @@ pub fn validate_release_receipt_value(receipt: &Value) -> Result<()> {
             return Err("receipt timings".into());
         }
     }
-    let replay_s = timings["replay_s"].as_f64().unwrap();
-    let total_s = timings["total_s"].as_f64().unwrap();
-    if total_s + 1e-6 < replay_s {
+    // Each time is rounded to a microsecond.
+    let [setup, acquire, replay, cpu, mcgill, total] =
+        ["setup_s", "acquire_s", "replay_s", "cpu_s", "mcgill_s", "total_s"]
+            .map(|key| timings[key].as_f64().unwrap());
+    if (total - (setup + acquire + replay)).abs() > 1e-5 || cpu + mcgill > replay + 1e-5 {
         return Err("receipt timings".into());
     }
 
@@ -2037,6 +2039,8 @@ mod tests {
             ),
             ("/timings_s/replay_s", json!(-1.0), "receipt timings"),
             ("/timings_s/total_s", json!(1.0), "receipt timings"),
+            ("/timings_s/total_s", json!(669.5), "receipt timings"),
+            ("/timings_s/cpu_s", json!(96.5), "receipt timings"),
             ("/candidate/source_sha", json!("9".repeat(40)), "receipt candidate digests"),
         ] {
             let mut mutated = valid.clone();

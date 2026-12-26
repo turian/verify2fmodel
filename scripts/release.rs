@@ -2161,6 +2161,33 @@ mod tests {
         }
     }
 
+    /// GitHub reports a failed step or job as a success when it may continue on error.
+    fn may_hide_a_failure(workflow: &Value) -> bool {
+        let set = |part: &Value| part.get("continue-on-error").is_some();
+        workflow["jobs"].as_object().unwrap().values().any(|job| {
+            set(job) || job["steps"].as_array().is_some_and(|steps| steps.iter().any(set))
+        })
+    }
+
+    #[test]
+    fn no_workflow_hides_a_failed_step_or_job() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(".github/workflows");
+        let mut read = 0;
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            let text = fs::read_to_string(&path).unwrap();
+            let mut workflow: Value = serde_yaml_ng::from_str(&text).unwrap();
+            assert!(!may_hide_a_failure(&workflow), "{}", path.display());
+            read += 1;
+            let job = workflow["jobs"].as_object_mut().unwrap().values_mut().next().unwrap();
+            job["continue-on-error"] = json!(true);
+            assert!(may_hide_a_failure(&workflow), "{}", path.display());
+        }
+        assert!(read > 0);
+        let step = json!({"jobs": {"a": {"steps": [{"run": "false", "continue-on-error": "${{ true }}"}]}}});
+        assert!(may_hide_a_failure(&step));
+    }
+
     /// Count the `uv build` commands whose output no recorded hash checks before
     /// the next installation.
     fn unchecked_builds(workflow: &str) -> usize {

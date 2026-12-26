@@ -1,6 +1,7 @@
 //! Report only aggregate work, after each successful group.
 use serde_json::Value;
 use std::io::{self, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 // Latest timestamp representable with a four-digit UTC year (9999-12-31 23:59:59 UTC).
@@ -34,9 +35,19 @@ fn utc(seconds: u64) -> String {
     )
 }
 
-fn report(message: &str) {
-    println!("{message}");
-    let _ = io::stdout().flush();
+static OUTPUT_FAILED: AtomicBool = AtomicBool::new(false);
+
+/// Print one line without `println!`, which panics when the reader has gone away and
+/// would lose hours of replay. The driver reports a failed write once its receipt is safe.
+pub fn say(message: &str) {
+    let mut out = io::stdout();
+    if writeln!(out, "{message}").and_then(|()| out.flush()).is_err() {
+        OUTPUT_FAILED.store(true, Ordering::Relaxed);
+    }
+}
+
+pub fn output_failed() -> bool {
+    OUTPUT_FAILED.load(Ordering::Relaxed)
 }
 
 pub struct Progress {
@@ -59,7 +70,7 @@ impl Progress {
             work: (0..=(total - initial) as u64).collect(),
             start: Instant::now(),
         };
-        report(&progress.initial_message());
+        say(&progress.initial_message());
         progress
     }
 
@@ -115,7 +126,7 @@ impl Progress {
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs_f64();
-        report(&self.message(completed, elapsed, now));
+        say(&self.message(completed, elapsed, now));
     }
 
     fn message(&self, completed: usize, elapsed: f64, now: f64) -> String {

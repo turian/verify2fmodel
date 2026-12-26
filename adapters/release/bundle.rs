@@ -11,7 +11,7 @@ pub(crate) fn validate_cpu_evidence(evidence: &serde_json::Value) -> std::result
     cpu_evidence::validate(&evidence["reference_cpu"])
 }
 
-use flate2::bufread::DeflateDecoder;
+use flate2::bufread::{DeflateDecoder, GzDecoder};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -1031,6 +1031,36 @@ fn tar_bounded(data: &[u8], args: &[&str], limit: u64) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
+/// Require one gzip member holding one tar archive with only zeros after its end.
+/// Unpackers disagree about anything later, so `tar` could hide it from us.
+fn check_sdist_end(data: &[u8]) -> Result<()> {
+    let mut stream = GzDecoder::new(data);
+    let mut raw = Vec::new();
+    stream.by_ref().take(MAX_MEMBER + 1).read_to_end(&mut raw)?;
+    if raw.len() as u64 > MAX_MEMBER {
+        return Err("invalid or oversized sdist metadata".into());
+    }
+    if !stream.into_inner().is_empty() {
+        return Err("data after the sdist's gzip member".into());
+    }
+    let mut pos = 0usize;
+    loop {
+        let header = raw.get(pos..pos + 512).ok_or("sdist has no end block")?;
+        if header.iter().all(|&b| b == 0) {
+            break;
+        }
+        let size = std::str::from_utf8(&header[124..136])?;
+        let size = usize::from_str_radix(size.trim_matches(['\0', ' ']), 8)?;
+        pos = size.div_ceil(512).checked_mul(512).and_then(|n| pos.checked_add(512)?.checked_add(n))
+            .filter(|&n| n <= raw.len())
+            .ok_or("sdist has no end block")?;
+    }
+    if raw[pos..].iter().any(|&b| b != 0) {
+        return Err("data after the end of the sdist".into());
+    }
+    Ok(())
+}
+
 fn check_sdist_project(release: Release, project: &toml::Value, path: &str) -> Result<Dependencies> {
     if project.get("name").and_then(toml::Value::as_str) != Some("torch2fmodel")
         || project.get("version").and_then(toml::Value::as_str) != Some(release.0)
@@ -1127,6 +1157,7 @@ fn check_release_sdist(release: Release, data: &[u8]) -> Result<Dependencies> {
     let base = release.base();
     let root = format!("{base}/");
     let listing = tar(data, &["-tzf", "-"])?;
+    check_sdist_end(data)?;
     let names: Vec<_> = std::str::from_utf8(&listing)?.lines().collect();
     let verbose = tar(data, &["-tvzf", "-"])?;
     let modes: Vec<_> = std::str::from_utf8(&verbose)?.lines().collect();
@@ -2592,6 +2623,39 @@ metrics = ["torchmetrics>=1.7"]
         zip.start_file(&record_path, options)?;
         zip.write_all(record_override.unwrap_or(&record).as_bytes())?;
         Ok(zip.finish()?.into_inner())
+    }
+
+    #[test]
+    fn sdist_rejects_data_after_its_end() -> Result<()> {
+        let toml = b"[project]\nname='torch2fmodel'\nversion='0.9.8'\ndependencies=['torch>=2.13']\n";
+        let good = ustar_gzip(&[
+            ("torch2fmodel-0.9.8/", b'5', "", b""),
+            ("torch2fmodel-0.9.8/PKG-INFO", b'0', "", MINIMAL_METADATA),
+            ("torch2fmodel-0.9.8/pyproject.toml", b'0', "", toml),
+            ("torch2fmodel-0.9.8/pyproject.toml.orig", b'0', "", toml),
+        ])?;
+        let hidden = ustar_gzip(&[("torch2fmodel-0.9.8/restricted.wav", b'0', "", b"RIFF")])?;
+        let tar_of = |data: &[u8]| -> Result<Vec<u8>> {
+            let mut raw = Vec::new();
+            GzDecoder::new(data).read_to_end(&mut raw)?;
+            Ok(raw)
+        };
+        let gzip = |raw: &[u8]| -> Result<Vec<u8>> {
+            let mut out = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+            out.write_all(raw)?;
+            Ok(out.finish()?)
+        };
+        let raw = tar_of(&good)?;
+        check_sdist(&gzip(&raw)?)?;
+
+        let joined = [good.as_slice(), &hidden].concat();
+        // The plant is invisible to the reader that the other checks use.
+        assert_eq!(tar(&joined, &["-tzf", "-"])?, tar(&good, &["-tzf", "-"])?);
+        rejected(check_sdist(&joined), "data after the sdist's gzip member");
+        let inside = gzip(&[raw.as_slice(), &tar_of(&hidden)?].concat())?;
+        rejected(check_sdist(&inside), "data after the end of the sdist");
+        rejected(check_sdist_end(&gzip(&raw[..raw.len() - 1024])?), "sdist has no end block");
+        Ok(())
     }
 
     #[test]
