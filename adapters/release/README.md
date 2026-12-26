@@ -34,7 +34,7 @@ the source archive, wheel metadata and CPU evidence. We keep the
 The two historical controls still require **0.9.0**. We select the
 version from the caller before reading the archives. We use the same version
 when observing the original, altered and restored installations. The public
-0.9.0 through 0.9.7 qualifications remain reproducible at
+0.9.0 through 0.9.8 qualifications remain reproducible at
 their respective verifier commits
 ([0.9.0](https://github.com/turian/verify2fmodel/tree/ad8246a21c2c8f405012b760e1a99446313bfd60),
 [0.9.1](https://github.com/turian/verify2fmodel/tree/a2efe7f6944db7355dfbcae6abcd4850d427b6fb),
@@ -42,8 +42,9 @@ their respective verifier commits
 [0.9.3](https://github.com/turian/verify2fmodel/tree/9fcf88afb2f29c078e3ee48acfb4229c23eed460),
 [0.9.4](https://github.com/turian/verify2fmodel/tree/7203f19ed245f73e13342d222744a7abdb26c145),
 [0.9.5](https://github.com/turian/verify2fmodel/tree/d88ce5b60887bd612db66b2e46b6a0ee1f0255a8),
-[0.9.6](https://github.com/turian/verify2fmodel/tree/b94d743c3895a2790ea007cdc9e10a8bfbc13f9b)
-and [0.9.7](https://github.com/turian/verify2fmodel/tree/8b40b2f47db2df2bf4155c840cee549523fccb1d)).
+[0.9.6](https://github.com/turian/verify2fmodel/tree/b94d743c3895a2790ea007cdc9e10a8bfbc13f9b),
+[0.9.7](https://github.com/turian/verify2fmodel/tree/8b40b2f47db2df2bf4155c840cee549523fccb1d)
+and [0.9.8](https://github.com/turian/verify2fmodel/tree/09c150afcb68505cbbd8cb1aad3158e7966f6ec2)).
 
 For [development builds with separate Torch floors](https://github.com/turian/torch2fmodel/pull/515)
 we check the wheel, `PKG-INFO` and both source project files together.
