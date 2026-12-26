@@ -71,8 +71,8 @@ const HUGE: (usize, usize) = (4096, 1 << 18);
 const GROWTH: i64 = 256 * 1024;
 /// A silent pair scores 100, the top of the clipped scale.
 const SILENT_SCORE: f64 = 100.0;
-/// PyTorch's vectorized power can round the last few elements of an array differently, so a
-/// score can move in its last bit with its place in a batch. We measured at most 7.2e-15.
+/// A score can move in its last bit with its place in a batch, we suspect because PyTorch's
+/// vectorized power rounds the last few elements of an array differently.
 const BATCH_TOLERANCE: f64 = 1e-9;
 /// The largest disagreement we measured between slope and difference was 0.4%.
 const SLOPE_TOLERANCE: f64 = 0.02;
