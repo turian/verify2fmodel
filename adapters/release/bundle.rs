@@ -1035,6 +1035,7 @@ fn tar_bounded(data: &[u8], args: &[&str], limit: u64) -> Result<Vec<u8>> {
 /// We accept only the fields that common build tools and `git archive` write.
 fn check_pax(kind: u8, mut body: &[u8], fields: &mut HashMap<String, String>) -> Result<()> {
     let bad = "unexpected sdist extended header";
+    let digits = |value: &str, most| value.len() <= most && value.bytes().all(|b| b.is_ascii_digit());
     while !body.is_empty() {
         let space = body.iter().position(|&b| b == b' ').ok_or(bad)?;
         let length: usize = std::str::from_utf8(&body[..space])?.parse()?;
@@ -1042,8 +1043,10 @@ fn check_pax(kind: u8, mut body: &[u8], fields: &mut HashMap<String, String>) ->
         let (key, value) = std::str::from_utf8(record)?.split_once('=').ok_or(bad)?;
         let known = match (kind, key) {
             (b'x', "path") => !value.contains('\0'),
-            (b'x', "size") => value.bytes().all(|b| b.is_ascii_digit()),
-            (b'x', "mtime" | "atime" | "ctime") => value.parse::<f64>().is_ok(),
+            (b'x', "size" | "uid" | "gid") => digits(value, 20),
+            // Python writes these when a name is not ASCII.
+            (b'x', "uname" | "gname") => value.len() <= 64 && !value.contains(char::is_control),
+            (b'x', "mtime" | "atime" | "ctime") => value.len() <= 32 && value.parse::<f64>().is_ok_and(f64::is_finite),
             // The commit that `git archive` packed.
             (b'g', "comment") => value.len() == 40 && value.bytes().all(|b| b.is_ascii_hexdigit()),
             _ => false,
@@ -1058,7 +1061,7 @@ fn check_pax(kind: u8, mut body: &[u8], fields: &mut HashMap<String, String>) ->
 
 /// Require one gzip member holding one tar archive with only zeros after its end.
 /// Unpackers disagree about anything later, so `tar` could hide it from us.
-/// The end check must compute entry lengths the way `tar` does.
+/// The end check must read entry names, lengths and headers the way tar tools do.
 fn check_sdist_end(data: &[u8]) -> Result<()> {
     let mut stream = GzDecoder::new(data);
     let mut raw = Vec::new();
@@ -1079,7 +1082,14 @@ fn check_sdist_end(data: &[u8]) -> Result<()> {
     let zero = |bytes: &[u8]| bytes.iter().all(|&b| b == 0);
     // Text ends at its first NUL.
     let text = |bytes: &[u8]| zero(&bytes[bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len())..]);
-    // What extended headers say about the next entry.
+    // An octal number, or tar's binary form of one that does not fit.
+    let number = |field: &[u8]| {
+        let digits = field.iter().take_while(|b| matches!(b, b'0'..=b'7')).count();
+        let fill = if field[0] == 0xff { 0xff } else { 0 };
+        field[digits..].iter().all(|b| matches!(b, 0 | b' '))
+            || matches!(field[0], 0x80 | 0xff) && field[1..field.len() - 4].iter().all(|&b| b == fill)
+    };
+    // What the extended header says about the next entry.
     let mut fields = HashMap::new();
     let mut pos = 0usize;
     loop {
@@ -1090,6 +1100,20 @@ fn check_sdist_end(data: &[u8]) -> Result<()> {
         // Name, link, user, group and prefix, then unused bytes.
         let texts = [0..100, 157..257, 265..297, 297..329, 345..500];
         if !texts.into_iter().all(|at| text(&header[at])) || !zero(&header[500..]) {
+            return Err("unexpected bytes in an sdist header".into());
+        }
+        // Mode, user, group, time and checksum. Only devices have device numbers.
+        let numbers = [100..108, 108..116, 116..124, 136..148, 148..156];
+        // The POSIX form, or the GNU form, which has no prefix.
+        let form = match &header[257..265] {
+            b"ustar\x0000" => true,
+            b"ustar  \0" => zero(&header[345..500]),
+            _ => false,
+        };
+        if !form
+            || !numbers.into_iter().all(|at| number(&header[at]))
+            || !header[329..345].iter().all(|b| matches!(b, 0 | b'0' | b' '))
+        {
             return Err("unexpected bytes in an sdist header".into());
         }
         let octal = std::str::from_utf8(&header[124..136])?.trim_matches(['\0', ' ']);
@@ -1105,11 +1129,24 @@ fn check_sdist_end(data: &[u8]) -> Result<()> {
             return Err("data between sdist entries".into());
         }
         match header[156] {
+            // Common build tools write at most one of these before an entry.
+            b'x' | b'g' | b'L' if !fields.is_empty() => {
+                return Err("unexpected sdist extended header".into());
+            }
             kind @ (b'x' | b'g') => check_pax(kind, body, &mut fields)?,
             // The GNU form of a long name.
-            b'L' if text(body) && fields.insert("path".into(), String::new()).is_none() => {}
+            b'L' if text(body) => {
+                let name = body.split(|&b| b == 0).next().unwrap_or_default();
+                fields.insert("path".into(), String::from_utf8_lossy(name).into_owned());
+            }
             // Only a regular file has contents. The caller refuses links and devices.
             kind @ b'0'..=b'6' if kind == b'0' || size == 0 => {
+                let short = header[..100].split(|&b| b == 0).next().unwrap_or_default();
+                let name = fields.get("path").map_or(short, String::as_bytes);
+                // A directory's name ends in a slash.
+                if size != 0 && matches!(name.last(), None | Some(b'/')) {
+                    return Err("unexpected sdist entry length or type".into());
+                }
                 if fields.get("size").is_some_and(|field| field.parse() != Ok(size)) {
                     return Err("inconsistent sdist entry length".into());
                 }
@@ -2732,8 +2769,22 @@ metrics = ["torchmetrics>=1.7"]
             file(b"ab"),
             ("L", b'L', "", b"torch2fmodel/a\0"),
             file(b""),
+            // What Python writes for a large user number and a name that is not ASCII.
+            ("x", b'x', "", "15 uid=2500000\n14 uname=zo\u{eb}\n".as_bytes()),
+            file(b"ab"),
+            ("torch2fmodel-0.9.8/b/", b'0', "", b""),
         ])?;
         let bad = "unexpected sdist extended header";
+        let path = b"24 path=torch2fmodel/ab\n".as_slice();
+        for (kind, record) in [(b'x', b"9 size=2\n".as_slice()), (b'x', b""), (b'L', b"a\0"), (b'g', b"")] {
+            rejected(pack(&[("x", b'x', "", path), ("y", kind, "", record), file(b"ab")]), bad);
+        }
+        let directory = "unexpected sdist entry length or type";
+        rejected(pack(&[("torch2fmodel-0.9.8/b/", b'0', "", b"ab")]), directory);
+        rejected(pack(&[("x", b'x', "", b"24 path=torch2fmodel/b/\n"), file(b"ab")]), directory);
+        rejected(pack(&[("L", b'L', "", b"torch2fmodel/b/\0"), file(b"ab")]), directory);
+        let long = format!("49 mtime=1.{}\n", "7".repeat(37));
+        rejected(pack(&[("x", b'x', "", long.as_bytes()), file(b"ab")]), bad);
         for (kind, record) in [
             (b'x', b"14 comment=ab\n".as_slice()),
             (b'x', b"9 size=2\n9 size=2\n"),
@@ -2754,6 +2805,10 @@ metrics = ["torchmetrics>=1.7"]
         for (at, byte, reason) in [
             (99, b'a', "unexpected bytes in an sdist header"),
             (511, b'a', "unexpected bytes in an sdist header"),
+            (115, b'a', "unexpected bytes in an sdist header"),
+            (147, b'a', "unexpected bytes in an sdist header"),
+            (330, b'a', "unexpected bytes in an sdist header"),
+            (264, b'a', "unexpected bytes in an sdist header"),
             (124, b'+', "unexpected sdist entry length"),
             (512 + 2, b'a', "data between sdist entries"),
         ] {
@@ -2762,6 +2817,21 @@ metrics = ["torchmetrics>=1.7"]
             let mut out = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
             out.write_all(&changed)?;
             rejected(check_sdist_end(&out.finish()?), reason);
+        }
+        // GNU tar writes a large user number and a time before 1970 in binary.
+        let mut binary = raw.clone();
+        binary[108..116].copy_from_slice(&[0x80, 0, 0, 0, 0, 0x26, 0x25, 0xa0]);
+        binary[136..148].copy_from_slice(&[0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xed, 0x30, 0, 0]);
+        let mut gnu = binary.clone();
+        gnu[257..265].copy_from_slice(b"ustar  \0");
+        let mut hidden = binary.clone();
+        hidden[110] = b'a';
+        let mut prefixed = gnu.clone();
+        prefixed[345] = b'a';
+        for (changed, accepted) in [(binary, true), (gnu, true), (hidden, false), (prefixed, false)] {
+            let mut out = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+            out.write_all(&changed)?;
+            assert_eq!(check_sdist_end(&out.finish()?).is_ok(), accepted);
         }
         for (name, comment, accepted) in [("a.tar", "", true), ("a b", "", false), ("", "a", false)] {
             let mut header = flate2::GzBuilder::new();

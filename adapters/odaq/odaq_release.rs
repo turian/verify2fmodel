@@ -1014,6 +1014,50 @@ impl Runner for RealRunner {
     }
 }
 
+/// A run whose inputs are checked and staged.
+struct Prepared<'a> {
+    work: &'a Path,
+    config: &'a Config,
+    verified: &'a candidate::VerifiedCandidate,
+    python: &'a Path,
+    stage: &'a Path,
+    acquired_hub_revision: Option<&'a str>,
+    verifier_sha: &'a str,
+    observer_sha: &'a str,
+    setup_s: f64,
+    acquire_s: f64,
+}
+
+/// Stage odaq.json and odaq.sha256 inside the private workdir and publish them atomically
+/// into OUT_DIR only after the post-flight verification and saved-answers checks pass.
+fn replay_and_publish(run: &Prepared<'_>, runner: &impl Runner) -> StepResult<Released> {
+    let staged_out = run.work.join("staged-out");
+    create_private_dir(&staged_out)
+        .map_err(|_| (BLOCKED, "cannot create staged output directory".to_owned()))?;
+    let staged_receipt = staged_out.join("odaq.json");
+    let staged_sha256 = staged_out.join("odaq.sha256");
+    let args = build_replay_args(
+        run.config,
+        run.stage,
+        run.setup_s,
+        run.acquire_s,
+        &staged_receipt,
+        &staged_sha256,
+    );
+    let output_lost = runner.run_replay(run.work, run.config, run.verified, run.python, &args)?;
+    let digest = verify_and_publish_outputs(
+        &staged_receipt,
+        &staged_sha256,
+        run.stage,
+        run.acquired_hub_revision,
+        run.config,
+        run.verifier_sha,
+        run.observer_sha,
+        run.verified,
+    )?;
+    Ok(Released { digest, output_lost })
+}
+
 fn run_release_with(
     config: &Config,
     verifier_root: &Path,
@@ -1153,34 +1197,19 @@ fn run_release_with(
     };
     let acquire_s = acquire_start.elapsed().as_secs_f64();
 
-    // Stage odaq.json + odaq.sha256 inside the private workdir and publish atomically
-    // into OUT_DIR only after post-flight verification and saved-answers checks pass.
-    let staged_out = work.0.join("staged-out");
-    create_private_dir(&staged_out)
-        .map_err(|_| (BLOCKED, "cannot create staged output directory".to_owned()))?;
-    let staged_receipt = staged_out.join("odaq.json");
-    let staged_sha256 = staged_out.join("odaq.sha256");
-    let args = build_replay_args(
-        &config,
-        &stage,
+    let run = Prepared {
+        work: &work.0,
+        config: &config,
+        verified: &verified,
+        python: &python,
+        stage: &stage,
+        acquired_hub_revision,
+        verifier_sha: &verifier_sha,
+        observer_sha: &observer_sha,
         setup_s,
         acquire_s,
-        &staged_receipt,
-        &staged_sha256,
-    );
-    let output_lost = runner.run_replay(&work.0, &config, &verified, &python, &args)?;
-
-    let digest = verify_and_publish_outputs(
-        &staged_receipt,
-        &staged_sha256,
-        &stage,
-        acquired_hub_revision,
-        &config,
-        &verifier_sha,
-        &observer_sha,
-        &verified,
-    )?;
-    Ok(Released { digest, output_lost })
+    };
+    replay_and_publish(&run, runner)
 }
 
 fn run_release(config: &Config, cwd: &Path) -> StepResult<Released> {
@@ -1937,6 +1966,72 @@ mod tests {
         assert_eq!(report(released(false), &mut Full, &mut err), OUTPUT_LOST);
         assert!(String::from_utf8(err).unwrap().contains(&digest));
         assert_eq!(report(released(true), &mut Full, &mut Full), OUTPUT_LOST);
+    }
+
+    #[test]
+    fn a_child_that_loses_its_output_gives_exit_4_and_a_published_receipt() {
+        let root = TempDir::new("child-output");
+        let [cand, stage, seed] = ["cand", "stage", "seed"].map(|name| root.0.join(name));
+        for dir in [&stage, &seed] {
+            fs::create_dir(dir).unwrap();
+        }
+        let verified = write_test_candidate(&cand, candidate::CANDIDATE_VERSION);
+        let verifier_sha = "3".repeat(40);
+        let fresh = receipt::McgillProvenance::Fresh { answers_sha256: None };
+        let doc = make_valid_receipt(&verified, &verifier_sha, 32, &fresh);
+        receipt::write_release_receipt(&doc, &seed.join("odaq.json"), &seed.join("odaq.sha256")).unwrap();
+        // `sh` stands in for replay_odaq. Its first argument, the product directory, is this
+        // script. It writes the receipt, then exits 4 if it cannot print.
+        let script = root.0.join("child.sh");
+        let runner = RealRunner { replay_bin: "/bin/sh".into(), check_stage_bin: "/bin/sh".into() };
+        for (name, close, code) in [("open", "", 0), ("lost", "exec >&-", OUTPUT_LOST)] {
+            fs::write(&script, format!(
+                "while [ $# -gt 0 ]; do case $1 in
+                 --receipt-out) cp '{seed}/odaq.json' \"$2\" || exit 1;;
+                 --receipt-sha256-out) cp '{seed}/odaq.sha256' \"$2\" || exit 1;;
+                 esac; shift; done
+                 {close}
+                 echo replay done 2>/dev/null || exit 4\n",
+                seed = seed.display(),
+            ))
+            .unwrap();
+            let [work, out] = ["work", "out"].map(|dir| root.0.join(format!("{name}-{dir}")));
+            fs::create_dir(&work).unwrap();
+            fs::create_dir(&out).unwrap();
+            let config = Config {
+                workers: 32,
+                odaq_source: source::DEFAULT_HUB_REVISION.to_owned(),
+                data_dir: None,
+                candidate_dir: cand.clone(),
+                out_dir: out.clone(),
+                product_dir: script.clone(),
+                observers_dir: root.0.join("observers"),
+                stage_dir: None,
+                stage_dir_explicit: false,
+                python: None,
+                save_answers: false,
+                reuse_answers: None,
+                hosted: false,
+            };
+            let run = Prepared {
+                work: &work,
+                config: &config,
+                verified: &verified,
+                python: Path::new("python"),
+                stage: &stage,
+                acquired_hub_revision: None,
+                verifier_sha: &verifier_sha,
+                observer_sha: candidate::PINNED_OBSERVER_SHA,
+                setup_s: 0.5,
+                acquire_s: 1.0,
+            };
+            // The driver's own output stays open.
+            let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+            let seen = report(replay_and_publish(&run, &runner), &mut stdout, &mut stderr);
+            assert_eq!(seen, code, "{name}: {}", String::from_utf8_lossy(&stderr));
+            assert_eq!(stdout.starts_with(b"PASS "), code == 0, "{name}");
+            receipt::verify_release_receipt_files(&out.join("odaq.json"), Some(&out.join("odaq.sha256"))).unwrap();
+        }
     }
 
     #[test]
