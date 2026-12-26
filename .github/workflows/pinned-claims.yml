@@ -10,6 +10,7 @@ on:
       - verification/detection_and_autograd.rs
       - verification/weighted_derivatives.rs
       - verification/batched_derivatives.rs
+      - verification/compiled_jacobian.rs
       - verification/nested_forward.rs
       - verification/huge_modulation.rs
       - verification/pooled_detection.rs
@@ -507,7 +508,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: turian/torch2fmodel
-          ref: 68be09f79fbf38eccfaddc2c94d81673a5863193
+          ref: e11dadde78f017b1eb268d0da1ca0824beb11542
           path: draft-export-observer
           sparse-checkout-cone-mode: false
           sparse-checkout: |
@@ -523,7 +524,7 @@ jobs:
           wheel="wheel/torch2fmodel-0.9.6-py3-none-any.whl" &&
           observer="$GITHUB_WORKSPACE/draft-export-observer/experiments/verification/draft_export_first.py" &&
           verifier="$GITHUB_WORKSPACE/verifier/target/debug/draft-export-first-claims" &&
-          "$verifier" inputs short |
+          "$verifier" inputs |
           env/bin/python -IB "$observer" --wheel "$wheel" |
           "$verifier" check "$wheel" "$observer"
       - name: Get the separately pinned selective checkpoint observer

@@ -50,9 +50,9 @@ struct Clip {
 /// The clip we send, then the short clip of our older records, whose AvgModDiff1B is 0. The published
 /// 0.9.6 wheel returns its zero gradient, without an error, for clips of up to 16 frames. It scores
 /// longer clips in several chunks, and there it raises an error. So its replay needs the short clip.
-/// The values are
-/// from the published 0.9.8 wheel on PyTorch 2.8.0, 2.13.0, 2.14.1 and 2.16.0, each with AVX-512,
-/// AVX2 and scalar code. All twelve runs agreed.
+///
+/// The values are from the published 0.9.8 wheel on PyTorch 2.8.0, 2.13.0, 2.14.1 and 2.16.0, each
+/// with AVX-512, AVX2 and scalar code. All twelve runs agreed.
 const CLIPS: [Clip; 2] = [
     Clip {
         samples: 28672,
@@ -193,6 +193,9 @@ fn plant(clip: &Clip, results: &Results) -> Result<usize> {
         }
     }
     let mut planted = MISTAKES.len() + 1;
+    if clip.pinned.is_none() {
+        planted += features::plant_older()?;
+    }
     if let Some(Pinned { features, lost, .. }) = &clip.pinned {
         for ((name, score), l1) in features::STUCK.into_iter().zip(*lost) {
             let stuck = all(results, |gradient| gradient.score = float_bits::hex(score(*features)));
@@ -226,6 +229,9 @@ fn check(wheel: &Path, observer: &Path, input: impl io::Read) -> Result<String> 
         |o| (&o.schema, &o.recipe_sha256),
     )?;
     let clip = &CLIPS[index];
+    if clip.pinned.is_none() {
+        features::read_older(&wheel)?;
+    }
     let known_wrong = wheel == WRONG_WHEEL;
     verdict(clip, known_wrong, &obs.results)?;
     let result = if known_wrong {
@@ -304,7 +310,7 @@ mod tests {
 
     #[test]
     fn every_planted_mistake_is_rejected() {
-        for ((clip, right), planted) in right().into_iter().zip([10, 6]) {
+        for ((clip, right), planted) in right().into_iter().zip([10, 7]) {
             assert_eq!(plant(clip, &right).unwrap(), planted);
         }
     }

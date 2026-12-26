@@ -13,7 +13,8 @@
 //! 3. a metric used inside `functionalize` keeps its totals;
 //! 4. a NaN, infinite or huge cotangent of one lane leaves every other lane's gradient alone.
 //!    The torchzimtohrli bug behind this question let a bad cotangent reach earlier frames of
-//!    the same lane. The observer reports one digest per lane, so we do not check that;
+//!    the same lane. We do not check that: every public call returns one value for each clip, so
+//!    no caller can weight one frame;
 //! 5. forward mode over a recorded backward pass gives the right derivative;
 //! 6. estimates sharing one reference score as they do alone, and no input changes. Google's
 //!    `compare`, not torchzimtohrli, had the bug behind this question;
@@ -26,10 +27,11 @@
 //! features of each scored pair, work out the score from them, and refuse a pinned feature that
 //! hardly moves it.
 //!
-//! The observer reports one peak for the ordinary gradient of all four lanes, and otherwise only
-//! digests, which differ between machines. The peak is in the second lane, so we pin the size of
-//! that lane's gradient only. An error of 1% in another lane's gradient, the same in every call,
-//! would pass here. To close this, the observer must report one peak for each lane.
+//! The digests of a gradient differ between machines, so we pin only the largest value in each
+//! lane's ordinary gradient. An error elsewhere in a lane, the same in every call, would pass here.
+//!
+//! We still read the records of our older observer. It reported one peak for the whole batch,
+//! which is in the second lane, and no message for the refusal inside `functionalize`.
 //!
 //! One bug is open: a metric copied inside `functionalize`, or its `state_dict()` taken there,
 //! holds arbitrary totals. PyTorch's own `deepcopy` of a tensor causes it. Arbitrary memory can
@@ -56,9 +58,11 @@ type Result<T> = std::result::Result<T, String>;
 
 /// Published wheels whose copies we measured to be wrong. Any other wheel must be right.
 const OPEN_WHEELS: [&str; 1] = ["beffe8a35140e857d7495a2cc843c8a1ac873bb9085a1398a72231ad498baded"];
-const OBSERVER: &str = "7e904305d60cea1dd9cda7781022a29daf714904db0b2fd7e16314e592d86f2e";
+const OBSERVER: &str = "ed2ed35cbf83e40aafb889a65d66bf5b66c70198ab062123c55fab11dce72a8f";
+const OLDER_OBSERVER: &str = "7e904305d60cea1dd9cda7781022a29daf714904db0b2fd7e16314e592d86f2e";
 const INSTALLATION: &str = "79b46fd18b3516de2961ba2782ce68d404440090a8df5209af844b86693ce8d8";
-const SCHEMA: &str = "scoring-context-observation-v1";
+const SCHEMA: &str = "scoring-context-observation-v2";
+const OLDER_SCHEMA: &str = "scoring-context-observation-v1";
 
 /// `functionalize` goes first, so that it meets empty tables.
 const TRANSFORMS: [&str; 7] = ["functionalize", "grad", "vjp", "jvp", "jacrev", "jacfwd", "vmap"];
@@ -115,10 +119,11 @@ const HUGE: (usize, usize) = (4096, 1 << 18);
 const GROWTH: i64 = 256 * 1024;
 /// A silent pair scores 100, the top of the clipped scale.
 const SILENT_SCORE: f64 = 100.0;
-/// The largest absolute value in the gradient of the ordinary total score. The runs that gave the
-/// features agreed to 3e-16 of it. The digests of the whole gradient differ between them, so we
-/// cannot pin those.
-const ORDINARY_PEAK: f64 = 3.215548172034501;
+/// The largest absolute value in each lane's gradient of the ordinary total score. The digests of
+/// the whole gradient differ between machines, so we cannot pin those.
+const PEAKS: [f64; 4] = [1.2132855702304963, 3.215548172034501, 1.8876690293861815, 1.5665424752897326];
+/// The lane with the largest value, which is all that our older observer reported.
+const HIGHEST: usize = 1;
 /// For the peak and for derivatives that should equal the gradient, as a fraction of the peak.
 const GRADIENT_TOLERANCE: f64 = 1e-9;
 /// The largest disagreement we measured between slope and difference was 2.2e-8. One last bit of
@@ -157,6 +162,9 @@ struct Scored {
 struct Transformed {
     transform: String,
     error: Option<String>,
+    /// Of the error. Older records have none.
+    #[serde(default)]
+    message: Option<String>,
     seen: Option<Scored>,
     after: Scored,
 }
@@ -187,7 +195,12 @@ struct Recorded {
     transform: String,
     checkpoint: bool,
     error: Option<String>,
-    peak: String,
+    /// Of the whole batch, in older records.
+    #[serde(default)]
+    peak: Option<String>,
+    /// Of each lane, in newer ones.
+    #[serde(default)]
+    peaks: Option<Vec<String>>,
     difference: Option<String>,
 }
 
@@ -267,6 +280,24 @@ fn rows<'a, W, S>(
     Ok(want.iter().zip(seen))
 }
 
+/// A record must hold what its observer reports, so that no rule is skipped.
+fn complete(older: bool, seen: &Observed) -> Result<()> {
+    let messages = seen.transforms.iter().all(|row| row.message.is_some() == (!older && row.error.is_some()));
+    let peaks = seen.recorded.iter().all(|row| row.peak.is_some() == older && row.peaks.is_some() != older);
+    if messages && peaks { Ok(()) } else { Err("the record does not fit its observer".into()) }
+}
+
+/// Whether this is PyTorch's refusal to run a custom gradient inside `functionalize`. PyTorch 2.8.0
+/// to 2.16.0 say "NYI: Functionalize rule for custom_function_call". We look for its two subjects
+/// only, so other wording passes. A message that names our package is not PyTorch's.
+fn pytorch_refuses(message: &str) -> bool {
+    let words: String =
+        message.chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_lowercase()).collect();
+    words.contains("functionali")
+        && ["customfunction", "autogradfunction"].iter().any(|subject| words.contains(subject))
+        && !words.contains("torch2fmodel")
+}
+
 fn refused(seen: &[Refused]) -> Result<()> {
     for (name, row) in rows("refused", &REFUSED, seen, |w, s| *w == s.name)? {
         if !matches!(row.error.as_deref(), Some("ValueError" | "TypeError")) {
@@ -294,10 +325,14 @@ fn transforms(seen: &[Transformed]) -> Result<()> {
         }
         match (&row.error, &row.seen) {
             (None, Some(inside)) if inside == ordinary => {}
-            // PyTorch has no functionalize rule for custom gradients and says so. The observer
-            // reports only the type, so any other RuntimeError passes here too.
-            (Some(error), None) if *name == "functionalize" && error == "RuntimeError" => {}
-            _ => return Err(format!("transforms {name}: {:?} {:?}, not {ordinary:?}", row.error, row.seen)),
+            // PyTorch has no functionalize rule for custom gradients and says so. An older record
+            // holds only the type, so any RuntimeError passes there.
+            (Some(error), None)
+                if *name == "functionalize"
+                    && error == "RuntimeError"
+                    && row.message.as_deref().is_none_or(pytorch_refuses) => {}
+            _ => return Err(format!("transforms {name}: {:?} {:?} {:?}, not {ordinary:?}",
+                row.error, row.message, row.seen)),
         }
     }
     Ok(())
@@ -348,17 +383,20 @@ fn recorded(seen: &[Recorded]) -> Result<()> {
     for ((transform, checkpoint), row) in
         rows("recorded", &RECORDED, seen, |w, s| w.0 == s.transform && w.1 == s.checkpoint)?
     {
-        let peak = float(&row.peak)?;
+        let peaks: Vec<_> = row.peak.iter().chain(row.peaks.iter().flatten()).map(|peak| float(peak)).collect::<Result<_>>()?;
+        let want = if row.peaks.is_some() { &PEAKS[..] } else { &PEAKS[HIGHEST..=HIGHEST] };
         let difference = row.difference.as_deref().map(float).transpose()?;
         // The transforms above score the same waveforms, so this is their ordinary gradient.
-        let pinned = (peak - ORDINARY_PEAK).abs() <= GRADIENT_TOLERANCE * ORDINARY_PEAK;
+        // Written so that a NaN fails.
+        let pinned = peaks.len() == want.len()
+            && peaks.iter().zip(want).all(|(seen, right)| (seen - right).abs() <= GRADIENT_TOLERANCE * right);
         if !pinned {
-            return Err(format!("recorded: the ordinary gradient peaks at {peak}, not {ORDINARY_PEAK}"));
+            return Err(format!("recorded: the ordinary gradient peaks at {peaks:?}, not {want:?}"));
         }
-        let close = difference.is_some_and(|d| d <= GRADIENT_TOLERANCE * peak);
+        let close = difference.is_some_and(|d| d <= GRADIENT_TOLERANCE * PEAKS[HIGHEST]);
         if row.error.is_some() || !close {
-            return Err(format!("recorded {transform}, checkpoint {checkpoint}: {:?}, off by {difference:?} of {peak}",
-                row.error));
+            return Err(format!("recorded {transform}, checkpoint {checkpoint}: {:?}, off by {difference:?} of {}",
+                row.error, PEAKS[HIGHEST]));
         }
     }
     Ok(())
@@ -445,10 +483,20 @@ fn plant_total(seen: &mut Observed, total: f64) {
     }
 }
 
-fn plant_peak(seen: &mut Observed, peak: f64) {
+/// Give one lane a wrong peak. An older record can only show the lane with the largest one.
+fn plant_peak(seen: &mut Observed, lane: usize, peak: f64) {
     for row in &mut seen.recorded {
-        row.peak = float_bits::hex(peak);
+        match &mut row.peaks {
+            Some(peaks) => peaks[lane] = float_bits::hex(peak),
+            None => row.peak = Some(float_bits::hex(peak)),
+        }
     }
+}
+
+/// End the call inside `functionalize` with an error that is not PyTorch's refusal.
+fn plant_message(seen: &mut Observed, message: &str) {
+    let row = &mut seen.transforms[0];
+    (row.error, row.message, row.seen) = (Some("RuntimeError".into()), Some(message.into()), None);
 }
 
 fn plant_shared(seen: &mut Observed, score: fn(Features) -> f64) {
@@ -487,6 +535,8 @@ const MISTAKES: [Mistake; 34] = [
         o.transforms[6].seen.as_mut().unwrap().gradient = "zero".into();
     }),
     ("an error inside grad", "transforms grad", |o| {
+        // Only `functionalize` may refuse, whatever the message.
+        o.transforms[1] = Transformed { transform: "grad".into(), ..o.transforms[0].clone() };
         o.transforms[1].seen = None;
         o.transforms[1].error = Some("RuntimeError".into());
     }),
@@ -524,15 +574,17 @@ const MISTAKES: [Mistake; 34] = [
         o.recorded[0].difference = None;
     }),
     ("an ordinary gradient 1% too large", "recorded: the ordinary gradient", |o| {
-        plant_peak(o, 1.01 * ORDINARY_PEAK);
+        plant_peak(o, HIGHEST, 1.01 * PEAKS[HIGHEST]);
     }),
     // The next two are peaks that we measured with one feature detached.
     ("no gradient through AvgModDiff1B", "recorded: the ordinary gradient", |o| {
-        plant_peak(o, 0.0034778484185890852);
+        plant_peak(o, HIGHEST, 0.0034778484185890852);
     }),
-    ("no gradient through ADBB", "recorded: the ordinary gradient", |o| plant_peak(o, 3.216555992717984)),
+    ("no gradient through ADBB", "recorded: the ordinary gradient", |o| {
+        plant_peak(o, HIGHEST, 3.216555992717984);
+    }),
     ("a zero derivative inside a checkpoint", "recorded jacfwd, checkpoint true", |o| {
-        o.recorded[3].difference = Some(o.recorded[3].peak.clone());
+        o.recorded[3].difference = Some(float_bits::hex(PEAKS[HIGHEST]));
     }),
     ("a score that depends on its batch", "shared: a score", |o| o.shared.together.swap(0, 1)),
     ("AvgModDiff1B stuck at 0 with a shared reference", "shared: estimate 0", |o| {
@@ -557,6 +609,23 @@ const MISTAKES: [Mistake; 34] = [
     }),
 ];
 
+/// Mistakes that only a record of our newer observer can show.
+const NEWER_MISTAKES: [Mistake; 7] = [
+    ("a gradient 1% too large in lane 0", "recorded: the ordinary", |o| plant_peak(o, 0, 1.01 * PEAKS[0])),
+    ("a gradient 1% too large in lane 2", "recorded: the ordinary", |o| plant_peak(o, 2, 1.01 * PEAKS[2])),
+    ("a gradient 1% too large in lane 3", "recorded: the ordinary", |o| plant_peak(o, 3, 1.01 * PEAKS[3])),
+    ("a missing lane", "recorded: the ordinary", |o| drop(o.recorded[0].peaks.as_mut().unwrap().pop())),
+    ("a storage error inside functionalize", "transforms functionalize", |o| {
+        plant_message(o, "Attempted to access the data pointer on an invalid python storage.");
+    }),
+    ("another functionalize error", "transforms functionalize", |o| {
+        plant_message(o, "functionalize: a view was mutated");
+    }),
+    ("our own refusal inside functionalize", "transforms functionalize", |o| {
+        plant_message(o, "torch2fmodel has no functionalize rule for its custom functions");
+    }),
+];
+
 /// What a right copy of the metric inside `functionalize` reports.
 fn right_copies(seen: &mut Observed) {
     for ((.., total, bug), row) in STATE.iter().zip(&mut seen.state) {
@@ -567,20 +636,24 @@ fn right_copies(seen: &mut Observed) {
     }
 }
 
-fn plant(open: bool, seen: &Observed) -> Result<usize> {
+fn plant(older: bool, open: bool, seen: &Observed) -> Result<usize> {
+    let mistakes = || MISTAKES.iter().chain(NEWER_MISTAKES.iter().filter(|_| !older));
     let reject = |open, name: &str, reason: &str, wrong: &Observed| match verdict(open, wrong) {
         Err(message) if message.starts_with(reason) => Ok(()),
         Err(message) => Err(format!("{name} failed for another reason: {message}")),
         Ok(_) => Err(format!("accepted {name}")),
     };
-    for (name, reason, change) in MISTAKES {
+    for (name, reason, change) in mistakes() {
         let mut wrong = seen.clone();
         change(&mut wrong);
         reject(open, name, reason, &wrong)?;
     }
     // On a wheel that is not listed, either wrong copy alone must fail. We start from right
     // copies, because a listed wheel's own copies may be wrong or, by chance, right.
-    let mut planted = MISTAKES.len();
+    let mut planted = mistakes().count();
+    if older {
+        planted += features::plant_older()?;
+    }
     for (at, (_, operation, _, bug)) in STATE.iter().enumerate() {
         if *bug {
             let mut wrong = seen.clone();
@@ -595,25 +668,36 @@ fn plant(open: bool, seen: &Observed) -> Result<usize> {
 }
 
 fn check(wheel: &Path, observer: &Path, input: impl io::Read) -> Result<String> {
+    let older = observation_input::sha256_file(observer)? == OLDER_OBSERVER;
+    let (pin, schema) = if older { (OLDER_OBSERVER, OLDER_SCHEMA) } else { (OBSERVER, SCHEMA) };
     let (wheel, obs) = observation_input::claim::<Observation, 1>(
         wheel,
         observer,
-        [OBSERVER, INSTALLATION],
+        [pin, INSTALLATION],
         input,
-        SCHEMA,
+        schema,
         recipe(),
         |o| (&o.schema, &o.recipe_sha256),
     )?;
+    if older {
+        features::read_older(&wheel)?;
+    }
     let open = OPEN_WHEELS.contains(&wheel.as_str());
+    complete(older, &obs.observed)?;
     let showed = verdict(open, &obs.observed)?;
-    let planted = plant(open, &obs.observed)?;
+    let planted = plant(older, open, &obs.observed)?;
     let bug = match (open, showed) {
         (true, true) => "\nKNOWN FAILURE: a metric copied inside functionalize holds arbitrary totals",
         (true, false) => "\nKNOWN FAILURE NOT SEEN: both copies inside functionalize happened to be right",
         (false, _) => "",
     };
+    let limit = if older {
+        "\nan older record: it shows the gradient of one lane only, and any RuntimeError inside functionalize passes"
+    } else {
+        ""
+    };
     Ok(format!(
-        "PASS eight shared claims, {planted} planted mistakes rejected{bug}\non torch2fmodel {}, wheel {wheel}, observer {OBSERVER}, Python {}, torch {}, torchmetrics {}",
+        "PASS eight shared claims, {planted} planted mistakes rejected{bug}{limit}\non torch2fmodel {}, wheel {wheel}, observer {pin}, Python {}, torch {}, torchmetrics {}",
         obs.torch2fmodel_version, obs.python, obs.torch, obs.torchmetrics
     ))
 }
@@ -657,6 +741,7 @@ mod tests {
                     Transformed {
                         transform: name.into(),
                         error: refused.then(|| "RuntimeError".into()),
+                        message: refused.then(|| "NYI: Functionalize rule for custom_function_call".into()),
                         seen: (!refused).then(|| ordinary.clone()),
                         after: ordinary.clone(),
                     }
@@ -688,7 +773,7 @@ mod tests {
             recorded: RECORDED
                 .map(|(transform, checkpoint)| Recorded {
                     transform: transform.into(), checkpoint, error: None,
-                    peak: hex(ORDINARY_PEAK), difference: Some(hex(1e-16)),
+                    peak: None, peaks: Some(PEAKS.map(hex).into()), difference: Some(hex(1e-16)),
                 })
                 .into(),
             shared: Shared {
@@ -714,6 +799,17 @@ mod tests {
                 })
                 .into(),
         }
+    }
+
+    /// The same results as our older observer reported them.
+    fn older(mut seen: Observed) -> Observed {
+        for row in &mut seen.transforms {
+            row.message = None;
+        }
+        for row in &mut seen.recorded {
+            (row.peak, row.peaks) = (Some(float_bits::hex(PEAKS[HIGHEST])), None);
+        }
+        seen
     }
 
     fn open() -> Observed {
@@ -746,12 +842,14 @@ mod tests {
 
     #[test]
     fn every_planted_mistake_is_rejected() {
-        assert_eq!(plant(false, &right()).unwrap(), 36);
+        assert_eq!(plant(false, false, &right()).unwrap(), 43);
+        assert_eq!(plant(true, false, &older(right())).unwrap(), 37);
         // Neither, one or both copies on a listed wheel can happen to be right.
         let mut one = open();
         one.state[8] = right().state[8].clone();
         for seen in [open(), one, right()] {
-            assert_eq!(plant(true, &seen).unwrap(), 36);
+            assert_eq!(plant(false, true, &seen).unwrap(), 43);
+            assert_eq!(plant(true, true, &older(seen)).unwrap(), 37);
         }
     }
 
@@ -764,9 +862,45 @@ mod tests {
                 row.seen = row.seen.as_ref().map(|_| row.after.clone());
             }
             assert_eq!(verdict(false, &seen).is_ok(), accepted, "score, {error}");
-            let mut seen = right();
-            seen.recorded[1].peak = float_bits::hex(ORDINARY_PEAK * (1.0 + error));
-            assert_eq!(verdict(false, &seen).is_ok(), accepted, "gradient, {error}");
+            for (lane, peak) in PEAKS.into_iter().enumerate() {
+                let mut seen = right();
+                seen.recorded[1].peaks.as_mut().unwrap()[lane] = float_bits::hex(peak * (1.0 + error));
+                assert_eq!(verdict(false, &seen).is_ok(), accepted, "gradient of lane {lane}, {error}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_record_must_fit_its_observer() {
+        complete(false, &right()).unwrap();
+        complete(true, &older(right())).unwrap();
+        assert!(complete(true, &right()).is_err() && complete(false, &older(right())).is_err());
+        let mut silent = right();
+        silent.transforms[0].message = None;
+        assert!(complete(false, &silent).is_err());
+        let mut one = right();
+        one.recorded[2].peaks = None;
+        assert!(complete(false, &one).is_err());
+    }
+
+    #[test]
+    fn only_the_refusal_of_a_custom_gradient_is_accepted() {
+        for message in [
+            "NYI: Functionalize rule for custom_function_call",
+            "functionalize() does not support torch.autograd.Function yet",
+            "Functionalization of custom functions is not implemented",
+        ] {
+            assert!(pytorch_refuses(message), "{message}");
+        }
+        for message in [
+            "",
+            "Attempted to access the data pointer on an invalid python storage.",
+            "Cannot access data pointer of Tensor that doesn't have storage",
+            "NYI: Functionalize rule for cond",
+            "NYI: vmap rule for custom_function_call",
+            "torch2fmodel does not support functionalize because of its custom functions",
+        ] {
+            assert!(!pytorch_refuses(message), "{message}");
         }
     }
 

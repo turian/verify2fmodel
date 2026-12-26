@@ -2,6 +2,7 @@
 //! See "torch2fmodel pairs a step with another step after one rank rejects a batch"
 //! in docs/reference-bugs.md.
 use super::*;
+use features::Features;
 use pinned_observation::Header;
 
 pub(super) const VERSION: &str = "0.9.6";
@@ -13,9 +14,16 @@ pub(super) const OBSERVATION: &str = "metric-dist-sync-observation-v1";
 /// The releases whose wrong results we measured.
 /// Leave this list alone when the pin moves: every later release must be right.
 const PUBLISHED: [&str; 1] = ["0.9.6"];
-const SAMPLES: usize = 24_000;
+/// The clips that we send, then those of our older records, whose AvgModDiff1B is 0.
+const SAMPLES: [usize; 2] = [28_672, 24_000];
 /// The level of the added tone in each rank's two batches, one pair a batch.
 const LEVELS: [[f64; 2]; 2] = [[0.002, 0.02], [0.08, 0.3]];
+/// The features of each pair in the clips that we send, from the published 0.9.8 wheel on PyTorch
+/// 2.8.0, 2.13.0, 2.14.1 and 2.16.0. At most the last bits differed.
+const FEATURES: [[Features; 2]; 2] = [
+    [(0.5115440507430802, 2.0194817038923216), (2.684258563031168, 2.6807875195353237)],
+    [(6.377091653830342, 3.0545819567995625), (15.72569740216011, 3.4218357805972293)],
+];
 /// A mean of two scores may differ from the same mean made across ranks by rounding.
 const CLOSE: f64 = 1e-9;
 /// The means must differ by more than this, or the pairing cannot be seen.
@@ -63,8 +71,13 @@ struct Observation {
     observed: Observed,
 }
 
+/// The recipe we send.
 pub(super) fn recipe() -> Vec<u8> {
-    let recipe = json!({"schema": RECIPE, "samples": SAMPLES, "levels": LEVELS});
+    recipe_of(SAMPLES[0])
+}
+
+fn recipe_of(samples: usize) -> Vec<u8> {
+    let recipe = json!({"schema": RECIPE, "samples": samples, "levels": LEVELS});
     let mut bytes = serde_json::to_vec(&recipe).unwrap();
     bytes.push(b'\n');
     bytes
@@ -110,7 +123,13 @@ fn refused(label: &str, seen: &Outcome) -> Result<(), String> {
     }
 }
 
-fn verdict(version: &str, seen: &Observed) -> Result<String, String> {
+/// `pinned` says that the results are for the clips we send.
+fn verdict(pinned: bool, version: &str, seen: &Observed) -> Result<String, String> {
+    if pinned {
+        for (score, pair) in seen.scores.iter().flatten().zip(FEATURES.iter().flatten()) {
+            features::check(*score, *pair).map_err(|e| format!("scores: {e}"))?;
+        }
+    }
     let known = PUBLISHED.contains(&version);
     let [first, second, all, crossed] = means(&seen.scores)?;
     for (rank, observed) in seen.ranks.iter().enumerate() {
@@ -163,21 +182,24 @@ pub(super) fn check(opts: &CheckCliOptions, buf: &str) -> Result<String, String>
         schema: OBSERVATION,
         release: PinPolicy::DistSyncRelease,
     };
-    let (obs, sha, wheel) = pinned_observation::open(opts, buf, &claim, recipe(), |o: &Observation| Header {
+    let (obs, sha, wheel, index) = pinned_observation::open_any(opts, buf, &claim, &SAMPLES.map(recipe_of), |o: &Observation| Header {
         schema_accepted: o.schema == OBSERVATION,
         recipe_sha256: &o.recipe_sha256,
         runtime: vec![&o.python, &o.torch, &o.torchmetrics],
         version: &o.torch2fmodel_version,
     })?;
-    let result = verdict(&obs.torch2fmodel_version, &obs.observed)?;
+    let pinned = index == 0;
+    let older = if pinned { "" } else { features::OLDER };
+    let result = verdict(pinned, &obs.torch2fmodel_version, &obs.observed)?;
     Ok(format!(
-        "{result}\non wheel {wheel}, observer {OBSERVER}, recipe {sha}, Python {}, torch {}, torchmetrics {}",
+        "{result}{older}\non wheel {wheel}, observer {OBSERVER}, recipe {sha}, Python {}, torch {}, torchmetrics {}",
         obs.python, obs.torch, obs.torchmetrics
     ))
 }
 
-/// Made-up scores with exact means: 20 for the first batches, 55 for the second.
-fn planted_observed(known: bool) -> Observed {
+/// What a right or a known wrong release gives for these scores of each pair.
+fn planted_observed(scores: [[f64; 2]; 2], known: bool) -> Result<Observed, String> {
+    let [first, second, all, crossed] = means(&scores)?;
     let value = |value: f64| Outcome {
         value: Some(value),
         error: None,
@@ -189,34 +211,35 @@ fn planted_observed(known: bool) -> Observed {
         message: Some("Ranks are out of step".into()),
     };
     let rank = |rejected: Option<&str>| Rank {
-        matched: [value(20.0), value(20.0)],
+        matched: [value(first), value(first)],
         rejected: rejected.map(String::from),
         steps: if known {
-            [value(20.0), value(55.0)]
+            [value(first), value(second)]
         } else {
             [refusal.clone(), refusal.clone()]
         },
-        compute: if known { value(37.5) } else { refusal.clone() },
+        compute: if known { value(all) } else { refusal.clone() },
         last: [
-            value(20.0),
-            if known { value(40.0) } else { refusal.clone() },
+            value(first),
+            if known { value(crossed) } else { refusal.clone() },
         ],
     };
-    Observed {
-        scores: [[10.0, 50.0], [30.0, 60.0]],
-        ranks: [rank(None), rank(Some("ValueError"))],
-    }
+    Ok(Observed { scores, ranks: [rank(None), rank(Some("ValueError"))] })
 }
 
 /// Plant each wrong result on a later release, and right results on a published one.
 /// Require each rejection and return how many we planted.
 pub(super) fn controls() -> Result<usize, String> {
     const LATER: &str = "0.9.7";
-    let (right, wrong) = (planted_observed(false), planted_observed(true));
-    if !verdict(LATER, &right)?.starts_with("PASS") {
+    let mut scores = [[0.0; 2]; 2];
+    for (score, pair) in scores.iter_mut().flatten().zip(FEATURES.iter().flatten()) {
+        *score = features::expected(*pair, true)?;
+    }
+    let (right, wrong) = (planted_observed(scores, false)?, planted_observed(scores, true)?);
+    if !verdict(true, LATER, &right)?.starts_with("PASS") {
         return Err("the right results did not pass".into());
     }
-    if !verdict(VERSION, &wrong)?.starts_with("KNOWN FAILURE") {
+    if !verdict(true, VERSION, &wrong)?.starts_with("KNOWN FAILURE") {
         return Err("the wrong results were not reported as a known failure".into());
     }
     let change = |change: &dyn Fn(&mut Observed)| {
@@ -224,7 +247,7 @@ pub(super) fn controls() -> Result<usize, String> {
         change(&mut seen);
         seen
     };
-    let planted = [
+    let mut planted = vec![
         (
             "wrong step means without an error",
             LATER,
@@ -290,8 +313,17 @@ pub(super) fn controls() -> Result<usize, String> {
             "rank 0 first step:",
         ),
     ];
+    for (name, score) in features::STUCK {
+        let stuck = planted_observed(FEATURES.map(|rank| rank.map(score)), false)?;
+        planted.push((name, LATER, stuck, "scores: the score is "));
+    }
+    // Only a record of our older clips can hold other scores.
+    let equal = change(&|seen| seen.scores = [[30.0; 2]; 2]);
+    if !verdict(false, LATER, &equal).is_err_and(|reason| reason.starts_with("scores: the means")) {
+        return Err("accepted scores that cannot show the pairing".into());
+    }
     for (name, version, seen, reason) in &planted {
-        match verdict(version, seen) {
+        match verdict(true, version, seen) {
             Ok(message) => return Err(format!("accepted {name}: {message}")),
             Err(message) if message.starts_with(*reason) => {}
             Err(message) => return Err(format!("{name} failed for another reason: {message}")),
@@ -306,6 +338,16 @@ mod tests {
 
     #[test]
     fn planted_mistakes_are_rejected() {
-        assert_eq!(controls().unwrap(), 10);
+        assert_eq!(controls().unwrap(), 12);
+    }
+
+    #[test]
+    fn we_still_read_older_records() {
+        assert_eq!(format!("{:x}", Sha256::digest(recipe_of(SAMPLES[1]))), "3383b723a21c9b4fc587a2f12e5ef277c450595bb445e783eb585d4db01a45ec");
+        let scores = [[10.0, 50.0], [30.0, 60.0]];
+        let (right, wrong) = [false, true].map(|known| planted_observed(scores, known).unwrap()).into();
+        assert!(verdict(false, "0.9.8", &right).unwrap().starts_with("PASS"));
+        assert!(verdict(false, VERSION, &wrong).unwrap().starts_with("KNOWN FAILURE"));
+        assert!(verdict(true, "0.9.8", &right).is_err());
     }
 }
