@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
-//! Questions that bugs in torchzimtohrli raised about torch2fmodel. See "Bugs found in
-//! torchzimtohrli that we also check here" in docs/reference-bugs.md.
+//! Questions that bugs in torchzimtohrli raised about torch2fmodel, and one that a bug in
+//! Google's `compare` raised. See "Bugs found in torchzimtohrli that we also check here" in
+//! docs/reference-bugs.md.
 //!
 //! The observer in the torch2fmodel repository makes each unusual call beside an ordinary
 //! one and reports both, with no verdict. We require that
@@ -14,10 +15,16 @@
 //!    The torchzimtohrli bug behind this question let a bad cotangent reach earlier frames of
 //!    the same lane. The observer reports one digest per lane, so we do not check that;
 //! 5. forward mode over a recorded backward pass gives the right derivative;
-//! 6. estimates sharing one reference score as they do alone, and no input changes;
+//! 6. estimates sharing one reference score as they do alone, and no input changes. Google's
+//!    `compare`, not torchzimtohrli, had the bug behind this question;
 //! 7. a very small degradation keeps the gradient of its raw score. The public score is clipped
 //!    at 100 and has a zero gradient there, which here means from 0.1 dB down; and
 //! 8. a low-precision default dtype does not round the metric's running sum.
+//!
+//! The score is a function of two features, AvgModDiff1B and ADBB. AvgModDiff1B is 0 until a clip
+//! has more than 24 active frames, and a feature of 0 hides every mistake in it. So we pin both
+//! features of each scored pair, work out the score from them, and refuse a pinned feature that
+//! hardly moves it.
 //!
 //! One bug is open: a metric copied inside `functionalize`, or its `state_dict()` taken there,
 //! holds arbitrary totals. PyTorch's own `deepcopy` of a tensor causes it. Arbitrary memory can
@@ -36,6 +43,7 @@ mod observation_input;
 mod records;
 
 use float_bits::float;
+use verify2fmodel::april_2020_raw;
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -64,9 +72,37 @@ const STATE: [(&str, &str, i64, bool); 9] = [
 const COTANGENTS: [&str; 5] = ["1", "nan", "inf", "-inf", "1e300"];
 /// A transform over the recorded backward pass, and whether a checkpoint surrounds the score.
 const RECORDED: [(&str, bool); 4] = [("jvp", false), ("jvp", true), ("jacfwd", false), ("jacfwd", true)];
-/// The sample where each lane's reference ends. Lanes leave the batch at different frames.
-const ENDS: [usize; 4] = [20480, 9000, 14000, 20480];
-const DECIBELS: [f64; 4] = [1.0, 0.1, 0.01, 0.001];
+/// The sample where each lane's reference ends. Lanes leave the batch at different frames, after
+/// 36, 28, 32 and 36 active ones.
+const ENDS: [usize; 4] = [36864, 28672, 32768, 36864];
+/// AvgModDiff1B and ADBB of one pair, as the published 0.9.8 wheel gave them on PyTorch 2.8.0,
+/// 2.14.1 and 2.16.0, each with AVX-512, AVX2 and scalar code. Only the last bits differed.
+type Features = (f64, f64);
+/// Of each lane with its own reference.
+const LANES: [Features; 4] = [
+    (7.61358635997345, 2.4258017453023113),
+    (7.54673818709334, 2.412779064219496),
+    (7.770052142487331, 2.4212919196765936),
+    (7.333880050329629, 2.4153507011042046),
+];
+/// Of each lane with the first lane's reference.
+const SHARED: [Features; 4] = [
+    (7.61358635997345, 2.4258017453023113),
+    (154.63131854194145, 2.896632016114127),
+    (158.0240643205273, 2.721065739533332),
+    (39.73323634480224, 2.4890110590859096),
+];
+/// How far we turn a clip down in decibels, its features, and whether ADBB counts there. ADBB is
+/// 0 when no change is detected, so only the first row can show a mistake in it.
+const SMALL: [(f64, Features, bool); 4] = [
+    (1.0, (0.4092567674939037, 2.1567176687346263), true),
+    (0.1, (0.041523660789426486, 0.0), false),
+    (0.01, (0.00754644998242, 0.0), false),
+    (0.001, (0.0061830578468974, 0.0), false),
+];
+/// Each feature must move its score by at least this much. A feature that is wrong by 0.01% then
+/// moves the score by about 100 times `SCORE_TOLERANCE`.
+const VISIBLE: f64 = 1e-3;
 const DTYPES: [&str; 4] = ["bfloat16", "float16", "float32", "float64"];
 const UPDATES: i64 = 24;
 const REFUSED: [&str; 6] = ["complex", "integer", "sample rate", "shape", "chunk", "channel"];
@@ -76,12 +112,10 @@ const HUGE: (usize, usize) = (4096, 1 << 18);
 const GROWTH: i64 = 256 * 1024;
 /// A silent pair scores 100, the top of the clipped scale.
 const SILENT_SCORE: f64 = 100.0;
-/// The ordinary raw scores of the four lanes, added up. The published 0.9.8 wheel gave these bits
-/// on PyTorch 2.8.0, 2.14.1 and 2.16.0, each with AVX-512, AVX2 and scalar code.
-const ORDINARY_TOTAL: f64 = 210.88405286205364;
-/// The largest absolute value in the gradient of that total. The same nine runs agreed to 3e-16
-/// of it. The digests of the whole gradient differ between them, so we cannot pin those.
-const ORDINARY_PEAK: f64 = 0.01185607524785258;
+/// The largest absolute value in the gradient of the ordinary total score. The runs that gave the
+/// features agreed to 3e-16 of it. The digests of the whole gradient differ between them, so we
+/// cannot pin those.
+const ORDINARY_PEAK: f64 = 3.215548172034501;
 /// For a score, or a sum of four. A score can move in its last bit, 7e-15, with its place in a
 /// batch, we suspect because PyTorch's vectorized power rounds the last few elements of an array
 /// differently. This allows over 10,000 times that. A window 1% too large moves the total by 0.12.
@@ -97,13 +131,34 @@ fn recipe() -> Vec<u8> {
         "schema": "scoring-context-recipe-v1", "seed": 0, "samples": ENDS[0], "ends": ENDS,
         "transforms": TRANSFORMS, "silent_samples": 2048,
         "state": STATE.map(|(transform, operation, ..)| [transform, operation]),
-        "cotangents": COTANGENTS, "recorded": RECORDED, "small_samples": 61440, "decibels": DECIBELS, "step": 1e-7,
+        "cotangents": COTANGENTS, "recorded": RECORDED, "small_samples": 61440, "decibels": SMALL.map(|row| row.0), "step": 1e-7,
         "dtypes": DTYPES, "updates": UPDATES, "refused": REFUSED,
         "huge_rows": HUGE.0, "huge_samples": HUGE.1,
     });
     let mut bytes = serde_json::to_vec(&recipe).unwrap();
     bytes.push(b'\n');
     bytes
+}
+
+/// The score that follows from pinned features. Fails when a feature that should count is so near
+/// 0 that the score would hide a mistake in it. Written so that a NaN fails.
+fn expected((modulation, adb): Features, adb_counts: bool) -> Result<f64> {
+    let score = |m, a| april_2020_raw(m, a).ok_or(format!("no score for features {m} and {a}"));
+    let right = score(modulation, adb)?;
+    for (name, without, counts) in
+        [("AvgModDiff1B", score(0.0, adb)?, true), ("ADBB", score(modulation, 0.0)?, adb_counts)]
+    {
+        let visible = (right - without).abs() >= VISIBLE;
+        if counts && !visible {
+            return Err(format!("{name} hardly moves the score, so mistakes in it would pass"));
+        }
+    }
+    Ok(right)
+}
+
+/// The raw scores of the four lanes, added up.
+fn ordinary_total() -> Result<f64> {
+    LANES.iter().map(|lane| expected(*lane, true)).sum()
 }
 
 /// Scores are the 16 hex digits of their binary64 encoding, and gradients are digests.
@@ -245,10 +300,10 @@ fn transforms(seen: &[Transformed]) -> Result<()> {
     let ordinary = &seen.first().ok_or("transforms: no rows")?.after;
     // This call follows the functionalize row, which may have left something wrong behind, so we
     // compare it with a pinned value. Written so that a NaN fails.
-    let score = float(&ordinary.score)?;
-    let pinned = (score - ORDINARY_TOTAL).abs() <= SCORE_TOLERANCE;
+    let (score, total) = (float(&ordinary.score)?, ordinary_total()?);
+    let pinned = (score - total).abs() <= SCORE_TOLERANCE;
     if !pinned {
-        return Err(format!("transforms: the ordinary total is {score}, not {ORDINARY_TOTAL}"));
+        return Err(format!("transforms: the ordinary total is {score}, not {total}"));
     }
     for (name, row) in rows("transforms", &TRANSFORMS, seen, |w, s| *w == s.transform)? {
         if row.after != *ordinary {
@@ -339,6 +394,12 @@ fn shared(seen: &Shared) -> Result<()> {
     if alone.iter().skip(1).any(|score| close(*score, alone[0])) {
         return Err("shared: equal scores cannot show a mixed-up lane".into());
     }
+    for (lane, (features, score)) in SHARED.iter().zip(&alone).enumerate() {
+        let right = expected(*features, true)?;
+        if !close(*score, right) {
+            return Err(format!("shared: estimate {lane} scores {score} alone, not {right}"));
+        }
+    }
     if seen.before.len() != 2 || seen.before != seen.after {
         return Err("shared: scoring changed an input".into());
     }
@@ -346,23 +407,31 @@ fn shared(seen: &Shared) -> Result<()> {
 }
 
 fn small(seen: &[Small]) -> Result<()> {
-    for (decibels, row) in rows("small", &DECIBELS, seen, |w, s| *w == s.decibels)? {
-        let slope = float(&row.slope)?;
-        let difference = (float(&row.above)? - float(&row.below)?) / (2.0 * float(&row.step)?);
+    for ((decibels, features, adb_counts), row) in rows("small", &SMALL, seen, |w, s| w.0 == s.decibels)? {
+        let (slope, above, below) = (float(&row.slope)?, float(&row.above)?, float(&row.below)?);
+        let difference = (above - below) / (2.0 * float(&row.step)?);
         // Written so that a NaN fails.
         let agrees = (slope - difference).abs() <= SLOPE_TOLERANCE * difference.abs();
         if !(agrees && difference.is_finite() && difference != 0.0) {
             return Err(format!("small {decibels} dB: slope {slope}, central difference {difference}"));
+        }
+        let (score, right) = ((above + below) / 2.0, expected(*features, *adb_counts)?);
+        let pinned = (score - right).abs() <= SCORE_TOLERANCE;
+        if !pinned {
+            return Err(format!("small {decibels} dB: the score is {score}, not {right}"));
         }
     }
     Ok(())
 }
 
 fn dtypes(seen: &[Dtype]) -> Result<()> {
+    // The metric scores the first lane. Its raw score lies between 0 and 100, so it is not clipped.
+    let right = expected(LANES[0], true)?;
     for (name, row) in rows("dtypes", &DTYPES, seen, |w, s| *w == s.dtype)? {
         let (mean, score) = (float(&row.mean)?, float(&row.score)?);
-        if !(score > 1.0 && score < 99.0) {
-            return Err(format!("dtypes {name}: the score {score} is clipped or nearly so"));
+        let pinned = (score - right).abs() <= SCORE_TOLERANCE;
+        if !pinned {
+            return Err(format!("dtypes {name}: the score is {score}, not {right}"));
         }
         let close = (mean - score).abs() <= 1e-12 * score;
         if row.sum_dtype != "torch.float64" || row.total != UPDATES || !close {
@@ -386,9 +455,58 @@ fn verdict(open: bool, seen: &Observed) -> Result<bool> {
     Ok(showed)
 }
 
+/// The score of a pair when one feature is stuck at 0.
+fn without_modulation((_, adb): Features) -> f64 {
+    april_2020_raw(0.0, adb).unwrap()
+}
+
+fn without_adb((modulation, _): Features) -> f64 {
+    april_2020_raw(modulation, 0.0).unwrap()
+}
+
+/// Give one wrong ordinary total everywhere, as a mistake that every call shares would.
+fn plant_total(seen: &mut Observed, total: f64) {
+    for row in &mut seen.transforms {
+        row.after.score = float_bits::hex(total);
+        if let Some(inside) = &mut row.seen {
+            inside.score = row.after.score.clone();
+        }
+    }
+}
+
+fn plant_peak(seen: &mut Observed, peak: f64) {
+    for row in &mut seen.recorded {
+        row.peak = float_bits::hex(peak);
+    }
+}
+
+fn plant_shared(seen: &mut Observed, score: fn(Features) -> f64) {
+    let words = SHARED.map(|features| float_bits::hex(score(features)));
+    seen.shared.alone = words.to_vec();
+    seen.shared.together = words.to_vec();
+    seen.shared.reversed = words.iter().rev().cloned().collect();
+}
+
+/// Move both scores of the first small row and keep their difference.
+fn plant_small(seen: &mut Observed, score: fn(Features) -> f64) {
+    let (_, features, _) = SMALL[0];
+    let shift = score(features) - april_2020_raw(features.0, features.1).unwrap();
+    let row = &mut seen.small[0];
+    for word in [&mut row.above, &mut row.below] {
+        *word = float_bits::hex(float(word).unwrap() + shift);
+    }
+}
+
+fn plant_dtypes(seen: &mut Observed, score: fn(Features) -> f64) {
+    for row in &mut seen.dtypes {
+        row.score = float_bits::hex(score(LANES[0]));
+        row.mean = row.score.clone();
+    }
+}
+
 /// Mistakes to plant in an accepted observation: a name, how the rejection starts, and the change.
 type Mistake = (&'static str, &'static str, fn(&mut Observed));
-const MISTAKES: [Mistake; 24] = [
+const MISTAKES: [Mistake; 34] = [
     ("an accepted sample rate", "refused sample rate", |o| o.refused[2].error = None),
     ("a view copied before its refusal", "refused complex", |o| o.refused[0].growth = 4 << 20),
     ("a wrong score inside jvp", "transforms jvp", |o| {
@@ -407,12 +525,13 @@ const MISTAKES: [Mistake; 24] = [
     }),
     // The total that we measured with a window 1% too large.
     ("a window that functionalize left 1% too large", "transforms: the ordinary total", |o| {
-        for row in &mut o.transforms {
-            row.after.score = float_bits::hex(210.7633487060217);
-            if let Some(seen) = &mut row.seen {
-                seen.score = row.after.score.clone();
-            }
-        }
+        plant_total(o, 186.6972991244657);
+    }),
+    ("AvgModDiff1B stuck at 0 in every lane", "transforms: the ordinary total", |o| {
+        plant_total(o, LANES.map(without_modulation).iter().sum());
+    }),
+    ("ADBB stuck at 0 in every lane", "transforms: the ordinary total", |o| {
+        plant_total(o, LANES.map(without_adb).iter().sum());
     }),
     ("tables that a transform left broken", "transforms grad", |o| {
         o.transforms[1].after.gradient = "other".into();
@@ -434,20 +553,33 @@ const MISTAKES: [Mistake; 24] = [
         o.recorded[0].difference = None;
     }),
     ("an ordinary gradient 1% too large", "recorded: the ordinary gradient", |o| {
-        for row in &mut o.recorded {
-            row.peak = float_bits::hex(float(&row.peak).unwrap() * 1.01);
-        }
+        plant_peak(o, 1.01 * ORDINARY_PEAK);
     }),
+    // The next two are peaks that we measured with one feature detached.
+    ("no gradient through AvgModDiff1B", "recorded: the ordinary gradient", |o| {
+        plant_peak(o, 0.0034778484185890852);
+    }),
+    ("no gradient through ADBB", "recorded: the ordinary gradient", |o| plant_peak(o, 3.216555992717984)),
     ("a zero derivative inside a checkpoint", "recorded jacfwd, checkpoint true", |o| {
         o.recorded[3].difference = Some(o.recorded[3].peak.clone());
     }),
     ("a score that depends on its batch", "shared: a score", |o| o.shared.together.swap(0, 1)),
+    ("AvgModDiff1B stuck at 0 with a shared reference", "shared: estimate 0", |o| {
+        plant_shared(o, without_modulation);
+    }),
+    ("ADBB stuck at 0 with a shared reference", "shared: estimate 0", |o| plant_shared(o, without_adb)),
     ("an input changed in place", "shared: scoring", |o| o.shared.after[1] = "changed".into()),
     ("a zero gradient at 0.01 dB", "small 0.01", |o| o.small[2].slope = float_bits::hex(0.0)),
     ("a gradient 0.01% too large at 0.001 dB", "small 0.001", |o| {
         o.small[3].slope = float_bits::hex(float(&o.small[3].slope).unwrap() * 1.0001);
     }),
     ("a NaN gradient at 1 dB", "small 1 ", |o| o.small[0].slope = float_bits::hex(f64::NAN)),
+    ("AvgModDiff1B stuck at 0 at 1 dB", "small 1 dB: the score", |o| plant_small(o, without_modulation)),
+    ("ADBB stuck at 0 at 1 dB", "small 1 dB: the score", |o| plant_small(o, without_adb)),
+    ("AvgModDiff1B stuck at 0 in the metric", "dtypes bfloat16: the score", |o| {
+        plant_dtypes(o, without_modulation);
+    }),
+    ("ADBB stuck at 0 in the metric", "dtypes bfloat16: the score", |o| plant_dtypes(o, without_adb)),
     ("a sum held in bfloat16", "dtypes bfloat16", |o| o.dtypes[0].sum_dtype = "torch.bfloat16".into()),
     ("a sum rounded to float16", "dtypes float16", |o| {
         o.dtypes[1].mean = float_bits::hex(float(&o.dtypes[1].score).unwrap() * 1.0001);
@@ -540,8 +672,9 @@ mod tests {
 
     fn right() -> Observed {
         let hex = float_bits::hex;
-        let ordinary = Scored { score: hex(ORDINARY_TOTAL), gradient: "g".into() };
-        let scores: Vec<_> = (1..=ENDS.len()).map(|n| hex(n as f64)).collect();
+        let ordinary = Scored { score: hex(ordinary_total().unwrap()), gradient: "g".into() };
+        let scores = SHARED.map(|features| hex(expected(features, true).unwrap())).to_vec();
+        let metric = hex(expected(LANES[0], true).unwrap());
         let digests = vec!["estimates".to_owned(), "reference".to_owned()];
         Observed {
             refused: REFUSED
@@ -594,15 +727,19 @@ mod tests {
                 before: digests.clone(),
                 after: digests,
             },
-            small: DECIBELS
-                .map(|decibels| Small {
-                    decibels, step: hex(0.5), slope: hex(3.0), above: hex(4.0), below: hex(1.0),
+            small: SMALL
+                .map(|(decibels, features, adb_counts)| {
+                    let score = expected(features, adb_counts).unwrap();
+                    Small {
+                        decibels, step: hex(0.5), slope: hex(3.0),
+                        above: hex(score + 1.5), below: hex(score - 1.5),
+                    }
                 })
                 .into(),
             dtypes: DTYPES
                 .map(|name| Dtype {
                     dtype: name.into(), sum_dtype: "torch.float64".into(), total: UPDATES,
-                    mean: hex(40.0), score: hex(40.0),
+                    mean: metric.clone(), score: metric.clone(),
                 })
                 .into(),
         }
@@ -638,21 +775,21 @@ mod tests {
 
     #[test]
     fn every_planted_mistake_is_rejected() {
-        assert_eq!(plant(false, &right()).unwrap(), 26);
+        assert_eq!(plant(false, &right()).unwrap(), 36);
         // Neither, one or both copies on a listed wheel can happen to be right.
         let mut one = open();
         one.state[8] = right().state[8].clone();
         for seen in [open(), one, right()] {
-            assert_eq!(plant(true, &seen).unwrap(), 26);
+            assert_eq!(plant(true, &seen).unwrap(), 36);
         }
     }
 
     #[test]
     fn an_ordinary_call_must_reach_the_pinned_score_and_gradient() {
-        for (error, accepted) in [(1e-14, true), (1e-8, false), (f64::NAN, false)] {
+        for (error, accepted) in [(3e-14, true), (1e-8, false), (f64::NAN, false)] {
             let mut seen = right();
             for row in &mut seen.transforms {
-                row.after.score = float_bits::hex(ORDINARY_TOTAL + error);
+                row.after.score = float_bits::hex(ordinary_total().unwrap() + error);
                 row.seen = row.seen.as_ref().map(|_| row.after.clone());
             }
             assert_eq!(verdict(false, &seen).is_ok(), accepted, "score, {error}");
@@ -663,10 +800,26 @@ mod tests {
     }
 
     #[test]
+    fn a_feature_that_hides_its_mistakes_is_refused() {
+        // Our earlier clips had at most 20 active frames, so their AvgModDiff1B was 0.
+        for hidden in [(0.0, 2.429084941426913), (1e-6, 2.4), (7.6, 0.0), (7.6, 1e-6), (f64::NAN, 2.4)] {
+            assert!(expected(hidden, true).is_err(), "{hidden:?}");
+        }
+        assert!(expected((0.0, 0.0), false).is_err());
+        // The score follows both features where both count.
+        for lane in LANES.into_iter().chain(SHARED).chain([SMALL[0].1]) {
+            let right = expected(lane, true).unwrap();
+            for wrong in [(lane.0 * 1.0001, lane.1), (lane.0, lane.1 * 1.0001)] {
+                assert!((expected(wrong, true).unwrap() - right).abs() > 10.0 * SCORE_TOLERANCE);
+            }
+        }
+    }
+
+    #[test]
     fn a_batch_may_move_only_the_last_bits_of_a_score() {
         for (shift, accepted) in [(7.2e-15, true), (1e-6, false), (f64::NAN, false)] {
             let mut seen = right();
-            seen.shared.together[2] = float_bits::hex(3.0 + shift);
+            seen.shared.together[2] = float_bits::hex(float(&seen.shared.together[2]).unwrap() + shift);
             assert_eq!(verdict(false, &seen).is_ok(), accepted, "{shift}");
         }
     }
