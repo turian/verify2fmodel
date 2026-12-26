@@ -156,8 +156,17 @@ fn gradients(entry: &Value, failed: bool, version: &str) -> Result<(), String> {
             if !matches {
                 return Err("sustained gradient failure witness changed".into());
             }
-        } else if g["branch_changes"] != json!({}) {
-            return Err(format!("{fixture} branch changes"));
+        } else {
+            // The probe still reports a sign that rounding decides. On the sustained signal
+            // the tie rule gives these two fields a zero derivative, so a changed sign is no
+            // failure there. The gradient itself must agree, which we check above.
+            let tied: &[&str] = if i == 0 { &["envelope change", "modulation difference"] } else { &[] };
+            if !g["branch_changes"]
+                .as_object()
+                .is_some_and(|changes| changes.keys().all(|field| tied.contains(&field.as_str())))
+            {
+                return Err(format!("{fixture} branch changes"));
+            }
         }
     }
     Ok(())
@@ -525,6 +534,61 @@ fn a_later_release_needs_its_own_isolation_run() {
         changed["modal_sweep"][row]["gradients"][0]["raw"]["failed"] = json!(count);
         let error = check(&changed, &manifest).unwrap_err();
         assert!(error.contains("failure witness changed"), "{row}: {error}");
+    }
+}
+
+/// A later release can pass when every device agrees with the CPU. Tied signs may still
+/// differ on the sustained signal, but no gradient, detector sign or other branch may.
+#[test]
+fn a_later_release_can_pass_with_tied_signs() {
+    let mut gpu = super::json(include_str!("../results/torch2fmodel/0.9.6/cuda.json")).unwrap();
+    let mut manifest =
+        super::json(include_str!("../results/torch2fmodel/0.9.6/qualification.json")).unwrap();
+    let wheel = "torch2fmodel-0.9.8-py3-none-any.whl";
+    manifest["version"] = json!("0.9.8");
+    manifest["source_sha"] = json!("b".repeat(40));
+    manifest["artifacts"][wheel] = json!({"sha256": "a".repeat(64)});
+    let frames = |case| super::expected_frozen_frames(case).unwrap();
+    for row in gpu["modal_sweep"].as_array_mut().unwrap() {
+        row["runtime"]["wheel"] = json!(wheel);
+        row["runtime"]["version"] = json!("0.9.8");
+        row["runtime"]["commit"] = json!("b".repeat(40));
+        row["runtime"]["sha256"] = json!("a".repeat(64));
+        row["verdict"] = json!("PASS");
+        row["exit_status"] = json!(0);
+        row["first_divergence"] = Value::Null;
+        row["frozen_challenge"] = json!({
+            "cases_passed": ["A", "B", "C", "D", "E"], "cases_failed": [],
+            "retained_frames_passed": {"A": frames("A"), "B": frames("B"), "C": frames("C"),
+                "D": frames("D"), "E": frames("E")}
+        });
+        let sustained = &mut row["gradients"][0];
+        sustained["full_gradient_trial"] = json!("PASS");
+        sustained["raw"]["failed"] = json!(0);
+        sustained["raw"]["batch"] = sustained["raw"]["scalar"].clone();
+        sustained["raw"]["max_abs"] = json!(0.0);
+        assert!(sustained["branch_changes"]["modulation difference"].is_object());
+    }
+    add_ordinary_calls(&mut gpu);
+    gpu["runtime"] = gpu["modal_sweep"][2]["runtime"].clone();
+    gpu["qualification"] = gpu["modal_sweep"][2].clone();
+    gpu["qualification"].as_object_mut().unwrap().remove("runtime");
+    gpu["multi_gpu_smoke"] = isolation_receipt(&manifest);
+    assert_eq!(check(&gpu, &manifest), Ok(0));
+
+    for (field, value, reason) in [
+        ("/gradients/0/raw/failed", json!(1), "gradient bound or count"),
+        ("/gradients/0/branch_changes/signed dB", json!({"count": 1}), "sustained branch changes"),
+        ("/gradients/1/branch_changes/envelope change", json!({"count": 1}), "asymmetric branch changes"),
+        ("/verdict", json!("FAIL"), "frozen failure witness changed"),
+    ] {
+        let mut changed = gpu.clone();
+        let (parent, key) = field.rsplit_once('/').unwrap();
+        // Row 0 is the T4, which the A100 summary does not repeat.
+        let row = &mut changed["modal_sweep"][0];
+        *row.pointer_mut(parent).unwrap().as_object_mut().unwrap().entry(key).or_insert(Value::Null) = value;
+        let error = check(&changed, &manifest).unwrap_err();
+        assert!(error.contains(reason), "{field}: {error}");
     }
 }
 

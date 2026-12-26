@@ -28,6 +28,7 @@ on:
       - verification/draft_export_first.rs
       - verification/selective_checkpoint_first.rs
       - verification/selective_checkpoint_metric.rs
+      - verification/tie_gradients.rs
       - verification/draft_export_gradient.rs
       - verification/waveform_invariants.rs
       - src/calibration.rs
@@ -118,7 +119,7 @@ jobs:
           rustc --version --verbose | grep -Fx "release: $rust"
       - name: Build the claim binaries
         working-directory: verifier
-        run: cargo build --locked --bin detection-autograd-claims --bin metric-state-claims --bin waveform-gradient-claims --bin exact-model-claims --bin later-derivative-claims --bin draft-export-first-claims --bin draft-export-gradient-claims --bin selective-checkpoint-first-claims --bin selective-checkpoint-metric-claims --bin invariant-claims --bin traced-scoring-claims --bin toolchains
+        run: cargo build --locked --bin detection-autograd-claims --bin metric-state-claims --bin waveform-gradient-claims --bin exact-model-claims --bin later-derivative-claims --bin draft-export-first-claims --bin draft-export-gradient-claims --bin selective-checkpoint-first-claims --bin selective-checkpoint-metric-claims --bin tie-gradient-claims --bin invariant-claims --bin traced-scoring-claims --bin toolchains
       - name: Run planted negative controls for all claim binaries
         working-directory: verifier
         run: >-
@@ -569,6 +570,25 @@ jobs:
           "$verifier" inputs |
           env/bin/python -IB "$observer" --wheel "$wheel" |
           "$verifier" check "$wheel" "$observer"
+      - name: Get the separately pinned tie observer and the torch2fmodel source with the tie rule
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: turian/torch2fmodel
+          ref: 92bf57f0684ea207ed39771025e8a9d876767381
+          path: tie-product
+          persist-credentials: false
+      - name: Replay gradients that rounding chooses, a known failure in 0.9.6
+        working-directory: ${{ runner.temp }}
+        env:
+          TORCH2FMODEL_EXPECTED_VERSION: "0.9.6"
+        run: >-
+          set -o pipefail &&
+          wheel="wheel/torch2fmodel-0.9.6-py3-none-any.whl" &&
+          observer="$GITHUB_WORKSPACE/tie-product/experiments/verification/tie_gradients.py" &&
+          verifier="$GITHUB_WORKSPACE/verifier/target/debug/tie-gradient-claims" &&
+          "$verifier" inputs |
+          env/bin/python -IB "$observer" --wheel "$wheel" |
+          "$verifier" check "$wheel" "$observer"
       - name: Get the separately pinned draft_export gradient observer
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -730,6 +750,22 @@ jobs:
           uv pip install --python env/bin/python --no-deps --no-index --reinstall "$wheel" &&
           observer="$GITHUB_WORKSPACE/draft-export-gradient-observer/experiments/verification/draft_export_gradient.py" &&
           verifier="$GITHUB_WORKSPACE/verifier/target/debug/draft-export-gradient-claims" &&
+          "$verifier" inputs |
+          env/bin/python -IB "$observer" --wheel "$wheel" |
+          "$verifier" check "$wheel" "$observer"
+      # When a release includes this fix, replace this development build with its wheel.
+      - name: Require the same gradient under rounding from the fixed development wheel
+        working-directory: ${{ runner.temp }}
+        env:
+          TORCH2FMODEL_EXPECTED_VERSION: "0.9.7"
+        run: >-
+          set -o pipefail &&
+          (cd "$GITHUB_WORKSPACE/tie-product" && uv build --no-sources --wheel --out-dir "$RUNNER_TEMP/tie") &&
+          wheel="tie/torch2fmodel-0.9.7-py3-none-any.whl" &&
+          echo "695f0a21ca96128fd974b71de19e3ba3ae02eec047b7322f35298d3902a9160b  $wheel" | sha256sum --strict --check &&
+          uv pip install --python env/bin/python --no-deps --no-index --reinstall "$wheel" &&
+          observer="$GITHUB_WORKSPACE/tie-product/experiments/verification/tie_gradients.py" &&
+          verifier="$GITHUB_WORKSPACE/verifier/target/debug/tie-gradient-claims" &&
           "$verifier" inputs |
           env/bin/python -IB "$observer" --wheel "$wheel" |
           "$verifier" check "$wheel" "$observer"

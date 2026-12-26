@@ -159,6 +159,15 @@ rational numbers in [`GradientBranch`](../formal/lean/Model.lean).
   values. Applying the correction to the reference gives a difference of
   −2⁻⁵⁵ after rounding.
 
+torch2fmodel now [treats two values as tied](reference-bugs.md#torch2fmodel-lets-rounding-choose-a-gradient)
+when they differ by at most 2⁻⁴⁰ of their size. We ask how large that cut must be.
+In `GradientBranch.tie_rule` we prove that two devices never choose opposite slopes
+exactly when the cut is at least their error. We have no general bound on that error.
+Noise of two rounding units in every power value moved the compared differences by at
+most 1.0 × 10⁻¹⁴, about 90 times below the cut. Replacing the FFT by another accurate
+one moved a difference of one tone by 232 rounding units, about 18 times below it. On loud
+high tones it moved some differences by more than the cut, but those were far from a tie.
+
 These examples establish neither a general error bound for rearranged
 expressions nor a unique derivative at an absolute-value kink. We do not
 model FFT rounding or certify an end-to-end gradient on either device.

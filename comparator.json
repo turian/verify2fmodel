@@ -80,7 +80,8 @@
     "ScoreDistance.symmetric_quadratic_form",
     "GradientBranch.spectral_power",
     "GradientBranch.temporal_gap",
-    "GradientBranch.modulation_difference"
+    "GradientBranch.modulation_difference",
+    "GradientBranch.tie_rule"
   ],
   "permitted_axioms": [
     "propext",

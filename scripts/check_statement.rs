@@ -280,7 +280,7 @@ fn weaker_weighted_mean(source: &str) -> Result<String> {
 }
 
 // Each assumption restricts the input domain and leaves the proof valid.
-const NUMERICAL_CONTROLS: [(&str, &str, &str); 10] = [
+const NUMERICAL_CONTROLS: [(&str, &str, &str); 11] = [
     ("Verification.full_clip_schedule", "(samples frame : Nat)", " (_complete : samples % 1024 = 0)"),
     ("Verification.frame_displacement", "(hist paper upper : Nat)", " (_equal : hist = paper)"),
     ("Verification.detection_margin", "(exactValue binary error half : Int)", " (_exact : error = 0)"),
@@ -291,6 +291,7 @@ const NUMERICAL_CONTROLS: [(&str, &str, &str); 10] = [
     ("GradientBranch.spectral_power", "(ar ai br bi u v : Rat)", " (_real : ai = 0)"),
     ("GradientBranch.temporal_gap", "(r f previous current : Rat)", " (_same : previous = current)"),
     ("GradientBranch.modulation_difference", "(k c d x y : Rat)", " (_same : c = d)"),
+    ("GradientBranch.tie_rule", "theorem tie_rule (cut error : Rat)", " (_exact : error = 0)"),
 ];
 
 fn weaker_polarity(source: &str) -> Result<String> {
@@ -542,7 +543,7 @@ fn run_lanes(lanes: &[&(dyn Fn() -> Result + Sync)]) -> Result {
     })
 }
 
-const PHASES: usize = 26;
+const PHASES: usize = 27;
 
 fn check(work: &Path) -> Result {
     let [original, bound, mutated] =
@@ -601,7 +602,7 @@ fn check(work: &Path) -> Result {
         return Err(format!("expected {PHASES} completed Lean phases, got {finished}").into());
     }
     println!(
-        "We rejected twenty-three weaker statements and the unapproved axiom, then rechecked the originals."
+        "We rejected twenty-four weaker statements and the unapproved axiom, then rechecked the originals."
     );
     Ok(())
 }
