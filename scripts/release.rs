@@ -761,13 +761,14 @@ fn predates_ordinary_call(version: &str) -> bool {
 /// The probe observes decisions by replacing stages of the scorer. `ordinary_call`
 /// compares one call with nothing replaced, and on CUDA its asymmetric rows also
 /// cut the state between tiles and count the gradient errors that this causes.
-/// https://github.com/turian/torch2fmodel/blob/86660056d37c7fd16ca0481d51e7c532dec83378/experiments/batch/probe_gradients.py
+/// Both comparisons cover the raw score and each feature.
+/// https://github.com/turian/torch2fmodel/blob/17aa34191aa67fa0516f4dd1eb80c5671df5779a/experiments/batch/probe_gradients.py
 fn ordinary_call(label: &str, value: &Value, fixture: &str) -> Result<Value, String> {
     let label = format!("{label}.ordinary_call");
     let detached = fixture == "asymmetric";
     let obj = value
         .as_object()
-        .filter(|o| o.len() == 2 + usize::from(detached))
+        .filter(|o| o.len() == 3 + 2 * usize::from(detached))
         .ok_or_else(|| format!("{label}: missing or unexpected fields"))?;
     if obj.get("score_equal") != Some(&Value::Bool(true)) {
         return Err(format!("{label}.score_equal: expected true"));
@@ -775,14 +776,35 @@ fn ordinary_call(label: &str, value: &Value, fixture: &str) -> Result<Value, Str
     let gradient = obj.get("gradient").cloned().unwrap_or(Value::Null);
     let gradient = worker_component(&format!("{label}.gradient"), gradient)?;
     validate_gradient_component(&format!("{label}.gradient"), &gradient, true)?;
-    let mut compact = json!({"score_equal": true, "gradient": gradient});
+    let features = |key: &str| {
+        obj.get(key)
+            .and_then(Value::as_object)
+            .filter(|o| o.len() == 2 && o.contains_key("AvgModDiff1B") && o.contains_key("ADBB"))
+            .ok_or_else(|| format!("{label}.{key}: expected AvgModDiff1B and ADBB"))
+    };
+    let mut feature_gradients = json!({});
+    for (name, value) in features("feature_gradients")? {
+        let label = format!("{label}.feature_gradients.{name}");
+        let component = worker_component(&label, value.clone())?;
+        validate_gradient_component(&label, &component, true)?;
+        feature_gradients[name] = component;
+    }
+    let mut compact = json!({
+        "score_equal": true, "gradient": gradient, "feature_gradients": feature_gradients
+    });
     if detached {
-        let failures = obj
-            .get("detached_carry_failures")
-            .and_then(Value::as_u64)
-            .filter(|&n| n > 0)
-            .ok_or_else(|| format!("{label}.detached_carry_failures: expected a positive count"))?;
-        compact["detached_carry_failures"] = json!(failures);
+        let positive = |key: &str, value: Option<&Value>| {
+            value
+                .and_then(Value::as_u64)
+                .filter(|&n| n > 0)
+                .ok_or_else(|| format!("{label}.{key}: expected a positive count"))
+        };
+        let key = "detached_carry_failures";
+        compact[key] = json!(positive(key, obj.get(key))?);
+        let key = "detached_carry_feature_failures";
+        for (name, value) in features(key)? {
+            compact[key][name] = json!(positive(&format!("{key}.{name}"), Some(value))?);
+        }
     }
     Ok(compact)
 }
@@ -1496,6 +1518,7 @@ mod tests {
         check_candidate("0.9.4");
         check_candidate("0.9.5");
         check_candidate("0.9.6");
+        check_candidate("0.9.7");
     }
 
     fn check_candidate(version: &str) {
@@ -1747,7 +1770,7 @@ mod tests {
                 assert_eq!(gpu["multi_gpu_smoke"]["wheel_sha256"], hashes[wheel]);
                 (234, 37)
             }
-            "0.9.5" | "0.9.6" => {
+            "0.9.5" | "0.9.6" | "0.9.7" => {
                 // The worker reports its Octave version and the staged decoder banner.
                 assert_eq!(study["runtime"]["octave"], "GNU Octave, version 9.4.0");
                 assert_eq!(
@@ -1761,10 +1784,28 @@ mod tests {
                 assert_eq!(replay["schema_version"], 2);
                 assert_eq!(
                     replay["observer_sha"],
-                    "1be924f9123d69a8c0b8a310e7c750f53eb7ef38"
+                    if version == "0.9.7" {
+                        "9e9c095ec128376321f7df752b5a6d07e679cd75"
+                    } else {
+                        "1be924f9123d69a8c0b8a310e7c750f53eb7ef38"
+                    }
                 );
                 assert_eq!(gpu["runtime"]["commit"], manifest["source_sha"]);
-                if version == "0.9.6" {
+                if version == "0.9.7" {
+                    // The byte-exact record above covers all eight attachments.
+                    assert_eq!(
+                        digest("record.sha256"),
+                        "c10298f8b51c85b316e3aaab5456694e5228ec72454ae28ac006d52b3009b8b0"
+                    );
+                    assert_eq!(
+                        manifest["verifier"]["revision"],
+                        "8b40b2f47db2df2bf4155c840cee549523fccb1d"
+                    );
+                    assert_eq!(
+                        replay["gate_sha256"],
+                        "4951b88f1b4d388a278f25bd8c2fffbf16a0ae90332a4b3a92d41d7da3e00f0e"
+                    );
+                } else if version == "0.9.6" {
                     // The byte-exact record above covers all eight attachments.
                     assert_eq!(
                         digest("record.sha256"),
@@ -1825,10 +1866,10 @@ mod tests {
                 }
                 assert_eq!(gpu["multi_gpu_smoke"]["verdict"], "PASS");
                 assert_eq!(gpu["multi_gpu_smoke"]["wheel_sha256"], hashes[wheel]);
-                if version == "0.9.6" {
-                    (335, 41)
-                } else {
-                    (317, 35)
+                match version {
+                    "0.9.7" => (506, 46),
+                    "0.9.6" => (335, 41),
+                    _ => (317, 35),
                 }
             }
             _ => panic!("unexpected candidate version {version}"),
@@ -1881,6 +1922,17 @@ mod tests {
                 assert_eq!(row["total_tests"], 282);
                 assert_eq!(row["skipped"], expected_skipped);
                 assert_eq!(row["expected_failures"], 3);
+            } else if version == "0.9.7" {
+                let (passed, skipped, base_skipped) = match py {
+                    "3.15.0" => (506, 55, 125),
+                    "3.14.0" => (511, 50, 120),
+                    _ => (513, 48, 118),
+                };
+                assert_eq!(row["tests"], passed);
+                assert_eq!(row["total_tests"], 564);
+                assert_eq!(row["skipped"], skipped);
+                assert_eq!(row["base_skipped"], base_skipped);
+                assert_eq!(row["expected_failures"], 3);
             } else if version == "0.9.6" {
                 let newest = py == "3.15.0";
                 assert_eq!(row["tests"], if newest { 335 } else { 336 });
@@ -1899,7 +1951,7 @@ mod tests {
                 assert_eq!(row["tests"], tests.len());
             }
             assert_eq!(row["examples"], examples);
-            assert_eq!(row["modules"], 15);
+            assert_eq!(row["modules"], if version == "0.9.7" { 17 } else { 15 });
             assert_eq!(row["checkout_rejected_and_restored"], true);
         }
         environments.sort_unstable();
@@ -1910,7 +1962,7 @@ mod tests {
             ("3.13.9", "2.13.0+cpu"),
             ("3.14.0", "2.13.0+cpu"),
         ];
-        if version == "0.9.6" {
+        if matches!(version, "0.9.6" | "0.9.7") {
             expected.push(("3.13.18", "2.14.1+cpu"));
             expected.push(("3.15.0", "2.15.0+cpu"));
         } else {
@@ -1923,7 +1975,7 @@ mod tests {
         assert_eq!(replay["profile"], "mcgill-v1r0-basic");
         assert_eq!(study["profile"], "mcgill-v1r0-basic");
         // ODAQ records the historical product checkout. The workflow pins the observer.
-        let historical = if matches!(version, "0.9.5" | "0.9.6") {
+        let historical = if matches!(version, "0.9.5" | "0.9.6" | "0.9.7") {
             "f22e46423100923636dc121b35275674caaffcab"
         } else {
             "491f4d35d0210c5cdd0daead2003980547bd8a46"
@@ -2712,11 +2764,13 @@ mod tests {
                     return format!("{line}\n");
                 }
                 let detached = if line.contains(r#""fixture": "asymmetric""#) {
-                    r#","detached_carry_failures":7"#
+                    r#","detached_carry_failures":7,"detached_carry_feature_failures":{"AvgModDiff1B":8,"ADBB":9}"#
                 } else {
                     ""
                 };
-                let call = format!(r#"{{"score_equal":true,"gradient":{component}{detached}}}"#);
+                let call = format!(
+                    r#"{{"score_equal":true,"gradient":{component},"feature_gradients":{{"AvgModDiff1B":{component},"ADBB":{component}}}{detached}}}"#
+                );
                 format!("{}, \"ordinary_call\": {call}}}\n", line.strip_suffix('}').unwrap())
             })
             .collect();
@@ -2732,13 +2786,23 @@ mod tests {
             assert_eq!(row["ordinary_call"]["score_equal"], true);
         }
         apply("0.9.5", old).unwrap();
-        for bad in [old.to_owned(), current.replacen(r#","detached_carry_failures":7"#, "", 1)] {
+        for bad in [
+            old.to_owned(),
+            current.replacen(r#","detached_carry_failures":7"#, "", 1),
+            current.replacen(r#","detached_carry_feature_failures":{"AvgModDiff1B":8,"ADBB":9}"#, "", 1),
+            current.replacen(r#""feature_gradients""#, r#""features""#, 1),
+        ] {
             assert!(apply("1.0.0", &bad).unwrap_err().contains("ordinary_call"));
         }
         for (from, to, reason) in [
             (r#""score_equal":true"#, r#""score_equal":false"#, "score_equal"),
             (r#"{"failed":0"#, r#"{"failed":3"#, "expected 0 failed"),
             (r#""detached_carry_failures":7"#, r#""detached_carry_failures":0"#, "positive count"),
+            (r#""AvgModDiff1B":8"#, r#""AvgModDiff1B":0"#, "AvgModDiff1B: expected a positive count"),
+            (r#""ADBB":9"#, r#""ADBB":0"#, "ADBB: expected a positive count"),
+            (r#""feature_gradients":{"AvgModDiff1B":{"failed":0"#, r#""feature_gradients":{"AvgModDiff1B":{"failed":3"#, "AvgModDiff1B.failed: expected 0"),
+            (r#""ADBB":{"failed":0,"max_abs":0.0,"index":[0,0],"scalar":0.0,"batch":0.0,"peak_scalar""#, r#""ADBB":{"failed":4,"max_abs":0.0,"index":[0,0],"scalar":0.0,"batch":0.0,"peak_scalar""#, "ADBB.failed: expected 0"),
+            (r#""ADBB":{"failed":0,"max_abs":0.0,"index":[0,0],"scalar":0.0,"batch":0.0,"peak_scalar""#, r#""raw":{"failed":0,"max_abs":0.0,"index":[0,0],"scalar":0.0,"batch":0.0,"peak_scalar""#, "expected AvgModDiff1B and ADBB"),
         ] {
             let error = apply("1.0.0", &current.replacen(from, to, 1)).unwrap_err();
             assert!(error.contains(reason), "{reason}: {error}");

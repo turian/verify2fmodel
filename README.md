@@ -120,9 +120,9 @@ implementation selects and how it processes them.
   [batched gradients exceeded tolerance](https://github.com/turian/verify2fmodel/blob/main/docs/comparison.md#what-failed-on-our-wheel)
   at 29,165 of 131,072 samples on CPU and 59,804 on an A100 compared with
   [individual CPU gradients](https://github.com/turian/torch2fmodel/issues/250).
-  In [torch2fmodel 0.9.6](results/torch2fmodel/0.9.6/evidence.json), sustained
+  In [torch2fmodel 0.9.7](results/torch2fmodel/0.9.7/evidence.json), sustained
   and asymmetric CPU gradients passed with 0 failed coordinates, while
-  [sustained samplewise CUDA gradients](results/torch2fmodel/0.9.6/cuda.json)
+  [sustained samplewise CUDA gradients](results/torch2fmodel/0.9.7/cuda.json)
   still differed at 41,954–46,720 of 131,072 coordinates across eight GPUs.
 - **Batching can slow CPU scoring.** In a [single-thread benchmark](https://github.com/turian/torch2fmodel/blob/main/docs/performance.md),
   we scored eight 1.37-second stereo pairs. Throughput fell from 28.1 pairs
@@ -297,9 +297,9 @@ On a sustained stereo signal, we compared
 individual CPU gradients in historical torch2fmodel 0.9.0. Of 131,072 sample
 positions, 29,165 exceeded tolerance on CPU and 59,804 on an NVIDIA A100.
 Separate directional derivative checks with fixed branch decisions passed.
-In [torch2fmodel 0.9.6](results/torch2fmodel/0.9.6/evidence.json), sustained
+In [torch2fmodel 0.9.7](results/torch2fmodel/0.9.7/evidence.json), sustained
 and asymmetric CPU gradients passed with zero failed coordinates, while
-[sustained samplewise CUDA gradients](results/torch2fmodel/0.9.6/cuda.json)
+[sustained samplewise CUDA gradients](results/torch2fmodel/0.9.7/cuda.json)
 still differed at 41,954 or 46,720 of 131,072 coordinates across eight GPUs.
 
 ### CPU and GPU can make different detector decisions
@@ -329,7 +329,7 @@ April 2020 recalibration to McGill features
 
 ## What we have tested
 
-We compared the [torch2fmodel 0.9.6 wheel](https://pypi.org/project/torch2fmodel/0.9.6/)
+We compared the [torch2fmodel 0.9.7 wheel](https://pypi.org/project/torch2fmodel/0.9.7/)
 with McGill on CPU and tested the same wheel on eight GPU models. **The CPU
 score and gradient checks passed. All eight GPUs failed three frozen cases
 and the sustained samplewise gradient comparison.** The separate tests on
@@ -337,26 +337,27 @@ two L40S GPUs passed. We kept the original activity boundaries.
 For silent or very short inputs we check how many frames contributed before
 interpreting a score.
 
-The [torch2fmodel 0.9.6 qualification record](results/torch2fmodel/0.9.6/README.md)
+The [torch2fmodel 0.9.7 qualification record](results/torch2fmodel/0.9.7/README.md)
 links the source, both distribution hashes, test environments, numerical
 differences and failures (earlier records remain at
 [0.9.0](results/torch2fmodel/0.9.0/README.md),
 [0.9.1](results/torch2fmodel/0.9.1/README.md),
 [0.9.2](results/torch2fmodel/0.9.2/README.md),
 [0.9.3](results/torch2fmodel/0.9.3/README.md),
-[0.9.4](results/torch2fmodel/0.9.4/README.md) and
-[0.9.5](results/torch2fmodel/0.9.5/README.md)). We checked the two features used by the April 2020
+[0.9.4](results/torch2fmodel/0.9.4/README.md),
+[0.9.5](results/torch2fmodel/0.9.5/README.md) and
+[0.9.6](results/torch2fmodel/0.9.6/README.md)). We checked the two features used by the April 2020
 AudioLabs regression against McGill PQevalAudio Basic v1r0. The remaining PEAQ
 features, neural network, Objective Difference Grade and Advanced model fall
 outside this study.
 
 | Check | Evidence and limits |
 | --- | --- |
-| [Installed wheel](results/torch2fmodel/0.9.6/matrix.json) | Seven Linux environments each passed 41 quickstart examples and checked 15 module origins. With the metrics extra we ran 382 tests in each environment. Python 3.11–3.14 passed 336 and skipped 43. Python 3.15 passed 335 and skipped 44. Each run had three expected failures. |
-| [CPU scoring](results/torch2fmodel/0.9.6/evidence.json) | Both scalar and batch calls matched 182/182 SASSEC targets across 14 references. The maximum absolute error in raw and clipped scores against McGill was below 2.85 × 10⁻¹⁴ points. Feature errors have different units and bounds. We checked 2,748 retained frames on six pairs, five mono cases with a duplicated stereo control, five frozen-challenge cases (763 retained frames) and full sustained and asymmetric CPU gradients (all passed with zero failed coordinates). |
-| [Independent wheel replay](results/torch2fmodel/0.9.6/independent.json) | A synthetic stereo pair gave 64 reads, 63 retained frames and the expected features and score. An altered scorer failed. Restoring the original installation restored agreement. |
-| [ODAQ v1 and BSU](results/torch2fmodel/0.9.6/odaq.json) | We compared 210 trials across 22 references and 121,191 retained frames. The scalar and batch CPU scores agreed exactly. On 194 fresh pairs the largest absolute score difference from McGill was about 2.1316 × 10⁻¹⁴ points. We used no listener ratings. |
-| [CUDA comparisons](results/torch2fmodel/0.9.6/cuda.json) | All eight GPUs passed 182 SASSEC pairs, six traces and both asymmetric gradient checks. Cases A, B and C first differed at frame 85 in band 101. Cases D and E passed. The sustained raw gradient differed at 41,954 or 46,720 of 131,072 coordinates. All 16 tests on two L40S GPUs passed. |
+| [Installed wheel](results/torch2fmodel/0.9.7/matrix.json) | Seven Linux environments each passed 46 quickstart examples and checked 17 module origins. With the metrics extra we ran 564 tests in each environment. Python 3.11–3.13 passed 513 and skipped 48. Python 3.14 passed 511 and skipped 50. Python 3.15 passed 506 and skipped 55. Each run had three expected failures. |
+| [CPU scoring](results/torch2fmodel/0.9.7/evidence.json) | Both scalar and batch calls matched 182/182 SASSEC targets across 14 references. The maximum absolute error in raw and clipped scores against McGill was below 2.14 × 10⁻¹⁴ points. Feature errors have different units and bounds. We checked 2,748 retained frames on six pairs, five mono cases with a duplicated stereo control, five frozen-challenge cases (763 retained frames) and full sustained and asymmetric CPU gradients (all passed with zero failed coordinates). |
+| [Independent wheel replay](results/torch2fmodel/0.9.7/independent.json) | A synthetic stereo pair gave 64 reads, 63 retained frames and the expected features and score. An altered scorer failed. Restoring the original installation restored agreement. |
+| [ODAQ v1 and BSU](results/torch2fmodel/0.9.7/odaq.json) | We compared 210 trials across 22 references and 121,191 retained frames. The scalar and batch CPU scores agreed exactly. On 194 fresh pairs the largest absolute score difference from McGill was about 2.1316 × 10⁻¹⁴ points. We used no listener ratings. |
+| [CUDA comparisons](results/torch2fmodel/0.9.7/cuda.json) | All eight GPUs passed 182 SASSEC pairs, six traces and both asymmetric gradient checks. Cases A, B and C first differed at frame 85 in band 101. Cases D and E passed. The sustained raw gradient differed at 41,954 or 46,720 of 131,072 coordinates. All 18 tests on two L40S GPUs passed. |
 | [Rust and Lean](docs/omnibus.md#independent-statement-check) | Six kernel checks accepted the model statements for the five-sample magnitude bound and [reverse endpoint](formal/lean/ReverseEndpoint.lean). The [extracted Rust proof](docs/omnibus.md#the-extracted-five-sample-gate) covers the scalar gate. Regenerating a non-strict comparison changed the result at 200 and broke that proof. |
 
 The [earlier ODAQ research study](https://github.com/turian/verify2fmodel/actions/runs/49491634987/attempts/1)
@@ -378,7 +379,7 @@ and averaging eligibility.
 | [April 2020 AudioLabs supplement](https://www.audiolabs-erlangen.de/resources/2019-WASPAA-SEBASS#NewModelParams) and [Kabal (2002)](https://www.mmsp.ece.mcgill.ca/Documents/Reports/2002/KabalR2002v2.pdf) (`PQevalAudio` Basic v1r0) | Recalibration of the 2f regression for McGill `PQevalAudio` Basic v1r0 features, activity bounds, and the published [182 SASSEC targets](docs/comparison.md#what-the-182-comparisons-measure) (verifying numerical parity against the published calibration table rather than unseen generalization; Kastner 2024 primary-text audit tracked in [#294](https://github.com/turian/verify2fmodel/issues/294)). |
 | [Torcoli et al. (WASPAA 2021, §2.1)](https://arxiv.org/pdf/2107.10151#page=2) | Silent-reference 2f failure mode and boundary-disabled variant. |
 | Independent ports ([audioeval-rs](https://github.com/valadaptive/audioeval-rs), [Seabass](https://github.com/kwatcharasupat/2f-model), [PyEvalAudio](https://github.com/turian/torch2fmodel/tree/main/experiments/upstream-paper#results-on-four-pinned-implementations)) | Start-rule, frame-count, and [published score differences](docs/comparison.md). |
-| [torch2fmodel 0.9.6](https://github.com/turian/torch2fmodel) (and historical [0.9.0](results/torch2fmodel/0.9.0/README.md)) | SASSEC scores on CPU and eight CUDA GPUs, [ODAQ scores on CPU](results/torch2fmodel/0.9.6/odaq.json), detector decisions, and waveform gradients ([0.9.6 CPU](results/torch2fmodel/0.9.6/evidence.json) and [CUDA](results/torch2fmodel/0.9.6/cuda.json)). |
+| [torch2fmodel 0.9.7](https://github.com/turian/torch2fmodel) (and historical [0.9.0](results/torch2fmodel/0.9.0/README.md)) | SASSEC scores on CPU and eight CUDA GPUs, [ODAQ scores on CPU](results/torch2fmodel/0.9.7/odaq.json), detector decisions, and waveform gradients ([0.9.7 CPU](results/torch2fmodel/0.9.7/evidence.json) and [CUDA](results/torch2fmodel/0.9.7/cuda.json)). |
 
 In our [formal model](formal/lean/PcmBounds.lean), we proved that swapping
 stereo channels preserves the activity boundaries. We check the PyTorch
@@ -403,18 +404,19 @@ For audio scoring, use [torch2fmodel](https://github.com/turian/torch2fmodel#sco
 
 ### Rust
 
-The commands below target v0.9.6. Earlier releases have their own
+The commands below target v0.9.7. Earlier releases have their own
 [v0.9.0 instructions](https://github.com/turian/verify2fmodel/blob/v0.9.0/docs/release-0.9.0.md#use-the-verifier),
 [v0.9.1 instructions](https://github.com/turian/verify2fmodel/blob/v0.9.1/docs/release-0.9.1.md#use-the-verifier),
 [v0.9.2 instructions](https://github.com/turian/verify2fmodel/blob/v0.9.2/docs/release-0.9.2.md#use-the-verifier),
 [v0.9.3 instructions](https://github.com/turian/verify2fmodel/blob/v0.9.3/docs/release-0.9.3.md#use-the-verifier),
 [v0.9.4 instructions](https://github.com/turian/verify2fmodel/blob/v0.9.4/docs/release-0.9.4.md#use-the-verifier),
-and [v0.9.5 instructions](https://github.com/turian/verify2fmodel/blob/v0.9.5/docs/release-0.9.5.md#use-the-verifier).
-With Rust 1.100.1 we save the [passing example](https://github.com/turian/verify2fmodel/blob/v0.9.6/docs/omnibus.md#try-a-window-submission)
+[v0.9.5 instructions](https://github.com/turian/verify2fmodel/blob/v0.9.5/docs/release-0.9.5.md#use-the-verifier)
+and [v0.9.6 instructions](https://github.com/turian/verify2fmodel/blob/v0.9.6/docs/release-0.9.6.md#use-the-verifier).
+With Rust 1.100.1 we save the [passing example](https://github.com/turian/verify2fmodel/blob/v0.9.7/docs/omnibus.md#try-a-window-submission)
 as `results.jsonl`, install the checker and run it.
 
 ```sh
-cargo install --git https://github.com/turian/verify2fmodel.git --tag v0.9.6 --locked --bin portable-check verify2fmodel
+cargo install --git https://github.com/turian/verify2fmodel.git --tag v0.9.7 --locked --bin portable-check verify2fmodel
 portable-check --results results.jsonl
 ```
 
@@ -423,7 +425,7 @@ It prints a PASS or FAIL line for each case and names the first differing field.
 It exits 0 when every requested case passes, 1 on a mismatch and 2 on an
 incomplete or invalid submission. Omitted stages are reported as `NOT MEASURED`.
 To check another implementation, we build its inputs from the matching
-[input recipes](https://github.com/turian/verify2fmodel/blob/v0.9.6/verification/fixtures.json)
+[input recipes](https://github.com/turian/verify2fmodel/blob/v0.9.7/verification/fixtures.json)
 and write its observations in the [JSONL format](verification/README.md#submit-observations).
 
 ### Lean
@@ -437,7 +439,7 @@ name = "consumer"
 [[require]]
 name = "verify2fmodel"
 git = "https://github.com/turian/verify2fmodel.git"
-rev = "v0.9.6"
+rev = "v0.9.7"
 
 [[lean_lib]]
 name = "Check"
@@ -501,7 +503,7 @@ from the clean checkout used in the study.
 @software{turian_verify2fmodel,
   author = {Turian, Joseph},
   title = {{verify2fmodel}},
-  version = {0.9.6},
+  version = {0.9.7},
   year = {2026},
   url = {https://github.com/turian/verify2fmodel}
 }

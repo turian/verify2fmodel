@@ -233,15 +233,16 @@ cargo run --locked --bin release -- --cuda-apply "$entry" "$log" > "$updated_ent
 The [gradient probe](https://github.com/turian/torch2fmodel/blob/2c4e9a1ecf5352f378223ea4f9bbc333f62b4cc1/experiments/batch/probe_gradients.py#L39-L48) reports two different pairs of samples. We store the pair with the largest absolute error in the ADBB receipt. The pair with the largest excess over tolerance stays in the log, along with the two absolute peaks. When the log contains these diagnostics we require all three and check that the peaks bound the reported samples.
 
 Each of the three gradient rows in the log also needs
-[`ordinary_call`](https://github.com/turian/torch2fmodel/blob/86660056d37c7fd16ca0481d51e7c532dec83378/experiments/batch/gradients.md):
-one call with no stage replaced must give the observed score and gradient, and the
-CUDA control that cuts the state between tiles must change the asymmetric gradients.
+[`ordinary_call`](https://github.com/turian/torch2fmodel/blob/17aa34191aa67fa0516f4dd1eb80c5671df5779a/experiments/batch/gradients.md):
+one call with no stage replaced must give the observed score and the gradients of
+the score and both features. The CUDA control that cuts the state between tiles
+must change all three asymmetric gradients.
 An older probe prints no such field and can still exit as expected, so we refuse its
 log. The archived 0.9.5 and 0.9.6 records predate the field.
 
 We keep `qualification.json` from the independently verified distribution beside
 `cuda.json`. We run the same check as the [tag workflow](../.github/workflows/check-release.yml)
-after combining the entries. For any release after 0.9.6 we require the structured
+after combining the entries. From 0.9.7 on we require the structured
 fields on every worker, including the A100-40GB summary. We bind the source and
 wheel to the manifest and check eight distinct device configurations, the two-GPU
 test, SASSEC score budgets, six native traces, the frozen mismatch coordinates
@@ -257,9 +258,13 @@ and wheel to their own device records. We observed a 72-SM A10 and two L40S
 devices. The A10 and RTX PRO 6000 exchanged gradient failure counts relative
 to the A10G and RTX PRO 6000 runs in 0.9.5. We check the exact observations
 for each release separately. Both archives fail all eight comparisons.
+For [0.9.7](../results/torch2fmodel/0.9.7/README.md) the L40S and B200 each gave
+the other count, with the same coordinate and maximum as before. The A10 and
+RTX PRO 6000 repeated their 0.9.6 counts. All eight comparisons fail again.
 On a later release we accept an A10G with 80 streaming multiprocessors or an
 A10 with 72, and we reject crossed pairs. A failed sustained gradient must carry
-a count observed on that model. The RTX PRO 6000 has two, one from each archive.
+a count observed on that model. The L40S, B200 and RTX PRO 6000 have each given
+both across the archives.
 
 We fill `multi_gpu_smoke` for a later release from the
 [isolation probe](https://github.com/turian/torch2fmodel/blob/cd4a7f10062df3f80d324ef8402ac6cecd580112/experiments/cuda/modal_isolation.py),
@@ -422,8 +427,8 @@ publication. The product checks its own release requirements separately.
 A receipt relabelled consistently to another version is still a `VALID RECEIPT`
 unless we give `--expected-version`. The boundary job compares each committed
 schema 2 receipt with the version in its directory name. It runs this reader on
-receipts made with the current observer and driver. No published release has one
-yet: 0.9.5 and 0.9.6 used observer `1be924f9`.
+receipts made with the current observer and driver. The 0.9.7 receipt is the first
+from a published release. The 0.9.5 and 0.9.6 receipts used observer `1be924f9`.
 
 With `--receipt-out`, `--save-answers` and `--reuse-answers <SHA256>` runs can
 emit a standalone `schema_version: 2` release receipt. `make odaq-release` does
