@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 
 // A candidate version bump requires explicit review even when the expected
 // schedule is unchanged. Only verifier-owned inputs may set these expectations.
-const LAYOUT_REVIEWED_FOR: &str = "0.9.7";
+const LAYOUT_REVIEWED_FOR: &str = "0.9.8";
 const FROZEN_RECORD: &str = include_str!("../../results/torch2fmodel/0.9.4/evidence.json");
 
 fn number(x: &Value) -> Result<f64, String> {

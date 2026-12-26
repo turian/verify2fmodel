@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 // The reviewed verifier pins the candidate release version and observer revisions.
-pub const CANDIDATE_VERSION: &str = "0.9.7";
+pub const CANDIDATE_VERSION: &str = "0.9.8";
 pub const PINNED_OBSERVER_SHA: &str = "9e9c095ec128376321f7df752b5a6d07e679cd75";
 // This driver imports the scorer from torch2fmodel.score. The older 0.9.0
 // checkout calls a package-root alias absent from newer wheels.
@@ -700,10 +700,10 @@ pub(crate) mod tests {
             ("qualification.json", "missing candidate metadata"),
             ("checksums.sha256", "missing candidate checksums.sha256"),
             (
-                "torch2fmodel-0.9.7-py3-none-any.whl",
+                "torch2fmodel-0.9.8-py3-none-any.whl",
                 "missing candidate wheel",
             ),
-            ("torch2fmodel-0.9.7.tar.gz", "missing candidate sdist"),
+            ("torch2fmodel-0.9.8.tar.gz", "missing candidate sdist"),
         ] {
             let dir = TempDir::new("missing");
             write_qualified_dist(&dir.0, CANDIDATE_VERSION, "public", false);
@@ -1073,7 +1073,8 @@ pub(crate) mod tests {
             CANDIDATE_VERSION
         );
         for wrong in [
-            "0.9.0", "0.9.1", "0.9.2", "0.9.3", "0.9.4", "0.9.5", "0.9.6", "0.9.8", "0.9.7rc1", "", "0.9.7 ",
+            "0.9.0", "0.9.1", "0.9.2", "0.9.3", "0.9.4", "0.9.5", "0.9.6", "0.9.7", "0.9.9", "0.9.8rc1", "",
+            "0.9.8 ",
         ] {
             assert_eq!(
                 expected_version_from_env(Some(wrong))

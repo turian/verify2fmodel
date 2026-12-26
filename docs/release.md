@@ -125,7 +125,7 @@ and check the sdist digest. Public qualification also requires the
 The [original 0.9.0 replay](https://github.com/turian/verify2fmodel/tree/ad8246a21c2c8f405012b760e1a99446313bfd60)
 predates the release tag.
 
-Before running a new release qualification (for example `0.9.7`), we land the
+Before running a new release qualification (for example `0.9.8`), we land the
 cross-repo prerequisites in three steps, strictly in order.
 
 1. **Observer compatibility in torch2fmodel.** We confirm that the pinned
@@ -149,9 +149,9 @@ cross-repo prerequisites in three steps, strictly in order.
    omit the old top-level alias. We check both the old and new drivers
    with [a synthetic build](../adapters/odaq/observer_control.rs).
    We reproduce both pinned 0.9.4 archive digests and reject the pair as
-   0.9.7. We export the [reviewed package snapshot](https://github.com/turian/torch2fmodel/tree/7072af14747bd14578e33f43861e168e95abdaa5)
+   0.9.8. We export the [reviewed package snapshot](https://github.com/turian/torch2fmodel/tree/6c354bcdd09e8c8a1ef83daf3ca1d4702c1335d5)
    with the split Torch requirements and GPU manifest. We change only the
-   project version, check both runtime file hashes and build a 0.9.7 test
+   project version, check both runtime file hashes and build a 0.9.8 test
    pair. We replay synthetic inputs through both drivers. This
    checks the handoff and the imports. It cannot qualify release files.
 2. **Candidate pin in verify2fmodel.** We update `CANDIDATE` in
@@ -429,6 +429,8 @@ unless we give `--expected-version`. The boundary job compares each committed
 schema 2 receipt with the version in its directory name. It runs this reader on
 receipts made with the current observer and driver. The 0.9.7 receipt is the first
 that we record for a release. The 0.9.5 and 0.9.6 receipts used observer `1be924f9`.
+The 0.9.8 candidate keeps this observer. It still needs a fresh McGill comparison,
+because the 0.9.7 run saved no answers and its receipt has no `answers_sha256`.
 
 With `--receipt-out`, `--save-answers` and `--reuse-answers <SHA256>` runs can
 emit a standalone `schema_version: 2` release receipt. `make odaq-release` does
@@ -485,9 +487,9 @@ following directories and files.
   checkout has no loose references, we run `git branch qualification HEAD`
   in that checkout before staging it. This keeps `.git/refs` in the transfer.
   We check the transferred commit and require a clean working tree.
-- For 0.9.7 we copy `pyproject.toml` and `uv.lock` from the candidate
+- For 0.9.8 we copy `pyproject.toml` and `uv.lock` from the candidate
   commit into `candidate-runtime/`. Their digests bind the split requirements
-  and the 0.9.7 version. We obtain the CPython 3.13 Linux x86_64 CPU wheel from this lock
+  and the 0.9.8 version. We obtain the CPython 3.13 Linux x86_64 CPU wheel from this lock
   and verify its SHA-256 against `TORCH_SHA256` in the
   [runner](../adapters/odaq/odaq_release.rs). Its 191,815,667 bytes exceed
   the 128 MiB per-file transfer limit. We run
@@ -504,7 +506,7 @@ separate from a successful staging check.
 ### Hosted workflow
 
 We keep the hosted `odaq.yml` workflow for manual and research runs. Its
-`CANDIDATE_VERSION` is pinned to `0.9.7`. On Actions we save the run ID and
+`CANDIDATE_VERSION` is pinned to `0.9.8`. On Actions we save the run ID and
 attempt and export aggregates only.
 
 ```sh
