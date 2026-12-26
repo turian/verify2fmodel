@@ -86,6 +86,7 @@ The [full-clip schedule](#what-changes-when-we-include-silence) is a provisional
 | [torch2fmodel underflows the gradient of huge features](#torch2fmodel-underflows-the-gradient-of-huge-features) | **Low · Class A** (implementation-only bug) · Only `score_from_features` on supplied features far outside audio: a supplied `AvgModDiff1B` of about `6e63` or more in magnitude for second derivatives, and `6e79` or more for the first | Reference probe: not applicable, because the McGill code has no derivatives. | MEASURED on the published 0.9.6 wheel, CPU: the first derivative is zero at `1e100` and the second derivative has the wrong sign at `1e77`. Scores are right. CUDA and earlier releases are UNMEASURED. | [Rust check](../verification/huge_modulation.rs) · [Workflow](../.github/workflows/pinned-claims.yml) · [Issue](https://github.com/turian/torch2fmodel/issues/334) |
 | [torch2fmodel gives NaN Hessians of the pooled detection probability](#torch2fmodel-gives-nan-hessians-of-the-pooled-detection-probability) | **Low · Class A** (implementation-only bug) · A band detected with probability exactly 1 and a second derivative of `pc` with forward mode first | Reference probe: not applicable, because the McGill code has no derivatives. | MEASURED on the published 0.9.6 wheel, CPU: reverse over forward is NaN, and forward over forward loses a cross derivative with two such bands. `pc` itself is right, and scoring only compares it. | [`pooled-check`](../verification/pooled_detection.rs) · [Issue](https://github.com/turian/torch2fmodel/issues/600) |
 | [torch2fmodel passes a gradient through a flat score at full scale](#torch2fmodel-passes-a-gradient-through-a-flat-score-at-full-scale) | **Low · Class A** (implementation-only bug) · Prediction samples above `32767/32768` | Reference probe: not applicable, because the McGill code has no derivatives. | MEASURED on 0.9.2 to 0.9.6, CPU: an inward gradient where the score is constant. Scores are right. | [Rust check](../verification/later_derivatives.rs) · [Workflow](../.github/workflows/pinned-claims.yml) · [Fix](https://github.com/turian/torch2fmodel/pull/579) |
+| [torch2fmodel accepts a running sum above 100 per example](#torch2fmodel-accepts-a-running-sum-above-100-per-example) | **Low · Class A** (implementation-only bug) · A damaged or hand-made metric state given to `merge_state` or `load_state_dict` | Reference probe: not applicable, because McGill `PQevalAudio` has no running mean. | MEASURED on the 0.9.6 source, CPU: the state is accepted without an error and the mean can exceed 100. CUDA is UNMEASURED. | [Details](#torch2fmodel-accepts-a-running-sum-above-100-per-example) |
 
 ## Detailed notes
 
@@ -283,6 +284,28 @@ The results are silently wrong, so we rate this critical, although the sequences
 **Claim.** [`metric-state-claims`](../verification/metric_sync_reset.rs) replays these sequences on the pinned 0.9.6 wheel. The check requires the results above from the affected releases and reports them as a known failure. Any later release must be right. As planted mistakes, we give a later release each wrong result in turn, and also a local mean on the second `compute()` of a synced metric. The check rejects them all.
 
 [The observer](https://github.com/turian/torch2fmodel/blob/038502dad75d0daf332d94aaa65db1dd5b6c4a43/experiments/verification/metric_sync_reset.py) uses one process and supplies the other rank's totals, so it does not exercise a process group. [torch2fmodel's two-rank test](https://github.com/turian/torch2fmodel/blob/038502dad75d0daf332d94aaa65db1dd5b6c4a43/tests/test_metric_distributed.py) does. CUDA is `UNMEASURED`.
+
+### torch2fmodel accepts a running sum above 100 per example
+
+Reference probe: not applicable, because McGill `PQevalAudio` scores one pair at a time and has no running mean.
+
+`TwoFModel` keeps a sum of scores and a count. No score exceeds 100, so no true sum exceeds 100 times the count. Through 0.9.6, `merge_state` and `load_state_dict` accept any finite sum with a positive count. A damaged checkpoint can then give a mean above 100 without an error. Ordinary use cannot produce such a state.
+
+[torch2fmodel's fix](https://github.com/turian/torch2fmodel/pull/666) refuses a sum above 100.390625 times the count. The extra 1/256 leaves room for a checkpoint that was rounded to bfloat16. `load_state_dict` now also reports every bad state as `RuntimeError`, as PyTorch does.
+
+We load and merge five states, starting from a sum of 100 over 2 examples (`MEASURED` on both source trees, CPU, PyTorch 2.13.0, TorchMetrics 1.9.0):
+
+| Sum | Count | Through 0.9.6 | After the fix |
+| --- | --- | --- | --- |
+| 1100 | 11 | accepted | accepted |
+| 1104 | 11 | accepted | accepted |
+| 100.390625 | 1 | accepted | accepted |
+| the next float64 above 100.390625 | 1 | accepted | refused, state unchanged |
+| 200.8 | 2 | accepted | refused, state unchanged |
+
+**Claim.** [`metric-state-claims`](../verification/metric_state.rs) requires the old behaviour from 0.9.4 to 0.9.6 and the new one from any other version. As planted mistakes, we accept a sum above the limit, set the limit to exactly 100, ignore the count, change the state on a refusal, drop an accepted sum, keep the old mean, raise the old error types, and relabel each release as the other. The check rejects them all.
+
+**What could still go wrong.** A wrong sum below the limit is still accepted. We decide by version number, so a development wheel that still calls itself 0.9.6 but has the fix is rejected. CUDA is `UNMEASURED`.
 
 ### torch2fmodel underflows the gradient of huge features
 

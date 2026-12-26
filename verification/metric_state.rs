@@ -23,6 +23,11 @@
 //!      missing buffer keys, and empty state dicts.
 //!   4. `MetricCollection` mono-then-stereo grouping safety across `TwoFModel()`
 //!      and `TwoFModel(channel_dim=-2)`.
+//!   5. After `0.9.6`, `merge_state` and `load_state_dict` refuse a sum above 100 for
+//!      each example, with room for one bfloat16 rounding
+//!      (<https://github.com/turian/torch2fmodel/pull/666>). `load_state_dict` reports
+//!      every bad state as `RuntimeError`. Earlier releases must still show the old
+//!      behaviour, so a relabelled wheel fails.
 //!
 //! Reference probe: not applicable, because pinned McGill PQevalAudio has no
 //! stateful TorchMetrics wrapper.
@@ -72,6 +77,22 @@ const V2_MERGE_CASES: [(&str, &str); 15] = [
     ("merge_forward_ad_dual", "RuntimeError"),
     ("merge_requires_grad", "RuntimeError"),
     ("merge_functorch_vmap", "RuntimeError"),
+];
+
+/// The published releases that accept any finite sum and raise the old error types.
+const V2_WITHOUT_SUM_LIMIT: [&str; 3] = ["0.9.4", "0.9.5", "0.9.6"];
+/// A score is at most 100, and rounding a sum to bfloat16 raises it by at most 1/256.
+const V2_MAX_SUM_PER_EXAMPLE: f64 = 100.390625;
+const V2_ABOVE_ONE_EXAMPLE: f64 = V2_MAX_SUM_PER_EXAMPLE.next_up();
+/// Name, sum, count, and whether the limit allows it. The merge cases follow
+/// `V2_MERGE_CASES` in the recipe. The loads run in the section of the partial loads,
+/// because the pinned observer loads every case that it finds there.
+const V2_LIMIT_CASES: [(&str, f64, i64, bool); 5] = [
+    ("sum_full_scores", 1100.0, 11, true),
+    ("sum_rounded_up", 1104.0, 11, true),
+    ("sum_at_limit", V2_MAX_SUM_PER_EXAMPLE, 1, true),
+    ("sum_just_above_limit", V2_ABOVE_ONE_EXAMPLE, 1, false),
+    ("sum_above_limit_for_two", 200.8, 2, false),
 ];
 
 const V2_OVERFLOW_INT64_PRIOR_SUM_F64: f64 = 100.0;
@@ -1465,6 +1486,24 @@ struct PartialLoadCaseObs {
 struct PartialLoadRejectionObs {
     sum_only_strict_false: PartialLoadCaseObs,
     total_only_strict_false: PartialLoadCaseObs,
+    sum_full_scores: PartialLoadCaseObs,
+    sum_rounded_up: PartialLoadCaseObs,
+    sum_at_limit: PartialLoadCaseObs,
+    sum_just_above_limit: PartialLoadCaseObs,
+    sum_above_limit_for_two: PartialLoadCaseObs,
+}
+
+impl PartialLoadRejectionObs {
+    /// The complete loads, in the order of `V2_LIMIT_CASES`.
+    fn limits(&self) -> [&PartialLoadCaseObs; V2_LIMIT_CASES.len()] {
+        [
+            &self.sum_full_scores,
+            &self.sum_rounded_up,
+            &self.sum_at_limit,
+            &self.sum_just_above_limit,
+            &self.sum_above_limit_for_two,
+        ]
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
@@ -1554,7 +1593,7 @@ struct ContractV2Observation {
 }
 
 fn canonical_contract_v2_recipe_value() -> Value {
-    json!({
+    let mut recipe = json!({
         "schema": CONTRACT_V2_RECIPE_SCHEMA,
         "merge_state_validation": {
             "prior_state": {
@@ -1676,7 +1715,25 @@ fn canonical_contract_v2_recipe_value() -> Value {
                 V2_COLLECTION_SAMPLES
             ]
         }
-    })
+    });
+    for (name, sum, total, _) in V2_LIMIT_CASES {
+        let cases = &mut recipe["merge_state_validation"]["cases"];
+        cases.as_array_mut().expect("merge cases").push(json!({
+            "name": name,
+            "incoming": {
+                "sum_score": {"kind": "tensor", "dtype": "float64", "shape": [], "value": sum},
+                "total": {"kind": "tensor", "dtype": "int64", "shape": [], "value": total}
+            }
+        }));
+        recipe["checked_accumulation"]["partial_non_strict_load_rejection"][name] = json!({
+            "strict": true,
+            "state_dict": {
+                "sum_score": {"dtype": "float64", "value": sum},
+                "total": {"dtype": "int64", "value": total}
+            }
+        });
+    }
+    recipe
 }
 
 fn canonical_contract_v2_recipe_bytes() -> Vec<u8> {
@@ -1780,6 +1837,71 @@ fn check_rejected_op(op: &RejectedOpObs, expected_error_type: &str, label: &str)
     Ok(())
 }
 
+/// What a release does with a bad state.
+#[derive(Clone, Copy)]
+struct StateRules {
+    limits_sum: bool,
+    /// `load_state_dict` refusing a partial or inconsistent state.
+    load_error: &'static str,
+    /// A merge whose sum overflows float64. The limit refuses its input first.
+    sum_overflow_error: &'static str,
+}
+
+fn state_rules(version: &str) -> StateRules {
+    if V2_WITHOUT_SUM_LIMIT.contains(&version) {
+        StateRules {
+            limits_sum: false,
+            load_error: "ValueError",
+            sum_overflow_error: "OverflowError",
+        }
+    } else {
+        StateRules {
+            limits_sum: true,
+            load_error: "RuntimeError",
+            sum_overflow_error: "ValueError",
+        }
+    }
+}
+
+/// `refusal` is the expected error type, or None when the state must become `expected`
+/// and drop the cached mean.
+fn check_limit_case(
+    op: &RejectedOpObs,
+    before: &FullStateSnapshot,
+    after: &FullStateSnapshot,
+    expected: (f64, i64),
+    refusal: Option<&str>,
+    ctx: &str,
+) -> Result<(), String> {
+    // Loads and merges start from the same state.
+    check_full_state_snapshot(
+        before,
+        V2_MERGE_PRIOR_SUM_F64,
+        V2_MERGE_PRIOR_TOTAL,
+        V2_MERGE_PRIOR_UPDATE_COUNT,
+        Some(V2_MERGE_PRIOR_COMPUTE_F64),
+        &format!("{ctx}.before"),
+    )?;
+    if let Some(error) = refusal {
+        check_rejected_op(op, error, ctx)?;
+        if after != before {
+            return Err(format!("{ctx}.after: a refused sum mutated state or cached compute"));
+        }
+        return Ok(());
+    }
+    if op.rejected || op.error.is_some() {
+        return Err(format!("{ctx}: expected acceptance, observed {:?}", op.error));
+    }
+    check_full_state_snapshot(
+        after,
+        expected.0,
+        expected.1,
+        V2_MERGE_PRIOR_UPDATE_COUNT,
+        None,
+        &format!("{ctx}.after"),
+    )
+}
+
 fn check_nan_obs(obs: &F64Obs, label: &str) -> Result<(), String> {
     let actual = obs.decode(label)?;
     if !actual.is_nan() {
@@ -1827,13 +1949,31 @@ fn check_collection_member(
     Ok((sum_val, member.total, compute_val))
 }
 
-fn verify_v2_merge_state_validation(cases: &[MergeValidationCaseObs]) -> Result<(), String> {
-    if cases.len() != V2_MERGE_CASES.len() {
+fn verify_v2_merge_state_validation(
+    cases: &[MergeValidationCaseObs],
+    rules: StateRules,
+) -> Result<(), String> {
+    let expected_cases = V2_MERGE_CASES.len() + V2_LIMIT_CASES.len();
+    if cases.len() != expected_cases {
         return Err(format!(
-            "merge_state_validation: expected {} cases, observed {}",
-            V2_MERGE_CASES.len(),
+            "merge_state_validation: expected {expected_cases} cases, observed {}",
             cases.len()
         ));
+    }
+    let (cases, limits) = cases.split_at(V2_MERGE_CASES.len());
+    for (case, (name, sum, total, allowed)) in limits.iter().zip(V2_LIMIT_CASES) {
+        let ctx = format!("merge_state_validation.{name}");
+        if case.name != name {
+            return Err(format!("{ctx}: observed case name {:?}", case.name));
+        }
+        check_limit_case(
+            &case.merge,
+            &case.before,
+            &case.after,
+            (V2_MERGE_PRIOR_SUM_F64 + sum, V2_MERGE_PRIOR_TOTAL + total),
+            (rules.limits_sum && !allowed).then_some("ValueError"),
+            &ctx,
+        )?;
     }
     for (case, &(expected_name, expected_err)) in cases.iter().zip(V2_MERGE_CASES.iter()) {
         let ctx = format!("merge_state_validation.{expected_name}");
@@ -1861,7 +2001,10 @@ fn verify_v2_merge_state_validation(cases: &[MergeValidationCaseObs]) -> Result<
     Ok(())
 }
 
-fn verify_v2_checked_accumulation(acc: &CheckedAccumulationObs) -> Result<(), String> {
+fn verify_v2_checked_accumulation(
+    acc: &CheckedAccumulationObs,
+    rules: StateRules,
+) -> Result<(), String> {
     // 1. total = i64::MAX + update overflow.
     {
         let ctx = "checked_accumulation.int64_max_update_overflow";
@@ -1942,7 +2085,11 @@ fn verify_v2_checked_accumulation(acc: &CheckedAccumulationObs) -> Result<(), St
             None,
             &format!("{ctx}.before"),
         )?;
-        check_rejected_op(&sub.operation, "OverflowError", &format!("{ctx}.operation"))?;
+        check_rejected_op(
+            &sub.operation,
+            rules.sum_overflow_error,
+            &format!("{ctx}.operation"),
+        )?;
         if sub.after != sub.before {
             return Err(format!(
                 "{ctx}.after: rejected float64 overflow mutated prior state or cached compute"
@@ -1966,12 +2113,22 @@ fn verify_v2_checked_accumulation(acc: &CheckedAccumulationObs) -> Result<(), St
                 Some(V2_PARTIAL_PRIOR_COMPUTE_F64),
                 &format!("{ctx}.before"),
             )?;
-            check_rejected_op(&case.load, "ValueError", &format!("{ctx}.load"))?;
+            check_rejected_op(&case.load, rules.load_error, &format!("{ctx}.load"))?;
             if case.after != case.before {
                 return Err(format!(
                     "{ctx}.after: rejected partial strict=False load mutated prior state or cached compute"
                 ));
             }
+        }
+        for (case, (name, sum, total, allowed)) in partial.limits().into_iter().zip(V2_LIMIT_CASES) {
+            check_limit_case(
+                &case.load,
+                &case.before,
+                &case.after,
+                (sum, total),
+                (rules.limits_sum && !allowed).then_some(rules.load_error),
+                &format!("checked_accumulation.load.{name}"),
+            )?;
         }
     }
 
@@ -1985,7 +2142,7 @@ fn verify_v2_checked_accumulation(acc: &CheckedAccumulationObs) -> Result<(), St
 
         check_rejected_op(
             &sub.load_inconsistent,
-            "ValueError",
+            rules.load_error,
             &format!("{ctx}.load_inconsistent"),
         )?;
         if sub.after_load != sub.before {
@@ -2179,8 +2336,9 @@ fn verify_contract_v2_observation(
         );
     }
 
-    verify_v2_merge_state_validation(&obs.merge_state_validation)?;
-    verify_v2_checked_accumulation(&obs.checked_accumulation)?;
+    let rules = state_rules(&obs.torch2fmodel_version);
+    verify_v2_merge_state_validation(&obs.merge_state_validation, rules)?;
+    verify_v2_checked_accumulation(&obs.checked_accumulation, rules)?;
     verify_v2_strict_load_atomicity(&obs.strict_load_atomicity)?;
     verify_v2_metric_collection_grouping(&obs.metric_collection_grouping)?;
 
@@ -2192,6 +2350,11 @@ fn verify_contract_v2_observation(
 }
 
 fn synthetic_passing_contract_v2_observation() -> ContractV2Observation {
+    synthetic_contract_v2_observation("0.9.7")
+}
+
+fn synthetic_contract_v2_observation(version: &str) -> ContractV2Observation {
+    let rules = state_rules(version);
     let full_snap = |sum: f64, total: i64, update_count: i64, cached: Option<f64>| FullStateSnapshot {
         sum_score_dtype: "torch.float64".into(),
         total_dtype: "torch.int64".into(),
@@ -2214,6 +2377,49 @@ fn synthetic_passing_contract_v2_observation() -> ContractV2Observation {
         V2_MERGE_PRIOR_UPDATE_COUNT,
         Some(V2_MERGE_PRIOR_COMPUTE_F64),
     );
+    let accepted = RejectedOpObs {
+        rejected: false,
+        error: None,
+    };
+    let limit_merges = V2_LIMIT_CASES.map(|(name, sum, total, allowed)| {
+        let refused = rules.limits_sum && !allowed;
+        MergeValidationCaseObs {
+            name: name.into(),
+            before: merge_prior.clone(),
+            merge: if refused {
+                rejected("ValueError", "must be at most 100 per example")
+            } else {
+                accepted.clone()
+            },
+            after: if refused {
+                merge_prior.clone()
+            } else {
+                full_snap(
+                    V2_MERGE_PRIOR_SUM_F64 + sum,
+                    V2_MERGE_PRIOR_TOTAL + total,
+                    V2_MERGE_PRIOR_UPDATE_COUNT,
+                    None,
+                )
+            },
+        }
+    });
+    let limit_loads = V2_LIMIT_CASES.map(|(_, sum, total, allowed)| {
+        let refused = rules.limits_sum && !allowed;
+        PartialLoadCaseObs {
+            before: merge_prior.clone(),
+            load: if refused {
+                rejected(rules.load_error, "must be at most 100 per example")
+            } else {
+                accepted.clone()
+            },
+            after: if refused {
+                merge_prior.clone()
+            } else {
+                full_snap(sum, total, V2_MERGE_PRIOR_UPDATE_COUNT, None)
+            },
+        }
+    });
+    let [full_scores, rounded_up, at_limit, just_above, above_for_two] = limit_loads;
     let merge_cases = V2_MERGE_CASES
         .iter()
         .map(|&(name, err_type)| MergeValidationCaseObs {
@@ -2225,6 +2431,7 @@ fn synthetic_passing_contract_v2_observation() -> ContractV2Observation {
             ),
             after: merge_prior.clone(),
         })
+        .chain(limit_merges)
         .collect();
 
     let int64_cached =
@@ -2286,7 +2493,7 @@ fn synthetic_passing_contract_v2_observation() -> ContractV2Observation {
         python: "3.12.12".into(),
         torch: "2.13.0+cpu".into(),
         torchmetrics: "1.9.0".into(),
-        torch2fmodel_version: "0.9.5.dev0".into(),
+        torch2fmodel_version: version.into(),
         wheel_sha256: None,
         observer_sha256: None,
         merge_state_validation: merge_cases,
@@ -2311,7 +2518,7 @@ fn synthetic_passing_contract_v2_observation() -> ContractV2Observation {
             float64_sum_overflow: Float64OverflowObs {
                 before: f64_prior.clone(),
                 operation: rejected(
-                    "OverflowError",
+                    rules.sum_overflow_error,
                     "Accumulated 'sum_score' overflows float64 during state reduction",
                 ),
                 after: f64_prior,
@@ -2320,7 +2527,7 @@ fn synthetic_passing_contract_v2_observation() -> ContractV2Observation {
                 sum_only_strict_false: PartialLoadCaseObs {
                     before: partial_prior.clone(),
                     load: rejected(
-                        "ValueError",
+                        rules.load_error,
                         "Cannot load partial TwoFModel state_dict; missing 'total'",
                     ),
                     after: partial_prior.clone(),
@@ -2328,17 +2535,22 @@ fn synthetic_passing_contract_v2_observation() -> ContractV2Observation {
                 total_only_strict_false: PartialLoadCaseObs {
                     before: partial_prior.clone(),
                     load: rejected(
-                        "ValueError",
+                        rules.load_error,
                         "Cannot load partial TwoFModel state_dict; missing 'sum_score'",
                     ),
                     after: partial_prior,
                 },
+                sum_full_scores: full_scores,
+                sum_rounded_up: rounded_up,
+                sum_at_limit: at_limit,
+                sum_just_above_limit: just_above,
+                sum_above_limit_for_two: above_for_two,
             },
             inconsistent_positive_sum_zero_total: InconsistentZeroTotalObs {
                 before: empty_prior.clone(),
                 empty_compute: F64Obs::from_f64(f64::NAN),
                 load_inconsistent: rejected(
-                    "ValueError",
+                    rules.load_error,
                     "Inconsistent loaded state: 'sum_score' (1.0) must be 0 when 'total' is 0",
                 ),
                 after_load: empty_prior.clone(),
@@ -3361,6 +3573,110 @@ fn run_contract_v2_planted_controls() -> Result<usize, String> {
             "must differ by > 0.1",
         ),
         (
+            "v2-merge-accepts-sum-just-above-limit",
+            Box::new(|o| {
+                let row = &mut o.merge_state_validation[V2_MERGE_CASES.len() + 3];
+                row.merge.rejected = false;
+            }),
+            "sum_just_above_limit: expected rejection",
+        ),
+        (
+            "v2-load-accepts-sum-above-limit-for-two",
+            Box::new(|o| {
+                let loads = &mut o.checked_accumulation.partial_non_strict_load_rejection;
+                loads.sum_above_limit_for_two.load.rejected = false;
+            }),
+            "sum_above_limit_for_two: expected rejection",
+        ),
+        (
+            "v2-merge-limit-exactly-100",
+            Box::new(|o| {
+                let refused = o.merge_state_validation[V2_MERGE_CASES.len() + 3].clone();
+                let row = &mut o.merge_state_validation[V2_MERGE_CASES.len() + 1];
+                row.merge = refused.merge;
+                row.after = refused.after;
+            }),
+            "sum_rounded_up: expected acceptance",
+        ),
+        (
+            "v2-load-limit-ignores-count",
+            Box::new(|o| {
+                let loads = &mut o.checked_accumulation.partial_non_strict_load_rejection;
+                loads.sum_full_scores = loads.sum_just_above_limit.clone();
+            }),
+            "sum_full_scores: expected acceptance",
+        ),
+        (
+            "v2-merge-refused-sum-mutates-count",
+            Box::new(|o| {
+                o.merge_state_validation[V2_MERGE_CASES.len() + 4].after.total += 2;
+            }),
+            "a refused sum mutated state",
+        ),
+        (
+            "v2-load-refused-sum-clears-cache",
+            Box::new(|o| {
+                let loads = &mut o.checked_accumulation.partial_non_strict_load_rejection;
+                loads.sum_just_above_limit.after.cached_compute = None;
+            }),
+            "a refused sum mutated state",
+        ),
+        (
+            "v2-merge-accepted-sum-is-dropped",
+            Box::new(|o| {
+                let row = &mut o.merge_state_validation[V2_MERGE_CASES.len() + 2];
+                row.after = row.before.clone();
+            }),
+            "sum_at_limit.after.sum_score: expected",
+        ),
+        (
+            "v2-load-accepted-sum-keeps-old-mean",
+            Box::new(|o| {
+                let loads = &mut o.checked_accumulation.partial_non_strict_load_rejection;
+                loads.sum_at_limit.after.cached_compute = Some(F64Obs::from_f64(50.0));
+            }),
+            "expected None, observed cached value",
+        ),
+        (
+            "v2-later-release-partial-load-old-error-type",
+            Box::new(|o| {
+                let loads = &mut o.checked_accumulation.partial_non_strict_load_rejection;
+                let error = loads.total_only_strict_false.load.error.as_mut().unwrap();
+                error.error_type = "ValueError".into();
+            }),
+            "expected error_type RuntimeError",
+        ),
+        (
+            "v2-later-release-inconsistent-load-old-error-type",
+            Box::new(|o| {
+                let row = &mut o.checked_accumulation.inconsistent_positive_sum_zero_total;
+                let error = row.load_inconsistent.error.as_mut().unwrap();
+                error.error_type = "ValueError".into();
+            }),
+            "expected error_type RuntimeError",
+        ),
+        (
+            "v2-later-release-sum-overflow-old-error-type",
+            Box::new(|o| {
+                let row = &mut o.checked_accumulation.float64_sum_overflow;
+                row.operation.error.as_mut().unwrap().error_type = "OverflowError".into();
+            }),
+            "expected error_type ValueError",
+        ),
+        (
+            "v2-later-release-behaves-like-0.9.6",
+            Box::new(|o| {
+                *o = synthetic_contract_v2_observation("0.9.6");
+                o.torch2fmodel_version = "0.9.7".into();
+            }),
+            "sum_just_above_limit: expected rejection",
+        ),
+        (
+            "v2-0.9.6-behaves-like-a-later-release",
+            Box::new(|o| o.torch2fmodel_version = "0.9.6".into()),
+            "sum_just_above_limit: expected acceptance",
+        ),
+        (
             "v2-recipe-digest-mismatch",
             Box::new(|o| {
                 o.recipe_sha256 = "0".repeat(64);
@@ -3391,6 +3707,16 @@ fn run_contract_v2_planted_controls() -> Result<usize, String> {
         }
     }
     caught += v2_controls.len();
+
+    for version in V2_WITHOUT_SUM_LIMIT {
+        verify_contract_v2_observation(
+            &synthetic_contract_v2_observation(version),
+            &v2_sha,
+            &ProvenanceInput::default(),
+            PinPolicy::CandidateFormat,
+        )
+        .map_err(|err| format!("{version} with its published behaviour failed: {err}"))?;
+    }
 
     // Restoring valid baseline passes again.
     verify_contract_v2_observation(
@@ -3583,7 +3909,7 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .len(),
-            V2_MERGE_CASES.len()
+            V2_MERGE_CASES.len() + V2_LIMIT_CASES.len()
         );
         assert!(parsed["checked_accumulation"]["int64_max_update_overflow"].is_object());
         assert!(parsed["checked_accumulation"]["self_merge_63x_doubling_overflow"].is_object());
@@ -3600,7 +3926,7 @@ mod tests {
         let sha = canonical_contract_v2_recipe_sha256();
         assert_eq!(
             sha,
-            "1c1257578c8605a624a455a1864b02ff05aa51b5b9455045204bbd9a6d5d8335"
+            "32420a3b24a0d29331f3e1bd61f957fb998d34aa36b5bfb4fa607cc802ec7af3"
         );
     }
 
@@ -3628,7 +3954,7 @@ mod tests {
     #[test]
     fn planted_controls_all_fail_verifier() {
         let count = run_planted_controls().expect("controls should pass");
-        assert!(count >= 74, "expected at least 74 controls, got {count}");
+        assert!(count >= 87, "expected at least 87 controls, got {count}");
     }
 
     #[test]
