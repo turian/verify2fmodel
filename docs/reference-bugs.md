@@ -75,6 +75,7 @@ The [full-clip schedule](#what-changes-when-we-include-silence) is a provisional
 
 | Finding | Severity, class & reachability | Pinned reference behavior | Bidirectional PyTorch status | Evidence & links |
 | --- | --- | --- | --- | --- |
+| [A TwoFModel copied inside functionalize holds arbitrary totals](#a-twofmodel-copied-inside-functionalize-holds-arbitrary-totals) | **Low** (upstream PyTorch defect) · `copy.deepcopy(metric)` or `metric.state_dict()` called inside `torch.func.functionalize` | Reference probe: not applicable, because McGill `PQevalAudio` has no metric state. | **Open.** MEASURED on the published 0.9.4 to 0.9.8 wheels, CPU, and on [main](https://github.com/turian/torch2fmodel/commit/e0fe952), CPU and one T4: the copy's sum and count are arbitrary numbers, usually without an error. | [Rust check](../verification/scoring_context.rs) · [Workflow](../.github/workflows/metric-merge-transforms.yml) |
 | [Rounding in the waveform score](waveform-gradient.md#what-we-check) | Low · Class A · CPU stereo sweep, offset +2⁻¹⁹ | The [April 2020 Rust calibration](../src/calibration.rs) divides directly. McGill does not define the Torch execution order. | MEASURED on torch2fmodel 0.9.5 CPU. Rounding the reciprocal before multiplication reproduces the raw score. Direct division differs by one ULP. We mirror the observed order in the waveform verifier. CUDA is UNMEASURED here. | [Issue](https://github.com/turian/verify2fmodel/issues/342) · [Replay](https://github.com/turian/verify2fmodel/pull/400) · [Rust witness](../verification/waveform_gradient.rs) |
 | [Undetected frame 6 contributes no ADB steps](../adapters/mcgill/README.md) | Low · Class C · reachable with stereo PCM16 | McGill v1r0 has Pc ≈ 0.0351 and Qc ≈ 0.4212 at frame 6. Summing all steps while dividing by the five detected frames changes 57.233 to 57.227. | Mirrored for historical parity on torch2fmodel 0.9.4 and [development](https://github.com/turian/torch2fmodel/commit/9858270789f7cff30d86d3b5c92ea7db92f8bb88), CPU and CUDA L4. Both exclude frame 6. | [Issue](https://github.com/turian/verify2fmodel/issues/368) · [Original control](https://github.com/turian/verify2fmodel/pull/367) · [Parity replay](https://github.com/turian/verify2fmodel/pull/381) · [Rust controls](../adapters/mcgill/claims.rs) · [Device checks](../verification/frame_edges.rs) |
 | [McGill ignores its EndS argument](#mcgill-ignores-its-ends-argument) | **Low / Quirk · Class A** (upstream-only) · Any `PQevalAudio` call with a fourth argument | `EndS` reaches `PQ_Bounds` and is never read, so the data end comes from the whole reference file | **Not applicable**: torch2fmodel has no start or end offset | [Contract](numerical-contracts.md#unequal-lengths-and-offsets) · [Replay](../verification/waveform_invariants.rs) · [Issue](https://github.com/turian/verify2fmodel/issues/129) |
@@ -347,7 +348,7 @@ A `TwoFModel` subclass can add its own state. In 0.9.5 and 0.9.6, `merge_state()
 
 The claim also calls `unsync()` with nothing synced, which must raise `TorchMetricsUserError` and leave state unwrapped. The published 0.9.6 wheel does (`MEASURED`, CPU). Between [9942c40](https://github.com/turian/torch2fmodel/commit/9942c40) and [its fix](https://github.com/turian/torch2fmodel/pull/679), both first released in 0.9.7, the refused call left wrappers behind, and the claim rejects a wheel built that way (`MEASURED`, CPU). Releases before 0.9.6 are `UNMEASURED` for this call, and we expect the same result because `torch2fmodel` did not override `unsync()` in any of them.
 
-`clone`, `deepcopy` or unpickling inside a transform still makes a metric that holds wrappers, as a plain `torch.nn.Module` buffer copied there does, and we claim nothing else for it. CUDA, 0.9.0 and 0.9.1 are `UNMEASURED`.
+`clone`, `deepcopy` or unpickling inside `grad` or `jvp` still makes a metric that holds wrappers, as a plain `torch.nn.Module` buffer copied there does, and we claim nothing else for it. Copies made inside `functionalize` are [worse](#a-twofmodel-copied-inside-functionalize-holds-arbitrary-totals). CUDA, 0.9.0 and 0.9.1 are `UNMEASURED`.
 
 ### torch2fmodel loses second derivatives of forward mode
 
@@ -394,6 +395,34 @@ The claim also calls `unsync()` with nothing synced, which must raise `TorchMetr
 - **Reference probe:** not applicable, because the McGill code has no derivatives.
 - **Effect (`MEASURED`, CPU):** we clamp predictions at the largest PCM16 value, so every sample above `32767/32768` gives the same score. Releases `0.9.2` to `0.9.6` return an inward gradient there, and `0.9.1` returns zero. The fixed version returns zero, the derivative of the score. At exactly `32767/32768` the score does change toward zero, and both versions return that slope.
 - **Check:** [`later-derivative-claims`](../verification/later_derivatives.rs) requires both on the fixed version, with a planted mistake for each. The waveform-gradient check [selects the verdict by version](waveform-gradient.md#five-tracked-non-smooth-and-ste-surfaces).
+
+### A TwoFModel copied inside functionalize holds arbitrary totals
+
+Reference probe: not applicable, because McGill `PQevalAudio` has no metric state.
+
+- **Effect (`MEASURED`, published `0.9.4` to `0.9.8` wheels, CPU):** `copy.deepcopy(metric)` or `metric.state_dict()` inside `torch.func.functionalize` returns a sum and a count that are arbitrary numbers, for example a count of 94,044,129,936,450 for one pair. Loading that checkpoint usually succeeds, and the mean then reads 0. Sometimes the load is refused, because the sum exceeds 100 per example. A checkpoint made outside the transform loads correctly inside it.
+- **Cause:** PyTorch. `copy.deepcopy` of a plain tensor inside `functionalize` already returns arbitrary values (`MEASURED`, PyTorch 2.13.0 and 2.16.0), and TorchMetrics copies each state that way in `state_dict()`. TorchMetrics' own `MeanMetric` and [torchzimtohrli](https://github.com/turian/torchzimtohrli) 0.9.7 fail alike. Outside the transform's interpreter the same copy is right, and a sketch that ran `state_dict` and `deepcopy` there returned the right totals.
+- **Check:** [`scoring-context-claims`](../verification/scoring_context.rs) requires this failure of the published 0.9.8 wheel and right copies from every later one.
+- **Not measured:** `clone`, `pickle`, other metric states and releases before 0.9.4.
+
+### Bugs found in torchzimtohrli that we also check here
+
+[torchzimtohrli](https://github.com/turian/torchzimtohrli) wraps another perceptual model in the same kind of PyTorch package. We took the bugs found there and asked whether torch2fmodel has them. [`scoring-context-claims`](../verification/scoring_context.rs) holds the questions that no earlier check here asked. The published 0.9.8 wheel passes them on PyTorch 2.8.0, 2.13.0, 2.14.1 and 2.16.0 (`MEASURED`, CPU), apart from the copies above.
+
+| Found in torchzimtohrli | What we require of torch2fmodel |
+| --- | --- |
+| [Plain CUDA tensors cannot be scored inside `torch.func` transforms](https://github.com/turian/verifyzimtohrli/blob/main/docs/reference-bugs.md#torchzimtohrli-cannot-score-plain-cuda-tensors-inside-torchfunc-transforms) | Inside six transforms of another variable, the same score and gradient bits as outside. Inside `functionalize`, which has no rule for custom gradients, a `RuntimeError` is also accepted. The next ordinary call must be unchanged. |
+| [Transforms leave wrappers in metric state](https://github.com/turian/verifyzimtohrli/blob/main/docs/reference-bugs.md#torchzimtohrli-keeps-torchfunc-wrappers-in-its-metric-state) | Right totals after seven metric operations inside `functionalize`. An older claim covers `grad` and `jvp`. |
+| [A NaN in one lane reaches others through the backward pass](https://github.com/turian/torchzimtohrli/issues/210) | A NaN, infinite or `1e300` cotangent in one lane changes no other lane's gradient, also when lanes end at different frames. |
+| [Forward mode over a recorded backward pass raises](https://github.com/turian/verifyzimtohrli/blob/main/docs/reference-bugs.md#torchzimtohrli-raises-when-forward-mode-runs-over-a-recorded-backward-pass) | With `create_graph=True`, `jvp` and `jacfwd` over the backward pass return its derivative by a common factor of the output weights, which is the gradient itself, with and without a non-reentrant checkpoint. |
+| [Google's `compare` rescaled a shared reference and changed later estimates](https://github.com/turian/verifyzimtohrli/blob/main/docs/reference-bugs.md#comparecc-repeats-output-rows-and-scores-later-estimates-against-a-rescaled-reference) | Estimates sharing one expanded reference score as they do alone, in either order, and no input changes. |
+| [A small degradation gets an all-zero gradient](https://github.com/turian/verifyzimtohrli/blob/main/docs/reference-bugs.md#a-small-degradation-gets-an-all-zero-gradient) | From 1 dB down to 0.001 dB of attenuation, the slope along the reference matches a central difference within 2%. |
+| [A low-precision default dtype rounds the running mean](https://github.com/turian/torchzimtohrli/issues/191) | Metrics built under bfloat16, float16, float32 and float64 defaults hold a float64 sum and the right mean of 24 updates. |
+| [Invalid input is copied before it is refused](https://github.com/turian/torchzimtohrli/issues/211) | Six invalid calls on a view of 2^30 samples are refused while peak memory grows by less than 256 MiB. |
+
+Reference probe: not applicable to these rows, because McGill `PQevalAudio` scores one pair per call and has no transforms, gradients, batches or metric state.
+
+**What could still go wrong.** We compare most results with the product's own ordinary call, so an error in both would pass here and is left to the other claims. The claim runs on CPU. Separate probes of the same questions, except the refusals, gave the same answers on one T4 with PyTorch 2.14.1, apart from last-bit differences between a lone lane and the same lane in a batch (`MEASURED`). Inside a non-reentrant checkpoint, `torch.func.grad` and `jacrev` over the recorded backward pass still raise, because PyTorch does not allow saved-tensor hooks there. We do not count that refusal as a torch2fmodel bug.
 
 ### PyTorch returns zero for a compiled Jacobian over torch2fmodel
 

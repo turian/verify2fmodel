@@ -10,6 +10,8 @@ on:
       - verification/metric_merge_transforms.rs
       - verification/observation_input.rs
       - verification/records.rs
+      - verification/scoring_context.rs
+      - verification/float_bits.rs
       - src/json.rs
   push:
     branches: [main]
@@ -68,7 +70,7 @@ jobs:
       - name: Build the claim and run its planted mistakes
         working-directory: verifier
         run: >-
-          cargo build --locked --bin metric-merge-transform-claims &&
+          cargo build --locked --bin metric-merge-transform-claims --bin scoring-context-claims &&
           target/debug/metric-merge-transform-claims --controls
       - name: Install the locked CPU runtime and the published 0.9.6 wheel
         working-directory: observers
@@ -107,3 +109,26 @@ jobs:
           "$claims" inputs |
           env/bin/python -I "$observer" --wheel "$wheel" |
           "$claims" check --wheel "$wheel" --observer "$observer"
+      - name: Get the separately pinned scoring-context observer
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: turian/torch2fmodel
+          ref: 06571d89c1128ef0bb3de7aacf70b61538299d5c
+          path: context-observer
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /experiments/verification/scoring_context.py
+            /experiments/verification/installation.py
+          persist-credentials: false
+      - name: Require the claims shared with torchzimtohrli on the published 0.9.8 wheel
+        working-directory: ${{ runner.temp }}
+        env:
+          TORCH2FMODEL_EXPECTED_VERSION: "0.9.8"
+        run: >-
+          set -o pipefail &&
+          wheel="wheel/torch2fmodel-0.9.8-py3-none-any.whl" &&
+          observer="$GITHUB_WORKSPACE/context-observer/experiments/verification/scoring_context.py" &&
+          verifier="$GITHUB_WORKSPACE/verifier/target/debug/scoring-context-claims" &&
+          "$verifier" inputs |
+          env/bin/python -IB "$observer" --wheel "$wheel" |
+          "$verifier" check "$wheel" "$observer"

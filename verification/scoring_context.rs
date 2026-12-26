@@ -1,0 +1,601 @@
+#![forbid(unsafe_code)]
+//! Bugs once found in torchzimtohrli, asked of torch2fmodel. See "Bugs found in
+//! torchzimtohrli that we also check here" in docs/reference-bugs.md.
+//!
+//! The observer in the torch2fmodel repository makes each unusual call beside an ordinary
+//! one and reports both, with no verdict. We require that
+//!
+//! 1. an invalid call on a huge view is refused before the view is copied;
+//! 2. plain waveforms score alike inside and outside `torch.func`, and a refused call
+//!    leaves nothing behind that changes the next one;
+//! 3. a metric used inside `functionalize` keeps its totals;
+//! 4. a NaN, infinite or huge cotangent of one lane leaves every other lane's gradient alone;
+//! 5. forward mode over a recorded backward pass gives the right derivative;
+//! 6. estimates sharing one reference score as they do alone, and no input changes;
+//! 7. a very small degradation keeps its gradient; and
+//! 8. a low-precision default dtype does not round the metric's running sum.
+//!
+//! One bug is open: a metric copied inside `functionalize`, or its `state_dict()` taken there,
+//! holds arbitrary totals. PyTorch's own `deepcopy` of a tensor causes it. The wheels in
+//! `OPEN_WHEELS` must show it, and every other wheel must be right.
+//!
+//! Reference probe: not applicable, because McGill PQevalAudio has no transforms, batches,
+//! gradients or metric state.
+
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use std::{env, io::{self, Write}, path::Path, process::ExitCode};
+
+mod float_bits;
+mod observation_input;
+mod records;
+
+use float_bits::float;
+
+type Result<T> = std::result::Result<T, String>;
+
+/// Published wheels whose copies we measured to be wrong. A later wheel must be right.
+const OPEN_WHEELS: [&str; 1] = ["beffe8a35140e857d7495a2cc843c8a1ac873bb9085a1398a72231ad498baded"];
+const OBSERVER: &str = "7e904305d60cea1dd9cda7781022a29daf714904db0b2fd7e16314e592d86f2e";
+const INSTALLATION: &str = "79b46fd18b3516de2961ba2782ce68d404440090a8df5209af844b86693ce8d8";
+const SCHEMA: &str = "scoring-context-observation-v1";
+
+/// `functionalize` goes first, so that it meets empty tables.
+const TRANSFORMS: [&str; 7] = ["functionalize", "grad", "vjp", "jvp", "jacrev", "jacfwd", "vmap"];
+/// A transform, a metric operation inside it, the pairs held afterwards, and whether the bug is open.
+const STATE: [(&str, &str, i64, bool); 9] = [
+    ("functionalize", "construct", 1, false),
+    ("functionalize", "update", 2, false),
+    ("functionalize", "forward", 2, false),
+    ("functionalize", "compute", 1, false),
+    ("functionalize", "reset", 1, false),
+    ("functionalize", "merge_state", 2, false),
+    // The checkpoint holds two pairs.
+    ("functionalize", "load_state_dict", 2, false),
+    ("functionalize", "deepcopy", 1, true),
+    ("functionalize", "state_dict", 1, true),
+];
+/// The first value is the ordinary cotangent.
+const COTANGENTS: [&str; 5] = ["1", "nan", "inf", "-inf", "1e300"];
+/// A transform over the recorded backward pass, and whether a checkpoint surrounds the score.
+const RECORDED: [(&str, bool); 4] = [("jvp", false), ("jvp", true), ("jacfwd", false), ("jacfwd", true)];
+/// The sample where each lane's reference ends. Lanes leave the batch at different frames.
+const ENDS: [usize; 4] = [20480, 9000, 14000, 20480];
+const DECIBELS: [f64; 4] = [1.0, 0.1, 0.01, 0.001];
+const DTYPES: [&str; 4] = ["bfloat16", "float16", "float32", "float64"];
+const UPDATES: i64 = 24;
+const REFUSED: [&str; 6] = ["complex", "integer", "sample rate", "shape", "chunk", "channel"];
+/// 2^30 samples, or 4 GiB as float32.
+const HUGE: (usize, usize) = (4096, 1 << 18);
+/// In KiB. A copy at even one byte per sample would add 1 GiB.
+const GROWTH: i64 = 256 * 1024;
+/// A silent pair scores 100, the top of the clipped scale.
+const SILENT_SCORE: f64 = 100.0;
+/// The largest disagreement we measured between slope and difference was 0.4%.
+const SLOPE_TOLERANCE: f64 = 0.02;
+
+fn recipe() -> Vec<u8> {
+    let recipe = json!({
+        "schema": "scoring-context-recipe-v1", "seed": 0, "samples": ENDS[0], "ends": ENDS,
+        "transforms": TRANSFORMS, "silent_samples": 2048,
+        "state": STATE.map(|(transform, operation, ..)| [transform, operation]),
+        "cotangents": COTANGENTS, "recorded": RECORDED, "small_samples": 61440, "decibels": DECIBELS, "step": 1e-7,
+        "dtypes": DTYPES, "updates": UPDATES, "refused": REFUSED,
+        "huge_rows": HUGE.0, "huge_samples": HUGE.1,
+    });
+    let mut bytes = serde_json::to_vec(&recipe).unwrap();
+    bytes.push(b'\n');
+    bytes
+}
+
+/// Scores are the 16 hex digits of their binary64 encoding, and gradients are digests.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Scored {
+    score: String,
+    gradient: String,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Transformed {
+    transform: String,
+    error: Option<String>,
+    seen: Option<Scored>,
+    after: Scored,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct State {
+    transform: String,
+    operation: String,
+    error: Option<String>,
+    wrapped: bool,
+    total: Option<i64>,
+    mean: Option<String>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Cotangent {
+    cotangent: String,
+    lane: usize,
+    lanes: Vec<String>,
+    nonzero: Vec<u64>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Recorded {
+    transform: String,
+    checkpoint: bool,
+    error: Option<String>,
+    peak: String,
+    difference: Option<String>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Shared {
+    alone: Vec<String>,
+    together: Vec<String>,
+    reversed: Vec<String>,
+    before: Vec<String>,
+    after: Vec<String>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Small {
+    decibels: f64,
+    step: String,
+    slope: String,
+    above: String,
+    below: String,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Dtype {
+    dtype: String,
+    sum_dtype: String,
+    total: i64,
+    mean: String,
+    score: String,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Refused {
+    name: String,
+    error: Option<String>,
+    growth: i64,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Observed {
+    refused: Vec<Refused>,
+    transforms: Vec<Transformed>,
+    state: Vec<State>,
+    cotangents: Vec<Cotangent>,
+    recorded: Vec<Recorded>,
+    shared: Shared,
+    small: Vec<Small>,
+    dtypes: Vec<Dtype>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Observation {
+    schema: String,
+    recipe_sha256: String,
+    python: String,
+    torch: String,
+    torchmetrics: String,
+    torch2fmodel_version: String,
+    observed: Observed,
+}
+
+/// Pair each expected row with the observed one, which must have the same name.
+fn rows<'a, W, S>(
+    group: &str,
+    want: &'a [W],
+    seen: &'a [S],
+    same: impl Fn(&W, &S) -> bool,
+) -> Result<impl Iterator<Item = (&'a W, &'a S)>> {
+    if want.len() != seen.len() || !want.iter().zip(seen).all(|(w, s)| same(w, s)) {
+        return Err(format!("{group}: the rows are not the ones we asked for"));
+    }
+    Ok(want.iter().zip(seen))
+}
+
+fn refused(seen: &[Refused]) -> Result<()> {
+    for (name, row) in rows("refused", &REFUSED, seen, |w, s| *w == s.name)? {
+        if !matches!(row.error.as_deref(), Some("ValueError" | "TypeError")) {
+            return Err(format!("refused {name}: the call ended with {:?}", row.error));
+        }
+        if !(0..GROWTH).contains(&row.growth) {
+            return Err(format!("refused {name}: memory grew by {} KiB first", row.growth));
+        }
+    }
+    Ok(())
+}
+
+fn transforms(seen: &[Transformed]) -> Result<()> {
+    let ordinary = &seen.first().ok_or("transforms: no rows")?.after;
+    // The four lanes' scores add to the value of an interior score, not a clipped one.
+    let score = float(&ordinary.score)?;
+    if !score.is_finite() || score == 0.0 {
+        return Err(format!("transforms: the ordinary score is {score}"));
+    }
+    for (name, row) in rows("transforms", &TRANSFORMS, seen, |w, s| *w == s.transform)? {
+        if row.after != *ordinary {
+            return Err(format!("transforms {name}: the next ordinary call changed"));
+        }
+        match (&row.error, &row.seen) {
+            (None, Some(inside)) if inside == ordinary => {}
+            // PyTorch has no functionalize rule for custom gradients and says so.
+            (Some(error), None) if *name == "functionalize" && error == "RuntimeError" => {}
+            _ => return Err(format!("transforms {name}: {:?} {:?}, not {ordinary:?}", row.error, row.seen)),
+        }
+    }
+    Ok(())
+}
+
+fn state(open: bool, seen: &[State]) -> Result<()> {
+    for ((transform, operation, total, bug), row) in
+        rows("state", &STATE, seen, |w, s| w.0 == s.transform && w.1 == s.operation)?
+    {
+        let right = row.error.is_none()
+            && !row.wrapped
+            && row.total == Some(*total)
+            && row.mean.as_deref().map(float).transpose()? == Some(SILENT_SCORE);
+        if right == (open && *bug) {
+            return Err(format!("state {transform} {operation}: {}, observed {row:?}",
+                if right { "expected the open bug" } else { "expected one plain silent mean" }));
+        }
+    }
+    Ok(())
+}
+
+fn cotangents(seen: &[Cotangent]) -> Result<()> {
+    let want: Vec<_> =
+        COTANGENTS.iter().flat_map(|value| (0..ENDS.len()).map(move |lane| (*value, lane))).collect();
+    let ordinary = seen.first().ok_or("cotangents: no rows")?;
+    for ((value, lane), row) in
+        rows("cotangents", &want, seen, |w, s| w.0 == s.cotangent && w.1 == s.lane)?
+    {
+        if row.lanes.len() != ENDS.len() || row.nonzero.len() != ENDS.len() || row.nonzero.contains(&0) {
+            return Err(format!("cotangents {value} in lane {lane}: a lane has no gradient"));
+        }
+        for other in 0..ENDS.len() {
+            let same = row.lanes[other] == ordinary.lanes[other];
+            // The lane itself must change, or the cotangent never arrived.
+            if same != (*value == COTANGENTS[0] || other != *lane) {
+                return Err(format!("cotangents {value} in lane {lane}: lane {other} is {}",
+                    if same { "unchanged" } else { "changed" }));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The backward pass is linear in its cotangent, so its derivative by a common factor of the
+/// cotangent is the gradient itself.
+fn recorded(seen: &[Recorded]) -> Result<()> {
+    for ((transform, checkpoint), row) in
+        rows("recorded", &RECORDED, seen, |w, s| w.0 == s.transform && w.1 == s.checkpoint)?
+    {
+        let peak = float(&row.peak)?;
+        let difference = row.difference.as_deref().map(float).transpose()?;
+        let close = difference.is_some_and(|d| d <= 1e-9 * peak);
+        if row.error.is_some() || !close || !(peak > 0.0 && peak.is_finite()) {
+            return Err(format!("recorded {transform}, checkpoint {checkpoint}: {:?}, off by {difference:?} of {peak}",
+                row.error));
+        }
+    }
+    Ok(())
+}
+
+fn shared(seen: &Shared) -> Result<()> {
+    let mut reversed = seen.reversed.clone();
+    reversed.reverse();
+    if seen.alone.len() != ENDS.len() || seen.together != seen.alone || reversed != seen.alone {
+        return Err("shared: a score depends on the other estimates".into());
+    }
+    if seen.alone.iter().skip(1).any(|score| *score == seen.alone[0]) {
+        return Err("shared: equal scores cannot show a mixed-up lane".into());
+    }
+    if seen.before.len() != 2 || seen.before != seen.after {
+        return Err("shared: scoring changed an input".into());
+    }
+    Ok(())
+}
+
+fn small(seen: &[Small]) -> Result<()> {
+    for (decibels, row) in rows("small", &DECIBELS, seen, |w, s| *w == s.decibels)? {
+        let slope = float(&row.slope)?;
+        let difference = (float(&row.above)? - float(&row.below)?) / (2.0 * float(&row.step)?);
+        // Written so that a NaN fails.
+        let agrees = (slope - difference).abs() <= SLOPE_TOLERANCE * difference.abs();
+        if !(agrees && difference.is_finite() && difference != 0.0) {
+            return Err(format!("small {decibels} dB: slope {slope}, central difference {difference}"));
+        }
+    }
+    Ok(())
+}
+
+fn dtypes(seen: &[Dtype]) -> Result<()> {
+    for (name, row) in rows("dtypes", &DTYPES, seen, |w, s| *w == s.dtype)? {
+        let (mean, score) = (float(&row.mean)?, float(&row.score)?);
+        if !(score > 1.0 && score < 99.0) {
+            return Err(format!("dtypes {name}: the score {score} is clipped or nearly so"));
+        }
+        let close = (mean - score).abs() <= 1e-12 * score;
+        if row.sum_dtype != "torch.float64" || row.total != UPDATES || !close {
+            return Err(format!("dtypes {name}: {} pairs in {} have mean {mean}, not {score}",
+                row.total, row.sum_dtype));
+        }
+    }
+    Ok(())
+}
+
+fn verdict(open: bool, seen: &Observed) -> Result<()> {
+    refused(&seen.refused)?;
+    transforms(&seen.transforms)?;
+    state(open, &seen.state)?;
+    cotangents(&seen.cotangents)?;
+    recorded(&seen.recorded)?;
+    shared(&seen.shared)?;
+    small(&seen.small)?;
+    dtypes(&seen.dtypes)
+}
+
+/// Mistakes to plant in an accepted observation: a name, how the rejection starts, and the change.
+type Mistake = (&'static str, &'static str, fn(&mut Observed));
+const MISTAKES: [Mistake; 21] = [
+    ("an accepted sample rate", "refused sample rate", |o| o.refused[2].error = None),
+    ("a view copied before its refusal", "refused complex", |o| o.refused[0].growth = 4 << 20),
+    ("a wrong score inside jvp", "transforms jvp", |o| {
+        o.transforms[3].seen.as_mut().unwrap().score = float_bits::hex(1.0);
+    }),
+    ("a detached gradient inside vmap", "transforms vmap", |o| {
+        o.transforms[6].seen.as_mut().unwrap().gradient = "zero".into();
+    }),
+    ("an error inside grad", "transforms grad", |o| {
+        o.transforms[1].seen = None;
+        o.transforms[1].error = Some("RuntimeError".into());
+    }),
+    ("a wrong score inside functionalize", "transforms functionalize", |o| {
+        o.transforms[0].error = None;
+        o.transforms[0].seen = Some(Scored { score: float_bits::hex(1.0), gradient: "x".into() });
+    }),
+    ("tables that a transform left broken", "transforms grad", |o| {
+        o.transforms[1].after.gradient = "other".into();
+    }),
+    ("an update lost inside functionalize", "state functionalize update", |o| {
+        o.state[1].total = Some(1);
+    }),
+    ("a checkpoint loaded as garbage", "state functionalize load_state_dict", |o| {
+        o.state[6].mean = Some(float_bits::hex(5e-324));
+    }),
+    ("a wrapper left in state", "state functionalize compute", |o| o.state[3].wrapped = true),
+    ("a NaN that reaches another lane", "cotangents nan", |o| o.cotangents[4].lanes[3] = "nan".into()),
+    ("a cotangent that never arrives", "cotangents 1e300", |o| {
+        o.cotangents[18].lanes = o.cotangents[0].lanes.clone();
+    }),
+    ("a lane without a gradient", "cotangents 1 ", |o| o.cotangents[0].nonzero[1] = 0),
+    ("an error from a recorded backward pass", "recorded jvp, checkpoint false", |o| {
+        o.recorded[0].error = Some("RuntimeError".into());
+        o.recorded[0].difference = None;
+    }),
+    ("a zero derivative inside a checkpoint", "recorded jacfwd, checkpoint true", |o| {
+        o.recorded[3].difference = Some(o.recorded[3].peak.clone());
+    }),
+    ("a score that depends on its batch", "shared: a score", |o| o.shared.together.swap(0, 1)),
+    ("an input changed in place", "shared: scoring", |o| o.shared.after[1] = "changed".into()),
+    ("a zero gradient at 0.01 dB", "small 0.01", |o| o.small[2].slope = float_bits::hex(0.0)),
+    ("a NaN gradient at 1 dB", "small 1 ", |o| o.small[0].slope = float_bits::hex(f64::NAN)),
+    ("a sum held in bfloat16", "dtypes bfloat16", |o| o.dtypes[0].sum_dtype = "torch.bfloat16".into()),
+    ("a sum rounded to float16", "dtypes float16", |o| {
+        o.dtypes[1].mean = float_bits::hex(float(&o.dtypes[1].score).unwrap() * 1.0001);
+    }),
+];
+
+fn plant(open: bool, seen: &Observed) -> Result<usize> {
+    for (name, reason, change) in MISTAKES {
+        let mut wrong = seen.clone();
+        change(&mut wrong);
+        match verdict(open, &wrong) {
+            Err(message) if message.starts_with(reason) => {}
+            Err(message) => return Err(format!("{name} failed for another reason: {message}")),
+            Ok(()) => return Err(format!("accepted {name}")),
+        }
+    }
+    if verdict(!open, seen).is_ok() {
+        return Err("the open bug and its fix look alike".into());
+    }
+    Ok(MISTAKES.len() + 1)
+}
+
+fn check(wheel: &Path, observer: &Path, input: impl io::Read) -> Result<String> {
+    let (wheel, obs) = observation_input::claim::<Observation, 1>(
+        wheel,
+        observer,
+        [OBSERVER, INSTALLATION],
+        input,
+        SCHEMA,
+        recipe(),
+        |o| (&o.schema, &o.recipe_sha256),
+    )?;
+    let open = OPEN_WHEELS.contains(&wheel.as_str());
+    verdict(open, &obs.observed)?;
+    let planted = plant(open, &obs.observed)?;
+    let bug = if open { "\nKNOWN FAILURE: a metric copied inside functionalize holds arbitrary totals" } else { "" };
+    Ok(format!(
+        "PASS eight shared claims, {planted} planted mistakes rejected{bug}\non torch2fmodel {}, wheel {wheel}, observer {OBSERVER}, Python {}, torch {}, torchmetrics {}",
+        obs.torch2fmodel_version, obs.python, obs.torch, obs.torchmetrics
+    ))
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = env::args().skip(1).collect();
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let result = match args[..] {
+        ["inputs"] => io::stdout().write_all(&recipe()).map_err(|e| e.to_string()),
+        ["check", wheel, observer] => {
+            check(Path::new(wheel), Path::new(observer), io::stdin().lock()).map(|text| println!("{text}"))
+        }
+        _ => Err("usage: scoring-context-claims inputs | check WHEEL OBSERVER < observation".into()),
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(reason) => {
+            eprintln!("FAIL {reason}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn right() -> Observed {
+        let hex = float_bits::hex;
+        let ordinary = Scored { score: hex(120.0), gradient: "g".into() };
+        let scores: Vec<_> = (1..=ENDS.len()).map(|n| hex(n as f64)).collect();
+        let digests = vec!["estimates".to_owned(), "reference".to_owned()];
+        Observed {
+            refused: REFUSED
+                .map(|name| Refused { name: name.into(), error: Some("ValueError".into()), growth: 0 })
+                .into(),
+            transforms: TRANSFORMS
+                .map(|name| {
+                    let refused = name == "functionalize";
+                    Transformed {
+                        transform: name.into(),
+                        error: refused.then(|| "RuntimeError".into()),
+                        seen: (!refused).then(|| ordinary.clone()),
+                        after: ordinary.clone(),
+                    }
+                })
+                .into(),
+            state: STATE
+                .map(|(transform, operation, total, _)| State {
+                    transform: transform.into(),
+                    operation: operation.into(),
+                    error: None,
+                    wrapped: false,
+                    total: Some(total),
+                    mean: Some(hex(SILENT_SCORE)),
+                })
+                .into(),
+            cotangents: COTANGENTS
+                .iter()
+                .flat_map(|value| {
+                    (0..ENDS.len()).map(move |lane| Cotangent {
+                        cotangent: (*value).into(),
+                        lane,
+                        lanes: (0..ENDS.len())
+                            .map(|n| if n == lane { format!("{n} {value}") } else { format!("{n} 1") })
+                            .collect(),
+                        nonzero: vec![9; ENDS.len()],
+                    })
+                })
+                .collect(),
+            recorded: RECORDED
+                .map(|(transform, checkpoint)| Recorded {
+                    transform: transform.into(), checkpoint, error: None,
+                    peak: hex(2.0), difference: Some(hex(1e-16)),
+                })
+                .into(),
+            shared: Shared {
+                reversed: scores.iter().rev().cloned().collect(),
+                together: scores.clone(),
+                alone: scores,
+                before: digests.clone(),
+                after: digests,
+            },
+            small: DECIBELS
+                .map(|decibels| Small {
+                    decibels, step: hex(0.5), slope: hex(3.0), above: hex(4.0), below: hex(1.0),
+                })
+                .into(),
+            dtypes: DTYPES
+                .map(|name| Dtype {
+                    dtype: name.into(), sum_dtype: "torch.float64".into(), total: UPDATES,
+                    mean: hex(40.0), score: hex(40.0),
+                })
+                .into(),
+        }
+    }
+
+    fn open() -> Observed {
+        let mut seen = right();
+        for ((_, _, _, bug), row) in STATE.iter().zip(&mut seen.state) {
+            if *bug {
+                row.total = Some(94044129936450);
+                row.mean = Some(float_bits::hex(5e-324));
+            }
+        }
+        seen
+    }
+
+    #[test]
+    fn right_results_pass_and_the_open_bug_belongs_to_listed_wheels() {
+        verdict(false, &right()).unwrap();
+        verdict(true, &open()).unwrap();
+        assert!(verdict(false, &open()).unwrap_err().starts_with("state functionalize deepcopy"));
+        assert!(verdict(true, &right()).unwrap_err().contains("expected the open bug"));
+        // One copy that stays wrong is enough to fail a later wheel.
+        for (at, (.., bug)) in STATE.iter().enumerate() {
+            let mut one = right();
+            one.state[at] = open().state[at].clone();
+            assert_eq!(verdict(false, &one).is_err(), *bug);
+        }
+    }
+
+    #[test]
+    fn every_planted_mistake_is_rejected() {
+        assert_eq!(plant(false, &right()).unwrap(), 22);
+        assert_eq!(plant(true, &open()).unwrap(), 22);
+    }
+
+    #[test]
+    fn missing_rows_are_rejected() {
+        let drops: [fn(&mut Observed); 7] = [
+            |o| drop(o.refused.pop()),
+            |o| drop(o.transforms.pop()),
+            |o| drop(o.state.pop()),
+            |o| drop(o.cotangents.pop()),
+            |o| drop(o.recorded.pop()),
+            |o| drop(o.small.pop()),
+            |o| drop(o.dtypes.pop()),
+        ];
+        for change in drops {
+            let mut seen = right();
+            change(&mut seen);
+            assert!(verdict(false, &seen).unwrap_err().contains("not the ones we asked for"));
+        }
+    }
+
+    #[test]
+    fn positional_evidence_is_rejected() {
+        let good = serde_json::to_string(&Observation {
+            schema: String::new(),
+            recipe_sha256: String::new(),
+            python: String::new(),
+            torch: String::new(),
+            torchmetrics: String::new(),
+            torch2fmodel_version: String::new(),
+            observed: right(),
+        })
+        .unwrap();
+        let planted = records::positional::<Observation>(&good, "/observed/refused/0", &["name", "error", "growth"]);
+        assert!(records::decode::<Observation>(planted.as_bytes()).is_err());
+        records::decode::<Observation>(good.as_bytes()).unwrap();
+    }
+}

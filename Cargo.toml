@@ -160,6 +160,10 @@ name = "selective-checkpoint-metric-claims"
 path = "verification/selective_checkpoint_metric.rs"
 
 [[bin]]
+name = "scoring-context-claims"
+path = "verification/scoring_context.rs"
+
+[[bin]]
 name = "constant-table-claims"
 path = "verification/constant_tables.rs"
 
