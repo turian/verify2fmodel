@@ -24,6 +24,9 @@ const RECIPE: &str = "metric-subclass-transforms-recipe-v1";
 const OBSERVATION: &str = "metric-subclass-transforms-observation-v1";
 const VERSION: &str = "0.9.6";
 const WHEEL: &str = "7fea34e7aa0f0e4c7074a2c9ff05ed06b271ae646525ae1cc4cdcc6f9e5ac12f";
+/// The published release with both fixes, which must be right.
+const FIXED_VERSION: &str = "0.9.8";
+const FIXED_WHEEL: &str = "beffe8a35140e857d7495a2cc843c8a1ac873bb9085a1398a72231ad498baded";
 const OBSERVER: &str = "756599eb773bc238c24e812b5ccab23f03fcdd190ecb67f4607e3d2aecd4c80b";
 const INSTALLATION: &str = "de559a0d4ebe18dd8a2679a06103b7219a89e2d330f520d08c79266810608b5b";
 
@@ -250,12 +253,14 @@ fn check(buf: &str, files: &Provenance, candidate: bool) -> Result<String, Strin
             "expected observer {OBSERVER} and installation.py {INSTALLATION}"
         ));
     }
-    if !candidate && (files.wheel != WHEEL || obs.torch2fmodel_version != VERSION) {
+    let published = [(VERSION, WHEEL), (FIXED_VERSION, FIXED_WHEEL)];
+    let seen = (obs.torch2fmodel_version.as_str(), files.wheel.as_str());
+    if !candidate && !published.contains(&seen) {
         return Err(format!(
-            "expected the published torch2fmodel {VERSION} wheel {WHEEL}; use --candidate for another"
+            "expected the published torch2fmodel {VERSION} wheel {WHEEL} or {FIXED_VERSION} wheel {FIXED_WHEEL}; use --candidate for another"
         ));
     }
-    if candidate && files.wheel == WHEEL {
+    if candidate && published.iter().any(|(_, wheel)| *wheel == files.wheel) {
         return Err("the published wheel is not a candidate".into());
     }
     let result = verdict(&obs.torch2fmodel_version, candidate, &obs.observed)?;
@@ -450,6 +455,15 @@ mod tests {
             assert!(check(&text, &files, false).unwrap_err().starts_with("expected"));
         }
         let fixed = observation(right());
+        // The published fix must be right, and neither release may stand in for the other.
+        let rename = |text: &str| {
+            text.replace(r#"_version":"0.9.6""#, &format!(r#"_version":"{FIXED_VERSION}""#))
+        };
+        let published = Provenance { wheel: FIXED_WHEEL.into(), ..pinned() };
+        assert!(check(&rename(&fixed), &published, false).unwrap().starts_with("PASS torch2fmodel"));
+        assert!(check(&rename(&text), &published, false).unwrap_err().starts_with("subclass merge:"));
+        assert!(check(&rename(&fixed), &pinned(), false).unwrap_err().starts_with("expected"));
+        assert!(check(&text, &published, false).unwrap_err().starts_with("expected"));
         assert!(check(&fixed, &pinned(), true).unwrap_err().contains("not a candidate"));
         let other = Provenance { wheel: OBSERVER.into(), ..pinned() };
         assert!(check(&fixed, &other, true).unwrap().starts_with("PASS"));

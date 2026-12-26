@@ -5,6 +5,22 @@ use super::{CheckCliOptions, PinPolicy, records, resolve_cli_provenance, verify_
 use serde::{Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
 
+/// The release whose known failures the claims pin, and the published release with every fix.
+const KNOWN_VERSION: &str = "0.9.6";
+pub(super) const FIXED_VERSION: &str = "0.9.8";
+pub(super) const FIXED_WHEEL: &str =
+    "beffe8a35140e857d7495a2cc843c8a1ac873bb9085a1398a72231ad498baded";
+
+/// The version and wheel to require of an observation that names version `seen`. A claim
+/// that pins a known failure also accepts the published fix, and nothing else.
+pub(super) fn release<'a>(seen: &str, version: &'a str, wheel: &'a str) -> (&'a str, &'a str) {
+    if version == KNOWN_VERSION && seen == FIXED_VERSION {
+        (FIXED_VERSION, FIXED_WHEEL)
+    } else {
+        (version, wheel)
+    }
+}
+
 pub(super) struct Claim {
     /// What the refusal of candidate pins calls this check.
     pub command: &'static str,
@@ -23,14 +39,14 @@ pub(super) struct Header<'a> {
     pub version: &'a str,
 }
 
-/// The observation, and the digest of the recipe it answers.
+/// The observation, the digest of the recipe it answers and the digest of its wheel.
 pub(super) fn open<T: DeserializeOwned + Serialize>(
     opts: &CheckCliOptions,
     buf: &str,
     claim: &Claim,
     recipe: Vec<u8>,
     header: impl FnOnce(&T) -> Header<'_>,
-) -> Result<(T, String), String> {
+) -> Result<(T, String, String), String> {
     let Claim { command, name, schema, release } = *claim;
     if opts.pin_policy == PinPolicy::CandidateFormat {
         return Err(format!("{command} requires the pinned release wheel and observer"));
@@ -45,6 +61,7 @@ pub(super) fn open<T: DeserializeOwned + Serialize>(
     if seen.runtime.iter().any(|version| version.is_empty()) {
         return Err("missing runtime metadata".into());
     }
-    verify_provenance(seen.version, None, None, &resolve_cli_provenance(opts)?, release)?;
-    Ok((obs, sha))
+    let files = verify_provenance(seen.version, None, None, &resolve_cli_provenance(opts)?, release)?;
+    let wheel = files.wheel_sha256.ok_or("missing wheel_sha256")?;
+    Ok((obs, sha, wheel))
 }

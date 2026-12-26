@@ -1,5 +1,6 @@
 //! Compiled Jacobians over the score, which PyTorch before 2.12 can return as zeros.
 //! torch2fmodel 0.9.6 passes the zeros on. A later release must raise an error there instead.
+//! We replay the published 0.9.6 and 0.9.8 wheels.
 //! See "PyTorch returns zero for a compiled Jacobian over torch2fmodel" in docs/reference-bugs.md.
 use super::*;
 use pinned_observation::Header;
@@ -7,7 +8,7 @@ use pinned_observation::Header;
 pub(super) const VERSION: &str = "0.9.6";
 pub(super) const WHEEL: &str = "7fea34e7aa0f0e4c7074a2c9ff05ed06b271ae646525ae1cc4cdcc6f9e5ac12f";
 pub(super) const OBSERVER: &str =
-    "3cc8418417822eec83c1a975612cd6c420776ef60d3a3d771ec83b398ee77e43";
+    "661611bedbff677564adb88e85e30d6eca1135590bb53731ac6230a53cc726d0";
 const RECIPE: &str = "compiled-jacobian-recipe-v1";
 const OBSERVATION: &str = "compiled-jacobian-observation-v1";
 /// Adds the scorer's refusal, with no compiled Jacobian beside it.
@@ -211,7 +212,7 @@ pub(super) fn check(opts: &CheckCliOptions, buf: &str) -> Result<String, String>
         schema: OBSERVATION,
         release: PinPolicy::CompiledRelease,
     };
-    let (obs, sha) = pinned_observation::open(opts, buf, &claim, recipe(), |o: &Observation| Header {
+    let (obs, sha, wheel) = pinned_observation::open(opts, buf, &claim, recipe(), |o: &Observation| Header {
         schema_accepted: if o.refusal.is_some() {
             o.schema == REFUSAL_OBSERVATION
         } else {
@@ -223,7 +224,7 @@ pub(super) fn check(opts: &CheckCliOptions, buf: &str) -> Result<String, String>
     })?;
     let result = verdict(&obs)?;
     Ok(format!(
-        "{result}\non wheel {WHEEL}, observer {OBSERVER}, recipe {sha}, Python {}",
+        "{result}\non wheel {wheel}, observer {OBSERVER}, recipe {sha}, Python {}",
         obs.python
     ))
 }

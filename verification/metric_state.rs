@@ -372,6 +372,8 @@ fn verify_provenance(
             PinPolicy::PinnedRelease => (PINNED_VERSION, PINNED_WHEEL_SHA256, PINNED_OBSERVER_SHA256),
             PinPolicy::CandidateFormat => unreachable!(),
         };
+        let (version, expected_wheel) =
+            pinned_observation::release(obs_version, version, expected_wheel);
         if obs_version != version {
             return Err(format!(
                 "torch2fmodel_version mismatch: expected pinned {version:?}, observed {obs_version:?}"

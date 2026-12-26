@@ -170,7 +170,7 @@ pub(super) fn check(opts: &CheckCliOptions, buf: &str) -> Result<String, String>
         schema: OBSERVATION,
         release: PinPolicy::SyncResetRelease,
     };
-    let (obs, sha) = pinned_observation::open(opts, buf, &claim, recipe(), |o: &Observation| Header {
+    let (obs, sha, wheel) = pinned_observation::open(opts, buf, &claim, recipe(), |o: &Observation| Header {
         schema_accepted: o.schema == OBSERVATION,
         recipe_sha256: &o.recipe_sha256,
         runtime: vec![&o.python, &o.torch, &o.torchmetrics],
@@ -178,7 +178,7 @@ pub(super) fn check(opts: &CheckCliOptions, buf: &str) -> Result<String, String>
     })?;
     let result = verdict(&obs.torch2fmodel_version, &obs.observed)?;
     Ok(format!(
-        "{result}\non wheel {WHEEL}, observer {OBSERVER}, recipe {sha}, Python {}, torch {}, torchmetrics {}",
+        "{result}\non wheel {wheel}, observer {OBSERVER}, recipe {sha}, Python {}, torch {}, torchmetrics {}",
         obs.python, obs.torch, obs.torchmetrics
     ))
 }
@@ -312,5 +312,17 @@ mod tests {
         assert!(check(&candidate, &good.to_string()).unwrap_err().contains("requires the pinned"));
         let other = opts(PinPolicy::SyncResetRelease, &"0".repeat(64));
         assert!(check(&other, &good.to_string()).unwrap_err().contains("wheel_sha256 mismatch"));
+
+        // The published fix must be right, and neither release may stand in for the other.
+        let fixed = opts(PinPolicy::SyncResetRelease, pinned_observation::FIXED_WHEEL);
+        let mut later = good.clone();
+        later["torch2fmodel_version"] = pinned_observation::FIXED_VERSION.into();
+        assert!(check(&fixed, &later.to_string()).unwrap_err().starts_with("compute, then sync:"));
+        later["observed"] = serde_json::to_value(right()).unwrap();
+        let passed = check(&fixed, &later.to_string()).unwrap();
+        assert!(passed.starts_with("PASS") && passed.contains(pinned_observation::FIXED_WHEEL));
+        for (files, seen) in [(&pinned, &later), (&fixed, &good)] {
+            assert!(check(files, &seen.to_string()).unwrap_err().contains("wheel_sha256 mismatch"));
+        }
     }
 }
