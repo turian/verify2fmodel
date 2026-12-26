@@ -1102,8 +1102,8 @@ fn check_sdist_end(data: &[u8]) -> Result<()> {
         if !texts.into_iter().all(|at| text(&header[at])) || !zero(&header[500..]) {
             return Err("unexpected bytes in an sdist header".into());
         }
-        // Mode, user, group, time and checksum. Only devices have device numbers.
-        let numbers = [100..108, 108..116, 116..124, 136..148, 148..156];
+        // Mode, user, group, length, time and checksum. Only devices have device numbers.
+        let numbers = [100..108, 108..116, 116..124, 124..136, 136..148, 148..156];
         // The POSIX form, or the GNU form, which has no prefix.
         let form = match &header[257..265] {
             b"ustar\x0000" => true,
@@ -1117,9 +1117,6 @@ fn check_sdist_end(data: &[u8]) -> Result<()> {
             return Err("unexpected bytes in an sdist header".into());
         }
         let octal = std::str::from_utf8(&header[124..136])?.trim_matches(['\0', ' ']);
-        if octal.starts_with('+') {
-            return Err("unexpected sdist entry length".into());
-        }
         let size = usize::from_str_radix(octal, 8)?;
         let start = pos + 512;
         let end = start.checked_add(size).ok_or("sdist has no end block")?;
@@ -2809,7 +2806,8 @@ metrics = ["torchmetrics>=1.7"]
             (147, b'a', "unexpected bytes in an sdist header"),
             (330, b'a', "unexpected bytes in an sdist header"),
             (264, b'a', "unexpected bytes in an sdist header"),
-            (124, b'+', "unexpected sdist entry length"),
+            (124, b'+', "unexpected bytes in an sdist header"),
+            (124, 0, "unexpected bytes in an sdist header"),
             (512 + 2, b'a', "data between sdist entries"),
         ] {
             let mut changed = raw.clone();
