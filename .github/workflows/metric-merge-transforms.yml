@@ -92,3 +92,18 @@ jobs:
           "$claims" inputs |
           env/bin/python -I "$observer" --wheel "$wheel" |
           "$claims" check --wheel "$wheel" --observer "$observer"
+      - name: Require both claims on the published 0.9.8 wheel
+        working-directory: ${{ runner.temp }}
+        env:
+          TORCH2FMODEL_EXPECTED_VERSION: "0.9.8"
+        run: >-
+          set -o pipefail &&
+          wheel="wheel/torch2fmodel-0.9.8-py3-none-any.whl" &&
+          curl --proto '=https' --proto-redir '=https' -fsS --retry 2 -o "$wheel" https://files.pythonhosted.org/packages/81/d0/a08ec1245b502b98957b0bdeda3869ca51d2c3113141af04091f5fbb332c/torch2fmodel-0.9.8-py3-none-any.whl &&
+          echo "beffe8a35140e857d7495a2cc843c8a1ac873bb9085a1398a72231ad498baded  $wheel" | sha256sum --strict --check &&
+          uv pip install --python env/bin/python --no-deps --no-index --reinstall "$wheel" &&
+          observer="$GITHUB_WORKSPACE/observers/experiments/verification/metric_subclass_transforms.py" &&
+          claims="$GITHUB_WORKSPACE/verifier/target/debug/metric-merge-transform-claims" &&
+          "$claims" inputs |
+          env/bin/python -I "$observer" --wheel "$wheel" |
+          "$claims" check --wheel "$wheel" --observer "$observer"

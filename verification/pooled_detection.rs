@@ -302,7 +302,7 @@ pub(super) fn check(opts: &CheckCliOptions, buf: &str) -> Result<String, String>
         schema: OBSERVATION,
         release: PinPolicy::PooledRelease,
     };
-    let (obs, sha) = pinned_observation::open(opts, buf, &claim, recipe(), |o: &Observation| Header {
+    let (obs, sha, wheel) = pinned_observation::open(opts, buf, &claim, recipe(), |o: &Observation| Header {
         schema_accepted: o.schema == OBSERVATION,
         recipe_sha256: &o.recipe_sha256,
         runtime: vec![&o.python, &o.torch],
@@ -315,7 +315,7 @@ pub(super) fn check(opts: &CheckCliOptions, buf: &str) -> Result<String, String>
         &obs.tiny,
     )?;
     Ok(format!(
-        "{result}\non wheel {WHEEL}, observer {OBSERVER}, recipe {sha}, Python {}, torch {}",
+        "{result}\non wheel {wheel}, observer {OBSERVER}, recipe {sha}, Python {}, torch {}",
         obs.python, obs.torch
     ))
 }
