@@ -13,8 +13,8 @@
 //! 3. a metric used inside `functionalize` keeps its totals;
 //! 4. a NaN, infinite or huge cotangent of one lane leaves every other lane's gradient alone.
 //!    The torchzimtohrli bug behind this question let a bad cotangent reach earlier frames of
-//!    the same lane. We do not check that, because here it is right: a caller weights whole clips,
-//!    never frames, and each frame carries state from every earlier frame of its clip;
+//!    the same lane. We do not check that: every public call returns one value for each clip, so
+//!    no caller can weight one frame;
 //! 5. forward mode over a recorded backward pass gives the right derivative;
 //! 6. estimates sharing one reference score as they do alone, and no input changes. Google's
 //!    `compare`, not torchzimtohrli, had the bug behind this question;
@@ -651,6 +651,9 @@ fn plant(older: bool, open: bool, seen: &Observed) -> Result<usize> {
     // On a wheel that is not listed, either wrong copy alone must fail. We start from right
     // copies, because a listed wheel's own copies may be wrong or, by chance, right.
     let mut planted = mistakes().count();
+    if older {
+        planted += features::plant_older()?;
+    }
     for (at, (_, operation, _, bug)) in STATE.iter().enumerate() {
         if *bug {
             let mut wrong = seen.clone();
@@ -676,6 +679,9 @@ fn check(wheel: &Path, observer: &Path, input: impl io::Read) -> Result<String> 
         recipe(),
         |o| (&o.schema, &o.recipe_sha256),
     )?;
+    if older {
+        features::read_older(&wheel)?;
+    }
     let open = OPEN_WHEELS.contains(&wheel.as_str());
     complete(older, &obs.observed)?;
     let showed = verdict(open, &obs.observed)?;
@@ -837,13 +843,13 @@ mod tests {
     #[test]
     fn every_planted_mistake_is_rejected() {
         assert_eq!(plant(false, false, &right()).unwrap(), 43);
-        assert_eq!(plant(true, false, &older(right())).unwrap(), 36);
+        assert_eq!(plant(true, false, &older(right())).unwrap(), 37);
         // Neither, one or both copies on a listed wheel can happen to be right.
         let mut one = open();
         one.state[8] = right().state[8].clone();
         for seen in [open(), one, right()] {
             assert_eq!(plant(false, true, &seen).unwrap(), 43);
-            assert_eq!(plant(true, true, &older(seen)).unwrap(), 36);
+            assert_eq!(plant(true, true, &older(seen)).unwrap(), 37);
         }
     }
 

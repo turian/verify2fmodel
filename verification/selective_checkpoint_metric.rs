@@ -297,6 +297,9 @@ fn plant_features(results: &[Pair], index: usize) -> Result<usize> {
 
 fn plant(pinned: bool, results: &[Pair]) -> Result<usize> {
     let mut planted = 1;
+    if !pinned {
+        planted += features::plant_older()?;
+    }
     for (index, case) in CASES.iter().enumerate() {
         for (mistake, change) in MISTAKES {
             let mut wrong = results.to_vec();
@@ -327,6 +330,9 @@ fn check(wheel: &Path, observer: &Path, input: impl io::Read) -> Result<String> 
         |o| (&o.schema, &o.recipe_sha256),
     )?;
     let pinned = index == 0;
+    if !pinned {
+        features::read_older(&wheel)?;
+    }
     let known_wrong = wheel == WRONG_WHEEL;
     verdict(pinned, known_wrong, &obs.results)?;
     let result = if known_wrong {
@@ -436,10 +442,11 @@ mod tests {
 
     #[test]
     fn every_planted_mistake_is_rejected() {
-        let older = CASES.len() * MISTAKES.len() + 1;
-        assert_eq!(plant(false, &right(false)).unwrap(), older);
+        let shared = CASES.len() * MISTAKES.len() + 1;
+        // An older record also gets the digest of another wheel.
+        assert_eq!(plant(false, &right(false)).unwrap(), shared + 1);
         // Two features in five cases, and in the gradients of three.
-        assert_eq!(plant(true, &right(true)).unwrap(), older + 16);
+        assert_eq!(plant(true, &right(true)).unwrap(), shared + 16);
         assert!(verdict(true, false, &right(true)[1..]).is_err());
     }
 

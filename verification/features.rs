@@ -53,7 +53,7 @@ pub fn without_adb((modulation, _): Features) -> f64 {
 }
 
 /// Both mistakes to plant in the features of a right record.
-// `scoring_context.rs` plants them one part at a time, and has no older records.
+// `scoring_context.rs` plants them one part at a time.
 #[allow(dead_code)]
 pub const STUCK: [(&str, fn(Features) -> f64); 2] =
     [("AvgModDiff1B stuck at 0", without_modulation), ("ADBB stuck at 0", without_adb)];
@@ -62,6 +62,33 @@ pub const STUCK: [(&str, fn(Features) -> f64); 2] =
 #[allow(dead_code)]
 pub const OLDER: &str =
     "\nan older record: its clip is too short for AvgModDiff1B, so a mistake in that feature would pass";
+
+/// The published 0.9.6 and 0.9.8 wheels, the only ones whose older records we read.
+#[allow(dead_code)]
+const OLDER_WHEELS: [&str; 2] = [
+    "7fea34e7aa0f0e4c7074a2c9ff05ed06b271ae646525ae1cc4cdcc6f9e5ac12f",
+    "beffe8a35140e857d7495a2cc843c8a1ac873bb9085a1398a72231ad498baded",
+];
+
+/// Refuse an older record of any other wheel. It cannot show some mistakes, so a new wheel must
+/// answer the recipe that we send now.
+#[allow(dead_code)]
+pub fn read_older(wheel: &str) -> Result<(), String> {
+    if OLDER_WHEELS.contains(&wheel) {
+        Ok(())
+    } else {
+        Err(format!("wheel {wheel} needs a record of the current recipe, not an older one"))
+    }
+}
+
+/// Plant the digest of another wheel in an older record, and return how many we planted.
+#[allow(dead_code)]
+pub fn plant_older() -> Result<usize, String> {
+    match read_older(&"0".repeat(64)) {
+        Ok(()) => Err("accepted an older record of another wheel".into()),
+        Err(_) => Ok(1),
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -74,6 +101,13 @@ mod tests {
             assert!(expected(hidden, true).is_err(), "{hidden:?}");
         }
         assert!(expected((0.0, 0.0), false).is_err());
+    }
+
+    #[test]
+    fn older_records_belong_to_the_published_wheels() {
+        assert!(OLDER_WHEELS.iter().all(|wheel| read_older(wheel).is_ok()));
+        assert_eq!(plant_older().unwrap(), 1);
+        assert!(read_older("").is_err() && read_older(&OLDER_WHEELS[0][1..]).is_err());
     }
 
     #[test]
