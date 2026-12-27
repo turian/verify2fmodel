@@ -4228,6 +4228,8 @@ beffe8a35140e857d7495a2cc843c8a1ac873bb9085a1398a72231ad498baded  torch2fmodel-0
             tar_bounded(&[b'x'; 1 << 20], &["-tzf", "-"], MAX_MEMBER),
             "invalid or oversized sdist metadata",
         );
+        // This succeeds without reading its input, which is more than a pipe holds.
+        rejected(tar_bounded(&[b'x'; 1 << 20], &["--version"], MAX_MEMBER), "child exited 0 before reading all of stdin");
 
         // Independent RFC 4648 base64url SHA-256 test vector for record_digest().
         assert_eq!(

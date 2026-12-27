@@ -229,6 +229,8 @@ fn pinned_arm_a() -> ArmAReceipt {
             drift_aligned_ci95_lo: -0.05278856099903171,
             drift_aligned_ci95_hi: 0.26083782222331653,
             zimtohrli_all_rho: 0.6392,
+            // A recorded correlation. It only happens to look like 2/pi.
+            #[allow(clippy::approx_constant)]
             zimtohrli_mismatch_rho: 0.6366,
         },
         test_p501: ArmACorpusReceipt {
