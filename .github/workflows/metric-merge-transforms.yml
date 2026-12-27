@@ -7,6 +7,7 @@ on:
       - Cargo.toml
       - Cargo.lock
       - rust-toolchain.toml
+      - verification/metric_copies.rs
       - verification/metric_merge_transforms.rs
       - verification/observation_input.rs
       - verification/records.rs
@@ -74,7 +75,7 @@ jobs:
       - name: Build the claim and run its planted mistakes
         working-directory: verifier
         run: >-
-          cargo build --locked --bin metric-merge-transform-claims --bin scoring-context-claims &&
+          cargo build --locked --bin metric-merge-transform-claims --bin scoring-context-claims --bin metric-copies-claims &&
           target/debug/metric-merge-transform-claims --controls
       - name: Install the locked CPU runtime and the published 0.9.6 wheel
         working-directory: observers
@@ -133,6 +134,29 @@ jobs:
           wheel="wheel/torch2fmodel-0.9.8-py3-none-any.whl" &&
           observer="$GITHUB_WORKSPACE/context-observer/experiments/verification/scoring_context.py" &&
           verifier="$GITHUB_WORKSPACE/verifier/target/debug/scoring-context-claims" &&
+          "$verifier" inputs |
+          env/bin/python -IB "$observer" --wheel "$wheel" |
+          "$verifier" check "$wheel" "$observer"
+      - name: Get the separately pinned observer of copied metric subclasses
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: turian/torch2fmodel
+          ref: 9959dc5e846c6f963c05a00879f629514d952ad4
+          path: copies-observer
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /experiments/verification/metric_copies.py
+            /experiments/verification/installation.py
+          persist-credentials: false
+      - name: Replay copies of unusual metric subclasses, a known failure in 0.9.8
+        working-directory: ${{ runner.temp }}
+        env:
+          TORCH2FMODEL_EXPECTED_VERSION: "0.9.8"
+        run: >-
+          set -o pipefail &&
+          wheel="wheel/torch2fmodel-0.9.8-py3-none-any.whl" &&
+          observer="$GITHUB_WORKSPACE/copies-observer/experiments/verification/metric_copies.py" &&
+          verifier="$GITHUB_WORKSPACE/verifier/target/debug/metric-copies-claims" &&
           "$verifier" inputs |
           env/bin/python -IB "$observer" --wheel "$wheel" |
           "$verifier" check "$wheel" "$observer"
