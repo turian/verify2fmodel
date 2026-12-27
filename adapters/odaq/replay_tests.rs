@@ -462,7 +462,7 @@ fn observer_responses_reject_duplicate_keys_and_unknown_fields() {
     );
 
     let mut study_info_val = json!({
-        "pairs": [pair], "python": "3.12.12", "torch": "2.13.0+cpu",
+        "pairs": [pair], "python": "3.12.12",
         "octave": "GNU Octave, version 8.4.0", "ffmpeg": "6.1.1",
         "mcgill_archive_sha256": "a", "observer_revision": "b"
     });
@@ -471,8 +471,8 @@ fn observer_responses_reject_duplicate_keys_and_unknown_fields() {
     assert_eq!(
         parse_info(
             &study_info.replacen(
-                r#""torch":"2.13.0+cpu""#,
-                r#""torch":"bad","torch":"2.13.0+cpu""#,
+                r#""python":"3.12.12""#,
+                r#""python":"bad","python":"3.12.12""#,
                 1
             ),
             &STUDY_INFO_FIELDS
@@ -1543,7 +1543,7 @@ fn answers_revision_and_source_bind_clean_checkouts_and_archive_digests() {
     let (observers, obs_head) = init_test_git_repo(
         &root,
         "observers",
-        &[("experiments/verification/odaq.py", "print('ok')\n")],
+        &[("experiments/verification/odaq_original.py", "print('ok')\n")],
     );
     let data_dir = root.join("data");
     fs::create_dir_all(data_dir.join("extras")).unwrap();
@@ -2062,7 +2062,7 @@ fn build_study_fixture(full_frames: bool) -> (Vec<Value>, HashMap<(String, Strin
     (rows, expected)
 }
 
-fn write_stage_manifest(stage: &Path, pairs: &[Value]) -> String {
+pub(super) fn write_stage_manifest(stage: &Path, pairs: &[Value]) -> String {
     let manifest_pairs: Vec<Value> = pairs
         .iter()
         .map(|p| {
@@ -2192,22 +2192,33 @@ fn make_original_row(exp: &Value) -> Value {
     })
 }
 
-fn fake_study_observer(
+pub(super) fn fake_study_observer(
     initial_lock: Option<String>,
     pairs: Vec<Value>,
     expected: Expected,
     observer_revision: String,
     mcgill_sha: String,
     mut on_mcgill_chunk: impl FnMut() + 'static,
-) -> Observer {
-    let initial = initial_lock.into_iter().collect();
-    Observer::fake(initial, move |req| {
+) -> Observers {
+    let groups_from = expected.clone();
+    // As in the live replay, only the original driver's process knows an expected value.
+    let candidate = Observer::fake(initial_lock.into_iter().collect(), move |req| {
+        if req.get("inputs").is_some() {
+            return Ok(vec![json!({"torch": "2.13.0+cpu"}).to_string()]);
+        }
+        let pairs = req["pairs"].as_array().ok_or("unexpected candidate request")?;
+        batches(pairs)?
+            .iter()
+            .map(|group| Ok(make_study_group_trace(group, &groups_from).to_string()))
+            .collect()
+    });
+    let mut pilot_done = false;
+    let original = Observer::fake(Vec::new(), move |req| {
         if req.get("manifest").is_some() {
             return Ok(vec![
                 json!({
                     "pairs": pairs,
                     "python": "3.12.12",
-                    "torch": "2.13.0+cpu",
                     "octave": "GNU Octave, version 9.4.0",
                     "ffmpeg": "ffmpeg version 7.1.1",
                     "mcgill_archive_sha256": mcgill_sha,
@@ -2216,23 +2227,10 @@ fn fake_study_observer(
                 .to_string(),
             ]);
         }
-        if let (Some(pilot_val), Some(pairs_val)) = (req.get("pilot"), req.get("pairs")) {
-            let mut out = Vec::new();
-            let req_pairs = pairs_val.as_array().unwrap();
-            for group in batches(req_pairs)? {
-                out.push(make_study_group_trace(&group, &expected).to_string());
-            }
-            let pilot_rows: Vec<_> = pilot_val
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|p| make_original_row(&expected[&identity(p)]))
-                .collect();
-            out.push(Value::Array(pilot_rows).to_string());
-            return Ok(out);
-        }
         if let Some(chunk) = req.as_array() {
-            on_mcgill_chunk();
+            if std::mem::replace(&mut pilot_done, true) {
+                on_mcgill_chunk();
+            }
             let origs: Vec<_> = chunk
                 .iter()
                 .map(|p| make_original_row(&expected[&identity(p)]))
@@ -2240,7 +2238,18 @@ fn fake_study_observer(
             return Ok(vec![Value::Array(origs).to_string()]);
         }
         Err("unexpected study observer request".into())
-    })
+    });
+    Observers {
+        candidate,
+        original: Some(original),
+    }
+}
+
+fn wheel_only(candidate: Observer) -> Observers {
+    Observers {
+        candidate,
+        original: None,
+    }
 }
 
 fn study_candidate(root: &Path, identity: Value) -> candidate::VerifiedCandidate {
@@ -2280,7 +2289,7 @@ fn study_enforces_toctou_checkout_stability_and_writes_verified_release_receipt(
     let (observers, obs_head) = init_test_git_repo(
         &root,
         "observers",
-        &[("experiments/verification/odaq.py", "pass\n")],
+        &[("experiments/verification/odaq_original.py", "pass\n")],
     );
     let (product, prod_head) = init_test_git_repo(&root, "product", &[("p.txt", "1\n")]);
     let stage = root.join("stage");
@@ -2471,7 +2480,7 @@ fn pass_and_run_orchestrate_compare_reuse_save_answers_and_wheel_only_modes() {
     let (observers, _obs_head) = init_test_git_repo(
         &root,
         "observers",
-        &[("experiments/verification/odaq.py", "pass\n")],
+        &[("experiments/verification/odaq_original.py", "pass\n")],
     );
     let data_dir = root.join("data");
     fs::create_dir_all(data_dir.join("extras")).unwrap();
@@ -2529,24 +2538,24 @@ fn pass_and_run_orchestrate_compare_reuse_save_answers_and_wheel_only_modes() {
 
     // Single wheel in dist/ with wheel_only=true runs lock check + synthetic() through run().
     let lock_line = json!({"wheel": DEVELOPMENT_WHEEL, "limits": checks::limits()}).to_string();
-    env.start_observer = Some(Box::new({
+    env.start_observers = Some(Box::new({
         let lock = lock_line.clone();
-        move |_, _| {
+        move || {
             let mut obs = fake_synthetic_observer(synthetic_pairs(), None, false);
             if let ObserverIo::Fake { pending, .. } = &mut obs.io {
                 pending.push_front(lock.clone());
             }
-            Ok(obs)
+            Ok(wheel_only(obs))
         }
     }));
     run(wheel_only_opts(), &mut env).unwrap();
 
     // Wrong lock digest fails closed in pass().
-    env.start_observer = Some(Box::new(|_, _| {
-        Ok(Observer::fake(
+    env.start_observers = Some(Box::new(|| {
+        Ok(wheel_only(Observer::fake(
             vec![json!({"wheel": "0".repeat(64), "limits": checks::limits()}).to_string()],
             |_| Ok(vec![]),
-        ))
+        )))
     }));
     assert_eq!(
         pass(&wheel_only_opts(), None, &mut env)
@@ -2577,13 +2586,13 @@ fn pass_and_run_orchestrate_compare_reuse_save_answers_and_wheel_only_modes() {
     env.stage_pin = Some(small_pin);
     env.answers_source_override = Some(json!({"schema": 1, "test": "compare"}));
     let pass_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    env.start_observer = Some(Box::new({
+    env.start_observers = Some(Box::new({
         let lock = lock_line.clone();
         let rows = rows_small.clone();
         let exp = expected_small.clone();
         let head = prod_head.clone();
         let calls = pass_calls.clone();
-        move |_, _| {
+        move || {
             let call_num = calls.fetch_add(1, Ordering::Relaxed);
             Ok(fake_study_observer(
                 Some(lock.clone()),
@@ -2607,12 +2616,12 @@ fn pass_and_run_orchestrate_compare_reuse_save_answers_and_wheel_only_modes() {
     save_opts.wheel_only = false;
     save_opts.extend = true;
     save_opts.answers = Some(answers::Mode::Save);
-    env.start_observer = Some(Box::new({
+    env.start_observers = Some(Box::new({
         let lock = lock_line.clone();
         let rows = rows_small.clone();
         let exp = expected_small.clone();
         let head = prod_head.clone();
-        move |_, _| {
+        move || {
             Ok(fake_study_observer(
                 Some(lock.clone()),
                 rows.clone(),
@@ -2630,9 +2639,9 @@ fn pass_and_run_orchestrate_compare_reuse_save_answers_and_wheel_only_modes() {
     reuse_saved.wheel_only = false;
     reuse_saved.extend = true;
     reuse_saved.answers = Some(answers::Mode::Reuse(saved_pin));
-    env.start_observer = Some(Box::new({
+    env.start_observers = Some(Box::new({
         let lock = lock_line;
-        move |_, _| {
+        move || {
             Ok(fake_study_observer(
                 Some(lock.clone()),
                 rows_small.clone(),
@@ -3572,24 +3581,30 @@ fn runtime_provenance_is_validated_before_logging_and_aliased_receipt_paths_are_
         let mut info = json!({
             "pairs": rows,
             "python": "3.12.12",
-            "torch": "2.13.0+cpu",
             "octave": "GNU Octave, version 9.4.0",
             "ffmpeg": "ffmpeg version 7.1.1",
             "mcgill_archive_sha256": PINNED_MCGILL,
             "observer_revision": candidate::PINNED_HISTORICAL_PRODUCT_SHA,
         });
-        info[field] = bad_value.clone();
+        let mut torch = json!({"torch": "2.13.0+cpu"});
+        let target = if field == "torch" { &mut torch } else { &mut info };
+        target[field] = bad_value.clone();
         let captured = Arc::new(Mutex::new(Vec::new()));
         let mut env = ReplayEnv::live();
         env.stage_pin = Some(pin.clone());
         env.inputs_log_hook = Some(captured.clone());
-        let info_line = info.to_string();
-        let malicious_obs = Observer::fake(vec![], move |req| {
-            if req.get("manifest").is_some() {
-                return Ok(vec![info_line.clone()]);
-            }
-            panic!("observer must not receive study commands after invalid runtime_provenance");
-        });
+        let answer_once = |key: &'static str, line: String| {
+            Observer::fake(vec![], move |req| {
+                if req.get(key).is_some() {
+                    return Ok(vec![line.clone()]);
+                }
+                panic!("observer must not receive study commands after invalid runtime_provenance");
+            })
+        };
+        let malicious_obs = Observers {
+            candidate: answer_once("inputs", torch.to_string()),
+            original: Some(answer_once("manifest", info.to_string())),
+        };
         let err = study(&args, None, malicious_obs, &"a".repeat(64), None, &env)
             .err()
             .expect("invalid runtime_provenance must fail")

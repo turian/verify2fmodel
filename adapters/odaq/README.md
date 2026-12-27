@@ -72,9 +72,32 @@ code outside the source tree. A change to any pinned bytes needs a new review.
 
 The workflow pins two torch2fmodel checkouts separately. We use `product`
 for the historical McGill tools and `observers/experiments/verification`
-for the Python observer. It calls the installed wheel and streams observations
+for the Python observers. `odaq.py` calls the installed wheel.
+`odaq_original.py` runs the McGill driver. Both stream observations
 over private pipes. Rust selects trials, applies the [comparison rules](checks.rs)
 and writes the [aggregate receipt](receipt.rs) for a full candidate replay.
+
+### What the installed wheel can see
+
+We run the wheel in [a Bubblewrap sandbox](sandbox.rs), and we refuse to start
+without one. Inside, it can read the staged waveforms, their reader, its own
+Python environment and wheel, its observer and the score adapter. It has a
+private `/tmp`, no network, no other process and none of our environment
+variables except the expected version. The stage manifest with the listener
+ratings, any saved McGill answers and every directory that holds them stay
+outside. We stop if a directory we would show contains the stage.
+
+The original driver runs in a second process. Its interpreter starts without
+site-packages, so it cannot import the wheel. Rust alone holds the expected
+values and compares them.
+
+The [isolation test](isolation_tests.rs) installs an altered wheel that scores
+correctly only where it can see the manifest or the saved answers. It passes
+outside the sandbox and must fail inside it, and the original wheel must pass.
+The archive job runs this on synthetic stereo.
+
+The wheel still reports its own intermediate decisions and the digest of its
+installed files. The comparison with McGill covers the scores and the schedule.
 
 For candidate runs we pin the [score adapter](https://github.com/turian/torch2fmodel/blob/f22e46423100923636dc121b35275674caaffcab/experiments/odaq/score_stage.py)
 that imports `score_from_features` from `torch2fmodel.score`. The
@@ -263,6 +286,8 @@ research workers may hold temporary copies only. Keep these files out
 of Git, CI storage, public uploads and caches. Check the permissions
 and expiry before use. Delete the retained copy by March 16, 2027 at
 11:29 a.m. Eastern.
+
+We need `bwrap` on the `PATH`, or its path in `COMPARATOR_BWRAP`.
 
 Use the timing study setup with clean, pinned product and observer checkouts.
 On the worker, set `DEVBOX_DATA_DIR` and `DEVBOX_OUT_DIR` to `$PWD`.

@@ -64,7 +64,7 @@ jobs:
   verify:
     name: Replay installed archives
     runs-on: ubuntu-24.04
-    timeout-minutes: 12
+    timeout-minutes: 15
     outputs:
       receipt_sha256: ${{ steps.replay.outputs.receipt_sha256 }}
     env:
@@ -173,6 +173,10 @@ jobs:
           OBSERVER_SHA: ${{ steps.observers.outputs.commit }}
           WHEEL_SHA: ${{ inputs.wheel_sha256 || '19126c1f2ed3f1234b8dc9b3a1c62950b2cd8d7abffdfbf6da223501e9086c19' }}
         run: cd "$RUNNER_TEMP/replay" && "$GITHUB_WORKSPACE/verifier/target/debug/replay"
+      - name: Stage Bubblewrap to isolate the ODAQ candidate
+        if: github.repository == 'turian/verify2fmodel'
+        working-directory: verifier
+        run: target/debug/stage-bubblewrap
       - name: Run synthetic ODAQ controls on the restored development wheel
         id: odaq
         if: github.repository == 'turian/verify2fmodel'
@@ -184,6 +188,23 @@ jobs:
       - name: Require the synthetic ODAQ controls to have run
         if: github.repository == 'turian/verify2fmodel' && steps.odaq.outcome != 'success'
         run: exit 1
+      - name: Reject a wheel whose ODAQ scores need a withheld file
+        if: github.repository == 'turian/verify2fmodel'
+        working-directory: verifier
+        shell: bash
+        env:
+          PYTHON: ${{ runner.temp }}/env/bin/python
+          OBSERVERS: ${{ github.workspace }}/observers
+          VERIFY2FMODEL_PRODUCT: ${{ github.workspace }}/product
+          VERIFY2FMODEL_WHEEL: ${{ github.workspace }}/product/dist/torch2fmodel-0.9.0-py3-none-any.whl
+          VERIFY2FMODEL_WORK: ${{ runner.temp }}
+          TMPDIR: ${{ runner.temp }}
+        run: >-
+          curl --proto '=https' --proto-redir '=https' -fsSL --retry 2 -o "$RUNNER_TEMP/reader.py" https://raw.githubusercontent.com/turian/torchzimtohrli/ece944926a161d2cd4dab900d4e70b8ee0d942d8/benchmarks/odaq.py &&
+          echo "0a48b80c61e71ab6cda813679a7c699a1bc679565fdb717f8be33a63c7ee37c3  $RUNNER_TEMP/reader.py" | sha256sum -c - &&
+          cargo test --locked --bin replay_odaq -- --ignored --exact isolation_tests::a_wheel_that_needs_a_withheld_file_fails --nocapture |
+          tee "$RUNNER_TEMP/isolation.log" &&
+          grep -Fq 'The sandboxed wheel passed. The wheel that needs a withheld file failed.' "$RUNNER_TEMP/isolation.log"
       - name: Stage the same checkers in the separate release runtime
         if: github.repository == 'turian/verify2fmodel'
         run: install -D -t "$RUNNER_TEMP/lock-control/replay" "$RUNNER_TEMP/replay/"{check,portable-check}

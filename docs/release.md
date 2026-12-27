@@ -475,7 +475,9 @@ refuse that stage before the replay. A new decoder needs a new manifest pin.
 
 The [octave profile](https://github.com/turian-2027/devbox/blob/6e9d3e99c66777d8fdb8ccbdc69363c3f7f4858e/workloads/octave.json)
 provides the Debian Rust and Cargo 1.96.0 packages, FFmpeg, Octave and the
-system Python. We use the profile's compiler pin for this measurement and
+system Python. The replay also needs Debian's `bubblewrap` for
+[the wheel's sandbox](../adapters/odaq/README.md#what-the-installed-wheel-can-see),
+and stops at the wheel check without it. We use the profile's compiler pin for this measurement and
 record its difference from the repository toolchain. The worker can reach
 crates.io and PyPI. We supply the other inputs through `-data-in` with the
 following directories and files.

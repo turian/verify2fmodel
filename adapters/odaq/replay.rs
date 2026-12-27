@@ -9,11 +9,14 @@ mod devbox_run;
 #[path = "../../verification/fixtures.rs"]
 mod fixtures;
 mod guards;
+#[cfg(all(test, target_os = "linux"))]
+mod isolation_tests;
 mod output;
 mod progress;
 mod receipt;
 #[cfg(test)]
 mod replay_tests;
+mod sandbox;
 mod source;
 
 use candidate::VerifiedCandidate;
@@ -41,6 +44,8 @@ type Expected = HashMap<(String, String), Value>;
 
 const DEVELOPMENT_WHEEL: &str = "19126c1f2ed3f1234b8dc9b3a1c62950b2cd8d7abffdfbf6da223501e9086c19";
 const PINNED_MCGILL: &str = "3ea1d0d6edc72ca5a13566369e011c35a485c81d72b0d4812e6025252a175b7a";
+const CANDIDATE_OBSERVER: &str = "experiments/verification/odaq.py";
+const ORIGINAL_OBSERVER: &str = "experiments/verification/odaq_original.py";
 const MAX_OBSERVER_LINE: u64 = 64 << 20;
 const PROBABILITY_TOLERANCE: f64 = 1e-9;
 const THREADS: [&str; 3] = ["OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"];
@@ -55,15 +60,15 @@ const PILOT: [(&str, usize); 4] = [
 ];
 const LOCK_FIELDS: [&str; 2] = ["wheel", "limits"];
 const SYNTHETIC_INFO_FIELDS: [&str; 2] = ["pairs", "threads"];
-const STUDY_INFO_FIELDS: [&str; 7] = [
+const STUDY_INFO_FIELDS: [&str; 6] = [
     "pairs",
     "python",
-    "torch",
     "octave",
     "ffmpeg",
     "mcgill_archive_sha256",
     "observer_revision",
 ];
+const CANDIDATE_INFO_FIELDS: [&str; 1] = ["torch"];
 const PAIR_FIELDS: [&str; 4] = [
     "id",
     "samples_per_channel",
@@ -213,6 +218,12 @@ fn parse_info(line: &str, expected: &[&str]) -> Result<Value> {
     let value = parse_observer_line(line)?;
     check_fields(&value, expected, true)?;
     check_pairs(&value["pairs"])?;
+    Ok(value)
+}
+
+fn parse_candidate_info(line: &str) -> Result<Value> {
+    let value = parse_observer_line(line)?;
+    check_fields(&value, &CANDIDATE_INFO_FIELDS, true)?;
     Ok(value)
 }
 
@@ -369,7 +380,15 @@ fn options(mut args: impl Iterator<Item = String>, extend: bool, hosted: bool) -
     })
 }
 
-// One interpreter owns all live Torch calls and the pool of original-driver workers.
+// Separate processes own the candidate's Torch calls and the pool of original-driver
+// workers. The candidate never holds an expected value, and the original driver's
+// interpreter cannot import the wheel.
+struct Observers {
+    candidate: Observer,
+    /// Absent for the synthetic check, which has no McGill comparison.
+    original: Option<Observer>,
+}
+
 // Never forward Python stderr or JSON parse errors (both can contain private data).
 struct Observer {
     io: ObserverIo,
@@ -410,35 +429,93 @@ fn read_bounded_line(reader: &mut impl BufRead, limit: u64) -> Result<String> {
     String::from_utf8(line).map_err(|_| "missing or malformed observer response".into())
 }
 
-fn observer_command(
-    python: &Path,
-    product: &Path,
-    wheel: &Path,
-    octave_shim: Option<&guards::OctaveShimDir>,
-) -> Command {
-    let mut cmd = if cfg!(target_os = "linux") {
-        let mut wrapped = Command::new("prlimit");
-        wrapped
-            .arg(format!("--as={}", guards::OBSERVER_RLIMIT_AS_BYTES))
-            .arg("--")
-            .arg(python);
-        wrapped
-    } else {
-        Command::new(python)
-    };
-    cmd.arg("-I")
-        .arg(observer_root().join("experiments/verification/odaq.py"))
-        .arg(product)
-        .arg(wheel)
-        .envs(guards::PINNED_RUNTIME_ENV)
+/// The address-space cap that starts every observer.
+fn limited() -> [OsString; 3] {
+    [
+        "prlimit".into(),
+        format!("--as={}", guards::OBSERVER_RLIMIT_AS_BYTES).into(),
+        "--".into(),
+    ]
+}
+
+fn piped(mut cmd: Command) -> Command {
+    cmd.envs(guards::PINNED_RUNTIME_ENV)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
+    cmd
+}
+
+/// The installed wheel, which sees only `mounts`.
+fn candidate_command(
+    python: &Path,
+    product: &Path,
+    wheel: &Path,
+    mounts: &sandbox::Mounts,
+) -> Result<Command> {
+    let mut cmd = sandbox::command(&limited(), mounts);
+    // The sandbox starts in another directory.
+    let absolute = |path: &Path| std::path::absolute(path).map_err(|_| "observer path");
+    cmd.arg(absolute(python)?)
+        .arg("-I")
+        .arg(absolute(&observer_root().join(CANDIDATE_OBSERVER))?)
+        .arg(absolute(product)?)
+        .arg(absolute(wheel)?);
+    Ok(piped(cmd))
+}
+
+/// The McGill driver. `-S` leaves out site-packages, where the wheel is installed.
+fn original_command(
+    python: &Path,
+    product: &Path,
+    octave_shim: Option<&guards::OctaveShimDir>,
+) -> Command {
+    let [program, args @ ..] = limited();
+    let mut cmd = Command::new(program);
+    cmd.args(args)
+        .arg(python)
+        .args(["-I", "-S"])
+        .arg(observer_root().join(ORIGINAL_OBSERVER))
+        .arg(product);
     if let Some(shim) = octave_shim {
         cmd.env("PATH", shim.prepended_path())
             .env(guards::REAL_OCTAVE_ENV, shim.real_octave());
     }
-    cmd
+    piped(cmd)
+}
+
+impl Observers {
+    /// `stage` is absent for the synthetic check.
+    fn start(product: &Path, wheel: &Path, stage: Option<&Path>) -> Result<Self> {
+        guards::require_x86_64(guards::FmaHostProbe::detect())?;
+        require(cfg!(target_os = "linux"), "live ODAQ replay requires a Linux host")?;
+        guards::verify_fma_canary()?;
+        sandbox::probe()?;
+        let python = env::var_os("PYTHON")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| env::var_os("RUNNER_TEMP").map(|p| PathBuf::from(p).join("env/bin/python")))
+            .unwrap_or_else(|| "env/bin/python".into());
+        let mounts = sandbox::mounts(
+            &python,
+            &observer_root(),
+            product,
+            wheel,
+            stage.map(|stage| (stage, Path::new("reader.py"))),
+        )?;
+        let candidate = candidate_command(&python, product, wheel, &mounts)?;
+        let candidate = Observer::spawn(candidate, None)?;
+        let original = stage
+            .map(|_| {
+                let shim = guards::OctaveShimDir::prepare()?;
+                Observer::spawn(original_command(&python, product, shim.as_ref()), shim)
+            })
+            .transpose()?;
+        Ok(Self {
+            candidate,
+            original,
+        })
+    }
 }
 
 impl Observer {
@@ -477,16 +554,7 @@ impl Observer {
         })
     }
 
-    fn start(product: &Path, wheel: &Path) -> Result<Self> {
-        guards::require_x86_64(guards::FmaHostProbe::detect())?;
-        guards::verify_fma_canary()?;
-        let octave_shim = guards::OctaveShimDir::prepare()?;
-        let python = env::var_os("PYTHON")
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
-            .or_else(|| env::var_os("RUNNER_TEMP").map(|p| PathBuf::from(p).join("env/bin/python")))
-            .unwrap_or_else(|| "env/bin/python".into());
-        let mut cmd = observer_command(&python, product, wheel, octave_shim.as_ref());
+    fn spawn(mut cmd: Command, octave_shim: Option<guards::OctaveShimDir>) -> Result<Self> {
         guards::validate_child_env(&cmd)?;
         let child = cmd.spawn().map_err(|_| "cannot launch isolated observer")?;
         Self::from_child(child, octave_shim)
@@ -1271,7 +1339,7 @@ struct ReplayEnv {
     #[cfg(test)]
     expected_version: Option<String>,
     #[cfg(test)]
-    start_observer: Option<Box<dyn FnMut(&Path, &Path) -> Result<Observer>>>,
+    start_observers: Option<Box<dyn FnMut() -> Result<Observers>>>,
     #[cfg(test)]
     provenance_hook: Option<Box<dyn Fn() -> Result<(String, String)>>>,
     #[cfg(test)]
@@ -1301,7 +1369,7 @@ impl ReplayEnv {
             #[cfg(test)]
             expected_version: None,
             #[cfg(test)]
-            start_observer: None,
+            start_observers: None,
             #[cfg(test)]
             provenance_hook: None,
             #[cfg(test)]
@@ -1384,12 +1452,13 @@ impl ReplayEnv {
         load_stage_manifest(stage, pin)
     }
 
-    fn start(&mut self, product: &Path, wheel: &Path) -> Result<Observer> {
+    fn start(&mut self, args: &Options, wheel: &Path) -> Result<Observers> {
         #[cfg(test)]
-        if let Some(ref mut f) = self.start_observer {
-            return f(product, wheel);
+        if let Some(ref mut f) = self.start_observers {
+            return f();
         }
-        Observer::start(product, wheel)
+        let stage = (!args.wheel_only).then_some(args.stage.as_path());
+        Observers::start(&args.product, wheel, stage)
     }
 
     fn expected_version(&self) -> Result<&'static str> {
@@ -1416,11 +1485,16 @@ impl ReplayEnv {
 fn study(
     args: &Options,
     cold: Option<&answers::Trial>,
-    mut observer: Observer,
+    observers: Observers,
     wheel: &str,
     candidate: Option<&VerifiedCandidate>,
     env: &ReplayEnv,
 ) -> Result<Option<answers::Trial>> {
+    let Observers {
+        candidate: mut installed,
+        original,
+    } = observers;
+    let mut original = original.ok_or("missing original driver")?;
     let replay_start = Instant::now();
     let initial_provenance = if args.receipt_out.is_some() {
         let observed = env.observe_provenance(&args.product)?;
@@ -1432,10 +1506,12 @@ fn study(
     let pin = env.check_stage(&args.stage)?;
     let pin = pin.as_str();
     let manifest_inventory = env.load_manifest(&args.stage, pin)?;
-    observer.send(json!({
+    original.send(json!({
         "manifest": pin, "stage": args.stage.to_str().ok_or("stage path")?, "workers": args.workers
     }))?;
-    let info = parse_info(&observer.read_line()?, &STUDY_INFO_FIELDS)?;
+    let mut info = parse_info(&original.read_line()?, &STUDY_INFO_FIELDS)?;
+    installed.send(json!({"inputs": sandbox::INPUTS}))?;
+    info["torch"] = parse_candidate_info(&installed.read_line()?)?["torch"].take();
     let observed_inventory = array(&info["pairs"])?;
     checks::reconcile_inventory(&manifest_inventory, observed_inventory)?;
     let inventory = manifest_inventory.as_slice();
@@ -1462,15 +1538,18 @@ fn study(
     };
     let groups = batches(&pairs)?;
     let cpu_start = Instant::now();
-    observer.send(json!({"pilot":pilot,"pairs":pairs}))?;
+    // The pilot runs alongside the CPU trials. We hold its answers until those finish.
+    original.send(json!(pilot))?;
+    installed.send(json!({"pairs":pairs}))?;
     let mut actual = Actual::new();
     let mut progress = Progress::new("CPU trials", pairs.len(), false, 0);
     progress.plan(&groups);
     for group in groups {
-        record(&group, &parse_group(&observer.read_line()?)?, &mut actual)?;
+        record(&group, &parse_group(&installed.read_line()?)?, &mut actual)?;
         progress.update(actual.len());
     }
     require(actual.len() == pairs.len(), "candidate coverage")?;
+    installed.finish()?;
     let cpu = cpu_summary(&pairs, &actual, !args.timing)?;
     let cpu_s = cpu_start.elapsed().as_secs_f64();
     let maxima = &cpu["max_abs"];
@@ -1483,14 +1562,14 @@ fn study(
         say(&format!("CPU by condition {cpu}"));
     }
     let mcgill_start = Instant::now();
-    let expected = originals(&pilot, parse_originals(&observer.read_line()?)?)?;
+    let expected = originals(&pilot, parse_originals(&original.read_line()?)?)?;
     checks::controls(
         &expected[&identity(&pilot[0])],
         &expected[&identity(&pilot[1])],
     )?;
     report(&pilot, &expected, &actual, "McGill pilot", None)?;
     if !args.extend && !args.timing {
-        observer.finish()?;
+        original.finish()?;
         return Ok(None);
     }
 
@@ -1502,8 +1581,8 @@ fn study(
         args.workers,
         &actual,
         |group| {
-            observer.send(json!(group))?;
-            parse_originals(&observer.read_line()?)
+            original.send(json!(group))?;
+            parse_originals(&original.read_line()?)
         },
     )?;
     let elapsed = start.elapsed().as_secs_f64();
@@ -1526,7 +1605,7 @@ fn study(
         name,
         (!args.timing).then_some(&cpu),
     )?;
-    observer.finish()?;
+    original.finish()?;
     let replay_s = replay_start.elapsed().as_secs_f64();
     if let Some(ref receipt_path) = args.receipt_out {
         let verified = candidate.ok_or("candidate identity")?;
@@ -1639,15 +1718,15 @@ fn pass(
         };
         (None, wheel.clone(), DEVELOPMENT_WHEEL.to_owned())
     };
-    let mut observer = env.start(&args.product, &wheel)?;
-    let lock = parse_lock(&observer.read_line()?)?;
+    let mut observers = env.start(args, &wheel)?;
+    let lock = parse_lock(&observers.candidate.read_line()?)?;
     verify_observer_lock(&lock, &digest)?;
     say(&format!("Installed wheel verified {digest}"));
     if args.wheel_only {
-        synthetic(observer)?;
+        synthetic(observers.candidate)?;
         Ok(None)
     } else {
-        study(args, cold, observer, &digest, candidate.as_ref(), env)
+        study(args, cold, observers, &digest, candidate.as_ref(), env)
     }
 }
 
@@ -1897,22 +1976,22 @@ mod tests {
     }
 
     #[test]
-    fn observer_command_sets_every_numeric_pin() {
-        let cmd = observer_command(
-            Path::new("python"),
-            Path::new("product"),
-            Path::new("wheel"),
-            None,
-        );
-        // The command's own settings, so that an inherited variable cannot hide a gap.
-        for (key, value) in guards::PINNED_RUNTIME_ENV {
-            assert!(
-                cmd.get_envs()
-                    .any(|(k, v)| k == key && v.is_some_and(|v| v == value)),
-                "observer command lacks {key}={value}"
-            );
+    fn observer_commands_set_every_numeric_pin() {
+        let [python, product, wheel] = ["env/bin/python", "product", "wheel"].map(Path::new);
+        for cmd in [
+            candidate_command(python, product, wheel, &sandbox::Mounts::default()).unwrap(),
+            original_command(python, product, None),
+        ] {
+            // The command's own settings, so that an inherited variable cannot hide a gap.
+            for (key, value) in guards::PINNED_RUNTIME_ENV {
+                assert!(
+                    cmd.get_envs()
+                        .any(|(k, v)| k == key && v.is_some_and(|v| v == value)),
+                    "observer command lacks {key}={value}"
+                );
+            }
+            guards::validate_child_env(&cmd).unwrap();
         }
-        guards::validate_child_env(&cmd).unwrap();
     }
 
     #[test]
