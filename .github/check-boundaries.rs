@@ -1232,33 +1232,33 @@ fn boundaries_workflow_restricts_cff_download_to_https_and_cargo_offline() {
     check_boundaries_citation_step(workflow).unwrap();
 
     // Dropping --proto '=https' from the CFF schema download must fail.
-    let cff_needle = "curl --proto '=https' -fsSL --retry 2 -o \"$RUNNER_TEMP/cff.json\"";
+    let cff_needle = "curl --proto '=https' -fsSL --retry 7 --retry-max-time 180 -o \"$RUNNER_TEMP/cff.json\"";
     assert_eq!(workflow.matches(cff_needle).count(), 1);
     let without_proto = workflow.replace(
         cff_needle,
-        "curl -fsSL --retry 2 -o \"$RUNNER_TEMP/cff.json\"",
+        "curl -fsSL --retry 7 --retry-max-time 180 -o \"$RUNNER_TEMP/cff.json\"",
     );
     assert!(check_boundaries_citation_step(&without_proto).is_err());
 
     // Weakening --proto '=https' to --proto-redir alone or allowing HTTP must fail.
     let redir_only = workflow.replace(
         cff_needle,
-        "curl --proto-redir '=https' -fsSL --retry 2 -o \"$RUNNER_TEMP/cff.json\"",
+        "curl --proto-redir '=https' -fsSL --retry 7 --retry-max-time 180 -o \"$RUNNER_TEMP/cff.json\"",
     );
     assert!(check_boundaries_citation_step(&redir_only).is_err());
     let allows_http = workflow.replace(
         cff_needle,
-        "curl --proto '=http,https' -fsSL --retry 2 -o \"$RUNNER_TEMP/cff.json\"",
+        "curl --proto '=http,https' -fsSL --retry 7 --retry-max-time 180 -o \"$RUNNER_TEMP/cff.json\"",
     );
     assert!(check_boundaries_citation_step(&allows_http).is_err());
 
     // Dropping --proto '=https' from the validator download in the same step must fail.
     let validator_needle =
-        "curl --proto '=https' --proto-redir '=https' -fsSL --retry 2 -o \"$RUNNER_TEMP/validator.tar.gz\"";
+        "curl --proto '=https' --proto-redir '=https' -fsSL --retry 7 --retry-max-time 180 -o \"$RUNNER_TEMP/validator.tar.gz\"";
     assert_eq!(workflow.matches(validator_needle).count(), 1);
     let validator_without_proto = workflow.replace(
         validator_needle,
-        "curl --proto-redir '=https' -fsSL --retry 2 -o \"$RUNNER_TEMP/validator.tar.gz\"",
+        "curl --proto-redir '=https' -fsSL --retry 7 --retry-max-time 180 -o \"$RUNNER_TEMP/validator.tar.gz\"",
     );
     assert!(check_boundaries_citation_step(&validator_without_proto).is_err());
 
@@ -1390,4 +1390,139 @@ fn band_edges_control_requires_the_witness_theorem_to_fail() {
     let second =
         format!("{refuted}BandGeometry.lean:30:2: error: omega could not prove the goal\n");
     assert!(!rejects_edge_witnesses(&second));
+}
+
+/// Count the curl commands that may give up before two minutes. curl doubles its wait from one
+/// second, so seven retries wait 127 seconds, and it does not retry a 404. A fixed
+/// `--retry-delay` would replace those growing waits. In Rust and Python we look for the program
+/// name "curl"; elsewhere for the word. A command ends where the next one starts.
+#[cfg(test)]
+fn short_retries(source: &str, code: bool) -> usize {
+    let uncommented = |line: &str| {
+        let line = format!(" {line}");
+        let line = line.split(" #").next().unwrap_or_default();
+        line.split(" //").next().unwrap_or_default().to_owned()
+    };
+    let mut text = source.lines().map(uncommented).collect::<Vec<_>>().join("\n");
+    if code {
+        text = text.replace('\'', "\"").replace("\"curl\"", " @curl ");
+    }
+    let words: Vec<_> = text
+        .split(|c: char| c.is_whitespace() || "\"',;&|()[]".contains(c))
+        .filter(|word| !word.is_empty())
+        .collect();
+    let at_least = |options: &[&str], name: &str, least: u32| {
+        let given = options.windows(2).filter(|pair| pair[0] == name);
+        let given: Vec<_> = given.map(|pair| pair[1].parse::<u32>().unwrap_or(0)).collect();
+        !given.is_empty() && given.iter().all(|&value| value >= least)
+    };
+    words
+        .split(|word| if code { *word == "@curl" } else { word.ends_with("curl") })
+        .skip(1)
+        .filter(|options| {
+            let harmless = matches!(options.first(), Some(&("--version" | "=>")));
+            let patient = at_least(options, "--retry", 7)
+                && at_least(options, "--retry-max-time", 180)
+                && !options.contains(&"--retry-delay");
+            !harmless && !patient
+        })
+        .count()
+}
+
+/// Read every workflow, script, Rust and Python file below `dir`.
+#[cfg(test)]
+fn download_sources(dir: &Path, sources: &mut Vec<(PathBuf, String)>) {
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_name().unwrap().to_str().unwrap();
+        if path.is_dir() {
+            if name == ".github" || !(name.starts_with('.') || name == "target") {
+                download_sources(&path, sources);
+            }
+        } else if [".yml", ".yaml", ".sh", ".mk", "Makefile", ".rs", ".py"]
+            .iter()
+            .any(|end| name.ends_with(end))
+        {
+            sources.push((path.clone(), std::fs::read_to_string(&path).unwrap()));
+        }
+    }
+}
+
+#[test]
+fn a_short_or_missing_retry_is_found_in_every_form() {
+    const URL: &str = "https://example.org/x";
+    const LONG: &str = "--retry 7 --retry-max-time 180";
+    for command in [
+        format!("curl -fsSL -o x {URL}"),
+        format!("curl -fsSL --retry 2 -o x {URL}"),
+        format!("curl --proto '=https' -fsSL -o x {URL}"),
+        format!("curl {URL} -o x"),
+        format!("curl {URL} --retry 6 --retry-max-time 180 -o x"),
+        format!("curl \\\n  -q {URL}"),
+        format!("x=$(curl -fsS {URL})"),
+        format!("/usr/bin/curl -O {URL}"),
+        format!("curl -O --retry 7 {URL}"),
+        format!("curl -O --retry 7 --retry-max-time 60 {URL}"),
+        format!("curl -O {LONG} --retry 2 {URL}"),
+        format!("curl -O {LONG} --retry-delay 1 {URL}"),
+        format!("curl -O {URL} # {LONG}"),
+        format!("curl -O {URL}\n# {LONG}"),
+        format!("curl -O {URL} && curl -O {LONG} {URL}"),
+        format!("curl -O {LONG} {URL}\ncurl -O {URL}"),
+    ] {
+        assert_eq!(short_retries(&command, false), 1, "{command}");
+    }
+    for command in [
+        format!("curl -O {LONG} {URL}"),
+        format!("curl {URL} -O {LONG}"),
+        format!("curl -O --retry 9 --retry-max-time 600 {URL}"),
+        "curl --version".to_owned(),
+        "# curl --retry 2 gave up too soon".to_owned(),
+        "make # then curl -O x".to_owned(),
+    ] {
+        assert_eq!(short_retries(&command, false), 0, "{command}");
+    }
+    let long = r#""--retry", "7", "--retry-max-time", "180""#;
+    for command in [
+        format!(r#"run(&["curl", "-fsSL", "{URL}"])"#),
+        format!(r#"subprocess.run(["curl", "-fsSL", "--retry", "2", "{URL}"])"#),
+        format!(r#"subprocess.run(['curl', '-fsSL', '{URL}'])"#),
+        format!(r#"Command::new("curl").arg("{URL}")"#),
+        format!(r#"Command::new("curl").arg("{URL}") // {long}"#),
+        format!(r#"run(&["curl", "{URL}"]); run(&["curl", {long}, "{URL}"])"#),
+    ] {
+        assert_eq!(short_retries(&command, true), 1, "{command}");
+    }
+    for command in [
+        format!(r#"run(&["curl", {long}, "{URL}"])"#),
+        format!(r#"Command::new("curl").arg("{URL}").args([{long}])"#),
+        r#"run(&["curl", "--version"])"#.to_owned(),
+        r#"// Command::new("curl") needs a retry"#.to_owned(),
+        r#"match tool { "curl" => return }"#.to_owned(),
+    ] {
+        assert_eq!(short_retries(&command, true), 0, "{command}");
+    }
+}
+
+#[test]
+fn every_curl_download_outlasts_a_one_minute_outage() {
+    let mut sources = Vec::new();
+    download_sources(Path::new(env!("CARGO_MANIFEST_DIR")), &mut sources);
+    let mut checked = 0;
+    for (path, source) in &sources {
+        // The advisory audit asks live services and downloads no pinned file. This file plants
+        // short retries.
+        if path.ends_with("scripts/dependencies.rs") || path.ends_with(file!()) {
+            continue;
+        }
+        let code = path.extension().is_some_and(|end| end == "rs" || end == "py");
+        assert_eq!(short_retries(source, code), 0, "{}", path.display());
+        // Weaken each download in turn.
+        for (at, option) in source.match_indices("--retry-max-time") {
+            checked += 1;
+            let weak = format!("{}--max-time{}", &source[..at], &source[at + option.len()..]);
+            assert_eq!(short_retries(&weak, code), 1, "{}", path.display());
+        }
+    }
+    assert!(checked >= 33, "found only {checked} downloads");
 }

@@ -116,7 +116,7 @@ jobs:
         run: |
           for version in 0.9.{0..8}; do
             base=https://files.pythonhosted.org/packages
-            curl --proto '=https' --proto-redir '=https' -fsSL --retry 2 --connect-timeout 10 --max-time 60 --max-filesize 1048576 \
+            curl --proto '=https' --proto-redir '=https' -fsSL --retry 7 --retry-max-time 180 --connect-timeout 10 --max-time 60 --max-filesize 1048576 \
               --output-dir "$PUBLISHED_ARCHIVES" --create-dirs \
               -O "$base/py3/t/torch2fmodel/torch2fmodel-$version-py3-none-any.whl" \
               -O "$base/source/t/torch2fmodel/torch2fmodel-$version.tar.gz"
@@ -190,7 +190,7 @@ jobs:
       - name: Fetch the published wheel for a synthetic compatibility check
         if: github.repository == 'turian/verify2fmodel'
         working-directory: ${{ runner.temp }}/lock-control/replay
-        run: curl --proto '=https' -fsS --retry 2 -O https://files.pythonhosted.org/packages/dd/b7/0e39d1cc949d03ab300c6a0c0a755ff5abf65a8cf8827898642f621fdb20/torch2fmodel-0.9.0-py3-none-any.whl
+        run: curl --proto '=https' -fsS --retry 7 --retry-max-time 180 -O https://files.pythonhosted.org/packages/dd/b7/0e39d1cc949d03ab300c6a0c0a755ff5abf65a8cf8827898642f621fdb20/torch2fmodel-0.9.0-py3-none-any.whl
       - name: Replay the published wheel with the split observers and the same mutations
         if: github.repository == 'turian/verify2fmodel'
         working-directory: ${{ runner.temp }}/lock-control/replay
@@ -287,7 +287,7 @@ jobs:
       - name: Fetch the published positive control only for verifier CI
         if: github.repository == 'turian/verify2fmodel'
         working-directory: ${{ runner.temp }}/replay
-        run: curl --proto '=https' --proto-redir '=https' -fsS --retry 2 -O https://files.pythonhosted.org/packages/0b/d7/13d546ce3222774e76d851c98813d6fc00e31fa0552c8e4913b095d33175/torch2fmodel-0.9.5-py3-none-any.whl
+        run: curl --proto '=https' --proto-redir '=https' -fsS --retry 7 --retry-max-time 180 -O https://files.pythonhosted.org/packages/0b/d7/13d546ce3222774e76d851c98813d6fc00e31fa0552c8e4913b095d33175/torch2fmodel-0.9.5-py3-none-any.whl
       - name: Replay autograd and metric state on the exact installed candidate or verifier control
         working-directory: ${{ runner.temp }}/replay
         shell: bash
@@ -323,7 +323,7 @@ jobs:
       - name: Fetch the published 0.9.6 wheel for the subclass merge control
         if: github.repository == 'turian/verify2fmodel'
         run: >-
-          curl --proto '=https' --proto-redir '=https' -fsS --retry 2 --create-dirs --output-dir "$RUNNER_TEMP/merge-control"
+          curl --proto '=https' --proto-redir '=https' -fsS --retry 7 --retry-max-time 180 --create-dirs --output-dir "$RUNNER_TEMP/merge-control"
           -O https://files.pythonhosted.org/packages/e8/f0/2374019866d681cf9299f2434d2a605d72f42a65fdf19a66af97dea31d73/torch2fmodel-0.9.6-py3-none-any.whl
       - name: Replay subclass merge and torch.func state on the installed candidate or verifier control
         working-directory: ${{ runner.temp }}

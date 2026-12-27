@@ -67,18 +67,18 @@ fn read_record(root: Option<&Path>, (path, size, oid): (&str, u64, &str)) -> Res
     } else {
         let url =
             format!("https://raw.githubusercontent.com/turian/torch2fmodel/{REVISION}/{path}");
-        data = download(&url, size, 5)?;
+        data = download(&url, size)?;
     }
     verify_blob(&data, path, size, oid)?;
     Ok(data)
 }
 
-/// Retry transient failures, such as HTTP 503, three times. The caller checks the
-/// blob, so a body repeated by a retry after a partial transfer is still rejected.
-fn download(url: &str, size: u64, delay: u64) -> Result<Vec<u8>> {
+/// Retry transient failures, such as HTTP 503, for about two minutes: curl doubles its wait
+/// from one second. The caller checks the blob, so a body repeated by a retry after a partial
+/// transfer is still rejected.
+fn download(url: &str, size: u64) -> Result<Vec<u8>> {
     let mut curl = Command::new("curl")
-        .args(["-qfsS", "--retry", "3", "--retry-delay"])
-        .arg(delay.to_string())
+        .args(["-qfsS", "--retry", "7", "--retry-max-time", "180"])
         .args(["--max-time", "30", "--max-filesize"])
         .arg(size.to_string())
         .arg(url)
@@ -341,11 +341,11 @@ mod tests {
     fn retry_a_503_but_not_forever() {
         use std::net::TcpListener;
 
-        let serve = |statuses: &'static [&'static str]| {
+        let serve = |statuses: Vec<&'static str>| {
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             let url = format!("http://{}/sample", listener.local_addr().unwrap());
             std::thread::spawn(move || {
-                for (status, stream) in statuses.iter().zip(listener.incoming()) {
+                for (status, stream) in statuses.into_iter().zip(listener.incoming()) {
                     let mut stream = stream.unwrap();
                     let mut request = Vec::new();
                     let mut byte = [0];
@@ -354,9 +354,10 @@ mod tests {
                         request.push(byte[0]);
                     }
                     let body = if status.starts_with("200") { "hello\n" } else { "" };
+                    // Retry-After replaces curl's growing waits, so seven retries take 7 seconds.
                     write!(
                         stream,
-                        "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        "HTTP/1.1 {status}\r\nRetry-After: 1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                         body.len()
                     )
                     .unwrap();
@@ -365,10 +366,17 @@ mod tests {
             url
         };
         const BUSY: &str = "503 Service Unavailable";
-        let url = serve(&[BUSY, "200 OK"]);
-        assert_eq!(download(&url, 6, 1).unwrap(), b"hello\n");
-        let url = serve(&[BUSY, BUSY, BUSY, BUSY, "200 OK"]);
-        assert!(download(&url, 6, 1).is_err());
+        let after = |statuses: &[&'static str]| {
+            let url = serve([statuses, &["200 OK"]].concat());
+            std::thread::spawn(move || download(&url, 6).map_err(|e| e.to_string()))
+        };
+        let recovered = after(&[BUSY; 7]);
+        let still_busy = after(&[BUSY; 8]);
+        // A missing file is permanent. A second request would get the file.
+        let missing = after(&["404 Not Found"]);
+        assert_eq!(recovered.join().unwrap().unwrap(), b"hello\n");
+        assert!(still_busy.join().unwrap().is_err());
+        assert!(missing.join().unwrap().is_err());
     }
 
     #[test]

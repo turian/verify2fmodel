@@ -141,7 +141,7 @@ impl Toolchain {
             println!("rust-tests: downloading {name}");
             run(Command::new("curl")
                 .args(["-q", "--proto", "=https", "--proto-redir", "=https", "--tlsv1.2"])
-                .args(["-fsSL", "--retry", "2", "-o"])
+                .args(["-fsSL", "--retry", "7", "--retry-max-time", "180", "-o"])
                 .arg(&archive)
                 .arg(format!("https://static.rust-lang.org/dist/{name}")))?;
             check_digest(&archive, digest)?;
