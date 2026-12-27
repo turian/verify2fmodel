@@ -11,13 +11,42 @@ fn parse_yaml(yaml: &str) -> Result<Value, String> {
     serde_json::to_value(doc).map_err(|e| format!("invalid yaml value: {e}"))
 }
 
+/// What follows `mod` on a line that declares or opens a module.
+fn module(line: &str) -> Option<&str> {
+    let line = line.strip_prefix("pub(crate) ").or_else(|| line.strip_prefix("pub ")).unwrap_or(line);
+    line.strip_prefix("mod ")
+}
+
+/// Drop the top-level test modules, declared or inline, and keep what follows them.
+fn without_test_modules(text: &str) -> String {
+    let mut code = String::new();
+    let mut lines = text.lines().peekable();
+    while let Some(line) = lines.next() {
+        match lines.peek().copied().and_then(module) {
+            Some(test) if line == "#[cfg(test)]" => {
+                let declared = test.ends_with(';');
+                lines.find(|&line| declared || line == "}");
+            }
+            _ => code.extend([line, "\n"]),
+        }
+    }
+    code
+}
+
+#[test]
+fn modules_declared_after_a_test_module_are_kept() {
+    let text = "mod a;\n#[cfg(test)]\nmod t;\nmod b;\n\
+        #[cfg(test)]\npub(crate) mod tests {\n    mod c;\n}\nmod d;\n";
+    assert_eq!(without_test_modules(text), "mod a;\nmod b;\nmod d;\n");
+}
+
 /// Add `file` and every source it compiles in outside its test modules.
 fn compiled_sources(root: &Path, file: &Path, sources: &mut BTreeSet<PathBuf>) {
     if !sources.insert(file.to_owned()) || file.extension().is_none_or(|e| e != "rs") {
         return;
     }
     let text = std::fs::read_to_string(root.join(file)).unwrap();
-    let code = text.split("\n#[cfg(test)]\nmod ").next().unwrap();
+    let code = without_test_modules(&text);
     let dir = file.parent().unwrap();
     // `components` drops the `.` parts; `..` needs the parent removed by hand.
     let join = |relative: &str| {
@@ -53,10 +82,7 @@ fn compiled_sources(root: &Path, file: &Path, sources: &mut BTreeSet<PathBuf>) {
             path_attribute = Some(path.to_owned());
             continue;
         }
-        let module = line
-            .strip_prefix("mod ")
-            .or_else(|| line.strip_prefix("pub mod "))
-            .and_then(|l| l.strip_suffix(';'));
+        let module = module(line).and_then(|l| l.strip_suffix(';'));
         if let Some(name) = module {
             let child = match path_attribute.take() {
                 Some(path) => join(&path),
@@ -186,11 +212,25 @@ fn path_filtered_workflows_run_when_their_programs_change() {
     }
 }
 
+/// The expressions that differ between any two pushes to main.
+const OWN_GROUP: [&str; 3] = [
+    "github.ref == 'refs/heads/main' && github.sha || github.ref",
+    "github.event_name == 'pull_request' && github.ref || github.run_id",
+    "github.event.pull_request.number || github.event_name == 'push' && github.sha || github.ref",
+];
+
 /// GitHub keeps one waiting run per group, so main pushes in one group cancel each other.
 fn verify_main_runs_are_kept(workflow: &str) -> Result<(), String> {
     let workflow = parse_yaml(workflow)?;
-    let group = workflow["concurrency"]["group"].as_str().unwrap_or("github.run_id");
-    let own_group = group.contains("github.sha") || group.contains("github.run_id");
+    let Some(concurrency) = workflow.get("concurrency") else {
+        return Ok(());
+    };
+    // `concurrency: NAME` is short for a group of that name.
+    let group = concurrency.as_str().or_else(|| concurrency["group"].as_str()).ok_or("no concurrency group")?;
+    let own_group = group
+        .split("${{")
+        .skip(1)
+        .any(|tail| tail.split_once("}}").is_some_and(|(expression, _)| OWN_GROUP.contains(&expression.trim())));
     if workflow["on"].get("push").is_some() && !own_group {
         return Err(format!("main pushes share the group {group}"));
     }
@@ -211,7 +251,15 @@ fn every_main_commit_keeps_its_own_run() {
         pushed += usize::from(parse_yaml(&text).unwrap()["on"].get("push").is_some());
     }
     assert!(pushed > 3);
-    // Planted mistake: the group that main pushes used to share.
-    let shared = "on: {push: {branches: [main]}}\nconcurrency:\n  group: ci-${{ github.ref }}\n";
-    assert!(verify_main_runs_are_kept(shared).is_err());
+    // Planted mistakes: the group that main pushes used to share, a commit used only for pull
+    // requests, and the short form.
+    for shared in [
+        "\n  group: ci-${{ github.ref }}",
+        "\n  group: ci-${{ github.event_name == 'pull_request' && github.sha || github.ref }}",
+        " ci-${{ github.ref }}",
+    ] {
+        let workflow = format!("on: {{push: {{branches: [main]}}}}\nconcurrency:{shared}\n");
+        let error = verify_main_runs_are_kept(&workflow).unwrap_err();
+        assert!(error.starts_with("main pushes share the group ci-"), "{error}");
+    }
 }
