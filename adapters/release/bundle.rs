@@ -939,7 +939,8 @@ fn check_archive_headers(zip: &mut Archive<'_>, data: &[u8], strict_wheel: bool)
             if central_comment_len != 0 || !member.comment().is_empty() {
                 return Err("artifact members: unexpected ZIP entry comment".into());
             }
-            // Reject encrypted entries (0x0001, 0x0040, 0x2000) and ZIP data
+            // Accept only the two bits that describe the Deflate level (0x0006)
+            // and the one for UTF-8 names (0x0800). This also refuses ZIP data
             // descriptors (0x0008). Current torch2fmodel wheel producers do not
             // emit data descriptors; rejecting 0x0008 keeps local header CRC
             // and sizes directly comparable to the central directory and fails
@@ -947,12 +948,12 @@ fn check_archive_headers(zip: &mut Archive<'_>, data: &[u8], strict_wheel: bool)
             let local_flags = le_u16(local_header, 6);
             let central_flags = le_u16(central_header, 8);
             if local_flags != central_flags
-                || local_flags & (0x0001 | 0x0008 | 0x0040 | 0x2000) != 0
+                || local_flags & !0x0806 != 0
             {
                 return Err("artifact members: unsupported or mismatched ZIP flags".into());
             }
-            // Python's `zipfile` refuses a member that needs a newer version. Stored and
-            // Deflate members need 1.0, 2.0 or, with ZIP64, 4.5.
+            // Stored and Deflate members need 1.0, 2.0 or, with ZIP64, 4.5. Python's
+            // `zipfile` refuses a member that needs more than 6.3.
             let needed = le_u16(central_header, 6);
             if le_u16(local_header, 4) != needed || !matches!(needed, 10 | 20 | 45) {
                 return Err("artifact members: unsupported or mismatched ZIP version".into());
@@ -1125,11 +1126,12 @@ fn check_sdist_end(data: &[u8]) -> Result<Vec<SdistEntry>> {
         let named = |name: &[u8]| name.len() <= 255 && name.iter().all(u8::is_ascii_graphic);
         header.extra().is_none() && header.comment().is_none() && header.filename().is_none_or(named)
     });
-    // RFC 1952 assigns these values. The only optional part we accept is a file name.
+    // RFC 1952 assigns these values, except 19, which zlib writes on macOS. The only
+    // optional part we accept is a file name.
     let plain = plain
         && matches!(data[3], 0 | 0x08)
         && matches!(data[8], 0 | 2 | 4)
-        && matches!(data[9], 0..=13 | 255);
+        && matches!(data[9], 0..=13 | 19 | 255);
     if !plain {
         return Err("unexpected sdist gzip header".into());
     }
@@ -1144,10 +1146,13 @@ fn check_sdist_end(data: &[u8]) -> Result<Vec<SdistEntry>> {
         let digits = field.iter().take_while(|b| matches!(b, b'0'..=b'7')).count();
         let fill = if field[0] == 0xff { 0xff } else { 0 };
         // Tools end a number with NULs, spaces, a space and NULs, or a NUL and a space.
+        // They leave a number out with NULs. GNU tar cannot read one of only spaces.
         let end = &field[digits..];
         zero(end)
-            || end.iter().all(|&b| b == b' ')
-            || digits > 0 && (end == b"\0 " || end.strip_prefix(b" ").is_some_and(zero))
+            || digits > 0
+                && (end.iter().all(|&b| b == b' ')
+                    || end == b"\0 "
+                    || end.strip_prefix(b" ").is_some_and(zero))
             || matches!(field[0], 0x80 | 0xff) && field[1..field.len() - 4].iter().all(|&b| b == fill)
     };
     // What the extended header says about the next entry.
@@ -2974,8 +2979,11 @@ metrics = ["torchmetrics>=1.7"]
             (8, 4, true),
             (8, 1, false),
             (9, 13, true),
+            (9, 19, true),
             (9, 255, true),
             (9, 14, false),
+            (9, 18, false),
+            (9, 20, false),
         ] {
             let mut changed = packed.clone();
             changed[at] = byte;
@@ -3000,11 +3008,17 @@ metrics = ["torchmetrics>=1.7"]
             (100, b"644\0\0 \0\0", false),
             (108, b"\0\0\0\0\0\0\0\0", true),
             (108, b"\0 \0 \0 \0 ", false),
+            (108, b" \0\0\0\0\0\0\0", false),
+            (100, b"        ", false),
+            (108, b"        ", false),
+            (116, b"        ", false),
+            (136, b"            ", false),
             (329, b"000000 \0", true),
-            (337, b"        ", true),
+            (337, b"        ", false),
             (329, b"0 0\x000 0\0", false),
             (337, b"0000001\0", false),
             (157, b"p/b", false),
+            (156, b"5p/b", false),
         ] {
             let mut changed = raw.clone();
             changed[at..at + value.len()].copy_from_slice(value);
@@ -3045,6 +3059,8 @@ metrics = ["torchmetrics>=1.7"]
             rejected(check_eocd_tail(&wrong, central, end, 3, true), "inconsistent ZIP entry");
             assert!(CANDIDATE.check_wheel(path, &wrong).is_err());
         }
+        let none = changed(&zip64, end + 56 + 16, &[0]);
+        rejected(CANDIDATE.check_wheel(path, &none), "inconsistent ZIP entry");
 
         let version = |local: u8, directory: u8| {
             changed(&changed(&base, 4, &[local]), central + 6, &[directory])
@@ -3989,16 +4005,18 @@ beffe8a35140e857d7495a2cc843c8a1ac873bb9085a1398a72231ad498baded  torch2fmodel-0
         let base = custom_wheel(&[], &[("torch2fmodel/mod.py", b"x = 1\n")], None)?;
         let cd = usize::try_from(ZipArchive::new(Cursor::new(&base))?.central_directory_start())?;
 
-        // Strong encryption (0x0040) and central-directory encryption (0x2000) flags.
-        for bit in [0x0040_u16, 0x2000_u16] {
+        // Each flag bit, in both headers. The Deflate level and UTF-8 names pass.
+        for bit in 0..16 {
             let mut mutated = base.clone();
-            let flags = le_u16(&mutated, 6) | bit;
+            let flags = le_u16(&mutated, 6) | 1 << bit;
             mutated[6..8].copy_from_slice(&flags.to_le_bytes());
             mutated[cd + 8..cd + 10].copy_from_slice(&flags.to_le_bytes());
-            rejected(
-                CANDIDATE.check_wheel(wheel_path, &mutated),
-                "unsupported or mismatched ZIP flags",
-            );
+            let checked = CANDIDATE.check_wheel(wheel_path, &mutated);
+            if matches!(bit, 1 | 2 | 11) {
+                checked?;
+            } else {
+                rejected(checked, "unsupported or mismatched ZIP flags");
+            }
         }
 
         // MAX_MEMBER header guard: a real member of exactly MAX_MEMBER passes; +1 and +2 fail.
