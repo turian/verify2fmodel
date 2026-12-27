@@ -56,9 +56,9 @@ jobs:
           release="$RUNNER_TEMP/aeneas-release"
           mkdir "$release"
           cd "$release"
-          curl --proto '=https' --proto-redir '=https' -fsSL --retry 2 -o charon-pin "https://raw.githubusercontent.com/AeneasVerif/aeneas/$AENEAS_REVISION/charon-pin"
+          curl --proto '=https' --proto-redir '=https' -fsSL --retry 7 --retry-max-time 180 -o charon-pin "https://raw.githubusercontent.com/AeneasVerif/aeneas/$AENEAS_REVISION/charon-pin"
           grep -Fx "$CHARON_REVISION" charon-pin
-          curl --proto '=https' --proto-redir '=https' -fsSL --retry 2 -o aeneas.tar.gz "https://github.com/AeneasVerif/aeneas/releases/download/$AENEAS_VERSION/aeneas-linux-x86_64.tar.gz"
+          curl --proto '=https' --proto-redir '=https' -fsSL --retry 7 --retry-max-time 180 -o aeneas.tar.gz "https://github.com/AeneasVerif/aeneas/releases/download/$AENEAS_VERSION/aeneas-linux-x86_64.tar.gz"
           sha256sum --check - <<< "$AENEAS_SHA256  aeneas.tar.gz"
           tar -xzf aeneas.tar.gz
           test -x aeneas

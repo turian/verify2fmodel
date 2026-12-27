@@ -62,7 +62,7 @@ jobs:
           cargo test --locked --bin endpoint-sweep
           target/debug/sync-runtime observer
           cd "$RUNNER_TEMP"
-          curl --proto '=https' -fsS --retry 2 -O https://files.pythonhosted.org/packages/e8/f0/2374019866d681cf9299f2434d2a605d72f42a65fdf19a66af97dea31d73/torch2fmodel-0.9.6-py3-none-any.whl
+          curl --proto '=https' -fsS --retry 7 --retry-max-time 180 -O https://files.pythonhosted.org/packages/e8/f0/2374019866d681cf9299f2434d2a605d72f42a65fdf19a66af97dea31d73/torch2fmodel-0.9.6-py3-none-any.whl
           echo "7fea34e7aa0f0e4c7074a2c9ff05ed06b271ae646525ae1cc4cdcc6f9e5ac12f  torch2fmodel-0.9.6-py3-none-any.whl" | sha256sum --check
           uv pip install --no-index --no-deps --python env/bin/python torch2fmodel-0.9.6-py3-none-any.whl
       - name: Compare actual reads, weighted samples and downstream changes

@@ -86,8 +86,10 @@ fn fetch_in(cache: &Path, url: &str, digest: &str) -> Result<Vec<u8>> {
         fs::read(&path)?
     } else {
         eprintln!("Fetching {url}");
-        let args = ["-q", "-fsSL", "--proto", "=https", "--max-time", "90", url];
-        output(Command::new("curl").args(args), &[])?
+        let mut curl = Command::new("curl");
+        curl.args(["-q", "-fsSL", "--proto", "=https", "--max-time", "90"])
+            .args(["--retry", "7", "--retry-max-time", "180", url]);
+        output(&mut curl, &[])?
     };
     if sha256(&data)? != digest {
         return Err(format!(
