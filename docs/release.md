@@ -131,7 +131,7 @@ cross-repo prerequisites in three steps, strictly in order.
 1. **Observer compatibility in torch2fmodel.** We confirm that the pinned
    `observers` checkout in [torch2fmodel](https://github.com/turian/torch2fmodel)
    works with the next candidate. If any observer change is required, we merge
-   that reviewed commit to torch2fmodel `main` first. Three earlier updates matter here.
+   that reviewed commit to torch2fmodel `main` first. Four earlier updates matter here.
    At [`9d1aa538`](https://github.com/turian/torch2fmodel/commit/9d1aa538863a90aaac8ad196da80fe7e1642a872),
    `experiments/verification/installation.py` began accepting any strict
    `X.Y.Z` release pin from `TORCH2FMODEL_EXPECTED_VERSION`. At
@@ -416,8 +416,8 @@ Zenodo or the Hub. We use the digest from the final `odaq.sha256` in
 We can check structure, budgets and sidecar consistency offline with
 `replay_odaq --verify-receipt odaq.json --receipt-sha256 odaq.sha256`.
 It accepts only receipts from the current observer and driver pins, so it
-refuses those of 0.9.8 and earlier. Check one of those with the verifier commit
-that it names.
+refuses those of 0.9.8 and earlier. For 0.9.2 to 0.9.8, use the verifier commit
+that the receipt names. Those of 0.9.0 and 0.9.1 are older than this command.
 The result `VALID RECEIPT` alone cannot identify an approved build. To check
 provenance, we obtain the expected values independently from the reviewed
 release record and the trusted record of the qualification run.
