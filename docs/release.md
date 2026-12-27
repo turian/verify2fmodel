@@ -203,6 +203,14 @@ headers directly comparable. If a future wheel build backend starts streaming
 entries with data descriptors, qualification fails closed with
 `artifact members: unsupported or mismatched ZIP flags`.
 
+Wheels and source archives must name each entry once, where a file and a directory
+of the same name count as one. In a wheel, the version that each member and ZIP64
+record needs, the disk numbers and the entry counts must hold the values we expect.
+So must the gzip flags, level and system bytes, the way tar numbers end, and tar link
+names in a source archive. If a future build backend writes other values,
+qualification fails closed. For the end records, the message is
+`duplicate or inconsistent ZIP entry` or comes from the ZIP library.
+
 At each release, once the files are on PyPI, we add the new wheel and source archive to
 `PUBLISHED` in [bundle.rs](../adapters/release/bundle.rs), raise the expected counts in
 `every_published_archive_passes`, and add the version to the download loop in
