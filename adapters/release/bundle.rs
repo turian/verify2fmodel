@@ -3558,7 +3558,8 @@ metrics = ["torchmetrics>=1.7"]
         for at in [local + 6, central + 8] {
             let flags = le_u16(&named, at);
             assert_ne!(flags & 0x0800, 0);
-            unflagged[at..at + 2].copy_from_slice(&(flags & !0x0800).to_le_bytes());
+            // Another allowed flag does not replace it.
+            unflagged[at..at + 2].copy_from_slice(&(flags & !0x0800 | 0x0002).to_le_bytes());
         }
         rejected(CANDIDATE.check_wheel(wheel_path, &unflagged), "ZIP name without its UTF-8 flag");
 
