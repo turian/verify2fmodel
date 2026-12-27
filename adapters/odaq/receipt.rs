@@ -2077,6 +2077,7 @@ mod tests {
             "AMD EPYC-Milan Processor"
         );
         assert_eq!(sanitize_cpu_model("/home/agent/secret"), "unknown");
+        assert_eq!(sanitize_cpu_model("build/host CPU"), "unknown");
         assert_eq!(sanitize_cpu_model("Intel\u{ae} Xeon\u{7}"), "Intel Xeon");
         assert_eq!(sanitize_cpu_model(&"x".repeat(129)), "x".repeat(128));
         assert_eq!(sanitize_cpu_model("\u{ae}"), "unknown");
@@ -2381,6 +2382,7 @@ mod tests {
             "AMD EPYC-Milan Processor",
             "linux",
             "x86_64",
+            "ffmpeg version 7 with libopus/libvorbis",
         ] {
             assert_eq!(
                 validate_runtime_string(&json!(ok), RUNTIME_BANNER_MAX_LEN).unwrap(),

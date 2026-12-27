@@ -351,7 +351,7 @@ const WHEEL_MISTAKES: &[(&str, &str, &str, &str, &str)] = &[
      "return (overlap > 0).to(overlap.dtype).T", "bin-40: weight"),
 ];
 
-/// A mistake in the Lean program, and the case or proof that must notice it.
+/// A mistake in the Lean program, and the case or the `example` that must notice it.
 const LEAN_MISTAKES: &[(&str, &str, &str, &str)] = &[
     ("the mean of the ranks' means", "(fraction sum count, fraction count 1)",
      "(fraction sum count, fraction 1 1)", "unequal-ranks: mean"),
@@ -361,25 +361,38 @@ const LEAN_MISTAKES: &[(&str, &str, &str, &str)] = &[
      "WeightedMean.weightGrad xi Frac.zero whole h", "weighted-pair: gradient[0]"),
     ("swapped score features", "Verification.rawScore (exact x) (exact d)",
      "Verification.rawScore (exact d) (exact x)", "score-interior: raw"),
-    // These three no longer match the theorems, so the examples fail to compile.
+    // These three no longer match their theorems, so the named example fails to compile.
     ("the overlap rule for frames",
      "decide (l ≤ Verification.halfEnd k ∧ Verification.halfEnd k ≤ u)",
-     "decide (1024 * k ≤ u ∧ l < 1024 * k + 2048)", "error:"),
+     "decide (1024 * k ≤ u ∧ l < 1024 * k + 2048)", "example (l u k : Nat)"),
     ("a stricter count limit", "decide (current ≤ MetricState.int64Max - added)",
-     "decide (current < MetricState.int64Max - added)", "error:"),
+     "decide (current < MetricState.int64Max - added)", "example (a b : Nat)"),
     ("a stricter limit over ranks", "decide (counts.sum ≤ MetricState.int64Max)",
-     "decide (counts.sum < MetricState.int64Max)", "error:"),
+     "decide (counts.sum < MetricState.int64Max)", "example (counts : List Nat)"),
 ];
 
-fn caught(name: &str, result: Result<Vec<String>>, reason: &str) -> Result<()> {
-    let log = match result {
-        Ok(failures) => failures,
-        Err(log) if reason == "error:" => log.lines().map(str::to_owned).collect(),
-        Err(log) => return Err(format!("{name} stopped the run: {log}")),
+/// The first error in Lean's `log`, if every error lies in the example that starts with
+/// `opening`. A missing module, an exhausted memory or any other mistake is not a rejection.
+fn broken_example<'a>(source: &str, opening: &str, log: &'a str) -> Option<&'a str> {
+    let (before, rest) = source.split_once(&format!("\n{opening}"))?;
+    let first = before.matches('\n').count() + 2;
+    let lines = first..=first + rest.split("\n\n").next()?.matches('\n').count();
+    let mut errors = log.lines().filter(|line| line.contains("error:") || line.contains("error("));
+    let inside = |line: &&str| {
+        let Some((_, at)) = line.split_once("Planted.lean:") else { return false };
+        let mut at = at.splitn(3, ':');
+        at.next().and_then(|n| n.parse().ok()).is_some_and(|n| lines.contains(&n))
+            && at.nth(1).is_some_and(|text| text.starts_with(" error"))
     };
-    match log.iter().find(|line| if reason == "error:" { line.contains(reason) } else { line.starts_with(reason) }) {
+    let found = errors.next().filter(inside)?;
+    errors.all(|line| inside(&line)).then_some(found)
+}
+
+fn caught(name: &str, result: Result<Vec<String>>, reason: &str) -> Result<()> {
+    let failures = result.map_err(|log| format!("{name} stopped the run: {log}"))?;
+    match failures.iter().find(|line| line.starts_with(reason)) {
         Some(line) => println!("Rejected {name}: {line}"),
-        None => return Err(format!("{name} was not caught at {reason:?}, only at {log:?}")),
+        None => return Err(format!("{name} was not caught at {reason:?}, only at {failures:?}")),
     }
     Ok(())
 }
@@ -455,8 +468,13 @@ fn replay(args: &[String]) -> Result<()> {
     let source = fs::read_to_string(MODEL).map_err(io)?;
     let planted = work.join("Planted.lean");
     for (name, old, new, reason) in LEAN_MISTAKES {
-        fs::write(&planted, change(&source, old, new)?).map_err(io)?;
+        let mutant = change(&source, old, new)?;
+        fs::write(&planted, &mutant).map_err(io)?;
         let result = evaluate(&planted, &inputs).and_then(|model| compare(&model, &good));
+        if let Some(line) = result.as_ref().err().and_then(|log| broken_example(&mutant, reason, log)) {
+            println!("Rejected {name}: {line}");
+            continue;
+        }
         caught(name, result, reason)?;
     }
     for (name, file, old, new, reason) in WHEEL_MISTAKES {
@@ -524,6 +542,42 @@ mod tests {
             assert!(line.starts_with(&format!("{id} ")) && case["id"] == *id);
         }
         assert_eq!(model_inputs().lines().count(), CASES.len());
+    }
+
+    #[test]
+    fn a_planted_proof_mistake_needs_an_error_in_its_own_example() {
+        let source = include_str!("../formal/replay/WheelModel.lean");
+        let error = |line: usize| {
+            format!("exit status: 1\n/tmp/work/Planted.lean:{line}:2: error: Type mismatch\nhas type\n")
+        };
+        let proofs = LEAN_MISTAKES.iter().filter(|mistake| mistake.3.starts_with("example "));
+        assert_eq!(proofs.clone().count(), 3);
+        for (name, old, new, opening) in proofs {
+            let planted = change(source, old, new).unwrap();
+            let found = |log: &str| broken_example(&planted, opening, log).is_some();
+            let line_from = |start: usize, text: &str| {
+                start + source.lines().skip(start).position(|line| line.starts_with(text)).unwrap() + 1
+            };
+            let first = line_from(0, opening);
+            let proof = line_from(first, "  exact ");
+            assert!(found(&error(first)) && found(&error(proof)), "{name}");
+            assert!(!found(&error(first - 1)) && !found(&error(proof + 1)), "{name}");
+            // Real Lean failures that say nothing about the planted mistake.
+            for other in [
+                "/tmp/work/Planted.lean:1:0: error: unknown module prefix 'Modell'",
+                "/tmp/work/Planted.lean:156:22: error(lean.unknownIdentifier): Unknown identifier `x`",
+                "/tmp/work/Planted.lean:20:12: error: (kernel) excessive memory consumption detected",
+                "error: build failed",
+                "signal: 9 (SIGKILL)",
+            ] {
+                assert!(!found(other), "{name}: {other}");
+                if other.contains("error") {
+                    assert!(!found(&format!("{}{other}\n", error(proof))), "{name}: {other}");
+                    assert!(!found(&format!("{other}\n{}", error(proof))), "{name}: {other}");
+                }
+            }
+            assert!(caught(name, Err("error: no memory".into()), opening).is_err());
+        }
     }
 
     #[test]

@@ -237,6 +237,14 @@ mod tests {
     }
 
     #[test]
+    fn a_run_that_lists_fewer_mutants_than_it_counts_fails() {
+        let mut run: Value = serde_json::from_str(&outcomes(&GOOD)).unwrap();
+        run["outcomes"].as_array_mut().unwrap().pop();
+        let report = judge(&run.to_string(), "walk check", KNOWN).unwrap();
+        assert_eq!(report.errors, ["expected 10 mutants and at least one, listed 9"]);
+    }
+
+    #[test]
     fn mostly_unviable_empty_and_timed_out_runs_fail() {
         let broken = [
             ("walk", "CaughtMutant"),

@@ -311,6 +311,20 @@ mod tests {
         for frames in [&[7, 8][..], &[6, 8, 7], &[6, 7, 7], &[6, 7], &[6, 7, 8, 8]] {
             assert!(extract(frames).is_err());
         }
+        let other_pair = table(&[6, 7, 8]).replace("\n0\t7", "\n1\t7");
+        assert!(pairs(&manifest, &arms, &anchors, &other_pair).is_err());
+
+        // An interval may hold one frame and need not start early, but cannot run backwards.
+        let excluded = |start, first, frames: &[usize]| {
+            let mut arms = arms.clone();
+            arms[0]["earlier_start"]["first"] = json!(start);
+            arms[0]["historical"]["first"] = json!(first);
+            pairs(&manifest, &arms, &anchors, &table(frames)).map(|p| p[0].excluded).ok()
+        };
+        assert_eq!(excluded(7, 7, &[7, 8]), Some(0));
+        assert_eq!(excluded(6, 8, &[6, 7, 8]), Some(2));
+        assert_eq!(excluded(8, 7, &[8]), None);
+        assert_eq!(excluded(6, 9, &[6, 7, 8]), None);
     }
 
     #[test]
@@ -325,6 +339,34 @@ mod tests {
         let mut changed = rows;
         changed[5] = changed[5].replace("-1@0", "-1@1");
         assert!(check_rows(&changed).is_err());
+    }
+
+    #[test]
+    fn each_record_must_describe_the_same_pair_and_interval() {
+        let (manifest, arms, anchors) = fixture();
+        let table = table(&[6, 7, 8]);
+        let run = |arms: &Value, anchors: &Value| pairs(&manifest, arms, anchors, &table).is_ok();
+        assert!(run(&arms, &anchors));
+        for (path, wrong) in [
+            ("/0/reference", json!("t")),
+            ("/0/earlier_start/last", json!(9)),
+            ("/0/historical/feature_bits", json!(["x", "z"])),
+        ] {
+            let mut arms = arms.clone();
+            *arms.pointer_mut(path).unwrap() = wrong;
+            assert!(!run(&arms, &anchors), "accepted arm {path}");
+        }
+        for (path, wrong) in [
+            ("/0/test", json!("r")),
+            ("/0/original_reducer_bits", json!(["x", "z"])),
+            ("/0/instrumented_bits", json!(["x", "z"])),
+        ] {
+            let mut anchors = anchors.clone();
+            *anchors.pointer_mut(path).unwrap() = wrong;
+            assert!(!run(&arms, &anchors), "accepted anchor {path}");
+        }
+        assert!(!run(&json!([arms[0], arms[0]]), &anchors));
+        assert!(!run(&arms, &json!([anchors[0], anchors[0]])));
     }
 
     #[test]

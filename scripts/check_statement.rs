@@ -726,6 +726,14 @@ fn require_all_six_in_order_and_only_the_expected_error() {
 }
 
 #[test]
+fn a_tool_that_cannot_start_is_not_a_failed_proof() {
+    for (tool, code) in [("/no/such/lake", 127), ("Cargo.toml", 126)] {
+        let tool = Path::new(env!("CARGO_MANIFEST_DIR")).join(tool);
+        assert_eq!(start(&mut Command::new(tool)).unwrap_err().0, code);
+    }
+}
+
+#[test]
 fn command_failures_keep_their_status() {
     for (raw, expected) in [(2 << 8, 2), (42 << 8, 42), (9, 137)] {
         let failure = require_success(ExitStatus::from_raw(raw), "lake").unwrap_err();

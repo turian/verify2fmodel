@@ -140,6 +140,22 @@ mod tests {
     }
 
     #[test]
+    fn detected_steps_are_averaged_over_the_detected_frames() {
+        let frame = |pc, steps| [0., 0., 1., 1., pc, steps];
+        let rows = [frame(1., 5.), frame(0., 90.), frame(1., 15.)];
+        assert_eq!(reduce(&rows, 24).unwrap()[0], 1.0); // log10(20/2)
+    }
+
+    #[test]
+    fn differences_are_measured_not_summed() {
+        let mut summary = Summary::default();
+        summary.record(3.0, 3.0);
+        assert_eq!((summary.exact, summary.max_abs), (1, 0.0));
+        summary.record(3.0, 1.0);
+        assert_eq!((summary.exact, summary.max_abs), (1, 2.0));
+    }
+
+    #[test]
     fn each_binary64_word_has_its_own_ulp_position() {
         // Zero steps means bit-identical, so -0.0 and +0.0 are one step apart.
         let mut zero_pair = Summary::default();

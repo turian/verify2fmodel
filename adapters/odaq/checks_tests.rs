@@ -637,6 +637,12 @@ fn reconcile_inventory_enforces_exact_order_ids_hashes_and_sample_counts() {
         );
     }
 
+    // Both sides can agree on a trial without audio.
+    let mut silent = manifest.clone();
+    silent[0]["samples_per_channel"] = json!(0);
+    let err = reconcile_inventory(&silent, &silent).unwrap_err();
+    assert_eq!(err.to_string(), "manifest sample count");
+
     // Planted negative control 6: length mismatch.
     assert_eq!(
         reconcile_inventory(&manifest, &manifest[..209])
@@ -685,6 +691,20 @@ fn physical_schedule_validation_rejects_impossible_schedules() {
         &reads_25,
         512,
         &json!([false, true]),
+    )
+    .unwrap();
+
+    // Activity can start and end on one sample.
+    validate_physical_schedule(
+        1024,
+        Some(&json!([2, 1024])),
+        &json!([1023, 1023]),
+        &json!(0),
+        &json!([0]),
+        Some(&json!(1)),
+        &json!([[0, 0, 0]]),
+        1024,
+        &json!([true]),
     )
     .unwrap();
 
