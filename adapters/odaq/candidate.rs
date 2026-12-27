@@ -14,7 +14,7 @@ use std::process::Command;
 
 // The reviewed verifier pins the candidate release version and observer revisions.
 pub const CANDIDATE_VERSION: &str = "0.9.8";
-pub const PINNED_OBSERVER_SHA: &str = "9e9c095ec128376321f7df752b5a6d07e679cd75";
+pub const PINNED_OBSERVER_SHA: &str = "904aae7d8a3f5460416ad3545c662005d7a37809";
 // This driver imports the scorer from torch2fmodel.score. The older 0.9.0
 // checkout calls a package-root alias absent from newer wheels.
 pub const PINNED_HISTORICAL_PRODUCT_SHA: &str = "f22e46423100923636dc121b35275674caaffcab";

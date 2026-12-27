@@ -391,5 +391,7 @@ fn a_mount_that_would_show_the_stage_is_refused() {
     fs::write(root.join("env/stage").join(&waveform), "").unwrap();
     assert_eq!(at("a.whl", "env/stage").unwrap_err(), refused);
     assert_eq!(at("a.whl", "product/experiments").unwrap_err(), refused);
+    // We always show /usr.
+    assert_eq!(at("a.whl", "/usr/share").unwrap_err(), refused);
     fs::remove_dir_all(&root).unwrap();
 }

@@ -81,9 +81,11 @@ and writes the [aggregate receipt](receipt.rs) for a full candidate replay.
 
 We run the wheel in [a Bubblewrap sandbox](sandbox.rs), and we refuse to start
 without one. Inside, it can read the staged waveforms, their reader, its own
-Python environment and wheel, its observer and the score adapter. It has a
-private `/tmp`, no network, no other process and none of our environment
-variables except the expected version. The stage manifest with the listener
+Python environment and wheel, its observer, the score adapter and the
+machine's `/usr`. All of these are read-only. What it writes elsewhere, such as
+in `/tmp`, is private and ends with the sandbox. It has no network, no other
+process and none of our environment variables except the expected version. The
+stage manifest with the listener
 ratings, any saved McGill answers and every directory that holds them stay
 outside. We stop if a directory we would show contains the stage.
 
@@ -287,7 +289,7 @@ of Git, CI storage, public uploads and caches. Check the permissions
 and expiry before use. Delete the retained copy by March 16, 2027 at
 11:29 a.m. Eastern.
 
-We need `bwrap` on the `PATH`, or its path in `COMPARATOR_BWRAP`.
+We need `bwrap` in `/usr/bin` or `/bin`, or its path in `COMPARATOR_BWRAP`.
 
 Use the timing study setup with clean, pinned product and observer checkouts.
 On the worker, set `DEVBOX_DATA_DIR` and `DEVBOX_OUT_DIR` to `$PWD`.

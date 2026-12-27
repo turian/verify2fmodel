@@ -1332,8 +1332,11 @@ fn committed_receipts_match_their_release_and_a_relabelled_one_fails() {
         let pins = ReceiptPins { version: Some(version), ..Default::default() };
         assert_eq!(pins.check("", &doc).unwrap(), "VALID RECEIPT", "{version}");
         // The reader accepts only the current observer and driver pins, so it refuses
-        // these five. List a release here when a later pin supersedes its receipt.
-        let superseded = matches!(version, "0.9.2" | "0.9.3" | "0.9.4" | "0.9.5" | "0.9.6");
+        // these seven. List a release here when a later pin supersedes its receipt.
+        let superseded = matches!(
+            version,
+            "0.9.2" | "0.9.3" | "0.9.4" | "0.9.5" | "0.9.6" | "0.9.7" | "0.9.8"
+        );
         let expected = if superseded { ExitCode::FAILURE } else { ExitCode::SUCCESS };
         let (receipt, sidecar) = (dir.join("odaq.json"), dir.join("odaq.sha256"));
         assert_eq!(verify(&receipt, &sidecar, Some(version)), expected, "{version}");

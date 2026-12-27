@@ -16,7 +16,8 @@ const CPU: &str = "/sys/devices/system/cpu";
 /// The one inherited variable that the observer needs. The rest of our environment stays outside.
 const VERSION: &str = "TORCH2FMODEL_EXPECTED_VERSION";
 
-/// Host paths that the candidate may read. Nothing is writable except a private `/tmp`.
+/// Host paths that the candidate may read, all read-only. `/usr` is always shown too. The
+/// candidate can write elsewhere, such as in `/tmp`, but that is private and ends with it.
 #[derive(Default)]
 pub struct Mounts {
     /// Shown at the same path inside, because the interpreter's paths are absolute.
@@ -82,7 +83,7 @@ pub fn mounts(
     let mut moved = Vec::new();
     if let Some((stage, reader)) = stage {
         let withheld = real(stage)?;
-        for path in &same {
+        for path in same.iter().map(PathBuf::as_path).chain([Path::new("/usr")]) {
             let path = real(path)?;
             require(
                 !withheld.starts_with(&path) && !path.starts_with(&withheld),

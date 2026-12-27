@@ -142,7 +142,10 @@ cross-repo prerequisites in three steps, strictly in order.
    [`9e9c095e`](https://github.com/turian/torch2fmodel/commit/9e9c095ec128376321f7df752b5a6d07e679cd75),
    `observe_gate.py` began to look behind the decorator on
    `score_from_features`, so it still compares the installed `score.py` with
-   the wheel now that the decorator lives in `_compile.py`.
+   the wheel now that the decorator lives in `_compile.py`. At
+   [`904aae7d`](https://github.com/turian/torch2fmodel/commit/904aae7d8a3f5460416ad3545c662005d7a37809),
+   `odaq_original.py` began to run the McGill driver in its own process,
+   which `odaq.py` did before.
    We also verify the separate `product` checkout. Its
    [ODAQ score adapter](https://github.com/turian/torch2fmodel/blob/f22e46423100923636dc121b35275674caaffcab/experiments/odaq/score_stage.py)
    must import the scorer from `torch2fmodel.score` for candidates that
@@ -412,6 +415,9 @@ Zenodo or the Hub. We use the digest from the final `odaq.sha256` in
 
 We can check structure, budgets and sidecar consistency offline with
 `replay_odaq --verify-receipt odaq.json --receipt-sha256 odaq.sha256`.
+It accepts only receipts from the current observer and driver pins, so it
+refuses those of 0.9.8 and earlier. Check one of those with the verifier commit
+that it names.
 The result `VALID RECEIPT` alone cannot identify an approved build. To check
 provenance, we obtain the expected values independently from the reviewed
 release record and the trusted record of the qualification run.
@@ -499,7 +505,7 @@ following directories and files.
   as `extras/mcgill.tar.gz`. We use clean Git checkouts at the
   [pinned commits](../adapters/odaq/candidate.rs) under `product/`
   ([score adapter and McGill driver](https://github.com/turian/torch2fmodel/tree/f22e46423100923636dc121b35275674caaffcab))
-  and `observers/` ([wheel observer](https://github.com/turian/torch2fmodel/tree/9e9c095ec128376321f7df752b5a6d07e679cd75)).
+  and `observers/` ([wheel observer](https://github.com/turian/torch2fmodel/tree/904aae7d8a3f5460416ad3545c662005d7a37809)).
   We retain Git metadata and use sparse checkouts of
   `/.gitignore` and `/experiments/` so the transfer contains no symlinks.
   The transfer copies files and omits empty directories. If a detached
