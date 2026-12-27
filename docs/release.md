@@ -196,12 +196,21 @@ This command shows the producer run's head SHA, attempt, URL, conclusion and job
 
 Before installing a wheel, verify2fmodel checks its raw ZIP headers alongside
 `zip` header-consistency validation in [bundle.rs](../adapters/release/bundle.rs).
-We reject wheels whose entries set the ZIP data-descriptor flag (`0x0008`).
+The only ZIP flags we accept are the Deflate level (`0x0006`) and UTF-8 names (`0x0800`).
+So we reject wheels whose entries set the data-descriptor flag (`0x0008`).
 Current torch2fmodel wheel producers do not emit data descriptors, and
 requiring populated local-header CRC and size fields keeps local and central
 headers directly comparable. If a future wheel build backend starts streaming
 entries with data descriptors, qualification fails closed with
 `artifact members: unsupported or mismatched ZIP flags`.
+
+Wheels and source archives must name each entry once, where a file and a directory
+of the same name count as one. In a wheel, the version that each member and ZIP64
+record needs, the disk numbers and the entry counts must hold the values we expect.
+So must the gzip flags, level and system bytes, tar numbers and tar link names in a
+source archive. A tar number may be left out with NULs but not with spaces. If a future
+build backend writes other values, qualification fails closed. For the end records, the
+message is `duplicate or inconsistent ZIP entry` or comes from the ZIP library.
 
 At each release, once the files are on PyPI, we add the new wheel and source archive to
 `PUBLISHED` in [bundle.rs](../adapters/release/bundle.rs), raise the expected counts in

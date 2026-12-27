@@ -312,13 +312,18 @@ impl Release {
         let info_dir = self.info();
         let info = format!("{info_dir}/");
         let mut members = BTreeSet::new();
+        let mut names = BTreeSet::new();
         for i in 0..zip.len() {
             let file = zip.by_index_raw(i)?;
             let name = file.name()?.into_owned();
             let is_dir = file.is_dir();
             check_wheel_path(&name, &info_dir, &info, is_dir)?;
-            if !is_dir && !members.insert(name) {
+            // The library compares whole names, so it does not match a file with a directory.
+            if !names.insert(name.trim_end_matches('/').to_owned()) {
                 return Err("duplicate wheel member".into());
+            }
+            if !is_dir {
+                members.insert(name);
             }
         }
         let metadata_path = format!("{info}METADATA");
@@ -733,7 +738,13 @@ fn zip64_fills(
         && central == (total > 0).then_some(total)
 }
 
-fn check_eocd_tail(data: &[u8], cd_start: usize, cd_end: usize, require_eof: bool) -> Result<()> {
+fn check_eocd_tail(
+    data: &[u8],
+    cd_start: usize,
+    cd_end: usize,
+    entries: usize,
+    require_eof: bool,
+) -> Result<()> {
     let invalid = "artifact members: duplicate or inconsistent ZIP entry";
     let cd_size = cd_end.checked_sub(cd_start).ok_or(invalid)?;
     let tail = data.get(cd_end..).ok_or(invalid)?;
@@ -749,6 +760,13 @@ fn check_eocd_tail(data: &[u8], cd_start: usize, cd_end: usize, require_eof: boo
             .ok_or(invalid)?;
         let eocd64_size = usize::try_from(le_u64(eocd64, 4)).map_err(|_| invalid)?;
         if eocd64_size != 44 {
+            return Err(invalid.into());
+        }
+        // One disk, which holds every entry. ZIP64 needs version 4.5.
+        if le_u16(eocd64, 14) != 45
+            || [16, 20].into_iter().any(|at| le_u32(eocd64, at) != 0)
+            || [24, 32].into_iter().any(|at| le_u64(eocd64, at) != entries as u64)
+        {
             return Err(invalid.into());
         }
         let eocd64_cd_size = le_u64(eocd64, 40);
@@ -767,6 +785,8 @@ fn check_eocd_tail(data: &[u8], cd_start: usize, cd_end: usize, require_eof: boo
             .and_then(|end| data.get(loc_pos..end))
             .ok_or(invalid)?;
         if !locator.starts_with(b"PK\x06\x07")
+            || le_u32(locator, 4) != 0
+            || le_u32(locator, 16) != 1
             || le_u64(locator, 8) != u64::try_from(cd_end)?
         {
             return Err(invalid.into());
@@ -787,6 +807,16 @@ fn check_eocd_tail(data: &[u8], cd_start: usize, cd_end: usize, require_eof: boo
     }
     if le_u16(eocd, 20) != 0 {
         return Err("artifact members: unexpected ZIP archive comment".into());
+    }
+    // A count may defer to the ZIP64 record. A disk number may not.
+    let counts = [8, 10].map(|at| le_u16(eocd, at));
+    if le_u16(eocd, 4) != 0
+        || le_u16(eocd, 6) != 0
+        || counts.into_iter().any(|count| {
+            (!has_zip64 || count != u16::MAX) && usize::from(count) != entries
+        })
+    {
+        return Err(invalid.into());
     }
     let eocd_cd_size = le_u32(eocd, 12);
     let eocd_cd_offset = le_u32(eocd, 16);
@@ -909,7 +939,8 @@ fn check_archive_headers(zip: &mut Archive<'_>, data: &[u8], strict_wheel: bool)
             if central_comment_len != 0 || !member.comment().is_empty() {
                 return Err("artifact members: unexpected ZIP entry comment".into());
             }
-            // Reject encrypted entries (0x0001, 0x0040, 0x2000) and ZIP data
+            // Accept only the two bits that describe the Deflate level (0x0006)
+            // and the one for UTF-8 names (0x0800). This also refuses ZIP data
             // descriptors (0x0008). Current torch2fmodel wheel producers do not
             // emit data descriptors; rejecting 0x0008 keeps local header CRC
             // and sizes directly comparable to the central directory and fails
@@ -917,9 +948,18 @@ fn check_archive_headers(zip: &mut Archive<'_>, data: &[u8], strict_wheel: bool)
             let local_flags = le_u16(local_header, 6);
             let central_flags = le_u16(central_header, 8);
             if local_flags != central_flags
-                || local_flags & (0x0001 | 0x0008 | 0x0040 | 0x2000) != 0
+                || local_flags & !0x0806 != 0
             {
                 return Err("artifact members: unsupported or mismatched ZIP flags".into());
+            }
+            // Stored and Deflate members need 1.0, 2.0 or, with ZIP64, 4.5. Python's
+            // `zipfile` refuses a member that needs more than 6.3.
+            let needed = le_u16(central_header, 6);
+            if le_u16(local_header, 4) != needed || !matches!(needed, 10 | 20 | 45) {
+                return Err("artifact members: unsupported or mismatched ZIP version".into());
+            }
+            if le_u16(central_header, 34) != 0 {
+                return Err("artifact members: ZIP entry on another disk".into());
             }
             // Compare raw local and central method, CRC, sizes, and offset as
             // defense-in-depth alongside zip's validate_header_consistency().
@@ -980,7 +1020,7 @@ fn check_archive_headers(zip: &mut Archive<'_>, data: &[u8], strict_wheel: bool)
     if strict_wheel && local_pos != cd_start {
         return Err("artifact members: gap before ZIP central directory".into());
     }
-    check_eocd_tail(data, cd_start, cd_pos, strict_wheel)
+    check_eocd_tail(data, cd_start, cd_pos, zip.len(), strict_wheel)
 }
 
 pub(crate) fn read_bounded(file: impl Read, size: u64, limit: u64) -> Result<Vec<u8>> {
@@ -1086,6 +1126,12 @@ fn check_sdist_end(data: &[u8]) -> Result<Vec<SdistEntry>> {
         let named = |name: &[u8]| name.len() <= 255 && name.iter().all(u8::is_ascii_graphic);
         header.extra().is_none() && header.comment().is_none() && header.filename().is_none_or(named)
     });
+    // RFC 1952 assigns these values, except 19, which zlib writes on macOS. The only
+    // optional part we accept is a file name.
+    let plain = plain
+        && matches!(data[3], 0 | 0x08)
+        && matches!(data[8], 0 | 2 | 4)
+        && matches!(data[9], 0..=13 | 19 | 255);
     if !plain {
         return Err("unexpected sdist gzip header".into());
     }
@@ -1099,11 +1145,19 @@ fn check_sdist_end(data: &[u8]) -> Result<Vec<SdistEntry>> {
     let number = |field: &[u8]| {
         let digits = field.iter().take_while(|b| matches!(b, b'0'..=b'7')).count();
         let fill = if field[0] == 0xff { 0xff } else { 0 };
-        field[digits..].iter().all(|b| matches!(b, 0 | b' '))
+        // Tools end a number with NULs, spaces, a space and NULs, or a NUL and a space.
+        // They leave a number out with NULs. GNU tar cannot read one of only spaces.
+        let end = &field[digits..];
+        zero(end)
+            || digits > 0
+                && (end.iter().all(|&b| b == b' ')
+                    || end == b"\0 "
+                    || end.strip_prefix(b" ").is_some_and(zero))
             || matches!(field[0], 0x80 | 0xff) && field[1..field.len() - 4].iter().all(|&b| b == fill)
     };
     // What the extended header says about the next entry.
     let mut fields = HashMap::new();
+    let mut seen = BTreeSet::new();
     let mut pos = 0usize;
     loop {
         let header = raw.get(pos..pos + 512).ok_or("sdist has no end block")?;
@@ -1125,7 +1179,11 @@ fn check_sdist_end(data: &[u8]) -> Result<Vec<SdistEntry>> {
         };
         if !form
             || !numbers.into_iter().all(|at| number(&header[at]))
-            || !header[329..345].iter().all(|b| matches!(b, 0 | b'0' | b' '))
+            || ![329..337, 337..345].into_iter().all(|at| {
+                number(&header[at.clone()]) && header[at].iter().all(|b| matches!(b, 0 | b'0' | b' '))
+            })
+            // Only links, which the caller refuses, name another file.
+            || !(matches!(header[156], b'1' | b'2') || zero(&header[157..257]))
         {
             return Err("unexpected bytes in an sdist header".into());
         }
@@ -1162,6 +1220,10 @@ fn check_sdist_end(data: &[u8]) -> Result<Vec<SdistEntry>> {
                 let directory = kind == b'5';
                 if !plain_name(&name, directory) {
                     return Err(format!("unsafe sdist path {name}").into());
+                }
+                // A file and a directory cannot share a name.
+                if !seen.insert(name.trim_end_matches('/').to_owned()) {
+                    return Err(format!("duplicate sdist entry {name}").into());
                 }
                 if fields.get("size").is_some_and(|field| field.parse() != Ok(size)) {
                     return Err("inconsistent sdist entry length".into());
@@ -2893,6 +2955,128 @@ metrics = ["torchmetrics>=1.7"]
     }
 
     #[test]
+    fn archives_name_each_entry_once() -> Result<()> {
+        for (first, second) in [("p/a", "p/a/"), ("p/a/", "p/a"), ("p/a", "p/a"), ("p/a/", "p/a/")] {
+            let kind = |name: &str| if name.ends_with('/') { b'5' } else { b'0' };
+            let packed = ustar_gzip(&[(first, kind(first), "", b""), (second, kind(second), "", b"")])?;
+            rejected(check_sdist_end(&packed), "duplicate sdist entry");
+        }
+        check_sdist_end(&ustar_gzip(&[("p/a", b'0', "", b""), ("p/ab/", b'5', "", b"")])?)?;
+        let files: &[(&str, &[u8])] = &[("torch2fmodel/a", b"x")];
+        CANDIDATE.check_wheel(Path::new(WHEEL), &custom_wheel(&["torch2fmodel/ab/"], files, None)?)?;
+        let twice = custom_wheel(&["torch2fmodel/a/"], files, None)?;
+        rejected(CANDIDATE.check_wheel(Path::new(WHEEL), &twice), "duplicate wheel member");
+        Ok(())
+    }
+
+    #[test]
+    fn sdist_header_fields_hold_defined_values() -> Result<()> {
+        let packed = ustar_gzip(&[("p/a", b'0', "", b"")])?;
+        for (at, byte, accepted) in [
+            (3, 0x01, false),
+            (3, 0x80, false),
+            (8, 2, true),
+            (8, 4, true),
+            (8, 1, false),
+            (9, 13, true),
+            (9, 19, true),
+            (9, 255, true),
+            (9, 14, false),
+            (9, 18, false),
+            (9, 20, false),
+        ] {
+            let mut changed = packed.clone();
+            changed[at] = byte;
+            assert_eq!(check_sdist_end(&changed).is_ok(), accepted, "gzip byte {at} = {byte}");
+        }
+        // A checksum of the gzip header itself, which only some readers verify.
+        let mut raw = Vec::new();
+        GzDecoder::new(packed.as_slice()).read_to_end(&mut raw)?;
+        let mut checked = packed.clone();
+        checked[3] = 0x02;
+        let sum = crc32_ieee(&checked[..10]).to_le_bytes();
+        checked.splice(10..10, [sum[0], sum[1]]);
+        GzDecoder::new(checked.as_slice()).read_to_end(&mut Vec::new())?;
+        rejected(check_sdist_end(&checked), "unexpected sdist gzip header");
+
+        for (at, value, accepted) in [
+            (100, b"000644 \0".as_slice(), true),
+            (100, b"0000644 ", true),
+            (100, b"000644\0 ", true),
+            (100, b"644 \0\0\0\0", true),
+            (100, b"644 \0 \0 ", false),
+            (100, b"644\0\0 \0\0", false),
+            (108, b"\0\0\0\0\0\0\0\0", true),
+            (108, b"\0 \0 \0 \0 ", false),
+            (108, b" \0\0\0\0\0\0\0", false),
+            (100, b"        ", false),
+            (108, b"        ", false),
+            (116, b"        ", false),
+            (136, b"            ", false),
+            (329, b"000000 \0", true),
+            (337, b"        ", false),
+            (329, b"0 0\x000 0\0", false),
+            (337, b"0000001\0", false),
+            (157, b"p/b", false),
+            (156, b"5p/b", false),
+        ] {
+            let mut changed = raw.clone();
+            changed[at..at + value.len()].copy_from_slice(value);
+            let mut out = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+            out.write_all(&changed)?;
+            assert_eq!(check_sdist_end(&out.finish()?).is_ok(), accepted, "{at} {value:?}");
+        }
+        let link = [("x", b'x', "p/b", b"9 size=0\n".as_slice()), ("p/a", b'0', "", b"")];
+        rejected(check_sdist_end(&ustar_gzip(&link)?), "unexpected bytes in an sdist header");
+        Ok(())
+    }
+
+    #[test]
+    fn wheel_end_records_and_versions_hold_defined_values() -> Result<()> {
+        let path = Path::new(WHEEL);
+        let base = custom_wheel(&[], &[("torch2fmodel/mod.py", b"x = 1\n")], None)?;
+        let (zip64, central, end) = with_zip64_eocd(&base)?;
+        let changed = |wheel: &[u8], at: usize, bytes: &[u8]| {
+            let mut wheel = wheel.to_vec();
+            wheel[at..at + bytes.len()].copy_from_slice(bytes);
+            wheel
+        };
+        // The end record's disks and counts, alone and behind a ZIP64 record.
+        for (wheel, record) in [(&base, end), (&zip64, end + 76)] {
+            for at in [4, 6, 8, 10] {
+                let wrong = changed(wheel, record + at, &[9]);
+                rejected(check_eocd_tail(&wrong, central, end, 3, true), "inconsistent ZIP entry");
+                assert!(CANDIDATE.check_wheel(path, &wrong).is_err());
+            }
+        }
+        let deferred = changed(&zip64, end + 76 + 8, &[0xff; 4]);
+        CANDIDATE.check_wheel(path, &deferred)?;
+        let alone = changed(&base, end + 8, &[0xff; 4]);
+        rejected(check_eocd_tail(&alone, central, end, 3, true), "inconsistent ZIP entry");
+        // The ZIP64 record's version, disks and counts, then the locator's disks.
+        for at in [14, 16, 20, 24, 32, 56 + 4, 56 + 16] {
+            let wrong = changed(&zip64, end + at, &[9]);
+            rejected(check_eocd_tail(&wrong, central, end, 3, true), "inconsistent ZIP entry");
+            assert!(CANDIDATE.check_wheel(path, &wrong).is_err());
+        }
+        let none = changed(&zip64, end + 56 + 16, &[0]);
+        rejected(CANDIDATE.check_wheel(path, &none), "inconsistent ZIP entry");
+
+        let version = |local: u8, directory: u8| {
+            changed(&changed(&base, 4, &[local]), central + 6, &[directory])
+        };
+        for needed in [10, 20, 45] {
+            CANDIDATE.check_wheel(path, &version(needed, needed))?;
+        }
+        for (local, directory) in [(255, 255), (20, 45), (0, 0)] {
+            rejected(CANDIDATE.check_wheel(path, &version(local, directory)), "ZIP version");
+        }
+        let disk = changed(&base, central + 34, &[1]);
+        assert!(CANDIDATE.check_wheel(path, &disk).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn sdist_rejects_empty_components_and_nonregular_entries() -> Result<()> {
         let pkg = MINIMAL_METADATA;
         let toml = b"[project]\nname='torch2fmodel'\nversion='0.9.8'\ndependencies=['torch>=2.13']\n";
@@ -3438,7 +3622,7 @@ metrics = ["torchmetrics>=1.7"]
             mutated[cd_end + 48..cd_end + 56]
                 .copy_from_slice(&u64::try_from(bad_offset)?.to_le_bytes());
             rejected(
-                check_eocd_tail(&mutated, cd_start, cd_end, true),
+                check_eocd_tail(&mutated, cd_start, cd_end, 3, true),
                 "duplicate or inconsistent ZIP entry",
             );
             assert!(CANDIDATE.check_wheel(wheel_path, &mutated).is_err());
@@ -3449,7 +3633,7 @@ metrics = ["torchmetrics>=1.7"]
         bad_locator[cd_end + 56 + 8..cd_end + 56 + 16]
             .copy_from_slice(&u64::try_from(cd_end + 1)?.to_le_bytes());
         rejected(
-            check_eocd_tail(&bad_locator, cd_start, cd_end, true),
+            check_eocd_tail(&bad_locator, cd_start, cd_end, 3, true),
             "duplicate or inconsistent ZIP entry",
         );
 
@@ -3821,16 +4005,18 @@ beffe8a35140e857d7495a2cc843c8a1ac873bb9085a1398a72231ad498baded  torch2fmodel-0
         let base = custom_wheel(&[], &[("torch2fmodel/mod.py", b"x = 1\n")], None)?;
         let cd = usize::try_from(ZipArchive::new(Cursor::new(&base))?.central_directory_start())?;
 
-        // Strong encryption (0x0040) and central-directory encryption (0x2000) flags.
-        for bit in [0x0040_u16, 0x2000_u16] {
+        // Each flag bit, in both headers. The Deflate level and UTF-8 names pass.
+        for bit in 0..16 {
             let mut mutated = base.clone();
-            let flags = le_u16(&mutated, 6) | bit;
+            let flags = le_u16(&mutated, 6) | 1 << bit;
             mutated[6..8].copy_from_slice(&flags.to_le_bytes());
             mutated[cd + 8..cd + 10].copy_from_slice(&flags.to_le_bytes());
-            rejected(
-                CANDIDATE.check_wheel(wheel_path, &mutated),
-                "unsupported or mismatched ZIP flags",
-            );
+            let checked = CANDIDATE.check_wheel(wheel_path, &mutated);
+            if matches!(bit, 1 | 2 | 11) {
+                checked?;
+            } else {
+                rejected(checked, "unsupported or mismatched ZIP flags");
+            }
         }
 
         // MAX_MEMBER header guard: a real member of exactly MAX_MEMBER passes; +1 and +2 fail.
@@ -3951,16 +4137,16 @@ beffe8a35140e857d7495a2cc843c8a1ac873bb9085a1398a72231ad498baded  torch2fmodel-0
         zip64_ext[cd_end + 4..cd_end + 12].copy_from_slice(&48_u64.to_le_bytes());
         zip64_ext.extend_from_slice(&[0u8; 4]);
         zip64_ext.extend_from_slice(&zip64[cd_end + 56..]);
-        check_eocd_tail(&zip64, cd_start, cd_end, true)?;
+        check_eocd_tail(&zip64, cd_start, cd_end, 3, true)?;
         rejected(
-            check_eocd_tail(&zip64_ext, cd_start, cd_end, true),
+            check_eocd_tail(&zip64_ext, cd_start, cd_end, 3, true),
             "duplicate or inconsistent ZIP entry",
         );
         for bad_eocd64_size in [43_u64, 0_u64] {
             let mut mutated = zip64.clone();
             mutated[cd_end + 4..cd_end + 12].copy_from_slice(&bad_eocd64_size.to_le_bytes());
             rejected(
-                check_eocd_tail(&mutated, cd_start, cd_end, true),
+                check_eocd_tail(&mutated, cd_start, cd_end, 3, true),
                 "duplicate or inconsistent ZIP entry",
             );
         }
@@ -3969,7 +4155,7 @@ beffe8a35140e857d7495a2cc843c8a1ac873bb9085a1398a72231ad498baded  torch2fmodel-0
         zip64_bad_eocd_off[eocd_pos + 16..eocd_pos + 20]
             .copy_from_slice(&u32::try_from(cd_start + 1)?.to_le_bytes());
         rejected(
-            check_eocd_tail(&zip64_bad_eocd_off, cd_start, cd_end, true),
+            check_eocd_tail(&zip64_bad_eocd_off, cd_start, cd_end, 3, true),
             "duplicate or inconsistent ZIP entry",
         );
         let base_cd_end = base.len() - 22;
@@ -3977,7 +4163,7 @@ beffe8a35140e857d7495a2cc843c8a1ac873bb9085a1398a72231ad498baded  torch2fmodel-0
             let mut mutated = base.clone();
             mutated[base_cd_end + 16..base_cd_end + 20].copy_from_slice(&bad_offset.to_le_bytes());
             rejected(
-                check_eocd_tail(&mutated, cd_start, base_cd_end, true),
+                check_eocd_tail(&mutated, cd_start, base_cd_end, 3, true),
                 "duplicate or inconsistent ZIP entry",
             );
         }
