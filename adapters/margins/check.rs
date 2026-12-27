@@ -36,13 +36,6 @@ fn clipping(raw: f64) -> &'static str {
     }
 }
 
-pub fn header() {
-    println!("Distance buckets k denote [2^k, 2^(k+1)). Locations are absolute frames.");
-    println!(
-        "pair retained excluded detected ties first_tie below@frame above@frame near_pc clip d0 d100 near_clip"
-    );
-}
-
 pub fn probability(word: &str) -> Result<f64, String> {
     if word.len() != 16
         || !word
@@ -92,13 +85,13 @@ pub fn row(pair: usize, first: usize, excluded: usize, raw: f64, pc: &[f64]) -> 
     )
 }
 
-pub fn smoke() {
+/// The row for a sample with one value on each side of the threshold and one tie.
+pub const SAMPLE_ROW: &str = "0 3 1 1 1 8 -54@7 -53@9 2 high 6 0 false";
+
+pub fn sample_row() -> String {
     let pc = ["3fdfffffffffffff", "3fe0000000000000", "3fe0000000000001"]
         .map(|w| probability(w).unwrap());
-    assert_eq!(
-        row(0, 7, 1, 101.0, &pc),
-        "0 3 1 1 1 8 -54@7 -53@9 2 high 6 0 false"
-    );
+    row(0, 7, 1, 101.0, &pc)
 }
 
 #[cfg(test)]
@@ -107,7 +100,7 @@ mod tests {
 
     #[test]
     fn absolute_frames_across_the_threshold() {
-        smoke();
+        assert_eq!(sample_row(), SAMPLE_ROW);
     }
 
     #[test]

@@ -243,7 +243,7 @@ fn compare(records: &[Pair], manifest: &Value, anchors: &Value, scores: &Value) 
 }
 
 fn main() -> Result<()> {
-    check::smoke();
+    assert_eq!(check::sample_row(), check::SAMPLE_ROW);
     replay::controls();
     let args: Vec<_> = env::args_os().skip(1).collect();
     let root = match args.as_slice() {
@@ -269,7 +269,10 @@ fn main() -> Result<()> {
     println!("Verified input blobs at turian/torch2fmodel@{REVISION}");
     let scores: Value = serde_json::from_slice(&read_record(root, scores)?)?;
     replay::report(&compare(&records, &manifest, &trace["anchors"], &scores)?);
-    check::header();
+    println!("Distance buckets k denote [2^k, 2^(k+1)). Locations are absolute frames.");
+    println!(
+        "pair retained excluded detected ties first_tie below@frame above@frame near_pc clip d0 d100 near_clip"
+    );
     let rows: Vec<_> = records
         .iter()
         .enumerate()
