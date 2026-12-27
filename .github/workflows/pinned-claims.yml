@@ -182,7 +182,7 @@ jobs:
           WHEEL_SHA: f018d40a87f03df919d33bddb0cec54a3fdb2ea3399ac9ef06c9a7a0d6193d6c
         run: >-
           mkdir -p wheel &&
-          curl --proto '=https' --proto-redir '=https' -fsS --retry 2 -o wheel/torch2fmodel-0.9.4-py3-none-any.whl https://files.pythonhosted.org/packages/47/6d/d6d21c5b24770265f0c1275037ac53a6265a1354c4ce4cbdc560035336cb/torch2fmodel-0.9.4-py3-none-any.whl &&
+          curl --proto '=https' --proto-redir '=https' -fsS --retry 7 --retry-max-time 180 -o wheel/torch2fmodel-0.9.4-py3-none-any.whl https://files.pythonhosted.org/packages/47/6d/d6d21c5b24770265f0c1275037ac53a6265a1354c4ce4cbdc560035336cb/torch2fmodel-0.9.4-py3-none-any.whl &&
           echo "$WHEEL_SHA  wheel/torch2fmodel-0.9.4-py3-none-any.whl" | sha256sum --strict --check &&
           uv pip install --python env/bin/python --no-deps --no-index --reinstall wheel/torch2fmodel-0.9.4-py3-none-any.whl
       - name: Replay detection and autograd edge claims against the pinned 0.9.4 wheel
@@ -241,7 +241,7 @@ jobs:
       - name: Check the published 0.9.5 wheel and the weighted-mean observer
         working-directory: ${{ runner.temp }}
         run: >-
-          curl --proto '=https' --proto-redir '=https' -fsS --retry 2 -o wheel/torch2fmodel-0.9.5-py3-none-any.whl https://files.pythonhosted.org/packages/0b/d7/13d546ce3222774e76d851c98813d6fc00e31fa0552c8e4913b095d33175/torch2fmodel-0.9.5-py3-none-any.whl &&
+          curl --proto '=https' --proto-redir '=https' -fsS --retry 7 --retry-max-time 180 -o wheel/torch2fmodel-0.9.5-py3-none-any.whl https://files.pythonhosted.org/packages/0b/d7/13d546ce3222774e76d851c98813d6fc00e31fa0552c8e4913b095d33175/torch2fmodel-0.9.5-py3-none-any.whl &&
           echo '2989e0cf7995253ff23c9b40abcc4ab5854bfa5f2ab65affb3e8aefc470c93f2  wheel/torch2fmodel-0.9.5-py3-none-any.whl' | sha256sum --strict --check &&
           cd "$GITHUB_WORKSPACE/weighted-observer" &&
           printf '%s\n'
@@ -288,7 +288,7 @@ jobs:
       - name: Check the published 0.9.6 wheel and the batched-derivative observer
         working-directory: ${{ runner.temp }}
         run: >-
-          curl --proto '=https' --proto-redir '=https' -fsS --retry 2 -o wheel/torch2fmodel-0.9.6-py3-none-any.whl https://files.pythonhosted.org/packages/e8/f0/2374019866d681cf9299f2434d2a605d72f42a65fdf19a66af97dea31d73/torch2fmodel-0.9.6-py3-none-any.whl &&
+          curl --proto '=https' --proto-redir '=https' -fsS --retry 7 --retry-max-time 180 -o wheel/torch2fmodel-0.9.6-py3-none-any.whl https://files.pythonhosted.org/packages/e8/f0/2374019866d681cf9299f2434d2a605d72f42a65fdf19a66af97dea31d73/torch2fmodel-0.9.6-py3-none-any.whl &&
           echo '7fea34e7aa0f0e4c7074a2c9ff05ed06b271ae646525ae1cc4cdcc6f9e5ac12f  wheel/torch2fmodel-0.9.6-py3-none-any.whl' | sha256sum --strict --check &&
           cd "$GITHUB_WORKSPACE/batched-observer" &&
           printf '%s\n'
@@ -635,7 +635,7 @@ jobs:
       - name: Check the published 0.9.8 wheel
         working-directory: ${{ runner.temp }}
         run: >-
-          curl --proto '=https' --proto-redir '=https' -fsS --retry 2 -o wheel/torch2fmodel-0.9.8-py3-none-any.whl https://files.pythonhosted.org/packages/81/d0/a08ec1245b502b98957b0bdeda3869ca51d2c3113141af04091f5fbb332c/torch2fmodel-0.9.8-py3-none-any.whl &&
+          curl --proto '=https' --proto-redir '=https' -fsS --retry 7 --retry-max-time 180 -o wheel/torch2fmodel-0.9.8-py3-none-any.whl https://files.pythonhosted.org/packages/81/d0/a08ec1245b502b98957b0bdeda3869ca51d2c3113141af04091f5fbb332c/torch2fmodel-0.9.8-py3-none-any.whl &&
           echo 'beffe8a35140e857d7495a2cc843c8a1ac873bb9085a1398a72231ad498baded  wheel/torch2fmodel-0.9.8-py3-none-any.whl' | sha256sum --strict --check &&
           uv pip install --python env/bin/python --no-deps --no-index --reinstall wheel/torch2fmodel-0.9.8-py3-none-any.whl
       - name: Require the later-derivative claims on the published 0.9.8 wheel
@@ -807,7 +807,7 @@ jobs:
       - name: Check the published 0.9.7 wheel
         working-directory: ${{ runner.temp }}
         run: >-
-          curl --proto '=https' --proto-redir '=https' -fsS --retry 2 -o wheel/torch2fmodel-0.9.7-py3-none-any.whl https://files.pythonhosted.org/packages/04/1c/9df4f58faeec72d185d6236c3c40e338340a5987e67b17a28a74da491699/torch2fmodel-0.9.7-py3-none-any.whl &&
+          curl --proto '=https' --proto-redir '=https' -fsS --retry 7 --retry-max-time 180 -o wheel/torch2fmodel-0.9.7-py3-none-any.whl https://files.pythonhosted.org/packages/04/1c/9df4f58faeec72d185d6236c3c40e338340a5987e67b17a28a74da491699/torch2fmodel-0.9.7-py3-none-any.whl &&
           echo 'e73454930953aa0e42197754b760e3ee28b7c917ba10cb3b8afc838ea652a804  wheel/torch2fmodel-0.9.7-py3-none-any.whl' | sha256sum --strict --check &&
           uv pip install --python env/bin/python --no-deps --no-index --reinstall wheel/torch2fmodel-0.9.7-py3-none-any.whl
       - name: Replay metric-state v2 on the published 0.9.7 wheel, which limits a sum

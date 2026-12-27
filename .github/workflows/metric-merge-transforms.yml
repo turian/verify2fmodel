@@ -82,7 +82,7 @@ jobs:
         run: >-
           uv sync --locked --extra metrics --no-default-groups --no-install-project --python 3.12.12 &&
           mkdir -p "$RUNNER_TEMP/wheel" &&
-          curl --proto '=https' --proto-redir '=https' -fsS --retry 2 -o "$RUNNER_TEMP/wheel/torch2fmodel-0.9.6-py3-none-any.whl" https://files.pythonhosted.org/packages/e8/f0/2374019866d681cf9299f2434d2a605d72f42a65fdf19a66af97dea31d73/torch2fmodel-0.9.6-py3-none-any.whl &&
+          curl --proto '=https' --proto-redir '=https' -fsS --retry 7 --retry-max-time 180 -o "$RUNNER_TEMP/wheel/torch2fmodel-0.9.6-py3-none-any.whl" https://files.pythonhosted.org/packages/e8/f0/2374019866d681cf9299f2434d2a605d72f42a65fdf19a66af97dea31d73/torch2fmodel-0.9.6-py3-none-any.whl &&
           echo "7fea34e7aa0f0e4c7074a2c9ff05ed06b271ae646525ae1cc4cdcc6f9e5ac12f  $RUNNER_TEMP/wheel/torch2fmodel-0.9.6-py3-none-any.whl" | sha256sum --strict --check &&
           uv pip install --python "$RUNNER_TEMP/env/bin/python" --no-deps --no-index "$RUNNER_TEMP/wheel/torch2fmodel-0.9.6-py3-none-any.whl"
       - name: Replay both claims, known failures in 0.9.6
@@ -104,7 +104,7 @@ jobs:
         run: >-
           set -o pipefail &&
           wheel="wheel/torch2fmodel-0.9.8-py3-none-any.whl" &&
-          curl --proto '=https' --proto-redir '=https' -fsS --retry 2 -o "$wheel" https://files.pythonhosted.org/packages/81/d0/a08ec1245b502b98957b0bdeda3869ca51d2c3113141af04091f5fbb332c/torch2fmodel-0.9.8-py3-none-any.whl &&
+          curl --proto '=https' --proto-redir '=https' -fsS --retry 7 --retry-max-time 180 -o "$wheel" https://files.pythonhosted.org/packages/81/d0/a08ec1245b502b98957b0bdeda3869ca51d2c3113141af04091f5fbb332c/torch2fmodel-0.9.8-py3-none-any.whl &&
           echo "beffe8a35140e857d7495a2cc843c8a1ac873bb9085a1398a72231ad498baded  $wheel" | sha256sum --strict --check &&
           uv pip install --python env/bin/python --no-deps --no-index --reinstall "$wheel" &&
           observer="$GITHUB_WORKSPACE/observers/experiments/verification/metric_subclass_transforms.py" &&
