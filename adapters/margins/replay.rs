@@ -217,9 +217,18 @@ mod tests {
     }
 
     #[test]
-    fn reduce_rejects_zero_channel_weight_and_negative_qc() {
-        assert!(reduce(&[[1.0, 1.0, 0.0, 1.0, 0.0, 0.0]], 24).is_err());
-        assert!(reduce(&[[1.0, 1.0, 1.0, 0.0, 0.0, 0.0]], 24).is_err());
+    fn reduce_names_the_channel_weight_and_step_sums_it_rejects() {
+        for weights in [[0.0, 1.0], [1.0, 0.0]] {
+            let error = reduce(&[[1.0, 1.0, weights[0], weights[1], 0.0, 0.0]], 24).unwrap_err();
+            assert_eq!(error, "non-positive channel weight sum", "{weights:?}");
+        }
+        // Each step count is finite, but their sum is not.
+        let error = reduce(&[[1.0, 1.0, 1.0, 1.0, 1.0, f64::MAX]; 2], 24).unwrap_err();
+        assert_eq!(error, "invalid detected step sum");
+    }
+
+    #[test]
+    fn reduce_rejects_negative_weights_and_steps() {
         assert!(reduce(&[[1.0, 1.0, -1.0, 1.0, 0.0, 0.0]], 24).is_err());
         assert!(reduce(&[[1.0, 1.0, 1.0, 1.0, 1.0, -1.0]], 24).is_err());
     }
