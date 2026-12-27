@@ -65,7 +65,7 @@ pub const OLDER: &str =
 
 /// The published 0.9.6 and 0.9.8 wheels, the only ones whose older records we read.
 #[allow(dead_code)]
-const OLDER_WHEELS: [&str; 2] = [
+pub const OLDER_WHEELS: [&str; 2] = [
     "7fea34e7aa0f0e4c7074a2c9ff05ed06b271ae646525ae1cc4cdcc6f9e5ac12f",
     "beffe8a35140e857d7495a2cc843c8a1ac873bb9085a1398a72231ad498baded",
 ];
