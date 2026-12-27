@@ -64,6 +64,10 @@ name = "extraction_proof"
 path = "scripts/extraction_proof.rs"
 
 [[bin]]
+name = "shared_files"
+path = "scripts/shared_files.rs"
+
+[[bin]]
 name = "rust_tests"
 path = "scripts/rust_tests.rs"
 

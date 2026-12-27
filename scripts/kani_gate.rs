@@ -146,6 +146,14 @@ fn run(program: &Path) -> Result {
     Ok(())
 }
 
+/// Whether Cargo's install record says that this `kani-verifier` version installed `kani`.
+fn recorded(record: &str) -> bool {
+    record
+        .split_once(&format!("\n\"kani-verifier {VERSION} "))
+        .and_then(|(_, rest)| rest.split_once(']'))
+        .is_some_and(|(entry, _)| entry.contains("\"kani\""))
+}
+
 /// The `kani` to run, found without running it. The launcher installs its own
 /// version's bundle on any run, `--version` included, when that bundle is missing.
 /// So we read its version from Cargo's install record and look for the bundle.
@@ -170,10 +178,7 @@ fn pinned_kani(path: &OsStr, kani_home: &Path, devbox_bundle: &Path) -> Result<P
         .ancestors()
         .nth(2)
         .ok_or("kani without an install root")?;
-    let package = format!("\"kani-verifier {VERSION} ");
-    if !fs::read_to_string(record.join(".crates.toml"))
-        .is_ok_and(|text| text.lines().any(|line| line.starts_with(&package)))
-    {
+    if !fs::read_to_string(record.join(".crates.toml")).is_ok_and(|text| recorded(&text)) {
         return Err(format!(
             "Cargo did not record {} as kani-verifier {VERSION}",
             program.display()
@@ -257,6 +262,14 @@ mod tests {
         // Another launcher downloads its own bundle beside the staged one.
         record("0.67.0");
         assert!(!found());
+        // The right package without this binary: something else put `kani` there.
+        let other = format!("[v1]\n\"kani-verifier {VERSION} (x)\" = [\"cargo-kani\"]\n\"y 1.0.0 (x)\" = [\"kani\"]\n");
+        fs::write(root.join(".crates.toml"), other).unwrap();
+        assert!(!found());
+        // Cargo also writes the list over several lines.
+        let pretty = format!("[v1]\n\"kani-verifier {VERSION} (x)\" = [\n    \"cargo-kani\",\n    \"kani\",\n]\n");
+        fs::write(root.join(".crates.toml"), pretty).unwrap();
+        assert!(found());
         fs::remove_file(root.join(".crates.toml")).unwrap();
         assert!(!found());
 

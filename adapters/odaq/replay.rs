@@ -1352,7 +1352,7 @@ impl ReplayEnv {
     fn live() -> Self {
         Self {
             verifier_root: PathBuf::from(env!("CARGO_MANIFEST_DIR")),
-            build_commit: env!("VERIFY2FMODEL_BUILD_COMMIT").to_owned(),
+            build_commit: env!("VERIFIER_BUILD_COMMIT").to_owned(),
             observers_root: observer_root(),
             expected_observer_sha: candidate::PINNED_OBSERVER_SHA.to_owned(),
             expected_product_sha: candidate::PINNED_HISTORICAL_PRODUCT_SHA.to_owned(),

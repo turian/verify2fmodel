@@ -4,7 +4,9 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::{env, fs};
-use verify2fmodel::json::parse_unique_value;
+
+mod verifier;
+use verifier::json::parse_unique_value;
 
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -223,14 +225,18 @@ fn validate_before_writing_runner_variables() {
 }
 
 #[test]
-fn backend_manifest_names_the_pinned_mathlib_once() {
+fn backend_names_the_pinned_mathlib_once() {
     let pins: Pins = toml::from_str(include_str!("../extraction.toml")).unwrap();
     let manifest = |fields: &str| format!(r#"{{"packages":[{{"name":"mathlib",{fields}}}]}}"#);
     let check = |fields: &str| check_mathlib(manifest(fields).as_bytes(), &pins.lean);
     let good = format!(r#""rev":"{}""#, pins.lean.mathlib_revision);
-    let other = format!(r#""rev":"{}""#, "0".repeat(40));
+    let bad = format!(r#""rev":"{}""#, "0".repeat(40));
     check(&good).unwrap();
-    assert!(check(&other).is_err());
-    let err = check(&format!("{good},{good}")).unwrap_err().to_string();
+    assert!(check(&bad).is_err());
+    // A plain parser keeps the last value and sees only the pinned revision.
+    let planted = format!("{bad},{good}");
+    let plain = |fields: &str| serde_json::from_str::<serde_json::Value>(&manifest(fields)).unwrap();
+    assert_eq!(plain(&planted), plain(&good));
+    let err = check(&planted).unwrap_err().to_string();
     assert!(err.contains("duplicate JSON key"), "{err}");
 }

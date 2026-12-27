@@ -72,7 +72,7 @@ struct Pins<'a> {
 }
 
 const DEFAULT_PINS: Pins<'static> = Pins {
-    build_commit: env!("VERIFY2FMODEL_BUILD_COMMIT"),
+    build_commit: env!("VERIFIER_BUILD_COMMIT"),
     observer_sha: candidate::PINNED_OBSERVER_SHA,
     product_sha: candidate::PINNED_HISTORICAL_PRODUCT_SHA,
     reader_sha256: PINNED_READER_SHA256,

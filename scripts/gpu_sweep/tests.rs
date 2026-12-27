@@ -24,8 +24,7 @@ impl Bundle {
                 schema: "gpu-architectures-v1".into(),
                 product: observations::PRODUCT.into(),
                 wheel_sha256: digest(b"synthetic wheel"),
-                observer_commit: None,
-                files: BTreeMap::new(),
+                ..Default::default()
             },
         }
     }
@@ -47,13 +46,7 @@ impl Bundle {
     }
 
     pub(super) fn args(&self) -> Vec<String> {
-        let data = serde_json::to_vec(&serde_json::json!({
-            "schema":self.index.schema, "product": self.index.product,
-            "wheel_sha256": self.index.wheel_sha256,
-            "observer_commit":self.index.observer_commit,
-            "files":self.index.files
-        }))
-        .unwrap();
+        let data = serde_json::to_vec(&self.index).unwrap();
         fs::write(self.dir.join("sweep.json"), &data).unwrap();
         vec![
             self.dir.to_str().unwrap().into(),
@@ -162,11 +155,7 @@ fn a_positional_index_is_not_evidence() {
     let mut args = bundle.args();
     // The named index passes its reader and stops at the missing observations.
     assert_ne!(run(&args), Err(Blocked("invalid sweep index".into())));
-    let index = &bundle.index;
-    let data = serde_json::to_vec(&serde_json::json!([
-        index.schema, index.product, index.wheel_sha256, index.observer_commit, index.files
-    ]))
-    .unwrap();
+    let data = serde_json::to_vec(&bundle.index.positional()).unwrap();
     assert!(serde_json::from_slice::<Index>(&data).is_ok());
     fs::write(bundle.dir.join("sweep.json"), &data).unwrap();
     args[1] = digest(&data);

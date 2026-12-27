@@ -42,6 +42,7 @@ on:
       - verification/float_bits.rs
       - verification/numerical_claims.rs
       - scripts/toolchains.rs
+      - scripts/verifier.rs
       - extraction.toml
       - formal/lean/**
       - formal/replay/WheelModel.lean

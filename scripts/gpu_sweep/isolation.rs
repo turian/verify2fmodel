@@ -179,7 +179,7 @@ pub(super) fn check(raw: Value, wheel: &str) -> Check<(bool, bool)> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{digest, observations, run, tests::Bundle};
+    use super::super::super::{digest, observations, run, tests::Bundle};
     use super::*;
     use serde_json::json;
 

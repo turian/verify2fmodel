@@ -1,33 +1,16 @@
 //! Judge one device's raw observation. The observer reports numbers only, so
 //! every verdict here is computed from them.
-use super::{Blocked, Check, Failed, Value, inputs};
+use super::{Blocked, Check, Failed, Value};
 use serde::Deserialize;
 use verify2fmodel::april_2020_raw;
 
 /// The reviewed torch2fmodel commit and the SHA-256 of the observer file there.
 pub(super) const OBSERVER: &str = "f9f3e88872d87070956e48bc159e31147f8d7a89";
 const SOURCE: &str = "7e88b4d48c45b0d5a64f675dc98f25bec379a3ce98f12d4a7a9fec1205a74e59";
-const INPUT: &str = "65cc420967f1a39e667e660493586fef120093a4ba4bb9830ca228d45d59cfe5";
+pub(super) const INPUT: &str = "65cc420967f1a39e667e660493586fef120093a4ba4bb9830ca228d45d59cfe5";
 /// The case order of `inputs::waves`.
 const AVERAGED: usize = 1;
 const IDENTICAL: usize = 2;
-
-/// The pinned input bytes, refused if their generation drifts.
-pub(super) fn bytes() -> Check<Vec<u8>> {
-    let bytes = inputs::waves();
-    if super::digest(&bytes) != INPUT {
-        return Err(Blocked("GPU sweep input generation drifted".into()));
-    }
-    Ok(bytes)
-}
-
-pub(super) fn emit() -> Check<()> {
-    use std::io::Write;
-    std::io::stdout()
-        .lock()
-        .write_all(&bytes()?)
-        .map_err(|e| Blocked(format!("writing GPU sweep inputs: {e}")))
-}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

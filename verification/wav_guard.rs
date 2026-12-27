@@ -254,9 +254,10 @@ mod tests {
 
         let (code, stdout, stderr) = run_cli(&[OsString::from("--controls")]);
         assert_eq!(code, 0, "stderr={stderr}");
-        assert!(stdout.contains(
-            "WAV ingestion guard controls passed: 8 positive round-trip controls, 20 negative corrupt-WAV controls."
-        ));
+        assert_eq!(
+            stdout,
+            "WAV ingestion guard controls passed: 8 positive round-trip controls, 20 negative corrupt-WAV controls.\n"
+        );
         assert!(stderr.is_empty());
     }
 
