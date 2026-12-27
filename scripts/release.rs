@@ -11,6 +11,8 @@ use verify2fmodel::json::parse_unique_str;
 mod cuda_matrix;
 mod required_steps;
 mod record_check;
+#[cfg(test)]
+mod workflow_policy;
 
 const REPO: &str = "turian/verify2fmodel";
 const PASS: u8 = 0;

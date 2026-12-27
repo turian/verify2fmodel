@@ -15,6 +15,7 @@ on:
       - src/bin/endpoint-sweep.rs
       - verification/records.rs
       - src/json.rs
+      - src/lib.rs
       - verification/spectral_samples.rs
       - verification/frame_edges.json
   push:

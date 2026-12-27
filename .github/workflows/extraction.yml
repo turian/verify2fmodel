@@ -11,6 +11,8 @@ on:
       - Cargo.lock
       - scripts/toolchains.rs
       - src/json.rs
+      - src/lib.rs
+      - src/calibration.rs
       - extraction.toml
       - lean-toolchain
       - formal/**
