@@ -4,6 +4,9 @@
 mod fixtures;
 #[path = "cpu_evidence.rs"]
 mod cpu_evidence;
+#[allow(dead_code)]
+#[path = "feed.rs"]
+pub(crate) mod feed;
 #[path = "../../scripts/gpu_sweep/capabilities.rs"]
 mod capabilities;
 
@@ -1066,7 +1069,7 @@ fn tar_bounded(data: &[u8], args: &[&str], limit: u64) -> Result<Vec<u8>> {
         (writer.join().unwrap(), read)
     });
     let status = child.wait()?;
-    written?;
+    feed::check_stdin_write(written, status)?;
     if !status.success() || read? as u64 > limit {
         return Err("invalid or oversized sdist metadata".into());
     }
@@ -4222,7 +4225,7 @@ beffe8a35140e857d7495a2cc843c8a1ac873bb9085a1398a72231ad498baded  torch2fmodel-0
             "invalid or oversized sdist metadata",
         );
         rejected(
-            tar_bounded(b"not-a-tar-gz", &["-tzf", "-"], MAX_MEMBER),
+            tar_bounded(&[b'x'; 1 << 20], &["-tzf", "-"], MAX_MEMBER),
             "invalid or oversized sdist metadata",
         );
 

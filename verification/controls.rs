@@ -1,11 +1,13 @@
 //! Drive the public checker and comparator with the separate Rust observer.
+#[path = "../adapters/release/feed.rs"]
+mod feed;
 mod fixtures;
 #[allow(dead_code)]
 mod wav;
 
+use feed::feed;
 use fixtures::{Result, SCHEMA, fixture_bytes, pack, parse, sha256};
 use serde_json::{Value, json};
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::{env, fs};
@@ -36,6 +38,14 @@ fn check_staggered(pcm: &[u8]) -> Result<()> {
     Ok(())
 }
 
+fn observe(observer: &mut Command, case: &str, bytes: &[u8]) -> Result<Value> {
+    let output = feed(observer.stdout(Stdio::piped()), bytes)?;
+    if !output.status.success() {
+        return Err(format!("observer failed for {case}: {}", output.status).into());
+    }
+    parse(std::str::from_utf8(&output.stdout)?)
+}
+
 fn submit(observer: &Path) -> Result<Vec<Value>> {
     let pack = pack()?;
     let git = Command::new("git")
@@ -57,18 +67,7 @@ fn submit(observer: &Path) -> Result<Vec<Value>> {
             if id == "staggered" {
                 check_staggered(&bytes)?;
             }
-            let mut child = Command::new(observer)
-                .arg(stage)
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .spawn()?;
-            let written = child.stdin.take().unwrap().write_all(&bytes);
-            let output = child.wait_with_output()?;
-            written?;
-            if !output.status.success() {
-                return Err(format!("observer failed for {stage}/{id}: {}", output.status).into());
-            }
-            let observation = parse(std::str::from_utf8(&output.stdout)?)?;
+            let observation = observe(Command::new(observer).arg(stage), &format!("{stage}/{id}"), &bytes)?;
             let mut row = json!({
                 "stage": stage, "id": id, "profile": group["profile"], "input_sha256": sha256(&bytes)
             });
@@ -390,4 +389,17 @@ fn main() -> Result<()> {
         fs::write(path, encode(&rows))?;
     }
     Ok(())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_observer_that_stops_early_is_reported_by_its_exit_status() {
+        let run = |script| observe(Command::new("sh").args(["-c", script]), "boundary/last-200", &[0; 1 << 20]);
+        let error = run("exit 3").unwrap_err().to_string();
+        assert_eq!(error, "observer failed for boundary/last-200: exit status: 3");
+        assert_eq!(run("cat >/dev/null; echo '{}'").unwrap(), json!({}));
+    }
 }

@@ -1,14 +1,12 @@
 //! Exercise the installed selector against the independent four-window PCM gate.
 #[allow(dead_code)]
 mod bundle;
-mod feed;
 #[allow(dead_code)]
 #[path = "../../verification/fixtures.rs"]
 mod fixtures;
 mod portable;
 
-use bundle::{Replay, sha256};
-use feed::feed;
+use bundle::{Replay, feed::feed, sha256};
 use serde_json::{Value, json};
 use std::env;
 use std::fs::{self, OpenOptions};
@@ -336,7 +334,7 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use super::feed::check_stdin_write;
+    use super::bundle::feed::check_stdin_write;
     use std::io;
 
     #[test]

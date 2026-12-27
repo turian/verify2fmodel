@@ -10,6 +10,7 @@ on:
       - src/calibration.rs
       - verification/**
       - adapters/margins/**
+      - adapters/release/feed.rs
       - formal/rust/src/lib.rs
       - formal/inputs.sha256
       - rust-toolchain.toml
