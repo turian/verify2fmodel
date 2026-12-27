@@ -33,7 +33,10 @@ const LICENSE: &str = "keep both original ODAQ license files with the stage";
 const AUDIO: &str = "missing, linked or truncated stereo audio";
 const PAYLOAD: &str = "unexpected PCM payload";
 const UNREADABLE: &str = "unreadable ODAQ stage";
-const USAGE: &str = "usage: check_stage [--manifest-sha256] STAGE\n";
+const USAGE: &str = "\
+usage: check_stage [--manifest-sha256] STAGE
+       check_stage --pcm-only MANIFEST_SHA256 STAGE
+";
 type Result<T> = std::result::Result<T, &'static str>;
 
 #[derive(Deserialize)]
@@ -74,7 +77,10 @@ fn is_sha256(sha: &str) -> bool {
     sha.len() == 64 && sha.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-fn verify_stage(stage: &Path, pin: &str, notices: &[(&str, &str); 2]) -> Result<usize> {
+fn read_checked_manifest(stage: &Path, pin: &str) -> Result<(PathBuf, Vec<u8>)> {
+    if !is_sha256(pin) {
+        return Err(MANIFEST);
+    }
     // Strip trailing separators before checking the directory itself for a link.
     let stage: PathBuf = stage.components().collect();
     if !stage.symlink_metadata().is_ok_and(|m| m.is_dir()) {
@@ -86,16 +92,15 @@ fn verify_stage(stage: &Path, pin: &str, notices: &[(&str, &str); 2]) -> Result<
     if format!("{:x}", Sha256::digest(&data)) != pin {
         return Err(MANIFEST);
     }
-    for &(name, expected) in notices {
-        let path = stage.join(name);
-        regular(&path, LICENSE)?;
-        if digest(&path)? != expected {
-            return Err(LICENSE);
-        }
-    }
+    Ok((stage, data))
+}
 
+fn verify_manifest_pcm(stage: &Path, data: &[u8]) -> Result<usize> {
     // The pinned bytes authenticate both filenames and stereo sample counts.
-    let inventory: Manifest = serde_json::from_slice(&data).map_err(|_| MANIFEST)?;
+    let inventory: Manifest = serde_json::from_slice(data).map_err(|_| MANIFEST)?;
+    if inventory.pairs.is_empty() {
+        return Err(MANIFEST);
+    }
     let mut seen = HashMap::new();
     for pair in inventory.pairs {
         for sha in [pair.reference_sha256, pair.estimate_sha256] {
@@ -129,8 +134,25 @@ fn verify_stage(stage: &Path, pin: &str, notices: &[(&str, &str); 2]) -> Result<
     Ok(seen.len())
 }
 
+fn verify_stage(stage: &Path, pin: &str, notices: &[(&str, &str); 2]) -> Result<usize> {
+    let (stage, data) = read_checked_manifest(stage, pin)?;
+    for &(name, expected) in notices {
+        let path = stage.join(name);
+        regular(&path, LICENSE)?;
+        if digest(&path)? != expected {
+            return Err(LICENSE);
+        }
+    }
+    verify_manifest_pcm(&stage, &data)
+}
+
+fn verify_stage_pcm_only(stage: &Path, pin: &str) -> Result<usize> {
+    let (stage, data) = read_checked_manifest(stage, pin)?;
+    verify_manifest_pcm(&stage, &data)
+}
+
 fn cli(args: &[OsString], pin: &str, notices: &[(&str, &str); 2]) -> (u8, String, String) {
-    let (stage, pin_only) = match args {
+    match args {
         [flag] if flag == "-h" || flag == "--help" => {
             return (
                 0,
@@ -140,6 +162,24 @@ fn cli(args: &[OsString], pin: &str, notices: &[(&str, &str); 2]) -> (u8, String
                 String::new(),
             );
         }
+        [flag, expected_pin, stage] if flag == "--pcm-only" => {
+            let Some(expected_pin) = expected_pin.to_str() else {
+                return (1, String::new(), format!("{MANIFEST}\n"));
+            };
+            return match verify_stage_pcm_only(Path::new(stage), expected_pin) {
+                Err(reason) => (1, String::new(), format!("{reason}\n")),
+                Ok(n) => (
+                    0,
+                    format!(
+                        "ODAQ input only. Manifest {expected_pin}, {n} distinct PCM files verified.\n"
+                    ),
+                    String::new(),
+                ),
+            };
+        }
+        _ => {}
+    }
+    let (stage, pin_only) = match args {
         [stage] if !stage.as_encoded_bytes().starts_with(b"-") => (stage, false),
         [flag, stage] if flag == "--" => (stage, false),
         [flag, stage] if flag == "--manifest-sha256" => (stage, true),
@@ -525,6 +565,8 @@ mod tests {
         for bad in [
             vec![],
             vec![OsString::from("-x")],
+            vec![OsString::from("--pcm-only")],
+            vec![OsString::from("--pcm-only"), OsString::from(&stage.pin)],
             vec![
                 OsString::from("--manifest-sha256"),
                 stage.root.as_os_str().to_owned(),
@@ -533,6 +575,93 @@ mod tests {
         ] {
             assert_eq!(cli(&bad, &stage.pin, &notices), (2, String::new(), USAGE.into()));
         }
+    }
+
+    #[test]
+    fn rejects_manifest_missing_or_empty_pairs() {
+        let stage = Stage::repeated_pair();
+        let notice_hashes = TERMS.map(sha);
+        let notices = [
+            (NOTICES[0].0, notice_hashes[0].as_str()),
+            (NOTICES[1].0, notice_hashes[1].as_str()),
+        ];
+
+        for raw in [
+            br#"{"version":"odaq-v1-bsu"}"#.as_slice(),
+            br#"{"version":"odaq-v1-bsu","pairs":[]}"#.as_slice(),
+            br#"{"version":"odaq-v1-bsu","pairs":"invalid"}"#.as_slice(),
+        ] {
+            fs::write(stage.root.join("manifest.json"), raw).unwrap();
+            let pin = sha(raw);
+            assert_eq!(verify_stage(&stage.root, &pin, &notices), Err(MANIFEST));
+            assert_eq!(
+                cli(
+                    &[
+                        OsString::from("--pcm-only"),
+                        OsString::from(&pin),
+                        stage.root.as_os_str().to_owned(),
+                    ],
+                    PIN,
+                    &NOTICES,
+                ),
+                (1, String::new(), format!("{MANIFEST}\n"))
+            );
+        }
+    }
+
+    #[test]
+    fn pcm_only_mode_verifies_stage_without_notices_and_rejects_bad_pin_or_payload() {
+        let stage = Stage::repeated_pair();
+        for (name, _) in NOTICES {
+            fs::remove_file(stage.root.join(name)).unwrap();
+        }
+        let expected_ok = format!(
+            "ODAQ input only. Manifest {}, 2 distinct PCM files verified.\n",
+            stage.pin
+        );
+        assert_eq!(
+            cli(
+                &[
+                    OsString::from("--pcm-only"),
+                    OsString::from(&stage.pin),
+                    stage.root.as_os_str().to_owned(),
+                ],
+                PIN,
+                &NOTICES,
+            ),
+            (0, expected_ok, String::new())
+        );
+
+        // Malformed or mismatched manifest pin fails closed.
+        for bad_pin in ["not-a-hex-digest".to_owned(), "0".repeat(64)] {
+            assert_eq!(
+                cli(
+                    &[
+                        OsString::from("--pcm-only"),
+                        OsString::from(bad_pin),
+                        stage.root.as_os_str().to_owned(),
+                    ],
+                    PIN,
+                    &NOTICES,
+                ),
+                (1, String::new(), format!("{MANIFEST}\n"))
+            );
+        }
+
+        // Tampered PCM bytes fail closed even in --pcm-only mode.
+        fs::write(stage.pcm(ESTIMATE), REFERENCE).unwrap();
+        assert_eq!(
+            cli(
+                &[
+                    OsString::from("--pcm-only"),
+                    OsString::from(&stage.pin),
+                    stage.root.as_os_str().to_owned(),
+                ],
+                PIN,
+                &NOTICES,
+            ),
+            (1, String::new(), format!("{PAYLOAD}\n"))
+        );
     }
 
     #[test]

@@ -1,4 +1,5 @@
-//! The rules that `scripts/mutants.rs` and `src/bin/mutation-audit.rs` share.
+//! The rules for judging mutation tests. `src/bin/mutation-audit.rs` applies them, and so
+//! does `scripts/mutants.rs` in verify2fmodel.
 use std::collections::BTreeMap;
 
 /// cargo-mutants reports any failed build as unviable, including a killed compiler.

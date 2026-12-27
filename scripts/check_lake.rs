@@ -7,89 +7,45 @@ use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::net::TcpListener;
-use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
-use std::process::{self, Command, ExitCode, Output, Stdio};
-use std::time::{SystemTime, UNIX_EPOCH};
-use verify2fmodel::json::parse_unique_str;
+use std::process::{Command, ExitCode, Output, Stdio};
+
+mod product;
+mod scratch_dir;
+mod verifier;
+use product::{PACKAGE, lake};
+use scratch_dir::ScratchDir;
+use verifier::json::parse_unique_str;
 
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-const PACKAGE: &str = "verify2fmodel";
 const UNSANDBOXED: &str = "CHECK_LAKE_UNSANDBOXED";
-const EXPECTED_TARGETS: [&str; 1] = ["Model"];
-const EXPECTED_LIBS: [&str; 13] = [
-    "PcmBounds",
-    "ReverseEndpoint",
-    "EndpointBridge",
-    "PcmSaturation",
-    "McGillBlock",
-    "McGillWinning",
-    "BandGeometry",
-    "BoundsSpec",
-    "WeightedMean",
-    "MetricState",
-    "Model",
-    "Challenge",
-    "StatementChecks",
-];
-const NON_DEFAULT_LIBS: [&str; 2] = ["Challenge", "StatementChecks"];
-const LAKEFILE_LEAN_CONTROL: &str = "\
-import Lake
-open Lake DSL
+const MISSING_DECLARATION: &str = "missing_public_declaration";
 
-package verify2fmodel where
-  leanOptions := #[⟨`autoImplicit, true⟩]
-";
-const CONSUMER_SOURCE: &str = "\
-import Model
+/// Every library we ship: `Challenge` at the root and the others in `SOURCE_DIR`.
+fn libraries() -> impl Iterator<Item = &'static str> {
+    [lake::DEFAULT_TARGETS, lake::OTHER_LIBS, lake::IMPORTED_LIBS].concat().into_iter()
+}
 
-#check (FirstSlice.PcmBounds.fiveSampleHit : Int → Int → Int → Int → Int → Bool)
-#check @FirstSlice.PcmBounds.bounds_exchange
-#check @McGillBlock.onset_delay
-#check @McGillBlock.onset_of_winning
-#check @BandGeometry.shared_edge
-#check @TwoF.Bounds.laterBlocksPreserveStart
-#check @WeightedMean.constant_weightGrad_zero
-#check @WeightedMean.canceling_opposing_jvp_zero
-#check @Verification.retained_frames
-#check @Verification.full_clip_schedule
-#check @Verification.frame_displacement
-#check @Verification.detection_margin
-#check @Verification.ulp_order
-#check @Verification.int64_span
-#check @Verification.accumulator_range
-#check @Verification.quotient_order
-#check @Verification.series_step
-#check @Verification.series_bounds
-#check @Verification.variable_range
-#check @Verification.log_refines
-#check @Verification.score_order
-#check @Verification.score_refines
-#check @Verification.closed_limit
-#check @Verification.score_bounds
-#check @Verification.rounding_bin
-#check @Verification.window_endpoints
-#check @SpectralPower.polarity_invariant
-#check @ScoreDistance.symmetric_quadratic_form
-#check @GradientBranch.spectral_power
-#check @GradientBranch.temporal_gap
-#check @GradientBranch.modulation_difference
-#check @GradientBranch.tie_rule
-#check @MetricState.checked_int64_add_precondition
-#check @MetricState.metric_state_consistency_preserved
+fn source_dir(lib: &str) -> Option<&'static str> {
+    lake::SOURCE_DIR.filter(|_| lib != "Challenge")
+}
 
-example : FirstSlice.PcmBounds.fiveSampleHit 40 40 40 40 40 = false := by decide
-example : FirstSlice.PcmBounds.fiveSampleHit 40 40 40 40 41 = true := by decide
-";
-const BROKEN_DECLARATION_SOURCE: &str = "\
-import Model
+/// Where a library's source is, relative to the root.
+fn source_file(lib: &str) -> String {
+    let folder = source_dir(lib).map(|dir| format!("{dir}/")).unwrap_or_default();
+    format!("{folder}{lib}.lean")
+}
 
-#check FirstSlice.PcmBounds.missing_public_declaration
-";
-const BROKEN_MODULE_SOURCE: &str = "\
-import ModelMissing
-";
+fn lakefile_lean_control() -> String {
+    format!(
+        "import Lake\nopen Lake DSL\n\npackage {PACKAGE} where\n  leanOptions := #[⟨`autoImplicit, true⟩]\n"
+    )
+}
+
+fn consumer_source() -> String {
+    format!("import {}\n\n{}", lake::DEFAULT_TARGETS[0], lake::CONSUMER_CHECKS)
+}
 
 #[derive(Deserialize)]
 struct CargoManifest {
@@ -107,8 +63,9 @@ struct CargoLock {
     package: Vec<CargoPackage>,
 }
 
-// Every table refuses a setting we do not list. We name descriptive settings to
-// allow them, and check the value of each one that affects the build.
+// Every setting here is one we have reviewed, and we check the value of each one that
+// affects the build. Lake can act on any other setting, so an unrecognized one fails until
+// we add it.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Lakefile {
@@ -123,13 +80,7 @@ struct Lakefile {
     license_files: Vec<String>,
     #[serde(rename = "leanOptions")]
     lean_options: LeanOptions,
-    #[serde(rename = "moreLeanArgs", default)]
-    more_lean_args: Option<toml::Value>,
-    #[serde(rename = "weakLeanArgs", default)]
-    weak_lean_args: Option<toml::Value>,
-    lean_lib: Vec<LeanTarget>,
-    #[serde(default)]
-    lean_exe: Vec<LeanTarget>,
+    lean_lib: Vec<LeanLib>,
 }
 
 #[derive(Deserialize)]
@@ -143,16 +94,10 @@ struct LeanOptions {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct LeanTarget {
+struct LeanLib {
     name: String,
     #[serde(rename = "srcDir")]
     src_dir: Option<String>,
-    #[serde(rename = "leanOptions", default)]
-    lean_options: Option<toml::Value>,
-    #[serde(rename = "moreLeanArgs", default)]
-    more_lean_args: Option<toml::Value>,
-    #[serde(rename = "weakLeanArgs", default)]
-    weak_lean_args: Option<toml::Value>,
 }
 
 #[derive(Deserialize)]
@@ -184,27 +129,6 @@ struct MetadataSummary {
     description: String,
     keywords: Vec<String>,
     libs: BTreeSet<String>,
-}
-
-struct ScratchDir(PathBuf);
-
-impl ScratchDir {
-    fn new(prefix: &str) -> Result<Self> {
-        let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
-        let path = env::temp_dir().join(format!("{prefix}-{}-{nonce}", process::id()));
-        fs::DirBuilder::new().mode(0o700).create(&path)?;
-        Ok(Self(path))
-    }
-
-    fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for ScratchDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
 }
 
 fn digits(value: &str) -> bool {
@@ -285,41 +209,29 @@ fn check_toolchain(toolchain: &str, extraction_toml: &str) -> Result<String> {
     Ok(pins.lean.version)
 }
 
-fn check_target_overrides(kind: &str, targets: &[LeanTarget]) -> Result<BTreeSet<String>> {
+fn check_libraries(libs: &[LeanLib]) -> Result<BTreeSet<String>> {
     let mut names = BTreeSet::new();
-    for target in targets {
-        if !names.insert(target.name.clone()) {
-            return Err(format!("duplicate {kind} {:?} in lakefile.toml", target.name).into());
+    for lib in libs {
+        if !names.insert(lib.name.clone()) {
+            return Err(format!("duplicate lean_lib {:?} in lakefile.toml", lib.name).into());
         }
-        // Challenge.lean sits at the repository root.
-        let src_dir = (target.name != "Challenge").then_some("formal/lean");
-        if target.src_dir.as_deref() != src_dir {
+        let expected = source_dir(&lib.name);
+        if lib.src_dir.as_deref() != expected {
             return Err(format!(
-                "lakefile.toml [[{kind}]] {:?} must use srcDir {src_dir:?}",
-                target.name
+                "lakefile.toml [[lean_lib]] {:?} must use srcDir {expected:?}",
+                lib.name
             )
             .into());
         }
-        if target.lean_options.is_some() {
-            return Err(format!(
-                "lakefile.toml [[{kind}]] {:?} must not set leanOptions",
-                target.name
-            )
-            .into());
+    }
+    for target in lake::DEFAULT_TARGETS {
+        if !names.contains(*target) {
+            return Err(format!("defaultTarget {target:?} missing from [[lean_lib]]").into());
         }
-        if target.more_lean_args.is_some() {
-            return Err(format!(
-                "lakefile.toml [[{kind}]] {:?} must not set moreLeanArgs",
-                target.name
-            )
-            .into());
-        }
-        if target.weak_lean_args.is_some() {
-            return Err(format!(
-                "lakefile.toml [[{kind}]] {:?} must not set weakLeanArgs",
-                target.name
-            )
-            .into());
+    }
+    for lib in libraries() {
+        if !names.contains(lib) {
+            return Err(format!("required library {lib:?} missing from [[lean_lib]]").into());
         }
     }
     Ok(names)
@@ -372,10 +284,10 @@ fn check_metadata(inputs: &MetadataInputs) -> Result<MetadataSummary> {
         )
         .into());
     }
-    let expected_targets: Vec<String> = EXPECTED_TARGETS.iter().map(|s| (*s).into()).collect();
-    if lake.default_targets != expected_targets {
+    if lake.default_targets != lake::DEFAULT_TARGETS {
         return Err(format!(
-            "lakefile.toml defaultTargets must be {expected_targets:?}, got {:?}",
+            "lakefile.toml defaultTargets must be {:?}, got {:?}",
+            lake::DEFAULT_TARGETS,
             lake.default_targets
         )
         .into());
@@ -386,25 +298,7 @@ fn check_metadata(inputs: &MetadataInputs) -> Result<MetadataSummary> {
     if lake.lean_options.relaxed_auto_implicit {
         return Err("lakefile.toml must set relaxedAutoImplicit = false".into());
     }
-    if lake.more_lean_args.is_some() {
-        return Err("lakefile.toml must not set moreLeanArgs".into());
-    }
-    if lake.weak_lean_args.is_some() {
-        return Err("lakefile.toml must not set weakLeanArgs".into());
-    }
-
-    let libs = check_target_overrides("lean_lib", &lake.lean_lib)?;
-    let _ = check_target_overrides("lean_exe", &lake.lean_exe)?;
-    for target in EXPECTED_TARGETS {
-        if !libs.contains(target) {
-            return Err(format!("defaultTarget {target:?} missing from [[lean_lib]]").into());
-        }
-    }
-    for lib in EXPECTED_LIBS {
-        if !libs.contains(lib) {
-            return Err(format!("required library {lib:?} missing from [[lean_lib]]").into());
-        }
-    }
+    let libs = check_libraries(&lake.lean_lib)?;
 
     for (field, empty) in [
         ("license", lake.license.is_empty()),
@@ -467,13 +361,13 @@ fn check_no_inline_auto_implicit(source: &str, label: &str) -> Result {
     Ok(())
 }
 
-// Every Lean source we ship is a declared library.
+// Every Lean source beside our libraries is a declared library.
 fn check_lean_sources(dir: &Path, libs: &BTreeSet<String>) -> Result {
-    let mut sources = vec![dir.join("Challenge.lean")];
-    for entry in fs::read_dir(dir.join("formal/lean"))? {
+    let mut sources = BTreeSet::from([dir.join("Challenge.lean")]);
+    for entry in fs::read_dir(dir.join(lake::SOURCE_DIR.unwrap_or_default()))? {
         let path = entry?.path();
         if path.extension().is_some_and(|ext| ext == "lean") {
-            sources.push(path);
+            sources.insert(path);
         }
     }
     for path in sources {
@@ -558,15 +452,13 @@ fn mutate_lake_version(lakefile: &str, version: &str) -> Result<String> {
 }
 
 fn rename_public_declaration(source: &str) -> Result<String> {
-    let renamed = replace_once(
-        source,
-        "theorem bounds_exchange ",
-        "theorem renamed_exchange ",
-    )?;
+    let theorem = lake::RENAMED_THEOREM;
+    let renamed =
+        replace_once(source, &format!("theorem {theorem} "), "theorem renamed_declaration ")?;
     replace_once(
         &renamed,
-        "#print axioms bounds_exchange\n",
-        "#print axioms renamed_exchange\n",
+        &format!("#print axioms {theorem}\n"),
+        "#print axioms renamed_declaration\n",
     )
 }
 
@@ -928,21 +820,13 @@ fn check(root: &Path, work: &Path) -> Result {
         "lake-manifest.json",
         "lean-toolchain",
         "extraction.toml",
-        "Challenge.lean",
-        "formal/lean/PcmBounds.lean",
-        "formal/lean/ReverseEndpoint.lean",
-        "formal/lean/EndpointBridge.lean",
-        "formal/lean/PcmSaturation.lean",
-        "formal/lean/McGillBlock.lean",
-        "formal/lean/McGillWinning.lean",
-        "formal/lean/BandGeometry.lean",
-        "formal/lean/band-edges.tsv",
-        "formal/lean/BoundsSpec.lean",
-        "formal/lean/WeightedMean.lean",
-        "formal/lean/MetricState.lean",
-        "formal/lean/Model.lean",
-        "formal/lean/StatementChecks.lean",
     ] {
+        copy_relative(root, &clean_root, file)?;
+    }
+    for lib in libraries() {
+        copy_relative(root, &clean_root, &source_file(lib))?;
+    }
+    for file in lake::DATA_FILES {
         copy_relative(root, &clean_root, file)?;
     }
     for file in &summary.license_files {
@@ -953,13 +837,13 @@ fn check(root: &Path, work: &Path) -> Result {
     if fs::read(clean_root.join("lake-manifest.json"))? != committed_manifest {
         return Err("lake build mutated lake-manifest.json".into());
     }
-    for target in EXPECTED_TARGETS {
+    for target in lake::DEFAULT_TARGETS {
         let olean = clean_root.join(format!(".lake/build/lib/lean/{target}.olean"));
         if !olean.is_file() {
             return Err(format!("default target did not produce {}", olean.display()).into());
         }
     }
-    for lib in NON_DEFAULT_LIBS {
+    for lib in lake::OTHER_LIBS {
         let olean = clean_root.join(format!(".lake/build/lib/lean/{lib}.olean"));
         if olean.exists() {
             return Err(format!("{lib}.olean must not be built by defaultTargets").into());
@@ -987,7 +871,7 @@ fn check(root: &Path, work: &Path) -> Result {
 
     // Negative control: reject a root lakefile.lean alongside lakefile.toml, then remove and pass.
     let lakefile_lean_path = clean_root.join("lakefile.lean");
-    fs::write(&lakefile_lean_path, LAKEFILE_LEAN_CONTROL)?;
+    fs::write(&lakefile_lean_path, lakefile_lean_control())?;
     let Err(err) = check_metadata_dir(&clean_root) else {
         return Err("root lakefile.lean unexpectedly passed".into());
     };
@@ -1017,7 +901,7 @@ fn check(root: &Path, work: &Path) -> Result {
         consumer_lakefile(repo_path, &head)?,
     )?;
     let consumer_lean = consumer.join("Consumer.lean");
-    fs::write(&consumer_lean, CONSUMER_SOURCE)?;
+    fs::write(&consumer_lean, consumer_source())?;
 
     run_checked(&mut runner.command(&consumer, &[canonical_root.as_path()], &["update"]))?;
     let consumer_pkg = consumer.join(format!(".lake/packages/{PACKAGE}"));
@@ -1046,16 +930,18 @@ fn check(root: &Path, work: &Path) -> Result {
     ))?;
 
     // Negative controls: reject a broken public declaration and missing module, then restore.
+    let module = lake::DEFAULT_TARGETS[0];
+    let missing_module = format!("{module}Missing");
     for (label, source, token) in [
         (
             "consumer missing declaration",
-            BROKEN_DECLARATION_SOURCE,
-            "missing_public_declaration",
+            format!("import {module}\n\n#check {}.{MISSING_DECLARATION}\n", lake::NAMESPACE),
+            MISSING_DECLARATION,
         ),
         (
             "consumer missing module",
-            BROKEN_MODULE_SOURCE,
-            "ModelMissing",
+            format!("import {missing_module}\n"),
+            missing_module.as_str(),
         ),
     ] {
         fs::write(&consumer_lean, source)?;
@@ -1069,7 +955,7 @@ fn check(root: &Path, work: &Path) -> Result {
         );
     }
 
-    fs::write(&consumer_lean, CONSUMER_SOURCE)?;
+    fs::write(&consumer_lean, consumer_source())?;
     clear_consumer_artifacts(&consumer)?;
     run_checked(&mut runner.build(
         &consumer,
@@ -1096,7 +982,8 @@ fn check(root: &Path, work: &Path) -> Result {
         "control",
         &head,
     ]))?;
-    let mutated_source_path = mutated_pkg.join("formal/lean/PcmBounds.lean");
+    let mutated_file = source_file(lake::RENAMED_LIB);
+    let mutated_source_path = mutated_pkg.join(&mutated_file);
     let original_source = fs::read_to_string(&mutated_source_path)?;
     fs::write(
         &mutated_source_path,
@@ -1104,7 +991,7 @@ fn check(root: &Path, work: &Path) -> Result {
     )?;
     run_checked(Command::new("git").current_dir(&mutated_pkg).args([
         "-c",
-        "user.name=verify2fmodel-control",
+        &format!("user.name={PACKAGE}-control"),
         "-c",
         "user.email=control@invalid",
         "-c",
@@ -1113,9 +1000,9 @@ fn check(root: &Path, work: &Path) -> Result {
         "--quiet",
         "--no-verify",
         "-m",
-        "control: rename bounds_exchange",
+        &format!("control: rename {}", lake::RENAMED_THEOREM),
         "--",
-        "formal/lean/PcmBounds.lean",
+        &mutated_file,
     ]))?;
     let mutated_rev = capture(Command::new("git").current_dir(&mutated_pkg).args([
         "rev-parse",
@@ -1143,7 +1030,7 @@ fn check(root: &Path, work: &Path) -> Result {
         broken_pkg_consumer.join("lakefile.toml"),
         consumer_lakefile(mutated_pkg_path, &mutated_rev)?,
     )?;
-    fs::write(broken_pkg_consumer.join("Consumer.lean"), CONSUMER_SOURCE)?;
+    fs::write(broken_pkg_consumer.join("Consumer.lean"), consumer_source())?;
     run_checked(&mut runner.command(
         &broken_pkg_consumer,
         &[mutated_pkg.as_path()],
@@ -1171,7 +1058,7 @@ fn check(root: &Path, work: &Path) -> Result {
             &["build", "Consumer"],
         )
         .output()?;
-    let mutated_olean = broken_pkg_checkout.join(".lake/build/lib/lean/Model.olean");
+    let mutated_olean = broken_pkg_checkout.join(format!(".lake/build/lib/lean/{module}.olean"));
     if !mutated_olean.is_file() {
         return Err(format!(
             "mutated package did not compile {} before consumer failure",
@@ -1180,7 +1067,10 @@ fn check(root: &Path, work: &Path) -> Result {
         .into());
     }
     let witness =
-        require_broken_import_rejection(&mutated_output, "FirstSlice.PcmBounds.bounds_exchange")?;
+        require_broken_import_rejection(
+            &mutated_output,
+            &format!("{}.{}", lake::NAMESPACE, lake::RENAMED_THEOREM),
+        )?;
     println!(
         "Negative control rejected (package renamed declaration, {}): {witness}",
         mutated_output.status
@@ -1245,6 +1135,10 @@ mod tests {
         }
     }
 
+    fn library_line(lib: &str) -> String {
+        format!("[[lean_lib]]\nname = \"{lib}\"\n")
+    }
+
     #[test]
     fn checked_in_metadata_passes_and_rejects_mismatched_lake_version() {
         let inputs = repo_inputs();
@@ -1268,16 +1162,17 @@ mod tests {
         let version = &summary.suite_version;
 
         let mut bad_name = repo_inputs();
-        bad_name.lakefile = bad_name
-            .lakefile
-            .replace("name = \"verify2fmodel\"", "name = \"other\"");
+        let name = format!("name = \"{PACKAGE}\"");
+        bad_name.lakefile = replace_once(&bad_name.lakefile, &name, "name = \"other\"").unwrap();
         assert!(check_metadata(&bad_name).is_err());
 
         let mut bad_targets = repo_inputs();
-        bad_targets.lakefile = bad_targets.lakefile.replace(
-            "defaultTargets = [\"Model\"]",
-            "defaultTargets = [\"Model\", \"Challenge\"]",
-        );
+        bad_targets.lakefile = replace_once(
+            &bad_targets.lakefile,
+            "defaultTargets = [",
+            "defaultTargets = [\"Challenge\", ",
+        )
+        .unwrap();
         assert!(check_metadata(&bad_targets).is_err());
 
         let mut bad_lock = repo_inputs();
@@ -1352,51 +1247,25 @@ mod tests {
 
     #[test]
     fn reject_lean_lib_and_package_lean_option_overrides() {
-        let mut lib_inline_opts = repo_inputs();
-        lib_inline_opts.lakefile = replace_once(
-            &lib_inline_opts.lakefile,
-            "name = \"Model\"\n",
-            "name = \"Model\"\nleanOptions = { autoImplicit = true }\n",
-        )
-        .unwrap();
-        let err = check_metadata(&lib_inline_opts).unwrap_err().to_string();
-        assert!(err.contains("leanOptions"), "unexpected: {err}");
+        for (lib, setting) in [
+            (lake::DEFAULT_TARGETS[0], "leanOptions = { autoImplicit = true }"),
+            (lake::RENAMED_LIB, "moreLeanArgs = [\"-DautoImplicit=true\"]"),
+            ("Challenge", "weakLeanArgs = [\"-DrelaxedAutoImplicit=true\"]"),
+        ] {
+            let mut inputs = repo_inputs();
+            let name = library_line(lib);
+            inputs.lakefile =
+                replace_once(&inputs.lakefile, &name, &format!("{name}{setting}\n")).unwrap();
+            let err = check_metadata(&inputs).unwrap_err().to_string();
+            assert!(err.contains(setting.split(' ').next().unwrap()), "unexpected: {err}");
+        }
 
+        // The last table is a library, so this sets its options.
         let mut lib_subtable_opts = repo_inputs();
-        lib_subtable_opts.lakefile = replace_once(
-            &lib_subtable_opts.lakefile,
-            "name = \"StatementChecks\"\nsrcDir = \"formal/lean\"",
-            "name = \"StatementChecks\"\nsrcDir = \"formal/lean\"\n[lean_lib.leanOptions]\nrelaxedAutoImplicit = true",
-        )
-        .unwrap();
+        lib_subtable_opts
+            .lakefile
+            .push_str("\n[lean_lib.leanOptions]\nrelaxedAutoImplicit = true\n");
         let err = check_metadata(&lib_subtable_opts).unwrap_err().to_string();
-        assert!(err.contains("leanOptions"), "unexpected: {err}");
-
-        let mut lib_more_args = repo_inputs();
-        lib_more_args.lakefile = replace_once(
-            &lib_more_args.lakefile,
-            "name = \"PcmBounds\"\n",
-            "name = \"PcmBounds\"\nmoreLeanArgs = [\"-DautoImplicit=true\"]\n",
-        )
-        .unwrap();
-        let err = check_metadata(&lib_more_args).unwrap_err().to_string();
-        assert!(err.contains("moreLeanArgs"), "unexpected: {err}");
-
-        let mut lib_weak_args = repo_inputs();
-        lib_weak_args.lakefile = replace_once(
-            &lib_weak_args.lakefile,
-            "name = \"Challenge\"\n",
-            "name = \"Challenge\"\nweakLeanArgs = [\"-DrelaxedAutoImplicit=true\"]\n",
-        )
-        .unwrap();
-        let err = check_metadata(&lib_weak_args).unwrap_err().to_string();
-        assert!(err.contains("weakLeanArgs"), "unexpected: {err}");
-
-        let mut exe_opts = repo_inputs();
-        exe_opts.lakefile.push_str(
-            "\n[[lean_exe]]\nname = \"Probe\"\nsrcDir = \"formal/lean\"\nleanOptions = { autoImplicit = true }\n",
-        );
-        let err = check_metadata(&exe_opts).unwrap_err().to_string();
         assert!(err.contains("leanOptions"), "unexpected: {err}");
 
         let mut pkg_more_args = repo_inputs();
@@ -1421,34 +1290,29 @@ mod tests {
         let original = repo_inputs().lakefile;
         let changed = |old: &str, new: &str| replace_once(&original, old, new).unwrap();
         let options = "\nrelaxedAutoImplicit = false\n";
-        let model = "name = \"Model\"\nsrcDir = \"formal/lean\"\n";
+        let library = library_line(lake::DEFAULT_TARGETS[0]);
+        let unknown = |setting: &str| format!("unknown field `{setting}`");
         for (lakefile, message) in [
-            (format!("unrecognized = true\n{original}"), "unknown field `unrecognized`"),
+            (format!("unrecognized = true\n{original}"), unknown("unrecognized")),
+            (format!("testDriver = \"Challenge\"\n{original}"), unknown("testDriver")),
+            (changed(options, &format!("{options}unrecognized = true\n")), unknown("unrecognized")),
+            (changed(&library, &format!("{library}unrecognized = true\n")), unknown("unrecognized")),
+            // We ship no program and require no package.
+            (format!("{original}\n[[lean_exe]]\nname = \"Probe\"\n"), unknown("lean_exe")),
+            (format!("{original}\n[[require]]\nname = \"extra\"\n"), unknown("require")),
             (
-                changed(options, &format!("{options}unrecognized = true\n")),
-                "unknown field `unrecognized`",
+                format!("{original}\n[[lean_lib]]\nname = \"Extra\"\nsrcDir = \"elsewhere\"\n"),
+                format!("must use srcDir {:?}", lake::SOURCE_DIR),
             ),
             (
-                changed(model, &format!("{model}unrecognized = true\n")),
-                "unknown field `unrecognized`",
-            ),
-            (
-                format!("{original}\n[[lean_exe]]\nname = \"Probe\"\nunrecognized = true\n"),
-                "unknown field `unrecognized`",
-            ),
-            (
-                format!("{original}\n[[unrecognized]]\nname = \"Probe\"\n"),
-                "unknown field `unrecognized`",
-            ),
-            (
-                changed(model, "name = \"Model\"\nsrcDir = \"elsewhere\"\n"),
-                "must use srcDir Some(\"formal/lean\")",
+                format!("{original}\n[[lean_lib]]\nname = \"Challenge\"\n"),
+                "duplicate lean_lib \"Challenge\"".into(),
             ),
         ] {
             let mut inputs = repo_inputs();
             inputs.lakefile = lakefile;
             let error = check_metadata(&inputs).unwrap_err().to_string();
-            assert!(error.contains(message), "expected {message}: {error}");
+            assert!(error.contains(&message), "expected {message}: {error}");
         }
         check_metadata(&repo_inputs()).unwrap();
     }
@@ -1474,10 +1338,8 @@ mod tests {
         for file in &committed_summary.license_files {
             fs::copy(repo_root.join(file), scratch.path().join(file)).unwrap();
         }
-        copy_relative(repo_root, scratch.path(), "Challenge.lean").unwrap();
-        for entry in fs::read_dir(repo_root.join("formal/lean")).unwrap() {
-            let name = entry.unwrap().file_name().into_string().unwrap();
-            copy_relative(repo_root, scratch.path(), &format!("formal/lean/{name}")).unwrap();
+        for lib in libraries() {
+            copy_relative(repo_root, scratch.path(), &source_file(lib)).unwrap();
         }
         assert_eq!(
             check_metadata_dir(scratch.path()).unwrap(),
@@ -1485,7 +1347,7 @@ mod tests {
         );
 
         let lakefile_lean = scratch.path().join("lakefile.lean");
-        fs::write(&lakefile_lean, LAKEFILE_LEAN_CONTROL).unwrap();
+        fs::write(&lakefile_lean, lakefile_lean_control()).unwrap();
         let err = check_metadata_dir(scratch.path()).unwrap_err().to_string();
         assert!(err.contains("unexpected lakefile.lean"), "unexpected: {err}");
 
@@ -1506,16 +1368,18 @@ mod tests {
         );
 
         // An undeclared source, then a declared one that turns autoImplicit back on.
-        let undeclared = scratch.path().join("formal/lean/Undeclared.lean");
+        let undeclared = scratch.path().join(source_file("Undeclared"));
         fs::write(&undeclared, "").unwrap();
         let err = check_metadata_dir(scratch.path()).unwrap_err().to_string();
         assert!(err.contains("missing [[lean_lib]] Undeclared"), "{err}");
         fs::remove_file(undeclared).unwrap();
+        let model = source_file(lake::DEFAULT_TARGETS[0]);
+        let challenge = source_file("Challenge");
         for (file, option) in [
-            ("formal/lean/Model.lean", "set_option autoImplicit true\n"),
-            ("Challenge.lean", "set_option\n  relaxedAutoImplicit true\n"),
-            ("formal/lean/Model.lean", "set_option «autoImplicit» true\n"),
-            ("Challenge.lean", "set_option autoImplicit/- x -/ true\n"),
+            (&model, "set_option autoImplicit true\n"),
+            (&challenge, "set_option\n  relaxedAutoImplicit true\n"),
+            (&model, "set_option «autoImplicit» true\n"),
+            (&challenge, "set_option autoImplicit/- x -/ true\n"),
         ] {
             fs::write(scratch.path().join(file), option).unwrap();
             let err = check_metadata_dir(scratch.path()).unwrap_err().to_string();
@@ -1527,13 +1391,19 @@ mod tests {
     #[test]
     fn reject_a_missing_option_library_or_metadata_field() {
         let original = repo_inputs().lakefile;
+        let renamed = |lib: &str| (library_line(lib), library_line("Other"));
+        let (target, other_target) = renamed(lake::DEFAULT_TARGETS[0]);
+        let (library, other_library) = renamed(lake::OTHER_LIBS[1]);
+        let target_message = format!("defaultTarget {:?} missing", lake::DEFAULT_TARGETS[0]);
+        let library_message = format!("required library {:?}", lake::OTHER_LIBS[1]);
         for (old, new, message) in [
             ("\nautoImplicit = false\n", "\n", "missing field `autoImplicit`"),
             ("\nrelaxedAutoImplicit = false\n", "\n", "missing field `relaxedAutoImplicit`"),
             ("\nlicense = \"Apache-2.0\"\n", "\n", "missing field `license`"),
             ("\ndescription = ", "\ndescription = \"\"\n# ", "description must not be empty"),
             ("\nkeywords = ", "\n# ", "missing field `keywords`"),
-            ("name = \"McGillBlock\"", "name = \"Other\"", "required library \"McGillBlock\""),
+            (&target, &other_target, &target_message),
+            (&library, &other_library, &library_message),
         ] {
             let mut inputs = repo_inputs();
             inputs.lakefile = replace_once(&original, old, new).unwrap();
@@ -1689,7 +1559,7 @@ mod tests {
         git(&["init", "--quiet"]);
         commit("clean");
         check_no_committed_lakefile_lean(scratch.path(), "HEAD").unwrap();
-        fs::write(scratch.path().join("lakefile.lean"), LAKEFILE_LEAN_CONTROL).unwrap();
+        fs::write(scratch.path().join("lakefile.lean"), lakefile_lean_control()).unwrap();
         git(&["add", "lakefile.lean"]);
         commit("plant");
         // Deleting the working copy does not hide the committed file.
@@ -1700,15 +1570,13 @@ mod tests {
 
     #[test]
     fn rename_public_declaration_mutation_is_exact() {
-        let original = include_str!("../formal/lean/PcmBounds.lean");
-        let mutated = rename_public_declaration(original).unwrap();
-        assert!(mutated.contains("theorem renamed_exchange "));
-        assert!(mutated.contains("#print axioms renamed_exchange\n"));
-        assert!(!mutated.contains("bounds_exchange"));
-        assert_eq!(
-            mutated.replace("renamed_exchange", "bounds_exchange"),
-            original
-        );
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(source_file(lake::RENAMED_LIB));
+        let original = fs::read_to_string(path).unwrap();
+        let mutated = rename_public_declaration(&original).unwrap();
+        assert!(mutated.contains("theorem renamed_declaration "));
+        assert!(mutated.contains("#print axioms renamed_declaration\n"));
+        assert!(!mutated.contains(lake::RENAMED_THEOREM));
+        assert_eq!(mutated.replace("renamed_declaration", lake::RENAMED_THEOREM), original);
         assert!(rename_public_declaration(&original.repeat(2)).is_err());
     }
 
@@ -1810,14 +1678,14 @@ mod tests {
         let rejected = Output {
             status: ExitStatus::from_raw(1 << 8),
             stdout: Vec::new(),
-            stderr: b"error: Unknown identifier `FirstSlice.PcmBounds.missing_public_declaration`\n"
+            stderr: b"error: Unknown identifier `Example.missing_public_declaration`\n"
                 .to_vec(),
         };
         let witness =
             require_broken_import_rejection(&rejected, "missing_public_declaration").unwrap();
         assert_eq!(
             witness,
-            "error: Unknown identifier `FirstSlice.PcmBounds.missing_public_declaration`"
+            "error: Unknown identifier `Example.missing_public_declaration`"
         );
 
         let passed_unexpectedly = Output {
@@ -1832,7 +1700,7 @@ mod tests {
 
         let info_only_failure = Output {
             status: ExitStatus::from_raw(1 << 8),
-            stdout: b"info: PcmBounds.lean:259:0: 'FirstSlice.PcmBounds.missing_public_declaration' does not depend on any axioms\nerror: unrelated failure\n"
+            stdout: b"info: Example.lean:259:0: 'Example.missing_public_declaration' does not depend on any axioms\nerror: unrelated failure\n"
                 .to_vec(),
             stderr: Vec::new(),
         };

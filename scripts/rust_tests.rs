@@ -13,6 +13,9 @@ use std::process::{Command, ExitCode, Stdio};
 use std::time::Instant;
 use std::{env, io, thread};
 
+mod product;
+use product::{TEST_MANIFESTS, TESTS_NOT_RUN};
+
 type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
 
 const HOST: &str = "x86_64-unknown-linux-gnu";
@@ -36,21 +39,6 @@ const ARCHIVES: [(&str, &str); 3] = [
         "rust-std-1.100.1-x86_64-unknown-linux-gnu.tar.gz",
         "ceaa1fd4662ec04a1d3008f3d4bfe9f781773ae6e25eedb3419b348a72a9db40",
     ),
-];
-
-/// Each manifest has its own Cargo.lock.
-const MANIFESTS: &[&str] = &["Cargo.toml", "formal/rust/Cargo.toml"];
-
-/// Rust checks that need more than `cargo test` and crates.io.
-const NOT_RUN: &[(&str, &str)] = &[
-    ("scripts/context.rs", "hosted CI compiles it outside Cargo"),
-    ("weekly", "the weekly workflow runs its fuzzing and property tests"),
-    (
-        "formal/rust in release mode and on i686",
-        "hosted CI runs them with the Lean checks and a second target",
-    ),
-    ("formal/kani", "make kani runs it on a box with Kani"),
-    ("Lean checks", "they need Lean and Mathlib downloads"),
 ];
 
 /// Linking one test binary can take over 1 GB, so allow 2 GB for each Cargo job.
@@ -213,7 +201,7 @@ fn jobs(cpus: u64, meminfo: &str) -> Result<u64> {
 
 /// Results read from libtest's own output.
 #[derive(Debug, Default)]
-struct Tally {
+pub struct Tally {
     started: u64,
     finished: u64,
     passed: u64,
@@ -274,7 +262,7 @@ impl Tally {
     }
 
     /// Cargo's exit code alone cannot show that any test ran.
-    fn verdict(&self, cargo_succeeded: bool) -> std::result::Result<(), String> {
+    pub fn verdict(&self, cargo_succeeded: bool) -> std::result::Result<(), String> {
         if !cargo_succeeded || self.failed > 0 {
             return Err(format!("cargo test did not succeed ({} failed tests)", self.failed));
         }
@@ -295,7 +283,7 @@ impl Tally {
 }
 
 /// Copy the output as it arrives, so a long run shows progress.
-fn read_results(output: impl Read, mut copy: impl Write) -> Result<Tally> {
+pub fn read_results(output: impl Read, mut copy: impl Write) -> Result<Tally> {
     let mut tally = Tally::default();
     let mut reader = BufReader::new(output);
     let mut line = Vec::new();
@@ -363,14 +351,14 @@ fn run_all() -> Result<bool> {
     let jobs = jobs(cpus, &fs::read_to_string("/proc/meminfo")?)?;
 
     let (mut passed, mut skipped, mut failed, mut all_ok) = (0, 0, 0, true);
-    for manifest in MANIFESTS {
+    for manifest in TEST_MANIFESTS {
         let (tally, ok) = cargo_test(&toolchain, manifest, jobs)?;
         passed += tally.passed;
         skipped += tally.ignored;
         failed += tally.failed;
         all_ok &= ok;
     }
-    for (name, reason) in NOT_RUN {
+    for (name, reason) in TESTS_NOT_RUN {
         println!("rust-tests: NOT RUN {name}: {reason}");
     }
     println!(

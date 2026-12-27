@@ -3,17 +3,16 @@
 use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, BTreeSet};
-use std::io::Read;
+use std::collections::BTreeSet;
+use std::io::{Read, Write};
 use std::path::Path;
 use std::process::ExitCode;
 
 mod capabilities;
-mod inputs;
-mod isolation;
+// What this product observes, and the readers of those observations.
 mod observations;
-mod scores;
 use Problem::*;
+use observations::Index;
 
 #[derive(Debug, PartialEq)]
 enum Problem {
@@ -41,18 +40,19 @@ struct Cell {
     advisory: bool,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Index {
-    schema: String,
-    product: String,
-    wheel_sha256: String,
-    observer_commit: Option<String>,
-    files: BTreeMap<String, String>,
-}
-
 fn digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
+}
+
+/// Write generated waveforms, unless this machine generated other bytes than we pinned.
+fn emit(bytes: &[u8], pin: &str) -> Check<()> {
+    if digest(bytes) != pin {
+        return Err(Blocked("waveform generation drifted".into()));
+    }
+    std::io::stdout()
+        .lock()
+        .write_all(bytes)
+        .map_err(|e| Blocked(format!("writing inputs: {e}")))
 }
 
 fn pinned(path: &Path, pin: &str, limit: u64) -> Check<Vec<u8>> {
@@ -84,6 +84,7 @@ impl Index {
 struct Coverage {
     policy: Policy,
     seen: BTreeSet<String>,
+    /// Whether the index also holds a run on two L40S devices.
     isolated: bool,
     warnings: Vec<String>,
 }
@@ -153,11 +154,9 @@ fn scan(wheel: &[u8]) -> Check<()> {
 
 fn verify(dir: &Path, index_hash: &str, wheel: &Path, observations_only: bool) -> Check<Coverage> {
     let data = pinned(&dir.join("sweep.json"), index_hash, 32 << 10)?;
-    // Serde would also take the fields as a positional array.
-    let index: Index = observations::unique(&data)
-        .filter(Value::is_object)
-        .and_then(|value| serde_json::from_value(value).ok())
-        .ok_or_else(|| Blocked("invalid sweep index".into()))?;
+    // Serde alone would also take the fields as a positional array.
+    let index: Index = observations::parse_record(&data)
+        .map_err(|_| Blocked("invalid sweep index".into()))?;
     let mut coverage = Coverage::new();
     if index.schema != coverage.policy.schema || index.product != observations::PRODUCT {
         return Err(Blocked("wrong matrix version or product".into()));
@@ -222,12 +221,11 @@ fn run(args: &[String]) -> Check<()> {
 pub(super) fn cli(args: &[String]) -> Option<ExitCode> {
     let result = match args.first()?.as_str() {
         "verify-gpu-sweep" => run(&args[1..]),
-        "gpu-sweep-inputs" if args.len() == 1 => scores::emit(),
         "verify-gpu-wheel" => match &args[1..] {
             [wheel, hash] => pinned(Path::new(wheel), hash, 32 << 20).and_then(|data| scan(&data)),
             _ => Err(Blocked("verify-gpu-wheel WHEEL WHEEL_SHA256".into())),
         },
-        _ => return None,
+        _ => observations::print_inputs(args)?,
     };
     Some(match result {
         Ok(()) => ExitCode::SUCCESS,

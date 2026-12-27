@@ -1,11 +1,51 @@
 use super::super::{cuda_matrix, json};
-use super::{Blocked, Check, Coverage, Failed, Index, Path, Value, isolation, scores};
+use super::{Blocked, Check, Coverage, Failed, Path, Value, emit};
+use serde::Deserialize;
+use std::collections::BTreeMap;
+pub(super) use verify2fmodel::json::parse_record;
+
+#[path = "inputs.rs"]
+mod inputs;
+#[path = "isolation.rs"]
+mod isolation;
+#[path = "scores.rs"]
+mod scores;
 
 pub(super) const PRODUCT: &str = "torch2fmodel";
 pub(super) const LIMIT: &str = "Observations compare CUDA with the CPU, not with the reference. Legacy CUDA summaries do not bind the observer revision.";
 
 pub(super) fn unique(bytes: &[u8]) -> Option<Value> {
     json(std::str::from_utf8(bytes).ok()?).ok()
+}
+
+/// The index of one sweep, `sweep.json`.
+#[derive(Default, Deserialize)]
+#[cfg_attr(test, derive(serde::Serialize))]
+#[serde(deny_unknown_fields)]
+pub(super) struct Index {
+    pub(super) schema: String,
+    pub(super) product: String,
+    pub(super) wheel_sha256: String,
+    pub(super) observer_commit: Option<String>,
+    pub(super) files: BTreeMap<String, String>,
+}
+
+#[cfg(test)]
+impl Index {
+    /// The same fields as an array, in the order above. Serde alone would accept it.
+    pub(super) fn positional(&self) -> Value {
+        serde_json::json!([
+            self.schema, self.product, self.wheel_sha256, self.observer_commit, self.files
+        ])
+    }
+}
+
+/// Write the waveforms that our observer reads.
+pub(super) fn print_inputs(args: &[String]) -> Option<Check<()>> {
+    match args {
+        [name] if name == "gpu-sweep-inputs" => Some(emit(&inputs::waves(), scores::INPUT)),
+        _ => None,
+    }
 }
 
 pub(super) fn replay(dir: &Path, index: &Index, coverage: &mut Coverage) -> Check<()> {
@@ -78,7 +118,7 @@ fn summaries(dir: &Path, index: &Index, coverage: &mut Coverage) -> Check<()> {
 
 #[cfg(test)]
 pub(super) mod tests {
-    use super::super::{Coverage, capabilities, digest, inputs, run, tests::Bundle};
+    use super::super::{Coverage, capabilities, digest, run, tests::Bundle};
     use super::*;
     use serde_json::json;
 
@@ -289,7 +329,8 @@ pub(super) mod tests {
 
     #[test]
     fn inputs_keep_their_pinned_bytes_and_cases() {
-        let bytes = scores::bytes().unwrap();
+        let bytes = inputs::waves();
+        assert_eq!(digest(&bytes), scores::INPUT);
         assert_eq!(bytes.len(), 3 * 3 * inputs::SAMPLES * 4);
         let signals: Vec<_> = bytes.chunks(inputs::SAMPLES * 4).collect();
         // Each case shares one reference, and only the last is an identical pair.

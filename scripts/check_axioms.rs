@@ -2061,6 +2061,8 @@ mod tests {
             ("ab'c', 'd' e", "ab'c',     e"),
             ("a --é\nb /-é\n-/c", "a    \nb    \n  c"),
             ("é\"é\"a-b/c", "é   a-b/c"),
+            // A raw string that ends in a backslash, straight after a brace.
+            ("{r\"\\\"", "{    "),
         ] {
             assert_eq!(code_only(text).unwrap(), code, "{text}");
         }
@@ -2112,6 +2114,25 @@ mod tests {
                 "challenge: sorry outside challenge theorem stub",
             )
             .unwrap();
+        }
+        // The stub must close the statement itself, with nothing unusual inside it.
+        check("theorem probe {a : Nat} [Inhabited Nat] ⦃b : Nat⦄ (c : Nat) : True := by sorry")
+            .unwrap();
+        for changed in [
+            "theorem probe : True := by\n  have h : False := by sorry",
+            "theorem probe : (by exact True) := by sorry",
+            "theorem probe (h : True := by sorry",
+            "theorem probe (h : True] : True := by sorry",
+            "theorem probe (\n  let p := True\n  ) : p := by sorry",
+            "theorem probe :\n  let := True\n  True := by sorry",
+            "theorem probe :\n  let p q := True\n  True := by sorry",
+            "theorem probe :\n  let p :=\n  True := by sorry",
+        ] {
+            require_rejection(
+                check(changed),
+                "challenge: sorry outside challenge theorem stub",
+            )
+            .unwrap_or_else(|e| panic!("{changed}: {e}"));
         }
         require_rejection(
             check("theorem other : True := by sorry"),
@@ -2320,6 +2341,9 @@ mod tests {
         assert_eq!(commands[&(2, 7)], "A.x'");
         assert!(inventory(&format!("{code}\ntheorem x' : True := trivial"), &["A.x'"], &[]).is_err());
         assert!(code_only("/- /- -/").is_err());
+        // A name may end in `?`, so this is another theorem.
+        let other = "theorem x? : True := trivial";
+        require_rejection(inventory(other, &["A.x"], &[]), CHANGED).unwrap();
     }
 
     #[test]

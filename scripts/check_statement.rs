@@ -2,13 +2,17 @@
 
 use std::fs::{self, File};
 use std::io::{self, Write};
-use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
-use std::process::{self, Child, Command, ExitCode, ExitStatus};
+use std::process::{Child, Command, ExitCode, ExitStatus};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::Instant;
+#[cfg(test)]
+use std::time::{SystemTime, UNIX_EPOCH};
+
+mod scratch_dir;
+use scratch_dir::ScratchDir;
 
 #[derive(Debug)]
 struct Failure(u8, String);
@@ -32,12 +36,11 @@ fn main() -> ExitCode {
 }
 
 fn run_in_scratch() -> Result {
-    let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
-    let work = std::env::temp_dir().join(format!("lean-{}-{nonce}", process::id()));
-    fs::DirBuilder::new().mode(0o700).create(&work)?;
-    let result = check(&work);
-    fs::remove_dir_all(work)?;
-    result
+    let scratch = ScratchDir::new("lean")?;
+    check(scratch.path())?;
+    // A failed check removes the folder too, and keeps its own error.
+    fs::remove_dir_all(scratch.path())?;
+    Ok(())
 }
 
 fn start(cmd: &mut Command) -> Result<Child> {
@@ -773,7 +776,7 @@ fn any_failed_lane_fails_the_check() {
 // Everything besides STAGE_FILES that can change this replay's verdict. boundaries.yml skips
 // the replay on a pull request that changes none of these files.
 #[cfg(test)]
-const OTHER_INPUTS: [&str; 14] = [
+const OTHER_INPUTS: [&str; 16] = [
     ".cargo",
     ":(glob)**/.gitattributes",
     ".github/stage-bubblewrap.rs",
@@ -785,7 +788,9 @@ const OTHER_INPUTS: [&str; 14] = [
     "rust-toolchain",
     "rust-toolchain.toml",
     "scripts/check_statement.rs",
+    "scripts/scratch_dir.rs",
     "scripts/toolchains.rs",
+    "scripts/verifier.rs",
     "src/json.rs",
     "src/lib.rs",
 ];
@@ -798,9 +803,12 @@ const ADDABLE: [&str; 3] = [".cargo", ":(glob)**/.gitattributes", "rust-toolchai
 #[test]
 fn replay_binaries_import_only_listed_modules() {
     for source in [include_str!("check_statement.rs"), include_str!("toolchains.rs"), include_str!("../.github/stage-bubblewrap.rs")] {
-        for rest in source.split("\nuse verify2fmodel::").skip(1) {
-            let module = rest.split(':').next().unwrap();
-            assert!(OTHER_INPUTS.contains(&format!("src/{module}.rs").as_str()), "{module}");
+        // Shared files import the library through scripts/verifier.rs.
+        for library in ["verify2fmodel", "verifier"] {
+            for rest in source.split(&format!("\nuse {library}::")).skip(1) {
+                let module = rest.split(':').next().unwrap();
+                assert!(OTHER_INPUTS.contains(&format!("src/{module}.rs").as_str()), "{module}");
+            }
         }
     }
 }
@@ -829,7 +837,7 @@ fn only_unrelated_pull_requests_skip_the_replay() {
     let command = line("run: test \"$GITHUB_EVENT_NAME\"");
     let command = format!("test \"$GITHUB_EVENT_NAME\"{command}");
     let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-    let repo = std::env::temp_dir().join(format!("skip-{}-{nonce}", process::id()));
+    let repo = std::env::temp_dir().join(format!("skip-{}-{nonce}", std::process::id()));
     fs::create_dir(&repo).unwrap();
     let git = |args: &[&str]| {
         let status = Command::new("git")
