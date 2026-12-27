@@ -33,6 +33,15 @@ on:
       - verification/compare.rs
       - verification/detection_and_autograd.rs
       - verification/features.rs
+      - verification/full_clip.rs
+      - verification/frame_edges.json
+      - verification/frame_edges.rs
+      - verification/spectral_coverage.json
+      - verification/spectral_coverage.rs
+      - verification/spectral_samples.rs
+      - results/torch2fmodel/0.9.4/evidence.json
+      - scripts/devbox_run.rs
+      - .github/stage-bubblewrap.rs
       - verification/metric_state.rs
       - verification/metric_merge_transforms.rs
       - verification/observation_input.rs

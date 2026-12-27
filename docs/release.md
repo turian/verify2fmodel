@@ -581,7 +581,7 @@ and the paired tag.
   test "$(gh api "repos/$repo/actions/runs/$check_run" \
     --jq '[.path,.display_title,.head_branch,.head_sha,.run_attempt,.conclusion] | join(" ")')" = \
     ".github/workflows/check-release.yml Check $tag at $ref main $ref $check_attempt success"
-  TZ=UTC git tag -a "$tag" "$ref" -F "$tag_message"
+  TZ=UTC git tag -a "$tag" "$ref" --cleanup=whitespace -F "$tag_message"
   git push origin "refs/tags/$tag"
   git fetch origin "refs/tags/$tag"
   test "$(git rev-parse 'FETCH_HEAD^{commit}')" = "$ref"

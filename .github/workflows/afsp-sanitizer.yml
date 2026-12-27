@@ -16,8 +16,9 @@ on:
     branches: [main]
     paths: *inputs
 
+# GitHub cancels a waiting run when a newer one joins its group, so each main commit has its own.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.event_name == 'push' && github.sha || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:

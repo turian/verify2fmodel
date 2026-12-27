@@ -39,6 +39,7 @@ on:
       - verification/traced_scoring.rs
       - verification/features.rs
       - verification/float_bits.rs
+      - verification/numerical_claims.rs
       - scripts/toolchains.rs
       - extraction.toml
       - formal/lean/**
@@ -50,8 +51,9 @@ on:
     paths: *inputs
 permissions:
   contents: read
+# GitHub cancels a waiting run when a newer one joins its group, so each main commit has its own.
 concurrency:
-  group: "${{ github.workflow }}-${{ github.ref }}"
+  group: "${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}"
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 env:
   # A runner builds each tree once: skip incremental state, keep line tables for backtraces.
