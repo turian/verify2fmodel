@@ -44,6 +44,14 @@ on:
       - .github/stage-bubblewrap.rs
       - verification/metric_state.rs
       - verification/metric_merge_transforms.rs
+      - verification/batched_derivatives.rs
+      - verification/compiled_jacobian.rs
+      - verification/huge_modulation.rs
+      - verification/metric_dist_sync.rs
+      - verification/metric_sync_reset.rs
+      - verification/nested_forward.rs
+      - verification/pooled_detection.rs
+      - verification/weighted_derivatives.rs
       - verification/observation_input.rs
       - verification/pinned_observation.rs
       - verification/records.rs

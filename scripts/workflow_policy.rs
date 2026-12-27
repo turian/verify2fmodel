@@ -104,13 +104,13 @@ fn first_segments(tail: &str) -> Vec<&str> {
     names
 }
 
-/// The sources of every binary that a workflow names with `--bin` or `target/debug/`.
+/// The sources of every binary that a workflow names with `--bin`, `target/debug/` or `$bin/`.
 fn named_programs(workflow: &str) -> Vec<String> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let manifest: toml::Value = toml::from_str(include_str!("../Cargo.toml")).unwrap();
     let declared = manifest["bin"].as_array().unwrap();
     let mut programs = BTreeSet::new();
-    for marker in ["--bin ", "--bin=", "target/debug/"] {
+    for marker in ["--bin ", "--bin=", "target/debug/", "$bin/"] {
         for tail in workflow.split(marker).skip(1) {
             let end = tail.find(|c: char| !c.is_alphanumeric() && c != '_' && c != '-');
             let name = &tail[..end.unwrap_or(tail.len())];
@@ -177,14 +177,13 @@ fn path_filtered_workflows_run_when_their_programs_change() {
     assert!(problems.is_empty(), "{}", problems.join("\n"));
     assert!(checked > 5);
 
-    // Planted mistake: drop one compiled file from a filter.
+    // Planted mistakes: drop a file that a program named through `$bin/` compiles, or another.
     let candidate = include_str!("../.github/workflows/verify-candidate.yml");
-    let dropped = candidate.replacen("      - verification/full_clip.rs\n", "", 1);
-    assert_ne!(dropped, candidate);
-    assert_eq!(
-        missed_sources(&filters(&dropped).unwrap(), &named_programs(&dropped)),
-        ["verification/full_clip.rs"]
-    );
+    for file in ["verification/pooled_detection.rs", "verification/full_clip.rs"] {
+        let dropped = candidate.replacen(&format!("      - {file}\n"), "", 1);
+        assert_ne!(dropped, candidate);
+        assert_eq!(missed_sources(&filters(&dropped).unwrap(), &named_programs(&dropped)), [file]);
+    }
 }
 
 /// GitHub keeps one waiting run per group, so main pushes in one group cancel each other.
