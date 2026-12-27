@@ -84,7 +84,7 @@ pub fn source(
         "inventory": digest(&serde_json::to_vec(inventory)?),
         "reader": hash(reader)?,
         "observer": revision(observers)?,
-        "observer_script": hash(&observers.join("experiments/verification/odaq.py"))?,
+        "observer_script": hash(&observers.join(super::ORIGINAL_OBSERVER))?,
         "driver": digest(include_bytes!("replay.rs")),
         "checks": digest(include_bytes!("checks.rs")),
         "format": digest(include_bytes!("answers.rs")),

@@ -131,7 +131,7 @@ cross-repo prerequisites in three steps, strictly in order.
 1. **Observer compatibility in torch2fmodel.** We confirm that the pinned
    `observers` checkout in [torch2fmodel](https://github.com/turian/torch2fmodel)
    works with the next candidate. If any observer change is required, we merge
-   that reviewed commit to torch2fmodel `main` first. Three earlier updates matter here.
+   that reviewed commit to torch2fmodel `main` first. Four earlier updates matter here.
    At [`9d1aa538`](https://github.com/turian/torch2fmodel/commit/9d1aa538863a90aaac8ad196da80fe7e1642a872),
    `experiments/verification/installation.py` began accepting any strict
    `X.Y.Z` release pin from `TORCH2FMODEL_EXPECTED_VERSION`. At
@@ -142,7 +142,10 @@ cross-repo prerequisites in three steps, strictly in order.
    [`9e9c095e`](https://github.com/turian/torch2fmodel/commit/9e9c095ec128376321f7df752b5a6d07e679cd75),
    `observe_gate.py` began to look behind the decorator on
    `score_from_features`, so it still compares the installed `score.py` with
-   the wheel now that the decorator lives in `_compile.py`.
+   the wheel now that the decorator lives in `_compile.py`. At
+   [`904aae7d`](https://github.com/turian/torch2fmodel/commit/904aae7d8a3f5460416ad3545c662005d7a37809),
+   `odaq_original.py` began to run the McGill driver in its own process,
+   which `odaq.py` did before.
    We also verify the separate `product` checkout. Its
    [ODAQ score adapter](https://github.com/turian/torch2fmodel/blob/f22e46423100923636dc121b35275674caaffcab/experiments/odaq/score_stage.py)
    must import the scorer from `torch2fmodel.score` for candidates that
@@ -414,6 +417,9 @@ Zenodo or the Hub. We use the digest from the final `odaq.sha256` in
 
 We can check structure, budgets and sidecar consistency offline with
 `replay_odaq --verify-receipt odaq.json --receipt-sha256 odaq.sha256`.
+It accepts only receipts from the current observer and driver pins, so it
+refuses those of 0.9.8 and earlier. For 0.9.2 to 0.9.8, use the verifier commit
+that the receipt names. Those of 0.9.0 and 0.9.1 are older than this command.
 The result `VALID RECEIPT` alone cannot identify an approved build. To check
 provenance, we obtain the expected values independently from the reviewed
 release record and the trusted record of the qualification run.
@@ -486,7 +492,9 @@ refuse that stage before the replay. A new decoder needs a new manifest pin.
 
 The [octave profile](https://github.com/turian-2027/devbox/blob/6e9d3e99c66777d8fdb8ccbdc69363c3f7f4858e/workloads/octave.json)
 provides the Debian Rust and Cargo 1.96.0 packages, FFmpeg, Octave and the
-system Python. We use the profile's compiler pin for this measurement and
+system Python. The replay also needs Debian's `bubblewrap` for
+[the wheel's sandbox](../adapters/odaq/README.md#what-the-installed-wheel-can-see),
+and stops at the wheel check without it. We use the profile's compiler pin for this measurement and
 record its difference from the repository toolchain. The worker can reach
 crates.io and PyPI. We supply the other inputs through `-data-in` with the
 following directories and files.
@@ -499,7 +507,7 @@ following directories and files.
   as `extras/mcgill.tar.gz`. We use clean Git checkouts at the
   [pinned commits](../adapters/odaq/candidate.rs) under `product/`
   ([score adapter and McGill driver](https://github.com/turian/torch2fmodel/tree/f22e46423100923636dc121b35275674caaffcab))
-  and `observers/` ([wheel observer](https://github.com/turian/torch2fmodel/tree/9e9c095ec128376321f7df752b5a6d07e679cd75)).
+  and `observers/` ([wheel observer](https://github.com/turian/torch2fmodel/tree/904aae7d8a3f5460416ad3545c662005d7a37809)).
   We retain Git metadata and use sparse checkouts of
   `/.gitignore` and `/experiments/` so the transfer contains no symlinks.
   The transfer copies files and omits empty directories. If a detached
