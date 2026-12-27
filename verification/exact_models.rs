@@ -19,10 +19,13 @@ use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, env, fs, io::{Read, Write}, path::{Path, PathBuf},
           process::{Command, ExitCode, Stdio}};
 
+#[path = "../adapters/release/feed.rs"]
+mod feed;
 mod float_bits;
 mod observation_input;
 mod records;
 
+use feed::feed;
 use float_bits::{float, hex};
 
 type Result<T> = std::result::Result<T, String>;
@@ -292,11 +295,8 @@ fn compare(model: &Model, obs: &Observation) -> Result<Vec<String>> {
 }
 
 fn run(cmd: &mut Command, stdin: &[u8]) -> Result<String> {
-    let fail = |e: std::io::Error| format!("child process: {e}");
-    let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
-        .spawn().map_err(fail)?;
-    child.stdin.take().unwrap().write_all(stdin).map_err(fail)?;
-    let out = child.wait_with_output().map_err(fail)?;
+    let out = feed(cmd.stdout(Stdio::piped()).stderr(Stdio::piped()), stdin)
+        .map_err(|e| format!("child process: {e}"))?;
     if !out.status.success() {
         return Err(format!("{}\n{}{}", out.status, String::from_utf8_lossy(&out.stdout),
                            String::from_utf8_lossy(&out.stderr)));
