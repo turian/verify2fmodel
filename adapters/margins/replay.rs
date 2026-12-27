@@ -113,7 +113,10 @@ pub fn report(stats: &[Summary; 4]) {
     assert!(stats[2].max_abs <= 1e-12 && stats[3].max_abs <= 1e-12);
 }
 
-pub fn controls() {
+/// `reduce`, or a version with a planted mistake.
+type Reduce = fn(&[[f64; 6]], usize) -> Result<[f64; 4], String>;
+
+pub fn controls(reduce: Reduce) {
     // No pinned tie. Only the first frame contributes to ADB, even during delay.
     // At warmup 23 only the last two frames contribute to modulation.
     let rows = [
@@ -136,7 +139,20 @@ mod tests {
 
     #[test]
     fn synthetic_reducers() {
-        controls();
+        controls(reduce);
+        let planted: [Reduce; 4] = [
+            // Count a tie as detected.
+            |rows, warmup| reduce(&rows.iter().map(|r| [r[0], r[1], r[2], r[3], if r[4] == 0.5 { 1. } else { r[4] }, r[5]]).collect::<Vec<_>>(), warmup),
+            // Skip no frame at the start.
+            |rows, _| reduce(rows, 24),
+            // Leave the score unclipped.
+            |rows, warmup| reduce(rows, warmup).map(|[adb, modulation, raw, _]| [adb, modulation, raw, raw]),
+            // Forget the special case of no steps in the detected frames.
+            |rows, warmup| reduce(rows, warmup).map(|[adb, modulation, raw, clipped]| [adb.max(0.), modulation, raw, clipped]),
+        ];
+        for (mistake, reduce) in planted.into_iter().enumerate() {
+            assert!(std::panic::catch_unwind(|| controls(reduce)).is_err(), "mistake {mistake}");
+        }
     }
 
     #[test]

@@ -242,9 +242,16 @@ fn compare(records: &[Pair], manifest: &Value, anchors: &Value, scores: &Value) 
     Ok(stats)
 }
 
+/// The margin rows, once every replayed value agrees with the archive.
+fn audit(records: &[Pair], manifest: &Value, anchors: &Value, scores: &Value) -> Result<Vec<String>> {
+    replay::report(&compare(records, manifest, anchors, scores)?);
+    let row = |(i, p): (usize, &Pair)| check::row(i, p.first, p.excluded, p.raw, &p.pc);
+    Ok(records.iter().enumerate().map(row).collect())
+}
+
 fn main() -> Result<()> {
     assert_eq!(check::sample_row(), check::SAMPLE_ROW);
-    replay::controls();
+    replay::controls(replay::reduce);
     let args: Vec<_> = env::args_os().skip(1).collect();
     let root = match args.as_slice() {
         [] => return Ok(()),
@@ -268,16 +275,11 @@ fn main() -> Result<()> {
     }
     println!("Verified input blobs at turian/torch2fmodel@{REVISION}");
     let scores: Value = serde_json::from_slice(&read_record(root, scores)?)?;
-    replay::report(&compare(&records, &manifest, &trace["anchors"], &scores)?);
+    let rows = audit(&records, &manifest, &trace["anchors"], &scores)?;
     println!("Distance buckets k denote [2^k, 2^(k+1)). Locations are absolute frames.");
     println!(
         "pair retained excluded detected ties first_tie below@frame above@frame near_pc clip d0 d100 near_clip"
     );
-    let rows: Vec<_> = records
-        .iter()
-        .enumerate()
-        .map(|(i, p)| check::row(i, p.first, p.excluded, p.raw, &p.pc))
-        .collect();
     for row in &rows {
         println!("{row}");
     }
@@ -384,11 +386,11 @@ mod tests {
         anchors[0]["original_reducer_bits"] = json!([zero, zero]);
         let scores = json!({"cases": [{"reference":"r","test":"t",
             "historical":{"feature_bits":[zero, zero],"raw":101.0,"clipped":100.0}}]});
-        let records = [Pair { first: 7, excluded: 1, raw: 101.0, pc: vec![], result: [0.0, 0.0, 101.0, 100.0] }];
+        let records = [Pair { first: 7, excluded: 1, raw: 101.0, pc: vec![0.0], result: [0.0, 0.0, 101.0, 100.0] }];
         let run = |anchors: &Value, scores: &Value| {
-            compare(&records, &manifest, anchors, scores).map_err(|error| error.to_string())
+            audit(&records, &manifest, anchors, scores).map_err(|error| error.to_string())
         };
-        replay::report(&run(&anchors, &scores).unwrap());
+        assert_eq!(run(&anchors, &scores).unwrap(), ["0 1 1 0 0 - -1@7 - 0 high 6 0 false"]);
         for (path, wrong, expected) in [
             ("/cases/0/reference", json!("t"), "Inconsistent calibration record for pair 0"),
             ("/cases/0/test", json!("r"), "Inconsistent calibration record for pair 0"),
@@ -396,11 +398,20 @@ mod tests {
             ("/cases/0/historical/raw", json!(100.5), "Inconsistent calibration record for pair 0"),
             ("/cases/0/historical/clipped", json!(-0.0), "Invalid clipped score"),
             ("/cases/0/historical/clipped", json!(100.5), "Invalid clipped score"),
+            ("/cases/0/historical/clipped", Value::Null, "Invalid clipped score"),
+            ("/cases/0/historical/raw", Value::Null, "Inconsistent calibration record for pair 0"),
+            ("/cases", Value::Null, "Missing calibration cases"),
             ("/cases", json!([]), "Wrong calibration coverage"),
         ] {
             let mut scores = scores.clone();
             *scores.pointer_mut(path).unwrap() = wrong;
             assert_eq!(run(&anchors, &scores).err().as_deref(), Some(expected), "{path}");
+        }
+        for (j, expected) in ["Missing ADBB", "Missing AvgModDiff1B"].into_iter().enumerate() {
+            let (mut anchors, mut scores) = (anchors.clone(), scores.clone());
+            anchors[0]["original_reducer_bits"][j] = Value::Null;
+            scores["cases"][0]["historical"]["feature_bits"][j] = Value::Null;
+            assert_eq!(run(&anchors, &scores).err().as_deref(), Some(expected));
         }
         anchors[0]["original_reducer_bits"][1] = json!("8000000000000000");
         assert_eq!(run(&anchors, &scores).err().as_deref(), Some("Negative AvgModDiff1B for pair 0"));
@@ -416,9 +427,9 @@ mod tests {
         for j in 0..4 {
             let mut result = [0.0, 0.0, 101.0, 100.0];
             result[j] += 1.0;
-            let records = [Pair { first: 7, excluded: 1, raw: 101.0, pc: vec![], result }];
-            let stats = compare(&records, &manifest, &anchors, &scores).unwrap();
-            assert!(std::panic::catch_unwind(|| replay::report(&stats)).is_err(), "value {j}");
+            let records = [Pair { first: 7, excluded: 1, raw: 101.0, pc: vec![0.0], result }];
+            let run = || audit(&records, &manifest, &anchors, &scores).map_err(|error| error.to_string());
+            assert!(std::panic::catch_unwind(run).is_err(), "value {j}");
         }
     }
 

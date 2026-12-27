@@ -20,12 +20,22 @@ fn module(line: &str) -> Option<&str> {
 /// Drop the top-level test modules, declared or inline, and keep what follows them.
 fn without_test_modules(text: &str) -> String {
     let mut code = String::new();
-    let mut lines = text.lines().peekable();
+    let mut lines = text.lines();
     while let Some(line) = lines.next() {
-        match lines.peek().copied().and_then(module) {
-            Some(test) if line == "#[cfg(test)]" => {
-                let declared = test.ends_with(';');
-                lines.find(|&line| declared || line == "}");
+        // The attributes of one item, for example `#[cfg(test)]` and `#[path = "..."]`.
+        let mut item = lines.clone();
+        let mut attributes = vec![line];
+        let next = item.find(|&next| {
+            let attribute = line.starts_with("#[") && next.starts_with("#[");
+            attributes.extend(attribute.then_some(next));
+            !attribute
+        });
+        match next.and_then(module) {
+            Some(test) if attributes.contains(&"#[cfg(test)]") => {
+                if !test.ends_with(';') {
+                    item.find(|&line| line == "}");
+                }
+                lines = item;
             }
             _ => code.extend([line, "\n"]),
         }
@@ -38,6 +48,18 @@ fn modules_declared_after_a_test_module_are_kept() {
     let text = "mod a;\n#[cfg(test)]\nmod t;\nmod b;\n\
         #[cfg(test)]\npub(crate) mod tests {\n    mod c;\n}\nmod d;\n";
     assert_eq!(without_test_modules(text), "mod a;\nmod b;\nmod d;\n");
+    let text = "#[cfg(test)]\n#[path = \"x\"]\nmod t {\n    mod c;\n}\n#[path = \"y.rs\"]\n#[cfg(test)]\nmod u;\n\
+        #[path = \"z.rs\"]\nmod b;\n";
+    assert_eq!(without_test_modules(text), "#[path = \"z.rs\"]\nmod b;\n");
+}
+
+/// Its test module has a `#[path]` of its own, whose files no release build compiles.
+#[test]
+fn the_release_program_is_scanned_without_its_test_modules() {
+    let mut sources = BTreeSet::new();
+    compiled_sources(Path::new(env!("CARGO_MANIFEST_DIR")), Path::new("scripts/release.rs"), &mut sources);
+    assert!(sources.contains(Path::new("scripts/release.rs")));
+    assert!(!sources.iter().any(|source| source.starts_with("adapters/odaq")), "{sources:?}");
 }
 
 /// Add `file` and every source it compiles in outside its test modules.
