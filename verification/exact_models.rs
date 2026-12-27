@@ -372,7 +372,8 @@ const LEAN_MISTAKES: &[(&str, &str, &str, &str)] = &[
 ];
 
 /// The first error in Lean's `log`, if every error lies in the example that starts with
-/// `opening`. A missing module, an exhausted memory or any other mistake is not a rejection.
+/// `opening` and says that the proof has the wrong type. A missing module, an exhausted memory or
+/// time limit, or any other mistake is not a rejection.
 fn broken_example<'a>(source: &str, opening: &str, log: &'a str) -> Option<&'a str> {
     let (before, rest) = source.split_once(&format!("\n{opening}"))?;
     let first = before.matches('\n').count() + 2;
@@ -382,7 +383,7 @@ fn broken_example<'a>(source: &str, opening: &str, log: &'a str) -> Option<&'a s
         let Some((_, at)) = line.split_once("Planted.lean:") else { return false };
         let mut at = at.splitn(3, ':');
         at.next().and_then(|n| n.parse().ok()).is_some_and(|n| lines.contains(&n))
-            && at.nth(1).is_some_and(|text| text.starts_with(" error"))
+            && at.nth(1).is_some_and(|text| text.starts_with(" error: Type mismatch"))
     };
     let found = errors.next().filter(inside)?;
     errors.all(|line| inside(&line)).then_some(found)
@@ -575,6 +576,10 @@ mod tests {
                     assert!(!found(&format!("{}{other}\n", error(proof))), "{name}: {other}");
                     assert!(!found(&format!("{other}\n{}", error(proof))), "{name}: {other}");
                 }
+            }
+            // The same place, but the proof was never judged.
+            for message in ["(kernel) excessive memory consumption detected", "(deterministic) timeout at `whnf`"] {
+                assert!(!found(&error(proof).replace("Type mismatch", message)), "{name}: {message}");
             }
             assert!(caught(name, Err("error: no memory".into()), opening).is_err());
         }

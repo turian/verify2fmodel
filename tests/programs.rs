@@ -30,13 +30,11 @@ fn checkers_refuse_missing_input() {
     }
 }
 
-/// This `lake` accepts every proof, so the check must stop at the first weaker statement.
-#[test]
-fn the_statement_check_fails_when_lean_accepts_a_weaker_statement() {
-    let tools = env::temp_dir().join(format!("accepting-lake-{}", std::process::id()));
+/// The errors of the statement check when `lake` accepts every proof but only `kernels` report.
+fn statement_errors(name: &str, kernels: &[&str]) -> String {
+    let tools = env::temp_dir().join(format!("{name}-lake-{}", std::process::id()));
     fs::create_dir(&tools).unwrap();
-    let kernels = ["Lean paranoid", "lean4lean", "nanoda", "con-leche", "con-ron", "Lean default"];
-    let accepted = kernels.map(|kernel| format!("'{kernel} kernel accepts the solution'")).join(" ");
+    let accepted = kernels.iter().map(|kernel| format!("'{kernel} kernel accepts the solution'")).collect::<Vec<_>>().join(" ");
     let lake = tools.join("lake");
     fs::write(&lake, format!("#!/bin/sh\nprintf '%s\\n' {accepted}\n")).unwrap();
     fs::set_permissions(&lake, fs::Permissions::from_mode(0o755)).unwrap();
@@ -48,6 +46,17 @@ fn the_statement_check_fails_when_lean_accepts_a_weaker_statement() {
     fs::remove_dir_all(tools).unwrap();
     let errors = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(1), "{errors}");
+    errors.into_owned()
+}
+
+#[test]
+fn the_statement_check_needs_every_kernel_and_a_rejected_weaker_statement() {
+    let kernels = ["Lean paranoid", "lean4lean", "nanoda", "con-leche", "con-ron", "Lean default"];
+    let errors = statement_errors("silent-kernel", &kernels[1..]);
+    assert!(errors.contains("expected [\"Lean paranoid kernel accepts the solution\""), "{errors}");
+    // With all six, the original passes, so the check must stop at the first weaker statement.
+    let errors = statement_errors("accepting", &kernels);
+    assert!(errors.contains("| original statements |"), "{errors}");
     assert!(errors.contains("lake comparator: expected exit 1"), "{errors}");
 }
 

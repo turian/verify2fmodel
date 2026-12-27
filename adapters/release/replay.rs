@@ -1,13 +1,11 @@
 //! Replay the installed wheel outside both checkouts, including the negative controls.
 #[allow(dead_code)]
 mod bundle;
-mod feed;
 #[allow(dead_code)]
 #[path = "../../verification/fixtures.rs"]
 mod fixtures;
 
-use bundle::{Replay, expect_sha, sha256};
-use feed::feed;
+use bundle::{Replay, expect_sha, feed::feed, sha256};
 use serde_json::{Value, json};
 use std::env;
 use std::fs::{self, File, OpenOptions};

@@ -205,32 +205,8 @@ fn pairs(manifest: &Value, arms: &Value, anchors: &Value, table: &str) -> Result
     Ok(records)
 }
 
-fn main() -> Result<()> {
-    check::smoke();
-    replay::controls();
-    let args: Vec<_> = env::args_os().skip(1).collect();
-    let root = match args.as_slice() {
-        [] => return Ok(()),
-        [flag] if flag == "--pinned" => None,
-        [flag, dir] if flag == "--checkout" => Some(Path::new(dir)),
-        _ => return Err("Usage: margins [--pinned | --checkout PATH]".into()),
-    };
-    let [manifest, arms, trace, table, scores] = FILES;
-    let manifest = serde_json::from_slice(&read_record(root, manifest)?)?;
-    let arms = serde_json::from_slice(&read_record(root, arms)?)?;
-    let trace: Value = serde_json::from_slice(&read_record(root, trace)?)?;
-    let table = read_record(root, table)?;
-    let records = pairs(
-        &manifest,
-        &arms,
-        &trace["anchors"],
-        std::str::from_utf8(&table)?,
-    )?;
-    if records.len() != 6 || records.iter().map(|p| p.pc.len()).sum::<usize>() != 2748 {
-        return Err("Expected six pairs and 2,748 retained frames".into());
-    }
-    println!("Verified input blobs at turian/torch2fmodel@{REVISION}");
-    let scores: Value = serde_json::from_slice(&read_record(root, scores)?)?;
+/// Compare each replayed pair with the archived features and scores of the same inputs.
+fn compare(records: &[Pair], manifest: &Value, anchors: &Value, scores: &Value) -> Result<[replay::Summary; 4]> {
     let cases = scores["cases"]
         .as_array()
         .ok_or("Missing calibration cases")?;
@@ -239,7 +215,7 @@ fn main() -> Result<()> {
     }
     let mut stats = <[replay::Summary; 4]>::default();
     for (i, p) in records.iter().enumerate() {
-        let bits = &trace["anchors"][i]["original_reducer_bits"];
+        let bits = &anchors[i]["original_reducer_bits"];
         let adb = replay::word(bits[0].as_str().ok_or("Missing ADBB")?)?;
         let modulation = replay::word(bits[1].as_str().ok_or("Missing AvgModDiff1B")?)?;
         if modulation.is_sign_negative() {
@@ -263,8 +239,40 @@ fn main() -> Result<()> {
             stats[j].record(p.result[j], expected[j]);
         }
     }
-    replay::report(&stats);
-    check::header();
+    Ok(stats)
+}
+
+fn main() -> Result<()> {
+    assert_eq!(check::sample_row(), check::SAMPLE_ROW);
+    replay::controls();
+    let args: Vec<_> = env::args_os().skip(1).collect();
+    let root = match args.as_slice() {
+        [] => return Ok(()),
+        [flag] if flag == "--pinned" => None,
+        [flag, dir] if flag == "--checkout" => Some(Path::new(dir)),
+        _ => return Err("Usage: margins [--pinned | --checkout PATH]".into()),
+    };
+    let [manifest, arms, trace, table, scores] = FILES;
+    let manifest = serde_json::from_slice(&read_record(root, manifest)?)?;
+    let arms = serde_json::from_slice(&read_record(root, arms)?)?;
+    let trace: Value = serde_json::from_slice(&read_record(root, trace)?)?;
+    let table = read_record(root, table)?;
+    let records = pairs(
+        &manifest,
+        &arms,
+        &trace["anchors"],
+        std::str::from_utf8(&table)?,
+    )?;
+    if (records.len(), records.iter().map(|p| p.pc.len()).sum()) != (6, 2748_usize) {
+        return Err("Expected six pairs and 2,748 retained frames".into());
+    }
+    println!("Verified input blobs at turian/torch2fmodel@{REVISION}");
+    let scores: Value = serde_json::from_slice(&read_record(root, scores)?)?;
+    replay::report(&compare(&records, &manifest, &trace["anchors"], &scores)?);
+    println!("Distance buckets k denote [2^k, 2^(k+1)). Locations are absolute frames.");
+    println!(
+        "pair retained excluded detected ties first_tie below@frame above@frame near_pc clip d0 d100 near_clip"
+    );
     let rows: Vec<_> = records
         .iter()
         .enumerate()
@@ -367,6 +375,51 @@ mod tests {
         }
         assert!(!run(&json!([arms[0], arms[0]]), &anchors));
         assert!(!run(&arms, &json!([anchors[0], anchors[0]])));
+    }
+
+    #[test]
+    fn each_score_must_describe_the_same_pair_and_features() {
+        let zero = "0000000000000000";
+        let (manifest, _, mut anchors) = fixture();
+        anchors[0]["original_reducer_bits"] = json!([zero, zero]);
+        let scores = json!({"cases": [{"reference":"r","test":"t",
+            "historical":{"feature_bits":[zero, zero],"raw":101.0,"clipped":100.0}}]});
+        let records = [Pair { first: 7, excluded: 1, raw: 101.0, pc: vec![], result: [0.0, 0.0, 101.0, 100.0] }];
+        let run = |anchors: &Value, scores: &Value| {
+            compare(&records, &manifest, anchors, scores).map_err(|error| error.to_string())
+        };
+        replay::report(&run(&anchors, &scores).unwrap());
+        for (path, wrong, expected) in [
+            ("/cases/0/reference", json!("t"), "Inconsistent calibration record for pair 0"),
+            ("/cases/0/test", json!("r"), "Inconsistent calibration record for pair 0"),
+            ("/cases/0/historical/feature_bits/1", json!("3ff0000000000000"), "Inconsistent calibration record for pair 0"),
+            ("/cases/0/historical/raw", json!(100.5), "Inconsistent calibration record for pair 0"),
+            ("/cases/0/historical/clipped", json!(-0.0), "Invalid clipped score"),
+            ("/cases/0/historical/clipped", json!(100.5), "Invalid clipped score"),
+            ("/cases", json!([]), "Wrong calibration coverage"),
+        ] {
+            let mut scores = scores.clone();
+            *scores.pointer_mut(path).unwrap() = wrong;
+            assert_eq!(run(&anchors, &scores).err().as_deref(), Some(expected), "{path}");
+        }
+        anchors[0]["original_reducer_bits"][1] = json!("8000000000000000");
+        assert_eq!(run(&anchors, &scores).err().as_deref(), Some("Negative AvgModDiff1B for pair 0"));
+    }
+
+    #[test]
+    fn each_replayed_value_is_compared_with_the_archive() {
+        let zero = "0000000000000000";
+        let (manifest, _, mut anchors) = fixture();
+        anchors[0]["original_reducer_bits"] = json!([zero, zero]);
+        let scores = json!({"cases": [{"reference":"r","test":"t",
+            "historical":{"feature_bits":[zero, zero],"raw":101.0,"clipped":100.0}}]});
+        for j in 0..4 {
+            let mut result = [0.0, 0.0, 101.0, 100.0];
+            result[j] += 1.0;
+            let records = [Pair { first: 7, excluded: 1, raw: 101.0, pc: vec![], result }];
+            let stats = compare(&records, &manifest, &anchors, &scores).unwrap();
+            assert!(std::panic::catch_unwind(|| replay::report(&stats)).is_err(), "value {j}");
+        }
     }
 
     #[test]
