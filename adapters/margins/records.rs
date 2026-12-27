@@ -407,6 +407,22 @@ mod tests {
     }
 
     #[test]
+    fn each_replayed_value_is_compared_with_the_archive() {
+        let zero = "0000000000000000";
+        let (manifest, _, mut anchors) = fixture();
+        anchors[0]["original_reducer_bits"] = json!([zero, zero]);
+        let scores = json!({"cases": [{"reference":"r","test":"t",
+            "historical":{"feature_bits":[zero, zero],"raw":101.0,"clipped":100.0}}]});
+        for j in 0..4 {
+            let mut result = [0.0, 0.0, 101.0, 100.0];
+            result[j] += 1.0;
+            let records = [Pair { first: 7, excluded: 1, raw: 101.0, pc: vec![], result }];
+            let stats = compare(&records, &manifest, &anchors, &scores).unwrap();
+            assert!(std::panic::catch_unwind(|| replay::report(&stats)).is_err(), "value {j}");
+        }
+    }
+
+    #[test]
     fn reject_inconsistent_observer() {
         let (manifest, arms, mut anchors) = fixture();
         anchors[0]["instrumented_bits"][0] = json!("z");
