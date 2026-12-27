@@ -299,7 +299,7 @@ mod tests {
                 "inconsistent asymmetric CPU gradient for AvgModDiff1B",
             );
             // Clipping has no useful gradient outside the open interval.
-            for raw in [-1.0, 101.0] {
+            for raw in [-1.0, 0.0, 100.0, 101.0] {
                 reject(
                     &[(&at("scalar/raw"), json!(raw)), (&at("batch/raw"), json!(raw))],
                     "expected interior CPU score",
@@ -330,8 +330,87 @@ mod tests {
                     json!([[0.0, 0.0], [0.0, 0.0]]),
                     "CPU carried-state detached control",
                 ),
+                ("2/autograd", json!(-2.81), "CPU prefix derivative or step count"),
+                // Only the sustained fixture may change these three branches.
+                (
+                    "4/branch_changes",
+                    json!({"signed dB":{"count":1}}),
+                    "unexpected gradient branch change",
+                ),
+                (
+                    "0/branch_changes",
+                    json!({"loudness":{"count":1}}),
+                    "unexpected gradient branch change",
+                ),
+                // The cap for the sustained fixture excuses no failure elsewhere.
+                (
+                    "4/gradients/raw/failed",
+                    json!(1),
+                    "inconsistent asymmetric CPU gradient for raw",
+                ),
+                ("3/chunk_frames", json!(2), "CPU carried-state probe"),
+                ("3/absolute_frame", json!(2), "CPU carried-state probe"),
+                ("3/test_left_band", json!(62), "CPU carried-state probe"),
             ] {
                 reject(&[(&format!("/gradient_diagnostics/{path}"), wrong)], reason);
+            }
+
+            let gradient = |row: usize, a: f64, b: f64, failed: u64| {
+                let gradient = json!({"scalar":a, "batch":b, "max_abs":(a - b).abs(), "failed":failed});
+                (format!("/gradient_diagnostics/{row}/gradients/raw"), gradient)
+            };
+            // The allowance is relative: 1e-6 of a gradient near one, plus 1e-10.
+            let (path, near) = gradient(4, 1.0, 1.0 + 5e-7, 0);
+            let mut close = cpu.clone();
+            *close.pointer_mut(&path).unwrap() = near;
+            validate(&close).unwrap();
+            let (path, far) = gradient(4, 1.0, 1.0 + 1e-5, 0);
+            reject(&[(&path, far)], "inconsistent asymmetric CPU gradient for raw");
+            // A counted failure on the sustained fixture still has a largest error.
+            let (path, over) = gradient(0, 0.0, 5e-6, 1);
+            reject(&[(&path, over)], "inconsistent sustained CPU gradient for raw");
+            // It also needs a failed modulation gradient and a counted branch change.
+            let excused = |modulation: u64, count: u64| {
+                let modulation = json!({"scalar":0.0, "batch":0.0, "max_abs":0.0, "failed":modulation});
+                [
+                    ("/gradient_diagnostics/0/full_gradient_trial", json!("FAIL")),
+                    ("/gradient_diagnostics/0/gradients/raw/failed", json!(1)),
+                    ("/gradient_diagnostics/0/gradients/AvgModDiff1B", modulation),
+                    (
+                        "/gradient_diagnostics/0/branch_changes",
+                        json!({"envelope change":{"count":count}}),
+                    ),
+                ]
+            };
+            let mut known = cpu.clone();
+            for (path, value) in excused(1, 1) {
+                *known.pointer_mut(path).unwrap() = value;
+            }
+            validate(&known).unwrap();
+            for (modulation, count) in [(0, 1), (1, 0)] {
+                reject(&excused(modulation, count), "inconsistent CPU vector verdict");
+            }
+
+            // The three carried-state rows can agree with each other and all be wrong.
+            let carried = |rows: &[usize], field: &str, value: Value| -> Vec<(String, Value)> {
+                rows.iter()
+                    .map(|row| {
+                        let path = format!("/gradient_diagnostics/3/cross_chunk/{row}/{field}");
+                        (path, value.clone())
+                    })
+                    .collect()
+            };
+            for (changes, reason) in [
+                (carried(&[0, 2], "slope", json!(46338071.166 * 1.00001)), "CPU carried-state probe"),
+                (carried(&[0, 1, 2], "scores", json!([[0.0, 0.0]])), "CPU carried-state connected control"),
+                (carried(&[0, 1, 2], "scores", json!([[0.0], [0.0]])), "CPU carried-state connected control"),
+                (
+                    carried(&[0, 1, 2], "scores", json!([[null, 0.0], [0.0, 0.0]])),
+                    "CPU carried-state connected control",
+                ),
+            ] {
+                let changes: Vec<_> = changes.iter().map(|(p, v)| (p.as_str(), v.clone())).collect();
+                reject(&changes, reason);
             }
         }
     }

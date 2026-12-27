@@ -2754,6 +2754,13 @@ mod tests {
         assert_eq!(verified_digest, published_digest);
         assert_eq!(published["odaq_source"]["dataset"], source::DEFAULT_HUB_DATASET);
         assert_eq!(published["odaq_source"]["revision"], source::DEFAULT_HUB_REVISION);
+        // The replay must leave both fields for the caller that saw the download.
+        for field in ["dataset", "revision"] {
+            let mut partial = published.clone();
+            partial["odaq_source"][field] = json!("unknown");
+            let revision = Some(source::DEFAULT_HUB_REVISION);
+            assert!(receipt::publication_bytes(partial, revision).is_err(), "{field}");
+        }
         assert!(receipt::publication_bytes(published, None).is_err());
 
         // Reusing the same staged data must not infer origin from a requested source.

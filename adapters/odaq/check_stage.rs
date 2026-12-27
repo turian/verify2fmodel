@@ -288,6 +288,13 @@ mod tests {
     }
 
     #[test]
+    fn an_unknown_flag_is_an_error() {
+        let stage = Stage::repeated_pair();
+        let args = ["--manifest".into(), stage.root.as_os_str().to_owned()];
+        assert_eq!(cli(&args, &stage.pin, &NOTICES), (2, String::new(), USAGE.into()));
+    }
+
+    #[test]
     fn manifest() {
         let stage = Stage::repeated_pair();
         let path = stage.root.join("manifest.json");

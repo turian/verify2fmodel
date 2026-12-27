@@ -128,6 +128,12 @@ mod tests {
     }
 
     #[test]
+    fn a_score_just_below_100_is_near_the_upper_clip() {
+        let raw = 100.0 - 2_f64.powi(-25);
+        assert_eq!(row(0, 0, 0, raw, &[0.0]), "0 1 0 0 0 - -1@0 - 0 inside 6 -25 true");
+    }
+
+    #[test]
     fn strict_threshold_and_nearest_nonzero_on_each_side() {
         let half = 0.5_f64;
         let p = [
