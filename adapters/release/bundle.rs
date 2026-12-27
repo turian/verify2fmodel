@@ -952,6 +952,10 @@ fn check_archive_headers(zip: &mut Archive<'_>, data: &[u8], strict_wheel: bool)
             {
                 return Err("artifact members: unsupported or mismatched ZIP flags".into());
             }
+            // Without the flag, Python reads the name as CP437.
+            if !member.name_raw().is_ascii() && central_flags & 0x0800 == 0 {
+                return Err("artifact members: ZIP name without its UTF-8 flag".into());
+            }
             // Stored and Deflate members need 1.0, 2.0 or, with ZIP64, 4.5. Python's
             // `zipfile` refuses a member that needs more than 6.3.
             let needed = le_u16(central_header, 6);
@@ -1124,7 +1128,7 @@ fn check_sdist_end(data: &[u8]) -> Result<Vec<SdistEntry>> {
     }
     let plain = stream.header().is_some_and(|header| {
         let named = |name: &[u8]| name.len() <= 255 && name.iter().all(u8::is_ascii_graphic);
-        header.extra().is_none() && header.comment().is_none() && header.filename().is_none_or(named)
+        header.filename().is_none_or(named)
     });
     // RFC 1952 assigns these values, except 19, which zlib writes on macOS. The only
     // optional part we accept is a file name.
@@ -1157,6 +1161,8 @@ fn check_sdist_end(data: &[u8]) -> Result<Vec<SdistEntry>> {
     };
     // What the extended header says about the next entry.
     let mut fields = HashMap::new();
+    // Whether an extended header still waits for its entry.
+    let mut waiting = false;
     let mut seen = BTreeSet::new();
     let mut pos = 0usize;
     loop {
@@ -1196,6 +1202,7 @@ fn check_sdist_end(data: &[u8]) -> Result<Vec<SdistEntry>> {
         if !raw.get(end..pos).is_some_and(zero) {
             return Err("data between sdist entries".into());
         }
+        waiting = matches!(header[156], b'x' | b'g' | b'L');
         match header[156] {
             // Common build tools write at most one of these before an entry.
             b'x' | b'g' | b'L' if !fields.is_empty() => {
@@ -1234,7 +1241,7 @@ fn check_sdist_end(data: &[u8]) -> Result<Vec<SdistEntry>> {
             _ => return Err("unexpected sdist entry length or type".into()),
         }
     }
-    if !fields.is_empty() || !zero(&raw[pos..]) {
+    if waiting || !zero(&raw[pos..]) {
         return Err("data after the end of the sdist".into());
     }
     Ok(entries)
@@ -2894,7 +2901,9 @@ metrics = ["torchmetrics>=1.7"]
             rejected(pack(&[("x", kind, "", record), file(b"ab")]), bad);
         }
         rejected(pack(&[("x", b'x', "", b"9 size=3\n"), file(b"ab")]), "inconsistent sdist entry length");
-        rejected(pack(&[file(b"ab"), ("x", b'x', "", b"9 size=2\n")]), "data after the end of the sdist");
+        for (kind, record) in [(b'x', b"9 size=2\n".as_slice()), (b'x', b""), (b'g', b""), (b'g', commit.as_bytes()), (b'L', b"p/b\0")] {
+            rejected(pack(&[file(b"ab"), ("x", kind, "", record)]), "data after the end of the sdist");
+        }
         for (kind, data) in [(b'5', b"ab".as_slice()), (b'7', b""), (b'S', b""), (b'L', b"a\0b"), (b'L', b"a\0\0"), (b'L', b"a"), (b'L', b"")] {
             rejected(pack(&[("a", kind, "", data)]), "unexpected sdist entry length or type");
         }
@@ -3002,6 +3011,7 @@ metrics = ["torchmetrics>=1.7"]
         for (at, value, accepted) in [
             (100, b"000644 \0".as_slice(), true),
             (100, b"0000644 ", true),
+            (100, b"644     ", true),
             (100, b"000644\0 ", true),
             (100, b"644 \0\0\0\0", true),
             (100, b"644 \0 \0 ", false),
@@ -3535,6 +3545,22 @@ metrics = ["torchmetrics>=1.7"]
                 "unsupported or mismatched ZIP flags",
             );
         }
+
+        // A name that is not ASCII needs the UTF-8 flag in both headers.
+        let named = custom_wheel(&[], &[("torch2fmodel/\u{e9}.py", b"x = 1\n")], None)?;
+        CANDIDATE.check_wheel(wheel_path, &named)?;
+        let (local, central) = {
+            let mut zip = ZipArchive::new(Cursor::new(&named))?;
+            let member = zip.by_name("torch2fmodel/\u{e9}.py")?;
+            (usize::try_from(member.header_start())?, usize::try_from(member.central_header_start())?)
+        };
+        let mut unflagged = named.clone();
+        for at in [local + 6, central + 8] {
+            let flags = le_u16(&named, at);
+            assert_ne!(flags & 0x0800, 0);
+            unflagged[at..at + 2].copy_from_slice(&(flags & !0x0800).to_le_bytes());
+        }
+        rejected(CANDIDATE.check_wheel(wheel_path, &unflagged), "ZIP name without its UTF-8 flag");
 
         // Unsupported compression method set identically in both local and central headers.
         let mut bad_method = base.clone();
