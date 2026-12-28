@@ -3738,7 +3738,9 @@ b115c17eaefba544a23b1c4dd56211476ca86916ec1c81766a822bf35e7aab5c  torch2fmodel-0
 e73454930953aa0e42197754b760e3ee28b7c917ba10cb3b8afc838ea652a804  torch2fmodel-0.9.7-py3-none-any.whl
 07bf05329ce4409012b3d98788260c28aa015bcd3946d76400c9bbecd7349e36  torch2fmodel-0.9.7.tar.gz
 beffe8a35140e857d7495a2cc843c8a1ac873bb9085a1398a72231ad498baded  torch2fmodel-0.9.8-py3-none-any.whl
-19651ea9066b7cab101a3dc7278b1945e62ae1b148b5a4a8c13bdeb573942a60  torch2fmodel-0.9.8.tar.gz";
+19651ea9066b7cab101a3dc7278b1945e62ae1b148b5a4a8c13bdeb573942a60  torch2fmodel-0.9.8.tar.gz
+1d16b6187e6ac03475a2fc148d8b12df54d73dfe57c591d0c39e5f2412e8358c  torch2fmodel-0.9.9-py3-none-any.whl
+60f4bf0057bd2894227e0ab04431a280ad122d5edc31e15a4376334922e90a65  torch2fmodel-0.9.9.tar.gz";
 
     // verify-candidate.yml downloads these files. Rejecting one would block a release.
     #[test]
@@ -3762,7 +3764,7 @@ beffe8a35140e857d7495a2cc843c8a1ac873bb9085a1398a72231ad498baded  torch2fmodel-0
                 wheels += 1;
             }
         }
-        assert_eq!((wheels, sources), (9, 9));
+        assert_eq!((wheels, sources), (10, 10));
         Ok(())
     }
 
