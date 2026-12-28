@@ -28,6 +28,79 @@ pub const PINNED_MANIFEST_SHA256: &str =
     "42ad571d4e6d04da2bc067e900d860efbe989fd999d06a306703d695ffc5ab6d";
 pub const PINNED_MCGILL_SHA256: &str =
     "3ea1d0d6edc72ca5a13566369e011c35a485c81d72b0d4812e6025252a175b7a";
+pub const PINNED_READER_SHA256: &str =
+    "0a48b80c61e71ab6cda813679a7c699a1bc679565fdb717f8be33a63c7ee37c3";
+/// Every file that McGill's process reads, except the recordings and Octave itself. A McGill
+/// answer depends on these contents and not on the commits that hold them. We copy the files
+/// from the product and observers checkouts and run only the copies (see `driver.rs`).
+pub const MCGILL_FILES: [(&str, &str); 18] = [
+    (
+        "experiments/first-slice/mcgill/PQtraceState.m",
+        "c97b787ec8d2664c917b40b3e19b95756c08115a00f2c5856711aa9b50456761",
+    ),
+    (
+        "experiments/first-slice/mcgill/capture_reductions.m",
+        "597ea73da278fc02460c361b7c2e6a8ea2f53efd3ab97031e6e236b1a2da6ff9",
+    ),
+    (
+        "experiments/first-slice/mcgill/eof.py",
+        "8a711afaf18b80239bc613b7e37926c5f0441628321bbad3c7393e7de7609ba0",
+    ),
+    (
+        "experiments/first-slice/mcgill/probe.py",
+        "136af720b5c448de9119b0cc172d47c74b0e7ab56a35158af87906868358d953",
+    ),
+    (
+        "experiments/first-slice/mcgill/trace.m",
+        "17846287d50c3cbeaa970a13e50191b855bba911dc7510ca51f6a9bb919ee81d",
+    ),
+    (
+        "experiments/first-slice/mcgill/trace.py",
+        "e5694e810dddb1c447606bb9d280f1b94eb0ec6e82c95c9d7033ddf493dc1099",
+    ),
+    (
+        "experiments/frozen-challenge/evaluate.py",
+        "a77e849e1c98b1e358307bc918c8fc56e986665a8954c388d3f760469f6c2238",
+    ),
+    (
+        "experiments/frozen-challenge/inputs.py",
+        "e8235b9dd4f5349ee1ae1e47331dba0a7dc9f8766002e229032484cb3b829959",
+    ),
+    (
+        "experiments/six-pairs/alternatives.py",
+        "15ab52596ba495bd68281f2365fa3c36724022d0d35b1429979fa2b2d4daaf86",
+    ),
+    (
+        "experiments/six-pairs/boundary.py",
+        "b13c3fb96ed7b16a9e3c1382711a17f5a613503f5e06479e3f9992bc11f9d50d",
+    ),
+    (
+        "experiments/six-pairs/compare.py",
+        "bc97fc13bdea58e177755b1e22d555945363348a3c785087604b0be6f3693d53",
+    ),
+    (
+        "experiments/six-pairs/inputs.json",
+        "26ceca51b6b3509e443de5ffafcc693df76b89d08dc198f4a334906c1e0f20ab",
+    ),
+    (
+        "experiments/six-pairs/mcgill_compat.m",
+        "75e022edba8c9bd99e91524a76b5122562f30a05967268432bf05d5f7dddec83",
+    ),
+    (
+        "experiments/six-pairs/stage.py",
+        "8d4c5a6b488d9ef71ff1705be85257429cdf4c8431b2fde33bdd9dde3d332f8a",
+    ),
+    (
+        "experiments/six-pairs/wavread.m",
+        "5365e39dc719c0a21507c90780e5300ce87912e84c19a014a65ce2699463ac07",
+    ),
+    (
+        "experiments/verification/odaq_original.py",
+        "615a4476ca92bbddf81df304e245095d82c6e47dd8c8d9bed04df278f38e6182",
+    ),
+    ("mcgill.tar.gz", PINNED_MCGILL_SHA256),
+    ("reader.py", PINNED_READER_SHA256),
+];
 const EXPECTED_CONDITIONS: [(&str, u64); 6] = [
     ("DE", 70),
     ("LP", 28),
@@ -610,6 +683,8 @@ pub fn release_receipt(input: &ReleaseReceiptInput<'_>) -> Result<Value> {
     };
     if let Some(model) = answers_cpu_model {
         mcgill_obj["answers_cpu_model"] = json!(sanitize_cpu_model(model));
+        // `driver::copy` checked these before McGill ran.
+        mcgill_obj["files_sha256"] = mcgill_files();
     }
 
     let mut candidate_obj = json!({
@@ -700,7 +775,49 @@ pub fn release_receipt(input: &ReleaseReceiptInput<'_>) -> Result<Value> {
     Ok(receipt)
 }
 
+pub fn mcgill_files() -> Value {
+    MCGILL_FILES
+        .into_iter()
+        .map(|(name, digest)| (name.to_owned(), json!(digest)))
+        .collect()
+}
+
+/// Name the file when a receipt's McGill files are not the ones this verifier uses.
+fn check_mcgill_files(found: &Value) -> Result<()> {
+    let ours = mcgill_files();
+    if *found == ours {
+        return Ok(());
+    }
+    let empty = serde_json::Map::new();
+    let mut all: Vec<&String> = ours.as_object().unwrap_or(&empty).keys().collect();
+    all.extend(found.as_object().unwrap_or(&empty).keys());
+    let changed = all.iter().find(|name| found.get(name.as_str()) != ours.get(name.as_str()));
+    Err(format!(
+        "receipt mcgill files_sha256: {} differs from this verifier's, so its McGill answers need a new full run",
+        changed.map_or("a file", |name| name.as_str())
+    )
+    .into())
+}
+
+/// What a receipt has to show.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Purpose {
+    /// The wheel passed with the observer and product commits that this verifier pins.
+    Release,
+    /// An earlier public run computed all of McGill's answers from the files that this
+    /// verifier pins. The commits that held those files are information.
+    SavedAnswers,
+}
+
 pub fn validate_release_receipt_value(receipt: &Value) -> Result<()> {
+    validate_receipt(receipt, Purpose::Release)
+}
+
+fn validate_receipt(receipt: &Value, purpose: Purpose) -> Result<()> {
+    let pinned = |sha: &str, pin: &str| match purpose {
+        Purpose::Release => sha == pin,
+        Purpose::SavedAnswers => is_lower_hex(sha, 40),
+    };
     let obj = receipt.as_object().ok_or("receipt object")?;
     check_exact_keys(obj, &RELEASE_TOP_FIELDS, "receipt fields")?;
 
@@ -718,7 +835,7 @@ pub fn validate_release_receipt_value(receipt: &Value) -> Result<()> {
         .as_str()
         .filter(|s| is_lower_hex(s, 40))
         .ok_or("receipt verifier_sha")?;
-    if obj["observer_sha"].as_str() != Some(PINNED_OBSERVER_SHA) {
+    if !obj["observer_sha"].as_str().is_some_and(|sha| pinned(sha, PINNED_OBSERVER_SHA)) {
         return Err("receipt observer_sha".into());
     }
     let source_sha = obj["source_sha"]
@@ -727,7 +844,7 @@ pub fn validate_release_receipt_value(receipt: &Value) -> Result<()> {
         .ok_or("receipt source_sha")?;
     let historical_product_sha = obj["historical_product_sha"]
         .as_str()
-        .filter(|&s| s == PINNED_HISTORICAL_PRODUCT_SHA)
+        .filter(|&s| pinned(s, PINNED_HISTORICAL_PRODUCT_SHA))
         .ok_or("receipt historical_product_sha")?;
 
     // Validate candidate block.
@@ -818,13 +935,20 @@ pub fn validate_release_receipt_value(receipt: &Value) -> Result<()> {
         "provenance",
         "reused_pairs",
     ];
-    // Saved answers come with the CPU model of the run that computed them.
+    // Saved answers come with the CPU model of the run that computed them, and with the
+    // digests of the files that they depend on.
     let saved = mcgill.get("answers_sha256").is_some_and(|pin| !pin.is_null());
     if saved {
-        fields.push("answers_cpu_model");
+        fields.extend(["answers_cpu_model", "files_sha256"]);
     }
     check_exact_keys(mcgill, &fields, "receipt mcgill")?;
+    if purpose == Purpose::SavedAnswers
+        && (!saved || mcgill["provenance"] != "fresh" || cand["mode"] != "public")
+    {
+        return Err("expected a fresh public run that saved its McGill answers".into());
+    }
     if saved {
+        check_mcgill_files(&mcgill["files_sha256"])?;
         validate_runtime_string(&mcgill["answers_cpu_model"], CPU_MODEL_MAX_LEN)
             .map_err(|_| "receipt mcgill answers_cpu_model")?;
     }
@@ -1134,6 +1258,15 @@ pub fn verify_release_receipt_bytes(
     sha256_text: Option<&str>,
     expected_filename: Option<&str>,
 ) -> Result<(String, Value)> {
+    verify_receipt_bytes(bytes, sha256_text, expected_filename, Purpose::Release)
+}
+
+fn verify_receipt_bytes(
+    bytes: &[u8],
+    sha256_text: Option<&str>,
+    expected_filename: Option<&str>,
+    purpose: Purpose,
+) -> Result<(String, Value)> {
     let actual_digest = sha256_hex(bytes);
     if let Some(text) = sha256_text {
         // `str::lines` would silently drop a carriage return before the newline.
@@ -1156,7 +1289,7 @@ pub fn verify_release_receipt_bytes(
     }
     let text = std::str::from_utf8(bytes).map_err(|_| "receipt JSON")?;
     let value = fixtures::parse(text).map_err(|_| "receipt JSON")?;
-    validate_release_receipt_value(&value)?;
+    validate_receipt(&value, purpose)?;
     let canonical = receipt_line(&value)?;
     if canonical.as_bytes() != bytes {
         return Err("non-canonical receipt JSON".into());
@@ -1167,6 +1300,14 @@ pub fn verify_release_receipt_bytes(
 pub fn verify_release_receipt_files(
     receipt_path: &Path,
     sha256_path: Option<&Path>,
+) -> Result<(String, Value)> {
+    verify_receipt_files(receipt_path, sha256_path, Purpose::Release)
+}
+
+pub fn verify_receipt_files(
+    receipt_path: &Path,
+    sha256_path: Option<&Path>,
+    purpose: Purpose,
 ) -> Result<(String, Value)> {
     let meta = fs::symlink_metadata(receipt_path).map_err(|_| "missing receipt file")?;
     if !meta.is_file() {
@@ -1184,7 +1325,7 @@ pub fn verify_release_receipt_files(
         }
         None => None,
     };
-    verify_release_receipt_bytes(&bytes, sha_text.as_deref(), filename)
+    verify_receipt_bytes(&bytes, sha_text.as_deref(), filename, purpose)
 }
 
 #[cfg(test)]
@@ -1580,6 +1721,8 @@ mod tests {
                 _ => json!("Another CPU"),
             };
             assert_eq!(receipt["mcgill"]["answers_cpu_model"], answers_cpu, "{label}");
+            let files = if label == "fresh" { Value::Null } else { mcgill_files() };
+            assert_eq!(receipt["mcgill"]["files_sha256"], files, "{label}");
             assert_eq!(receipt["runtime"]["workers"], 32);
             assert_eq!(receipt["runtime"]["cpu_cores"], 32);
             assert_eq!(receipt["runtime"]["cpu_model"], "AMD EPYC-Milan Processor");
@@ -1854,6 +1997,7 @@ mod tests {
                 ("/mcgill/reused_pairs", json!(reused)),
                 ("/mcgill/answers_sha256", answers),
                 ("/mcgill/answers_cpu_model", json!("Another CPU")),
+                ("/mcgill/files_sha256", mcgill_files()),
             ])
         };
         assert_eq!(reused(4, 190, json!(hex64)), Ok(()));
@@ -1870,6 +2014,7 @@ mod tests {
                 ("/mcgill/reused_pairs", json!(190)),
                 ("/mcgill/answers_sha256", json!(hex64)),
                 ("/mcgill/answers_cpu_model", json!("/home/cpu")),
+                ("/mcgill/files_sha256", mcgill_files()),
             ]),
             Err("receipt mcgill answers_cpu_model".into())
         );
@@ -1880,9 +2025,83 @@ mod tests {
             (json!(hex64), json!("/home/cpu"), Err("receipt mcgill answers_cpu_model".into())),
             (json!("x"), json!("Another CPU"), Err("receipt mcgill answers_sha256".into())),
         ] {
-            let changes = [("/mcgill/answers_sha256", pin), ("/mcgill/answers_cpu_model", model)];
+            let changes = [
+                ("/mcgill/answers_sha256", pin),
+                ("/mcgill/answers_cpu_model", model),
+                ("/mcgill/files_sha256", mcgill_files()),
+            ];
             assert_eq!(edited(&changes), verdict, "{changes:?}");
         }
+
+        // The receipt behind saved answers may come from other commits, but not other files.
+        let saved = |edits: &[(&str, Value)]| {
+            let mut receipt = archived.clone();
+            let base = [
+                ("/mcgill/answers_sha256", json!(hex64)),
+                ("/mcgill/answers_cpu_model", archived["runtime"]["cpu_model"].clone()),
+                ("/mcgill/files_sha256", mcgill_files()),
+                ("/candidate/mode", json!("public")),
+            ];
+            for (path, value) in base.iter().chain(edits) {
+                let (at, name) = path.rsplit_once('/').unwrap();
+                receipt.pointer_mut(at).unwrap()[name] = value.clone();
+            }
+            let line = receipt_line(&receipt).unwrap();
+            [Purpose::Release, Purpose::SavedAnswers].map(|purpose| {
+                verify_receipt_bytes(line.as_bytes(), None, None, purpose)
+                    .map(|_| ())
+                    .map_err(|error| error.to_string())
+            })
+        };
+        assert_eq!(saved(&[]), [Ok(()), Ok(())]);
+        let commits = [
+            ("/observer_sha", json!(hex40)),
+            ("/historical_product_sha", json!(hex40)),
+            ("/runtime/observer_revision", json!(hex40)),
+        ];
+        assert_eq!(saved(&commits[..1]), [Err("receipt observer_sha".into()), Ok(())]);
+        assert_eq!(
+            saved(&commits[1..]),
+            [Err("receipt historical_product_sha".into()), Ok(())]
+        );
+        assert!(saved(&[("/observer_sha", json!(upper40))])[1].is_err());
+        for (name, _) in MCGILL_FILES {
+            let mut files = mcgill_files();
+            files[name] = json!(hex64);
+            for wrong in [files, {
+                let mut fewer = mcgill_files();
+                fewer.as_object_mut().unwrap().remove(name);
+                fewer
+            }] {
+                for verdict in saved(&[("/mcgill/files_sha256", wrong)]) {
+                    let error = verdict.unwrap_err();
+                    assert!(error.contains(&format!("{name} differs")), "{error}");
+                }
+            }
+        }
+        let mut more = mcgill_files();
+        more["experiments/other.py"] = json!(hex64);
+        for wrong in [more, Value::Null, json!([])] {
+            assert!(saved(&[("/mcgill/files_sha256", wrong)]).iter().all(|v| v.is_err()));
+        }
+        // It must have computed all the answers itself, publicly, and saved them.
+        let refused = Err("expected a fresh public run that saved its McGill answers".to_owned());
+        assert_eq!(saved(&[("/candidate/mode", json!("private"))]), [Ok(()), refused.clone()]);
+        assert_eq!(
+            saved(&[
+                ("/mcgill/provenance", json!("reused")),
+                ("/mcgill/fresh_pairs", json!(4)),
+                ("/mcgill/reused_pairs", json!(190)),
+            ]),
+            [Ok(()), refused.clone()]
+        );
+        let unsaved = receipt_line(&archived).unwrap();
+        assert_eq!(
+            verify_receipt_bytes(unsaved.as_bytes(), None, None, Purpose::SavedAnswers)
+                .map(|_| ())
+                .map_err(|error| error.to_string()),
+            refused
+        );
         for (fresh, kept, answers) in [
             (4, 190, json!(upper64)),
             (4, 189, json!(hex64)),

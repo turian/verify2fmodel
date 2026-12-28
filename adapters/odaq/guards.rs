@@ -651,6 +651,11 @@ impl OctaveShimDir {
         Err("cannot allocate private Octave shim directory")
     }
 
+    /// Private to this run and deleted with it.
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
     pub fn prepended_path(&self) -> OsString {
         let mut entries = vec![self.dir.clone()];
         if let Some(existing) = env::var_os("PATH") {

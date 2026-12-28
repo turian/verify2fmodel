@@ -14,6 +14,8 @@ mod receipt;
 #[allow(dead_code)]
 mod source;
 #[cfg(test)]
+mod driver;
+#[cfg(test)]
 mod observer_control;
 
 use output::OUTPUT_LOST;
@@ -34,8 +36,7 @@ type StepResult<T> = std::result::Result<T, (u8, String)>;
 const FAIL: u8 = 1;
 const BLOCKED: u8 = 2;
 const DEFAULT_WORKERS: usize = 32;
-const PINNED_READER_SHA256: &str =
-    "0a48b80c61e71ab6cda813679a7c699a1bc679565fdb717f8be33a63c7ee37c3";
+const PINNED_READER_SHA256: &str = receipt::PINNED_READER_SHA256;
 const PINNED_PREPARE_SHA256: &str =
     "dcbf68560cd6ca26b7708d0fd9627fc8000f79d5976092b5cfa94a7b3851d689";
 const PINNED_COLLECTION_SHA256: &str =
@@ -2431,23 +2432,21 @@ mod tests {
         let Some(pin) = pin else {
             return if dir.exists() { Err("a receipt without a pin".into()) } else { Ok(()) };
         };
-        let (_, receipt) = receipt::verify_release_receipt_files(
+        let (_, receipt) = receipt::verify_receipt_files(
             &dir.join("odaq.json"),
             Some(&dir.join("odaq.sha256")),
+            receipt::Purpose::SavedAnswers,
         )
         .map_err(|e| e.to_string())?;
-        let mcgill = &receipt["mcgill"];
-        if mcgill["provenance"] != "fresh"
-            || mcgill["answers_sha256"] != pin
-            || receipt["candidate"]["mode"] != "public"
-        {
-            return Err("not the fresh public run that saved the pinned answers".into());
+        if receipt["mcgill"]["answers_sha256"] != pin {
+            return Err("the retained receipt names other answers".into());
         }
         Ok(())
     }
 
-    // This fails when a new observer pin makes the reader refuse the retained receipt. Then
-    // torch2fmodel cannot use it as the earlier fresh run, and we need a new full run.
+    // This fails, and names the file, when a file that McGill's answers depend on changes. Then
+    // we remove the pin with the retained receipt, and the next release runs all 194 pairs. A
+    // new observer commit with the same files passes.
     #[test]
     fn the_answers_pin_comes_with_a_fresh_receipt_that_the_reader_accepts() {
         let committed = Path::new(env!("CARGO_MANIFEST_DIR")).join("results/mcgill-answers");

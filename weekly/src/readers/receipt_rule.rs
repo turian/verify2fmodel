@@ -2,7 +2,9 @@
 //! Python's `json.dumps` form, of an object that meets the field rules below,
 //! and a supplied digest line names exactly those bytes.
 use super::candidate::{PINNED_HISTORICAL_PRODUCT_SHA, PINNED_OBSERVER_SHA, sha256_hex};
-use super::receipt::{PINNED_MANIFEST_SHA256, PINNED_MCGILL_SHA256, verify_release_receipt_bytes};
+use super::receipt::{
+    MCGILL_FILES, PINNED_MANIFEST_SHA256, PINNED_MCGILL_SHA256, verify_release_receipt_bytes,
+};
 use super::source::{DEFAULT_HUB_DATASET, EXPLICIT_ZENODO_SOURCE};
 use arbitrary::Unstructured;
 use serde_json::{Map, Value, json};
@@ -406,6 +408,7 @@ fn receipt_holds(value: &Value, planted: Option<Planted>) -> Option<()> {
                 "answers_cpu_model",
                 "answers_sha256",
                 "archive_sha256",
+                "files_sha256",
                 "fresh_pairs",
                 "provenance",
                 "reused_pairs",
@@ -420,6 +423,11 @@ fn receipt_holds(value: &Value, planted: Option<Planted>) -> Option<()> {
             ]
         },
     )?;
+    // They also name every file that they depend on.
+    if answered {
+        let files = exact(&mcgill["files_sha256"], &MCGILL_FILES.map(|(name, _)| name))?;
+        require(MCGILL_FILES.iter().all(|&(name, digest)| files[name] == digest))?;
+    }
     let pairs = (
         mcgill["fresh_pairs"].as_u64()?,
         mcgill["reused_pairs"].as_u64()?,
@@ -739,12 +747,15 @@ fn relink(u: &mut Unstructured, receipt: &mut Value) {
                 return;
             };
             mcgill.remove("answers_cpu_model");
+            mcgill.remove("files_sha256");
             mcgill.insert("answers_sha256".into(), Value::Null);
             if answered {
                 mcgill.insert("answers_sha256".into(), "d".repeat(64).into());
                 let other = pick(u, 4) == 0;
                 let cpu = if other { "Another CPU".into() } else { cpu };
                 mcgill.insert("answers_cpu_model".into(), cpu);
+                let files = MCGILL_FILES.map(|(name, digest)| (name.into(), digest.into()));
+                mcgill.insert("files_sha256".into(), Value::Object(files.into_iter().collect()));
             }
         }
     }

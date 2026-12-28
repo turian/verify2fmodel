@@ -1622,165 +1622,147 @@ fn init_test_git_repo(root: &Path, name: &str, files: &[(&str, &str)]) -> (PathB
 }
 
 #[test]
-fn answers_revision_and_source_bind_clean_checkouts_and_archive_digests() {
-    use sha2::{Digest, Sha256};
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    static NEXT: AtomicUsize = AtomicUsize::new(0);
-
-    let root = std::env::temp_dir().join(format!(
-        "odaq-answers-src-{}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    ));
+fn only_the_reviewed_mcgill_files_run() {
+    let root = std::env::temp_dir().join(format!("odaq-mcgill-files-{}", std::process::id()));
     fs::create_dir(&root).unwrap();
-    let (product, prod_head) = init_test_git_repo(&root, "product", &[("README.md", "prod\n")]);
-    let (observers, obs_head) = init_test_git_repo(
-        &root,
-        "observers",
-        &[("experiments/verification/odaq_original.py", "print('ok')\n")],
-    );
-    let data_dir = root.join("data");
-    fs::create_dir_all(data_dir.join("extras")).unwrap();
-    let mcgill_bytes = b"mcgill-tar-gz-bytes";
-    fs::write(data_dir.join("extras/mcgill.tar.gz"), mcgill_bytes).unwrap();
-    let mcgill_sha = format!("{:x}", Sha256::digest(mcgill_bytes));
-    let reader_path = root.join("reader.py");
-    fs::write(&reader_path, b"reader-bytes").unwrap();
-    let reader_sha = format!("{:x}", Sha256::digest(b"reader-bytes"));
-    let obs_script_sha = format!("{:x}", Sha256::digest(b"print('ok')\n"));
+    // The real names with synthetic contents.
+    let names = receipt::MCGILL_FILES.map(|(name, _)| name);
+    let content = |name: &str| format!("contents of {name}\n");
+    let digests = names.map(|name| format!("{:x}", Sha256::digest(content(name))));
+    let files: Vec<_> = names.into_iter().zip(digests.iter().map(String::as_str)).collect();
+    let (script, product): (Vec<_>, Vec<_>) = names
+        .into_iter()
+        .filter(|name| name.starts_with("experiments/"))
+        .map(|name| (name, content(name)))
+        .partition(|(name, _)| *name == driver::SCRIPT);
+    assert_eq!((script.len(), product.len(), names.len()), (1, 15, 18));
+    let borrow = |files: &[(&'static str, String)]| -> Vec<(String, String)> {
+        files.iter().map(|(name, text)| ((*name).to_owned(), text.clone())).collect()
+    };
+    let checkout = |name: &str, files: &[(&'static str, String)]| {
+        let files = borrow(files);
+        let files: Vec<_> = files.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
+        init_test_git_repo(&root, name, &files)
+    };
+    let (product, product_head) = checkout("product", &product);
+    let (observers, observers_head) = checkout("observers", &script);
+    let (reader, archive) = (root.join("reader.py"), root.join("mcgill.tar.gz"));
+    fs::write(&reader, content(driver::READER)).unwrap();
+    fs::write(&archive, content(driver::ARCHIVE)).unwrap();
+    let from = driver::Sources {
+        product: &product,
+        observers: &observers,
+        reader: &reader,
+        archive: &archive,
+    };
+    let mut runs = 0;
+    let mut copy = |files: &[(&str, &str)]| {
+        runs += 1;
+        let into = root.join(format!("copy-{runs}"));
+        driver::copy(&into, &from, files).map(|()| into).map_err(|e| e.to_string())
+    };
+    let git = |dir: &Path, args: &[&str]| {
+        let output = Command::new("git").current_dir(dir).args(args).output().unwrap();
+        assert!(output.status.success(), "{args:?}");
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    };
 
-    // revision() returns exact HEAD on clean repo, rejects dirty repo and non-git dir.
-    assert_eq!(answers::revision(&product).unwrap(), prod_head);
-    assert_eq!(answers::revision(&observers).unwrap(), obs_head);
-    assert_eq!(
-        answers::revision(&data_dir).unwrap_err().to_string(),
-        "reference checkout"
-    );
-    fs::write(product.join("untracked"), "dirty").unwrap();
-    assert_eq!(
-        answers::revision(&product).unwrap_err().to_string(),
-        "dirty reference checkout"
-    );
-    fs::remove_file(product.join("untracked")).unwrap();
+    // A file that is not on the list does not reach McGill's process, and a new commit
+    // changes nothing while the listed files stay the same.
+    fs::write(product.join("experiments/other.py"), "unlisted").unwrap();
+    fs::write(observers.join("experiments/verification/odaq.py"), "changed").unwrap();
+    git(&observers, &["add", "."]);
+    git(&observers, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "wheel only"]);
+    assert_ne!(git(&observers, &["rev-parse", "HEAD"]), observers_head);
+    let good = copy(&files).unwrap();
+    for name in names.into_iter().filter(|name| name.starts_with("experiments/")) {
+        assert_eq!(fs::read_to_string(good.join(name)).unwrap(), content(name));
+    }
+    assert!(!good.join("experiments/other.py").exists());
+    assert!(!good.join("experiments/verification/odaq.py").exists());
+    // The driver reports the product commit from the copy.
+    assert_eq!(git(&good, &["rev-parse", "HEAD"]), product_head);
 
+    // Any listed file that changes or goes missing stops the run by name: the script that
+    // writes the WAV files, the Octave code, the parser, the reader and McGill's archive.
+    for name in names {
+        let path = match name {
+            driver::READER => reader.clone(),
+            driver::ARCHIVE => archive.clone(),
+            driver::SCRIPT => observers.join(name),
+            _ => product.join(name),
+        };
+        fs::write(&path, "changed").unwrap();
+        let error = copy(&files).unwrap_err();
+        assert_eq!(error, format!("{name} is not the reviewed file for McGill's answers"));
+        fs::remove_file(&path).unwrap();
+        assert_eq!(copy(&files).unwrap_err(), format!("missing McGill file {name}"));
+        fs::write(&path, content(name)).unwrap();
+    }
+    copy(&files).unwrap();
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn saved_answers_name_what_changed() {
+    let files = receipt::mcgill_files();
     let runtime = json!({
-        "mcgill_archive_sha256": mcgill_sha,
-        "observer_revision": prod_head,
+        "torch": "2.13.0+cpu",
+        "observer_revision": "a".repeat(40),
+        "mcgill_archive_sha256": PINNED_MCGILL,
         "python": "3.13.5",
         "octave": "GNU Octave, version 9.4.0",
         "ffmpeg": "ffmpeg version 6.1.1",
         "workers": 32,
     });
-    let inventory = vec![json!({"id": "DE_0"})];
     let octave = json!({"libraries": {"libm.so.6": "a"}});
-    let bind_octave = |octave: &Value, runtime: &Value, manifest: &str, inventory: &[Value]| {
-        answers::source(
-            &product,
-            &observers,
-            Some(&data_dir),
-            &reader_path,
-            manifest,
-            runtime,
-            octave,
-            inventory,
-        )
-        .unwrap()
+    let (pairs, expected, _) = checks::tests::fixture();
+    let bind = |files: &Value, runtime: &Value, octave: &Value, manifest: &str, pairs: &[Value]| {
+        answers::source(files, manifest, runtime, octave, pairs).unwrap()
     };
-    let bind = |runtime: &Value, manifest: &str, inventory: &[Value]| {
-        bind_octave(&octave, runtime, manifest, inventory)
+    let source = bind(&files, &runtime, &octave, "m", &pairs);
+    let dir = std::env::temp_dir().join(format!("odaq-answer-files-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let pin = answers::save(&dir, &source, &expected, CPU).unwrap();
+    let reuse = |source: &Value| {
+        answers::load(&dir, &pin, source, &pairs).map(|_| ()).map_err(|e| e.to_string())
     };
-    let src = bind(&runtime, "manifest-sha", &inventory);
-    assert_eq!(src["schema"], 2);
-    assert_eq!(src["manifest"], "manifest-sha");
-    assert_eq!(src["runtime"], runtime);
-    assert_eq!(src["reader"], reader_sha);
-    // PyTorch and the wheel's own observer are not part of McGill's run.
-    let mut with_torch = runtime.clone();
-    with_torch["torch"] = json!("2.13.0+cpu");
-    assert_eq!(bind(&with_torch, "manifest-sha", &inventory), src);
-    fs::write(observers.join("experiments/verification/odaq.py"), "changed\n").unwrap();
-    assert_eq!(bind(&runtime, "manifest-sha", &inventory), src);
-    // Each of these can change the answers, so each changes what they are bound to.
+    // A release that changes PyTorch or a commit, and no listed file, reuses the answers.
+    let mut later = runtime.clone();
+    later["torch"] = json!("2.15.0+cpu");
+    later["observer_revision"] = json!("b".repeat(40));
+    assert_eq!(reuse(&bind(&files, &later, &octave, "m", &pairs)), Ok(()));
+
+    let refused = |source: &Value, name: &str| {
+        let message = reuse(source).unwrap_err();
+        assert!(message.contains(&format!("answers: {name}. To run all 194")), "{message}");
+    };
+    // A reviewed change of a file reaches a set that was saved before it, and so does a set
+    // that claims a digest its files do not have.
+    for (name, _) in receipt::MCGILL_FILES {
+        let mut changed = files.clone();
+        changed[name] = json!("0".repeat(64));
+        refused(&bind(&changed, &runtime, &octave, "m", &pairs), &format!("files/{name}"));
+    }
     for field in ["python", "octave", "ffmpeg", "workers"] {
         let mut changed = runtime.clone();
         changed[field] = json!("changed");
-        assert_ne!(bind(&changed, "manifest-sha", &inventory), src, "{field}");
+        refused(&bind(&files, &changed, &octave, "m", &pairs), &format!("runtime/{field}"));
     }
-    assert_ne!(bind(&runtime, "other", &inventory), src);
     let patched = json!({"libraries": {"libm.so.6": "b"}});
-    assert_ne!(bind_octave(&patched, &runtime, "manifest-sha", &inventory), src);
-    assert_ne!(bind(&runtime, "manifest-sha", &[json!({"id": "DE_1"})]), src);
-    for file in [observers.join(ORIGINAL_OBSERVER), reader_path.clone()] {
-        let original = fs::read(&file).unwrap();
-        fs::write(&file, "changed").unwrap();
-        assert_ne!(bind(&runtime, "manifest-sha", &inventory), src, "{}", file.display());
-        fs::write(&file, original).unwrap();
-    }
-    assert_eq!(bind(&runtime, "manifest-sha", &inventory), src);
-    assert_eq!(src["observer_script"], obs_script_sha);
-    assert_eq!(
-        src["inventory"],
-        format!("{:x}", Sha256::digest(serde_json::to_vec(&inventory).unwrap()))
-    );
+    refused(&bind(&files, &runtime, &patched, "m", &pairs), "octave/libraries/libm.so.6");
+    refused(&bind(&files, &runtime, &octave, "other", &pairs), "manifest");
+    refused(&bind(&files, &runtime, &octave, "m", &pairs[1..]), "inventory");
 
-    // Missing data root, wrong archive digest, wrong observer_revision, missing reader.
-    assert_eq!(
-        answers::source(&product, &observers, None, &reader_path, "m", &runtime, &octave, &inventory)
-            .unwrap_err()
-            .to_string(),
-        "missing McGill data root"
-    );
-    let mut bad_archive = runtime.clone();
-    bad_archive["mcgill_archive_sha256"] = json!("0".repeat(64));
-    assert_eq!(
-        answers::source(
-            &product,
-            &observers,
-            Some(&data_dir),
-            &reader_path,
-            "m",
-            &bad_archive,
-            &octave,
-            &inventory
-        )
-        .unwrap_err()
-        .to_string(),
-        "McGill archive digest"
-    );
-    let mut bad_rev = runtime.clone();
-    bad_rev["observer_revision"] = json!("0".repeat(40));
-    assert_eq!(
-        answers::source(
-            &product,
-            &observers,
-            Some(&data_dir),
-            &reader_path,
-            "m",
-            &bad_rev,
-            &octave,
-            &inventory
-        )
-        .unwrap_err()
-        .to_string(),
-        "historical product revision"
-    );
-    assert_eq!(
-        answers::source(
-            &product,
-            &observers,
-            Some(&data_dir),
-            &root.join("missing.py"),
-            "m",
-            &runtime,
-            &octave,
-            &inventory
-        )
-        .unwrap_err()
-        .to_string(),
-        "reference input"
-    );
-
-    fs::remove_dir_all(&root).unwrap();
+    let path = dir.join("mcgill-answers.json");
+    let mut claim: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    claim["source"]["files"][driver::SCRIPT] = json!("0".repeat(64));
+    let bytes = serde_json::to_vec(&claim).unwrap();
+    fs::write(&path, &bytes).unwrap();
+    let new_pin = format!("{:x}", Sha256::digest(&bytes));
+    let error = answers::load(&dir, &new_pin, &source, &pairs).err().unwrap().to_string();
+    assert!(error.contains(&format!("files/{}", driver::SCRIPT)), "{error}");
+    fs::remove_dir_all(&dir).unwrap();
 }
 
 fn synthetic_pairs() -> Vec<Value> {

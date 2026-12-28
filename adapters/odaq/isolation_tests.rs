@@ -308,7 +308,15 @@ fn a_wheel_that_needs_a_withheld_file_fails() {
                 .join("octave");
             fs::remove_file(&link).unwrap();
             std::os::unix::fs::symlink(setting("VERIFY2FMODEL_LIVE_MCGILL"), link).unwrap();
-            let cmd = original_command(&python, &live.product, Some(&shim));
+            let copy = shim.dir().join("torch2fmodel");
+            let from = driver::Sources {
+                product: &live.product,
+                observers: &observer_root(),
+                reader: Path::new("reader.py"),
+                archive: &setting("DEVBOX_DATA_DIR").join("extras/mcgill.tar.gz"),
+            };
+            driver::copy(&copy, &from, &receipt::MCGILL_FILES).unwrap();
+            let cmd = original_command(&python, &copy, Some(&shim));
             return Observer::spawn(cmd, Some(shim)).unwrap();
         }
         fake_study_observer(

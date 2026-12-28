@@ -7,7 +7,6 @@ use std::fs;
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
-use std::process::Command;
 use std::time::SystemTime;
 
 pub enum Mode {
@@ -51,61 +50,25 @@ pub fn preflight(dir: &Path, mode: &Mode, now: SystemTime) -> Result<()> {
     }
 }
 
-pub(super) fn revision(root: &Path) -> Result<String> {
-    let git = |args: &[&str]| -> Result<Vec<u8>> {
-        let result = Command::new("git")
-            .current_dir(root)
-            .args(args)
-            .output()
-            .map_err(|_| "reference checkout")?;
-        require(result.status.success(), "reference checkout")?;
-        Ok(result.stdout)
-    };
-    require(
-        git(&["status", "--porcelain", "--untracked-files=all"])?.is_empty(),
-        "dirty reference checkout",
-    )?;
-    Ok(String::from_utf8(git(&["rev-parse", "HEAD"])?)?
-        .trim()
-        .into())
-}
-
-/// Everything that can change McGill's answers. PyTorch, the observers' commit and our own
-/// comparison code are absent: McGill's process cannot import PyTorch and runs only
-/// `odaq_original.py` from that commit, and we check every saved row again when we load it.
+/// Everything that can change McGill's answers. `files` are the digests that `driver::copy`
+/// checked. The commits that hold those files, PyTorch and our own comparison code are absent:
+/// McGill's process reads nothing else, and we check every saved row again when we load it.
 pub fn source(
-    product: &Path,
-    observers: &Path,
-    data_dir: Option<&Path>,
-    reader: &Path,
+    files: &Value,
     manifest: &str,
     runtime: &Value,
     octave: &Value,
     inventory: &[Value],
 ) -> Result<Value> {
-    let hash = |file: &Path| {
-        fs::read(file)
-            .map(|bytes| digest(&bytes))
-            .map_err(|_| "reference input")
-    };
-    let data = data_dir.ok_or("missing McGill data root")?;
-    require(
-        runtime["mcgill_archive_sha256"] == hash(&data.join("extras/mcgill.tar.gz"))?,
-        "McGill archive digest",
-    )?;
-    let historical = revision(product)?;
-    require(
-        runtime["observer_revision"] == historical,
-        "historical product revision",
-    )?;
     let mut runtime = runtime.clone();
-    runtime.as_object_mut().ok_or("runtime provenance")?.remove("torch");
+    let recorded = runtime.as_object_mut().ok_or("runtime provenance")?;
+    for key in ["torch", "observer_revision", "mcgill_archive_sha256"] {
+        recorded.remove(key);
+    }
     // The wheel is the system under test. Recompute every scalar and batch result.
     Ok(json!({
-        "schema": 2, "manifest":manifest, "runtime": runtime, "octave": octave,
+        "schema": 2, "files": files, "manifest": manifest, "runtime": runtime, "octave": octave,
         "inventory": digest(&serde_json::to_vec(inventory)?),
-        "reader": hash(reader)?,
-        "observer_script": hash(&observers.join(super::ORIGINAL_OBSERVER))?,
     }))
 }
 

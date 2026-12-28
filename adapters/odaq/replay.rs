@@ -2,6 +2,7 @@
 mod acquire;
 mod answers;
 mod candidate;
+mod driver;
 mod checks;
 #[path = "../../scripts/devbox_run.rs"]
 mod devbox_run;
@@ -45,13 +46,12 @@ type Expected = HashMap<(String, String), Value>;
 const DEVELOPMENT_WHEEL: &str = "19126c1f2ed3f1234b8dc9b3a1c62950b2cd8d7abffdfbf6da223501e9086c19";
 const PINNED_MCGILL: &str = "3ea1d0d6edc72ca5a13566369e011c35a485c81d72b0d4812e6025252a175b7a";
 const CANDIDATE_OBSERVER: &str = "experiments/verification/odaq.py";
-const ORIGINAL_OBSERVER: &str = "experiments/verification/odaq_original.py";
 const MAX_OBSERVER_LINE: u64 = 64 << 20;
 const PROBABILITY_TOLERANCE: f64 = 1e-9;
 const THREADS: [&str; 3] = ["OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"];
 const USAGE: &str = "replay_odaq PRODUCT [--candidate-dir DIR] [--check-wheel-only | --stage DIR] [--workers 4|16|24|32] [--timing-only | --compare-reuse | --save-answers | --reuse-answers SHA256] [--receipt-out PATH [--receipt-sha256-out PATH] [--setup-seconds SECS] [--acquire-seconds SECS]]";
 const VERIFY_RECEIPT_USAGE: &str =
-    "replay_odaq --verify-receipt PATH [--receipt-sha256 PATH] [--expected-version VERSION] [--expected-sha256 HASH] [--expected-wheel-sha256 HASH] [--expected-source-sha COMMIT] [--expected-verifier-sha COMMIT] [--devbox-run-receipt PATH]";
+    "replay_odaq --verify-receipt PATH [--receipt-sha256 PATH] [--saved-answers] [--expected-version VERSION] [--expected-sha256 HASH] [--expected-wheel-sha256 HASH] [--expected-source-sha COMMIT] [--expected-verifier-sha COMMIT] [--devbox-run-receipt PATH]";
 const PILOT: [(&str, usize); 4] = [
     ("DE_ElephantsDream_LD0/", 0),
     ("LP_11_guitar/", 2),
@@ -475,10 +475,11 @@ fn candidate_command(
     Ok(piped(cmd))
 }
 
-/// The McGill driver. `-S` leaves out site-packages, where the wheel is installed.
+/// The McGill driver. `-S` leaves out site-packages, where the wheel is installed. `copy`
+/// holds the only files that it can read from our checkouts.
 fn original_command(
     python: &Path,
-    product: &Path,
+    copy: &Path,
     octave_shim: Option<&guards::OctaveShimDir>,
 ) -> Command {
     let [program, args @ ..] = limited();
@@ -486,8 +487,8 @@ fn original_command(
     cmd.args(args)
         .arg(python)
         .args(["-I", "-S"])
-        .arg(observer_root().join(ORIGINAL_OBSERVER))
-        .arg(product);
+        .arg(copy.join(driver::SCRIPT))
+        .arg(copy);
     if let Some(shim) = octave_shim {
         cmd.env("PATH", shim.prepended_path())
             .env(guards::REAL_OCTAVE_ENV, shim.real_octave());
@@ -518,8 +519,17 @@ impl Observers {
         let candidate = Observer::spawn(candidate, None)?;
         let original = stage
             .map(|_| {
-                let shim = guards::OctaveShimDir::prepare()?;
-                Observer::spawn(original_command(&python, product, shim.as_ref()), shim)
+                let shim = guards::OctaveShimDir::prepare()?.ok_or("Octave is not installed")?;
+                let copy = shim.dir().join("torch2fmodel");
+                let data = env::var_os("DEVBOX_DATA_DIR").ok_or("missing McGill data root")?;
+                let from = driver::Sources {
+                    product,
+                    observers: &observer_root(),
+                    reader: Path::new("reader.py"),
+                    archive: &Path::new(&data).join("extras/mcgill.tar.gz"),
+                };
+                driver::copy(&copy, &from, &receipt::MCGILL_FILES)?;
+                Observer::spawn(original_command(&python, &copy, Some(&shim)), Some(shim))
             })
             .transpose()?;
         Ok(Self {
@@ -1355,8 +1365,6 @@ struct ReplayEnv {
     observers_root: PathBuf,
     expected_observer_sha: String,
     expected_product_sha: String,
-    data_dir: Option<PathBuf>,
-    reader_path: PathBuf,
     #[cfg(test)]
     stage_pin: Option<String>,
     #[cfg(test)]
@@ -1387,8 +1395,6 @@ impl ReplayEnv {
             observers_root: observer_root(),
             expected_observer_sha: candidate::PINNED_OBSERVER_SHA.to_owned(),
             expected_product_sha: candidate::PINNED_HISTORICAL_PRODUCT_SHA.to_owned(),
-            data_dir: env::var_os("DEVBOX_DATA_DIR").map(PathBuf::from),
-            reader_path: PathBuf::from("reader.py"),
             #[cfg(test)]
             stage_pin: None,
             #[cfg(test)]
@@ -1431,7 +1437,6 @@ impl ReplayEnv {
 
     fn answers_source(
         &self,
-        product: &Path,
         pin: &str,
         runtime: &Value,
         inventory: &[Value],
@@ -1440,16 +1445,8 @@ impl ReplayEnv {
         if let Some(ref src) = self.answers_source_override {
             return Ok(src.clone());
         }
-        answers::source(
-            product,
-            &self.observers_root,
-            self.data_dir.as_deref(),
-            &self.reader_path,
-            pin,
-            runtime,
-            &guards::octave_numerics()?,
-            inventory,
-        )
+        let octave = guards::octave_numerics()?;
+        answers::source(&receipt::mcgill_files(), pin, runtime, &octave, inventory)
     }
 
     fn observe_provenance(&self, product: &Path) -> Result<(String, String)> {
@@ -1568,7 +1565,7 @@ fn study(
     let runtime = runtime_provenance(args.workers, &info)?;
     env.log_inputs_line(&format!("Inputs {pin} {wheel} {runtime}"));
     let provenance = (args.compare || args.answers.is_some())
-        .then(|| env.answers_source(&args.product, pin, &runtime, inventory))
+        .then(|| env.answers_source(pin, &runtime, inventory))
         .transpose()?;
     let saved = match (cold, &args.answers, &provenance) {
         (Some(trial), _, Some(source)) => Some(trial.restore(source, &pairs)?),
@@ -1807,6 +1804,8 @@ struct ReceiptPins<'a> {
     source: Option<&'a str>,
     verifier: Option<&'a str>,
     devbox_run: Option<&'a Path>,
+    /// Check the receipt behind reused McGill answers instead of a release's own.
+    saved_answers: bool,
 }
 
 impl ReceiptPins<'_> {
@@ -1871,6 +1870,12 @@ fn receipt_options(args: &[OsString]) -> Option<(PathBuf, Option<PathBuf>, Recei
             }
             continue;
         }
+        if arg == "--saved-answers" {
+            if std::mem::replace(&mut pins.saved_answers, true) {
+                return None;
+            }
+            continue;
+        }
         let value = iter.next()?;
         if value.as_encoded_bytes().starts_with(b"-") {
             return None;
@@ -1919,7 +1924,12 @@ fn maybe_verify_receipt(args: &[OsString]) -> Option<ExitCode> {
         eprintln!("{VERIFY_RECEIPT_USAGE}");
         return Some(ExitCode::from(2));
     };
-    let result = receipt::verify_release_receipt_files(&receipt_path, sha256_path.as_deref())
+    let purpose = if pins.saved_answers {
+        receipt::Purpose::SavedAnswers
+    } else {
+        receipt::Purpose::Release
+    };
+    let result = receipt::verify_receipt_files(&receipt_path, sha256_path.as_deref(), purpose)
         .and_then(|(digest, doc)| {
             Ok((pins.check(&digest, &doc)?, pins.check_run(&digest, &doc)?, digest))
         });
