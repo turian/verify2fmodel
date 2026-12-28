@@ -44,6 +44,7 @@ const SHARED: &[&str] = &[
     "scripts/toolchains.rs",
     "src/bin/mutation-audit.rs",
     "src/json.rs",
+    "verification/copy_verdict.rs",
     "verification/float_bits.rs",
     "verification/guarded_child.rs",
     "verification/wav.rs",
