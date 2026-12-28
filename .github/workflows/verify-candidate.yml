@@ -42,6 +42,7 @@ on:
       - results/torch2fmodel/0.9.4/evidence.json
       - scripts/devbox_run.rs
       - .github/stage-bubblewrap.rs
+      - scripts/scratch_dir.rs
       - verification/metric_state.rs
       - verification/metric_merge_transforms.rs
       - verification/batched_derivatives.rs

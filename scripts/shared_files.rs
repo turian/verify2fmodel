@@ -23,9 +23,11 @@ const MANIFEST: &str = "scripts/shared-files.txt";
 /// What the manifest must list, in this order. This file is on the list, so whoever drops or
 /// adds a file changes a shared file too, and reads that the other repository needs the change.
 const SHARED: &[&str] = &[
+    ".github/stage-bubblewrap.rs",
     "adapters/odaq/check_stage.rs",
     "build.rs",
     "context",
+    "extraction.toml",
     "scripts/check_lake.rs",
     "scripts/context.rs",
     "scripts/dependencies.rs",
@@ -34,6 +36,7 @@ const SHARED: &[&str] = &[
     "scripts/gpu_sweep.rs",
     "scripts/gpu_sweep/tests.rs",
     "scripts/kani_launcher.rs",
+    "scripts/lean_audit.rs",
     "scripts/mutant_verdict.rs",
     "scripts/rust_tests.rs",
     "scripts/scratch_dir.rs",
