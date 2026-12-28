@@ -429,7 +429,11 @@ pub struct Timings {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum McgillProvenance {
     Fresh { answers_sha256: Option<String> },
-    Reused { answers_sha256: String },
+    Reused {
+        answers_sha256: String,
+        /// The CPU of the run that saved the answers. `runtime.cpu_model` names this run's.
+        answers_cpu_model: String,
+    },
 }
 
 pub struct ReleaseReceiptInput<'a> {
@@ -566,7 +570,7 @@ pub fn release_receipt(input: &ReleaseReceiptInput<'_>) -> Result<Value> {
     validate_condition_maxima(&input.aggregate["max_abs_by_condition"], overall_orig)?;
     validate_condition_maxima(&input.aggregate["cpu_max_abs_by_condition"], overall_cpu)?;
 
-    let mcgill_obj = match input.mcgill {
+    let mut mcgill_obj = match input.mcgill {
         McgillProvenance::Fresh { answers_sha256 } => {
             let answers = match answers_sha256 {
                 Some(pin) => {
@@ -585,7 +589,7 @@ pub fn release_receipt(input: &ReleaseReceiptInput<'_>) -> Result<Value> {
                 "answers_sha256": answers,
             })
         }
-        McgillProvenance::Reused { answers_sha256 } => {
+        McgillProvenance::Reused { answers_sha256, .. } => {
             if !is_lower_hex(answers_sha256, 64) {
                 return Err("invalid mcgill answers_sha256".into());
             }
@@ -598,6 +602,15 @@ pub fn release_receipt(input: &ReleaseReceiptInput<'_>) -> Result<Value> {
             })
         }
     };
+
+    let answers_cpu_model = match input.mcgill {
+        McgillProvenance::Fresh { answers_sha256: None } => None,
+        McgillProvenance::Fresh { .. } => Some(&input.host.cpu_model),
+        McgillProvenance::Reused { answers_cpu_model, .. } => Some(answers_cpu_model),
+    };
+    if let Some(model) = answers_cpu_model {
+        mcgill_obj["answers_cpu_model"] = json!(sanitize_cpu_model(model));
+    }
 
     let mut candidate_obj = json!({
         "repository": input.candidate.repository,
@@ -798,17 +811,23 @@ pub fn validate_release_receipt_value(receipt: &Value) -> Result<()> {
 
     // Validate McGill provenance block.
     let mcgill = obj["mcgill"].as_object().ok_or("receipt mcgill")?;
-    check_exact_keys(
-        mcgill,
-        &[
-            "answers_sha256",
-            "archive_sha256",
-            "fresh_pairs",
-            "provenance",
-            "reused_pairs",
-        ],
-        "receipt mcgill",
-    )?;
+    let mut fields = vec![
+        "answers_sha256",
+        "archive_sha256",
+        "fresh_pairs",
+        "provenance",
+        "reused_pairs",
+    ];
+    // Saved answers come with the CPU model of the run that computed them.
+    let saved = mcgill.get("answers_sha256").is_some_and(|pin| !pin.is_null());
+    if saved {
+        fields.push("answers_cpu_model");
+    }
+    check_exact_keys(mcgill, &fields, "receipt mcgill")?;
+    if saved {
+        validate_runtime_string(&mcgill["answers_cpu_model"], CPU_MODEL_MAX_LEN)
+            .map_err(|_| "receipt mcgill answers_cpu_model")?;
+    }
     if mcgill["archive_sha256"].as_str() != Some(PINNED_MCGILL_SHA256) {
         return Err("receipt mcgill archive_sha256".into());
     }
@@ -823,6 +842,9 @@ pub fn validate_release_receipt_value(receipt: &Value) -> Result<()> {
                 Value::Null => {}
                 Value::String(s) if is_lower_hex(s, 64) => {}
                 _ => return Err("receipt mcgill answers_sha256".into()),
+            }
+            if saved && mcgill["answers_cpu_model"] != obj["runtime"]["cpu_model"] {
+                return Err("receipt mcgill answers_cpu_model".into());
             }
         }
         Some("reused") => {
@@ -1520,6 +1542,7 @@ mod tests {
                 "reused",
                 McgillProvenance::Reused {
                     answers_sha256: "d".repeat(64),
+                    answers_cpu_model: "Another CPU".into(),
                 },
                 "reused",
                 4_u64,
@@ -1550,6 +1573,13 @@ mod tests {
             assert_eq!(receipt["mcgill"]["provenance"], expected_prov);
             assert_eq!(receipt["mcgill"]["fresh_pairs"], expected_fresh);
             assert_eq!(receipt["mcgill"]["reused_pairs"], expected_reused);
+            // The CPU that computed the answers, beside this run's own.
+            let answers_cpu = match label {
+                "fresh" => Value::Null,
+                "fresh-saved" => json!("AMD EPYC-Milan Processor"),
+                _ => json!("Another CPU"),
+            };
+            assert_eq!(receipt["mcgill"]["answers_cpu_model"], answers_cpu, "{label}");
             assert_eq!(receipt["runtime"]["workers"], 32);
             assert_eq!(receipt["runtime"]["cpu_cores"], 32);
             assert_eq!(receipt["runtime"]["cpu_model"], "AMD EPYC-Milan Processor");
@@ -1823,11 +1853,37 @@ mod tests {
                 ("/mcgill/fresh_pairs", json!(fresh)),
                 ("/mcgill/reused_pairs", json!(reused)),
                 ("/mcgill/answers_sha256", answers),
+                ("/mcgill/answers_cpu_model", json!("Another CPU")),
             ])
         };
         assert_eq!(reused(4, 190, json!(hex64)), Ok(()));
+        // The CPU model of the saved run is there exactly when the digest is.
+        assert_eq!(reused(4, 190, Value::Null), Err("receipt mcgill".into()));
+        assert_eq!(
+            edited(&[("/mcgill/answers_sha256", json!(hex64))]),
+            Err("receipt mcgill".into())
+        );
+        assert_eq!(
+            edited(&[
+                ("/mcgill/provenance", json!("reused")),
+                ("/mcgill/fresh_pairs", json!(4)),
+                ("/mcgill/reused_pairs", json!(190)),
+                ("/mcgill/answers_sha256", json!(hex64)),
+                ("/mcgill/answers_cpu_model", json!("/home/cpu")),
+            ]),
+            Err("receipt mcgill answers_cpu_model".into())
+        );
+        // A fresh run saves its own answers, so both models are its own.
+        for (pin, model, verdict) in [
+            (json!(hex64), archived["runtime"]["cpu_model"].clone(), Ok(())),
+            (json!(hex64), json!("Another CPU"), Err("receipt mcgill answers_cpu_model".into())),
+            (json!(hex64), json!("/home/cpu"), Err("receipt mcgill answers_cpu_model".into())),
+            (json!("x"), json!("Another CPU"), Err("receipt mcgill answers_sha256".into())),
+        ] {
+            let changes = [("/mcgill/answers_sha256", pin), ("/mcgill/answers_cpu_model", model)];
+            assert_eq!(edited(&changes), verdict, "{changes:?}");
+        }
         for (fresh, kept, answers) in [
-            (4, 190, Value::Null),
             (4, 190, json!(upper64)),
             (4, 189, json!(hex64)),
             (3, 190, json!(hex64)),
@@ -2016,7 +2072,7 @@ mod tests {
             (
                 "/mcgill/answers_sha256",
                 json!("not-a-sha256"),
-                "receipt mcgill answers_sha256",
+                "receipt mcgill",
             ),
             (
                 "/mcgill/archive_sha256",

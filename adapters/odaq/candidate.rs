@@ -11,6 +11,7 @@ use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 // The reviewed verifier pins the candidate release version and observer revisions.
 pub const CANDIDATE_VERSION: &str = "0.9.9";
@@ -18,6 +19,11 @@ pub const PINNED_OBSERVER_SHA: &str = "904aae7d8a3f5460416ad3545c662005d7a37809"
 // This driver imports the scorer from torch2fmodel.score. The older 0.9.0
 // checkout calls a package-root alias absent from newer wheels.
 pub const PINNED_HISTORICAL_PRODUCT_SHA: &str = "f22e46423100923636dc121b35275674caaffcab";
+pub const ANSWERS_FILE: &str = "mcgill-answers.json";
+pub const ANSWERS_SHA256_FILE: &str = "mcgill-answers.sha256";
+/// 2027-03-16 15:29 UTC, when the approval to keep the answers and recordings ends.
+/// https://github.com/turian/verify2fmodel/issues/94#issuecomment-7776394089
+const ANSWERS_EXPIRE_UNIX: u64 = 1_805_210_940;
 pub const REPOSITORY: &str = "turian/torch2fmodel";
 pub const DISTRIBUTION: &str = "torch2fmodel";
 pub const VERIFIER_REPOSITORY: &str = "turian/verify2fmodel";
@@ -78,6 +84,12 @@ pub fn is_release_version(version: &str) -> bool {
                 && part.bytes().all(|b| b.is_ascii_digit())
                 && (part.len() == 1 || !part.starts_with('0'))
         })
+}
+
+/// A clock before 1970 counts as expired.
+pub fn answers_expired(now: SystemTime) -> bool {
+    now.duration_since(UNIX_EPOCH)
+        .map_or(true, |time| time.as_secs() >= ANSWERS_EXPIRE_UNIX)
 }
 
 pub fn sha256_hex(bytes: &[u8]) -> String {

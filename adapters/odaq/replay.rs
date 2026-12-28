@@ -36,7 +36,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitCode, Stdio};
 use std::sync::mpsc;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 type Actual = HashMap<String, Value>;
@@ -378,6 +378,17 @@ fn options(mut args: impl Iterator<Item = String>, extend: bool, hosted: bool) -
             None => env_seconds("ODAQ_ACQUIRE_SECONDS")?,
         },
     })
+}
+
+impl Options {
+    /// Save beside the receipt when there is one, so that a release run never writes to its
+    /// inputs. Saved answers are always read from the stage.
+    fn answers_dir(&self) -> &Path {
+        match (&self.answers, &self.receipt_out) {
+            (Some(answers::Mode::Save), Some(receipt)) => receipt.parent().unwrap_or(Path::new("")),
+            _ => &self.stage,
+        }
+    }
 }
 
 // Separate processes own the candidate's Torch calls and the pool of original-driver
@@ -1103,6 +1114,32 @@ fn synthetic(mut observer: Observer) -> Result<()> {
     Ok(())
 }
 
+/// Check one McGill row by itself and return its padding.
+fn check_original(pair: &Value, row: &Value) -> Result<u64> {
+    let start = array(&row["reads"])?
+        .last()
+        .and_then(|read| read[0].as_u64())
+        .ok_or("original reads")?;
+    let samples = pair["samples_per_channel"].as_u64().ok_or("sample count")?;
+    let padding = start
+        .checked_add(checks::FRAME_SAMPLES)
+        .ok_or("read position")?
+        .saturating_sub(samples);
+    checks::validate_physical_schedule(
+        samples,
+        None,
+        &row["bounds"],
+        &row["warmup"],
+        &row["stored"],
+        None,
+        &row["reads"],
+        padding,
+        &row["detected"],
+    )?;
+    checks::check_score_calibration(row)?;
+    Ok(padding)
+}
+
 fn originals(group: &[Value], response: Value) -> Result<Expected> {
     let rows = array(&response)?;
     require(rows.len() == group.len(), "original coverage")?;
@@ -1111,28 +1148,7 @@ fn originals(group: &[Value], response: Value) -> Result<Expected> {
         let key = identity(pair);
         require(row["pair"] == json!(key), "original row order")?;
         let mut row = row.clone();
-        let start = array(&row["reads"])?
-            .last()
-            .and_then(|read| read[0].as_u64())
-            .ok_or("original reads")?;
-        let samples = pair["samples_per_channel"].as_u64().ok_or("sample count")?;
-        let padding = start
-            .checked_add(checks::FRAME_SAMPLES)
-            .ok_or("read position")?
-            .saturating_sub(samples);
-        checks::validate_physical_schedule(
-            samples,
-            None,
-            &row["bounds"],
-            &row["warmup"],
-            &row["stored"],
-            None,
-            &row["reads"],
-            padding,
-            &row["detected"],
-        )?;
-        checks::check_score_calibration(&row)?;
-        row["padding"] = padding.into();
+        row["padding"] = check_original(pair, &row)?.into();
         require(expected.insert(key, row).is_none(), "duplicate original")?;
     }
     Ok(expected)
@@ -1152,16 +1168,17 @@ fn report(
 
 fn complete_originals(
     mut expected: Expected,
-    saved: Option<Expected>,
+    saved: Option<answers::Saved>,
+    cpu_model: &str,
     remaining: &[Value],
     workers: usize,
     actual: &Actual,
     mut observe: impl FnMut(&[Value]) -> Result<Value>,
 ) -> Result<Expected> {
     if let Some(saved) = saved {
-        answers::check_pilot(&saved, &expected)?;
-        say("Private comparison only. McGill originals: 4 fresh, 190 reused.");
-        return Ok(saved);
+        answers::check_pilot(&saved, &expected, cpu_model)?;
+        say("McGill originals: 4 fresh, 190 reused.");
+        return Ok(saved.rows);
     }
     let mut progress = Progress::new(
         "McGill pairs",
@@ -1233,6 +1250,7 @@ fn observe_receipt_provenance(
 fn mcgill_provenance_for_receipt(
     mode: Option<&answers::Mode>,
     saved_digest: Option<String>,
+    saved_cpu: Option<String>,
 ) -> Result<receipt::McgillProvenance> {
     match mode {
         Some(answers::Mode::Save) => {
@@ -1243,6 +1261,7 @@ fn mcgill_provenance_for_receipt(
         }
         Some(answers::Mode::Reuse(digest)) => Ok(receipt::McgillProvenance::Reused {
             answers_sha256: digest.clone(),
+            answers_cpu_model: saved_cpu.ok_or("missing saved CPU model")?,
         }),
         None => Ok(receipt::McgillProvenance::Fresh {
             answers_sha256: None,
@@ -1355,6 +1374,8 @@ struct ReplayEnv {
     #[cfg(test)]
     answers_source_override: Option<Value>,
     #[cfg(test)]
+    now: Option<SystemTime>,
+    #[cfg(test)]
     inputs_log_hook: Option<std::sync::Arc<std::sync::Mutex<Vec<String>>>>,
 }
 
@@ -1385,6 +1406,8 @@ impl ReplayEnv {
             #[cfg(test)]
             answers_source_override: None,
             #[cfg(test)]
+            now: None,
+            #[cfg(test)]
             inputs_log_hook: None,
         }
     }
@@ -1398,6 +1421,14 @@ impl ReplayEnv {
         say(line);
     }
 
+    fn now(&self) -> SystemTime {
+        #[cfg(test)]
+        if let Some(now) = self.now {
+            return now;
+        }
+        SystemTime::now()
+    }
+
     fn answers_source(
         &self,
         product: &Path,
@@ -1409,7 +1440,7 @@ impl ReplayEnv {
         if let Some(ref src) = self.answers_source_override {
             return Ok(src.clone());
         }
-        answers::source(
+        let mut source = answers::source(
             product,
             &self.observers_root,
             self.data_dir.as_deref(),
@@ -1417,7 +1448,9 @@ impl ReplayEnv {
             pin,
             runtime,
             inventory,
-        )
+        )?;
+        source["octave"] = guards::octave_numerics()?;
+        Ok(source)
     }
 
     fn observe_provenance(&self, product: &Path) -> Result<(String, String)> {
@@ -1546,6 +1579,8 @@ fn study(
         (None, None | Some(answers::Mode::Save), _) => None,
         _ => return Err("missing reference provenance".into()),
     };
+    let host = receipt::HostInfo::detect();
+    let saved_cpu = saved.as_ref().map(|saved| saved.cpu_model.clone());
     let groups = batches(&pairs)?;
     let cpu_start = Instant::now();
     // The pilot runs alongside the CPU trials. We hold its answers until those finish.
@@ -1589,6 +1624,7 @@ fn study(
     let expected = complete_originals(
         expected,
         saved,
+        &host.cpu_model,
         &remaining,
         args.workers,
         &actual,
@@ -1630,7 +1666,8 @@ fn study(
         let saved_digest = match &args.answers {
             Some(answers::Mode::Save) => {
                 let source = provenance.as_ref().ok_or("McGill answer provenance")?;
-                let digest = answers::save(&args.stage, source, &expected)?;
+                let digest =
+                    answers::save(args.answers_dir(), source, &expected, &host.cpu_model)?;
                 say(&format!(
                     "Saved private McGill answers. McGill originals: 194 fresh. Answer SHA-256 {digest}"
                 ));
@@ -1639,8 +1676,7 @@ fn study(
             _ => None,
         };
         let mcgill_provenance =
-            mcgill_provenance_for_receipt(args.answers.as_ref(), saved_digest)?;
-        let host = receipt::HostInfo::detect();
+            mcgill_provenance_for_receipt(args.answers.as_ref(), saved_digest, saved_cpu)?;
         let timings = receipt::Timings {
             setup_s: args.setup_seconds,
             acquire_s: args.acquire_seconds,
@@ -1673,13 +1709,18 @@ fn study(
         } else {
             let source = provenance.as_ref().ok_or("McGill answer provenance")?;
             return Ok(Some(answers::Trial::cold(
-                source, &expected, wheel, &actual, &aggregate,
+                source,
+                &expected,
+                wheel,
+                &actual,
+                &aggregate,
+                &host.cpu_model,
             )?));
         }
     } else if let Some(mode) = &args.answers {
         if let answers::Mode::Save = mode {
             let source = provenance.as_ref().ok_or("McGill answer provenance")?;
-            let digest = answers::save(&args.stage, source, &expected)?;
+            let digest = answers::save(args.answers_dir(), source, &expected, &host.cpu_model)?;
             say(&format!(
                 "Private comparison only. McGill originals: 194 fresh. Answer SHA-256 {digest}"
             ));
@@ -1708,7 +1749,7 @@ fn pass(
     env: &mut ReplayEnv,
 ) -> Result<Option<answers::Trial>> {
     if let Some(mode) = &args.answers {
-        answers::preflight(&args.stage, mode)?;
+        answers::preflight(args.answers_dir(), mode, env.now())?;
     }
     let (candidate, wheel, digest) = if let Some(ref directory) = args.candidate {
         let expected_version = env.expected_version()?;

@@ -397,15 +397,28 @@ fn receipt_holds(value: &Value, planted: Option<Planted>) -> Option<()> {
                 || (dataset == "unknown" && *revision == "unknown")),
     )?;
 
+    // Saved answers name the CPU of the run that computed them.
+    let answered = !top["mcgill"]["answers_sha256"].is_null();
     let mcgill = exact(
         &top["mcgill"],
-        &[
-            "answers_sha256",
-            "archive_sha256",
-            "fresh_pairs",
-            "provenance",
-            "reused_pairs",
-        ],
+        if answered {
+            &[
+                "answers_cpu_model",
+                "answers_sha256",
+                "archive_sha256",
+                "fresh_pairs",
+                "provenance",
+                "reused_pairs",
+            ]
+        } else {
+            &[
+                "answers_sha256",
+                "archive_sha256",
+                "fresh_pairs",
+                "provenance",
+                "reused_pairs",
+            ]
+        },
     )?;
     let pairs = (
         mcgill["fresh_pairs"].as_u64()?,
@@ -445,16 +458,23 @@ fn receipt_holds(value: &Value, planted: Option<Planted>) -> Option<()> {
             && runtime["thread_limits"]
                 == json!({"MKL_NUM_THREADS": "1", "OMP_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1"}),
     )?;
-    for (field, longest) in [
-        ("python", 64),
-        ("torch", 64),
-        ("octave", 256),
-        ("ffmpeg", 256),
-        ("cpu_model", 128),
-        ("os", 64),
-        ("arch", 64),
-    ] {
-        let text = runtime[field].as_str()?;
+    let answers_cpu = answered.then(|| (&mcgill["answers_cpu_model"], 128));
+    require(answers_cpu.is_none_or(|(cpu, _)| {
+        mcgill["provenance"] == "reused" || *cpu == runtime["cpu_model"]
+    }))?;
+    for (value, longest) in [
+        (&runtime["python"], 64),
+        (&runtime["torch"], 64),
+        (&runtime["octave"], 256),
+        (&runtime["ffmpeg"], 256),
+        (&runtime["cpu_model"], 128),
+        (&runtime["os"], 64),
+        (&runtime["arch"], 64),
+    ]
+    .into_iter()
+    .chain(answers_cpu)
+    {
+        let text = value.as_str()?;
         require(
             !text.is_empty()
                 && text.len() <= longest
@@ -713,11 +733,19 @@ fn relink(u: &mut Unstructured, receipt: &mut Value) {
             receipt["mcgill"]["provenance"] = if fresh { "fresh" } else { "reused" }.into();
             receipt["mcgill"]["fresh_pairs"] = if fresh { 194 } else { 4 }.into();
             receipt["mcgill"]["reused_pairs"] = if fresh { 0 } else { 190 }.into();
-            receipt["mcgill"]["answers_sha256"] = if pick(u, 2) == 0 {
-                Value::Null
-            } else {
-                "d".repeat(64).into()
+            let answered = pick(u, 2) != 0;
+            let cpu = receipt["runtime"]["cpu_model"].clone();
+            let Some(mcgill) = receipt["mcgill"].as_object_mut() else {
+                return;
             };
+            mcgill.remove("answers_cpu_model");
+            mcgill.insert("answers_sha256".into(), Value::Null);
+            if answered {
+                mcgill.insert("answers_sha256".into(), "d".repeat(64).into());
+                let other = pick(u, 4) == 0;
+                let cpu = if other { "Another CPU".into() } else { cpu };
+                mcgill.insert("answers_cpu_model".into(), cpu);
+            }
         }
     }
 }

@@ -1,4 +1,5 @@
 //! A private, independently pinned set of McGill observations. Emits a release receipt only with explicit --receipt-out.
+use super::candidate::{ANSWERS_FILE as FILE, ANSWERS_SHA256_FILE, answers_expired};
 use super::{Actual, Expected, Result, identity, require};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -7,20 +8,35 @@ use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::process::Command;
+use std::time::SystemTime;
 
 pub enum Mode {
     Save,
     Reuse(String),
 }
 
-const FILE: &str = "mcgill-answers.json";
+/// Answers from an earlier full run, and the CPU model it ran on. We record the model but
+/// do not require the same one, so a disagreement can name it.
+pub struct Saved {
+    pub rows: Expected,
+    pub cpu_model: String,
+}
+
+/// What to do when saved answers do not fit this run.
+fn run_fresh() -> String {
+    format!("To run all 194 pairs fresh, take {FILE} and {ANSWERS_SHA256_FILE} out of stage/")
+}
 
 fn digest(data: &[u8]) -> String {
     format!("{:x}", Sha256::digest(data))
 }
 
-pub fn preflight(stage: &Path, mode: &Mode) -> Result<()> {
-    let file = stage.join(FILE).symlink_metadata();
+pub fn preflight(dir: &Path, mode: &Mode, now: SystemTime) -> Result<()> {
+    require(
+        !answers_expired(now),
+        "the approval to keep McGill answers ended on 2027-03-16 at 15:29 UTC",
+    )?;
+    let file = dir.join(FILE).symlink_metadata();
     match mode {
         Mode::Save => require(
             file.is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound),
@@ -54,6 +70,9 @@ pub(super) fn revision(root: &Path) -> Result<String> {
         .into())
 }
 
+/// Everything that can change McGill's answers. PyTorch, the observers' commit and our own
+/// comparison code are absent: McGill's process cannot import PyTorch and runs only
+/// `odaq_original.py` from that commit, and we check every saved row again when we load it.
 pub fn source(
     product: &Path,
     observers: &Path,
@@ -78,16 +97,14 @@ pub fn source(
         runtime["observer_revision"] == historical,
         "historical product revision",
     )?;
+    let mut runtime = runtime.clone();
+    runtime.as_object_mut().ok_or("runtime provenance")?.remove("torch");
     // The wheel is the system under test. Recompute every scalar and batch result.
     Ok(json!({
-        "schema": 1, "manifest":manifest, "runtime": runtime,
+        "schema": 2, "manifest":manifest, "runtime": runtime,
         "inventory": digest(&serde_json::to_vec(inventory)?),
         "reader": hash(reader)?,
-        "observer": revision(observers)?,
         "observer_script": hash(&observers.join(super::ORIGINAL_OBSERVER))?,
-        "driver": digest(include_bytes!("replay.rs")),
-        "checks": digest(include_bytes!("checks.rs")),
-        "format": digest(include_bytes!("answers.rs")),
     }))
 }
 
@@ -111,23 +128,23 @@ fn projection(row: &Value) -> Value {
     .collect()
 }
 
-fn encode(source: &Value, expected: &Expected) -> Result<Vec<u8>> {
+fn encode(source: &Value, expected: &Expected, cpu_model: &str) -> Result<Vec<u8>> {
     require(expected.len() == 194, "incomplete McGill answers")?;
     let mut keys: Vec<_> = expected.keys().collect();
     keys.sort_unstable();
     let rows: Vec<_> = keys.iter().map(|k| projection(&expected[*k])).collect();
     Ok(serde_json::to_vec(
-        &json!({"source": source, "rows": rows}),
+        &json!({"source": source, "cpu_model": cpu_model, "rows": rows}),
     )?)
 }
 
-pub fn save(stage: &Path, source: &Value, expected: &Expected) -> Result<String> {
-    let bytes = encode(source, expected)?;
+pub fn save(dir: &Path, source: &Value, expected: &Expected, cpu_model: &str) -> Result<String> {
+    let bytes = encode(source, expected, cpu_model)?;
     let mut file = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
-        .open(stage.join(FILE))
+        .open(dir.join(FILE))
         .map_err(|_| "cannot create private answers")?;
     file.write_all(&bytes)
         .and_then(|_| file.sync_all())
@@ -135,15 +152,37 @@ pub fn save(stage: &Path, source: &Value, expected: &Expected) -> Result<String>
     Ok(digest(&bytes))
 }
 
-pub fn load(stage: &Path, pin: &str, source: &Value, pairs: &[Value]) -> Result<Expected> {
+pub fn load(stage: &Path, pin: &str, source: &Value, pairs: &[Value]) -> Result<Saved> {
     let bytes = fs::read(stage.join(FILE)).map_err(|_| "private answer file")?;
     decode(&bytes, pin, source, pairs)
 }
 
-fn decode(bytes: &[u8], pin: &str, source: &Value, pairs: &[Value]) -> Result<Expected> {
+/// Name each value that differs, so that the message says which library or setting changed.
+fn differences(saved: &Value, now: &Value, at: &str, found: &mut Vec<String>) {
+    if let (Some(a), Some(b)) = (saved.as_object(), now.as_object()) {
+        for key in a.keys().chain(b.keys().filter(|key| !a.contains_key(*key))) {
+            let at = if at.is_empty() { key.clone() } else { format!("{at}/{key}") };
+            differences(&saved[key.as_str()], &now[key.as_str()], &at, found);
+        }
+    } else if saved != now {
+        found.push(at.to_owned());
+    }
+}
+
+fn decode(bytes: &[u8], pin: &str, source: &Value, pairs: &[Value]) -> Result<Saved> {
     require(digest(bytes) == pin, "McGill answer digest")?;
     let doc: Value = serde_json::from_slice(bytes).map_err(|_| "invalid private answers")?;
-    require(doc["source"] == *source, "McGill answer provenance")?;
+    if doc["source"] != *source {
+        let mut changed = Vec::new();
+        differences(&doc["source"], source, "", &mut changed);
+        return Err(format!(
+            "changed since we saved the McGill answers: {}. {}",
+            changed.join(", "),
+            run_fresh()
+        )
+        .into());
+    }
+    let cpu_model = doc["cpu_model"].as_str().ok_or("saved CPU model")?.to_owned();
     let mut expected = Expected::new();
     for row in super::array(&doc["rows"])? {
         let [a, b] = serde_json::from_value::<[String; 2]>(row["pair"].clone())
@@ -157,17 +196,36 @@ fn decode(bytes: &[u8], pin: &str, source: &Value, pairs: &[Value]) -> Result<Ex
         expected.len() == 194 && pairs.iter().all(|p| expected.contains_key(&identity(p))),
         "McGill answer coverage",
     )?;
-    Ok(expected)
+    // Today's checks apply to old answers too.
+    for pair in pairs {
+        let row = &expected[&identity(pair)];
+        require(
+            row["padding"] == super::check_original(pair, row)?,
+            "McGill answer padding",
+        )?;
+    }
+    Ok(Saved { rows: expected, cpu_model })
 }
 
-pub fn check_pilot(saved: &Expected, fresh: &Expected) -> Result<()> {
+/// Require each fresh control to equal its saved answer bit for bit. The bindings already
+/// match here, so a disagreement can come from the CPU but not from a library.
+pub fn check_pilot(saved: &Saved, fresh: &Expected, cpu_model: &str) -> Result<()> {
     require(fresh.len() == 4, "incomplete fresh pilot")?;
     for (key, row) in fresh {
-        let prior = saved.get(key).ok_or("missing McGill pilot answer")?;
-        require(
-            serde_json::to_vec(prior)? == serde_json::to_vec(&projection(row))?,
-            "McGill pilot disagreement",
-        )?;
+        let prior = saved.rows.get(key).ok_or("missing McGill pilot answer")?;
+        if serde_json::to_vec(prior)? != serde_json::to_vec(&projection(row))? {
+            let cpu = if saved.cpu_model == cpu_model {
+                format!("The CPU model is the same ({cpu_model})")
+            } else {
+                format!("The CPU model differs (saved on {}, now {cpu_model})", saved.cpu_model)
+            };
+            return Err(format!(
+                "a fresh McGill control differs from its saved answer. {cpu}. \
+                 The Octave libraries are the same. {}",
+                run_fresh()
+            )
+            .into());
+        }
     }
     Ok(())
 }
@@ -193,8 +251,9 @@ impl Trial {
         wheel: &str,
         actual: &Actual,
         aggregate: &Value,
+        cpu_model: &str,
     ) -> Result<Self> {
-        let answers = encode(source, expected)?;
+        let answers = encode(source, expected, cpu_model)?;
         Ok(Self {
             pin: digest(&answers),
             answers,
@@ -202,7 +261,7 @@ impl Trial {
         })
     }
 
-    pub fn restore(&self, source: &Value, pairs: &[Value]) -> Result<Expected> {
+    pub fn restore(&self, source: &Value, pairs: &[Value]) -> Result<Saved> {
         decode(&self.answers, &self.pin, source, pairs)
     }
 

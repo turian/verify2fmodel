@@ -1,5 +1,11 @@
 use super::*;
 
+const CPU: &str = "Saved CPU";
+/// 2027-03-16 15:28:59 UTC.
+fn before_expiry() -> SystemTime {
+    std::time::UNIX_EPOCH + Duration::from_secs(1_805_210_939)
+}
+
 fn delayed_reads() -> Vec<[i32; 3]> {
     (0..25).map(|i| [1024 * i, 1024 * i, i - 23]).collect()
 }
@@ -161,7 +167,7 @@ fn private_answers_reuse_only_mcgill_and_keep_every_trial() {
         .map(|k| (k.clone(), expected[&k].clone()))
         .collect();
     let mut calls = 0;
-    let mut cold = complete_originals(fresh.clone(), None, &rest, 24, &actual, |group| {
+    let mut cold = complete_originals(fresh.clone(), None, CPU, &rest, 24, &actual, |group| {
         calls += group.len();
         Ok(Value::Array(
             group
@@ -176,18 +182,43 @@ fn private_answers_reuse_only_mcgill_and_keep_every_trial() {
     let dir = std::env::temp_dir().join(format!("odaq-private-{}", std::process::id()));
     fs::create_dir(&dir).unwrap();
     let file = dir.join("mcgill-answers.json");
-    let source = json!({"runtime":"pinned"});
-    answers::preflight(&dir, &answers::Mode::Save).unwrap();
+    let source = json!({"runtime": {"python": "3.13.5"}, "octave": {"libraries": {
+        "libm.so.6": "a", "libopenblasp-r0.3.29.so": "b"
+    }}});
+    answers::preflight(&dir, &answers::Mode::Save, before_expiry()).unwrap();
     cold.get_mut(&identity(&rows[0])).unwrap()["unneeded"] = json!("discarded");
-    let pin = answers::save(&dir, &source, &cold).unwrap();
+    let pin = answers::save(&dir, &source, &cold, CPU).unwrap();
     assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o600);
-    assert!(answers::save(&dir, &source, &cold).is_err());
-    assert!(answers::preflight(&dir, &answers::Mode::Save).is_err());
-    assert!(answers::load(&dir, &"0".repeat(64), &source, &rows).is_err());
-    assert!(answers::load(&dir, &pin, &json!({"runtime":"changed"}), &rows).is_err());
+    assert!(answers::save(&dir, &source, &cold, CPU).is_err());
+    assert!(answers::preflight(&dir, &answers::Mode::Save, before_expiry()).is_err());
+    let reuse = answers::Mode::Reuse(pin.clone());
+    answers::preflight(&dir, &reuse, before_expiry()).unwrap();
+    // The approval ends at this second.
+    let expiry = before_expiry() + Duration::from_secs(1);
+    let error = answers::preflight(&dir, &reuse, expiry).unwrap_err();
+    assert!(error.to_string().contains("2027-03-16"), "{error}");
+    let refusal = |pin: &str, source: &Value| {
+        answers::load(&dir, pin, source, &rows).err().unwrap().to_string()
+    };
+    assert_eq!(refusal(&"0".repeat(64), &source), "McGill answer digest");
+    // The refusal names each value that changed, a replaced library by both file names.
+    let mut patched = source.clone();
+    patched["octave"]["libraries"]["libm.so.6"] = json!("changed");
+    let message = refusal(&pin, &patched);
+    assert!(
+        message.contains("answers: octave/libraries/libm.so.6. To run all 194 pairs fresh"),
+        "{message}"
+    );
+    patched["octave"]["libraries"] = json!({"libm.so.6": "a", "libopenblasp-r0.3.30.so": "c"});
+    let message = refusal(&pin, &patched);
+    for name in ["libopenblasp-r0.3.29.so", "libopenblasp-r0.3.30.so"] {
+        assert!(message.contains(name), "{message}");
+    }
+    assert!(!message.contains("libm.so.6"), "{message}");
     let saved = answers::load(&dir, &pin, &source, &rows).unwrap();
-    assert_eq!(saved, expected);
-    let warm = complete_originals(fresh.clone(), Some(saved), &rest, 24, &actual, |_| {
+    assert_eq!(saved.cpu_model, CPU);
+    assert_eq!(saved.rows, expected);
+    let warm = complete_originals(fresh.clone(), Some(saved), CPU, &rest, 24, &actual, |_| {
         panic!("recomputed a nonpilot")
     })
     .unwrap();
@@ -198,12 +229,21 @@ fn private_answers_reuse_only_mcgill_and_keep_every_trial() {
         summary
     );
     fresh.get_mut(&identity(&rows[0])).unwrap()["raw"] = json!(102.0_f64.next_up());
-    assert!(
-        complete_originals(fresh, Some(warm.clone()), &rest, 24, &actual, |_| panic!(
-            "fell back on disagreement"
-        ))
-        .is_err()
-    );
+    // A wrong control stops the run and says whether the CPU can explain it.
+    for (cpu, reason) in [
+        (CPU, "The CPU model is the same (Saved CPU)"),
+        ("New CPU", "The CPU model differs (saved on Saved CPU, now New CPU)"),
+    ] {
+        let saved = answers::load(&dir, &pin, &source, &rows).unwrap();
+        let error = complete_originals(fresh.clone(), Some(saved), cpu, &rest, 24, &actual, |_| {
+            panic!("fell back on disagreement")
+        })
+        .unwrap_err()
+        .to_string();
+        for part in [reason, "The Octave libraries are the same", "out of stage/"] {
+            assert!(error.contains(part), "{error}");
+        }
+    }
     // Matching calibrated errors in both CPU paths would escape a scalar-vs-batch check.
     let shifted_scores = checks::tests::calibrated_scores(1.5, checks::tests::adb_for_raw(1.5, 51.0));
     for i in [100, 195] {
@@ -223,6 +263,46 @@ fn private_answers_reuse_only_mcgill_and_keep_every_trial() {
         );
     }
     let doc: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    // Mistakes that a new digest hides. Swapped or changed scores disagree with the wheel's
+    // own trials. The saved rows also face today's checks of one row.
+    let at = |pair: &Value| {
+        let rows = doc["rows"].as_array().unwrap();
+        rows.iter().position(|row| row["pair"] == json!(identity(pair))).unwrap()
+    };
+    let (high, low) = (at(&rows[0]), at(&rows[1]));
+    let scores = ["avg_mod_diff_1b", "adb_b", "raw", "clipped"];
+    for change in ["nothing", "swapped scores", "changed scores", "uncalibrated", "padding"] {
+        let mut bad = doc.clone();
+        match change {
+            "nothing" => {}
+            "swapped scores" => {
+                bad["rows"][high]["pair"] = doc["rows"][low]["pair"].clone();
+                bad["rows"][low]["pair"] = doc["rows"][high]["pair"].clone();
+            }
+            "changed scores" => {
+                for name in scores {
+                    bad["rows"][low][name] = shifted_scores[name].clone();
+                }
+            }
+            "uncalibrated" => bad["rows"][low]["raw"] = json!(49.0),
+            _ => bad["rows"][low]["padding"] = json!(1),
+        }
+        let bytes = serde_json::to_vec(&bad).unwrap();
+        fs::write(&file, &bytes).unwrap();
+        assert_eq!(
+            answers::load(&dir, &pin, &source, &rows).is_err(),
+            change != "nothing",
+            "{change} with the reviewed digest"
+        );
+        let new_pin = format!("{:x}", Sha256::digest(&bytes));
+        let loaded = answers::load(&dir, &new_pin, &source, &rows);
+        let row_check = matches!(change, "uncalibrated" | "padding");
+        assert_eq!(loaded.is_err(), row_check, "{change} with a new digest");
+        if let Ok(saved) = loaded {
+            let compared = original_summary(&rows, &saved.rows, &actual, "bad", Some(&cpu));
+            assert_eq!(compared.is_ok(), change == "nothing", "{change} against the wheel");
+        }
+    }
     for change in ["duplicate", "missing", "unknown"] {
         let mut bad = doc.clone();
         match change {
@@ -239,7 +319,7 @@ fn private_answers_reuse_only_mcgill_and_keep_every_trial() {
     }
     fs::remove_file(&file).unwrap();
     std::os::unix::fs::symlink("other", &file).unwrap();
-    assert!(answers::preflight(&dir, &answers::Mode::Reuse(pin)).is_err());
+    assert!(answers::preflight(&dir, &reuse, before_expiry()).is_err());
     fs::remove_file(file).unwrap();
     fs::remove_dir(dir).unwrap();
 }
@@ -297,9 +377,9 @@ fn memory_trial_requires_exact_rows_even_below_tolerance() {
         original_summary(&pairs, refs, observations, "comparison", Some(&cpu)).unwrap()
     };
     let summary = summarize(&expected, &actual);
-    let trial = answers::Trial::cold(&source, &expected, "wheel", &actual, &summary).unwrap();
+    let trial = answers::Trial::cold(&source, &expected, "wheel", &actual, &summary, CPU).unwrap();
     assert!(trial.restore(&Value::Null, &pairs).is_err());
-    let warm = trial.restore(&source, &pairs).unwrap();
+    let warm = trial.restore(&source, &pairs).unwrap().rows;
     assert_eq!(warm, expected);
     let result = summarize(&warm, &actual);
     trial.check("wheel", &actual, &result).unwrap();
@@ -818,7 +898,7 @@ fn preflight_requires_lowercase_sha256() {
     let file = dir.join("mcgill-answers.json");
     fs::write(&file, b"{}").unwrap();
     let pin = "0123456789abcdef".repeat(4);
-    answers::preflight(&dir, &answers::Mode::Reuse(pin.clone())).unwrap();
+    answers::preflight(&dir, &answers::Mode::Reuse(pin.clone()), before_expiry()).unwrap();
     for bad in [
         pin.to_uppercase(),
         format!("A{}", &pin[1..]),
@@ -828,7 +908,7 @@ fn preflight_requires_lowercase_sha256() {
         format!("g{}", &pin[1..]),
     ] {
         assert_eq!(
-            answers::preflight(&dir, &answers::Mode::Reuse(bad))
+            answers::preflight(&dir, &answers::Mode::Reuse(bad), before_expiry())
                 .unwrap_err()
                 .to_string(),
             "expected private McGill answers and a trusted SHA-256"
@@ -863,6 +943,14 @@ fn standalone_receipt_cli_options_and_negative_controls() {
     let pin = "b".repeat(64);
     assert!(parse(&format!("{cmd} --save-answers"), true, false).is_ok());
     assert!(parse(&format!("{cmd} --reuse-answers {pin}"), true, false).is_ok());
+
+    // We save beside the receipt, never in the stage, and always reuse from the stage.
+    let answers_dir = |flags: &str| {
+        let options = parse(&format!("{cmd} {flags}"), true, false).unwrap();
+        options.answers_dir().to_owned()
+    };
+    assert_eq!(answers_dir("--save-answers"), Path::new("out"));
+    assert_eq!(answers_dir(&format!("--reuse-answers {pin}")), Path::new("stage"));
 
     // Asserted --verifier-sha / --observer-sha overrides must be rejected.
     assert!(parse(&format!("{cmd} --verifier-sha {fake_sha}"), true, false).is_err());
@@ -920,24 +1008,27 @@ fn standalone_receipt_cli_options_and_negative_controls() {
 fn mcgill_provenance_maps_every_answers_mode_faithfully() {
     let pin = "c".repeat(64);
     assert_eq!(
-        mcgill_provenance_for_receipt(None, None).unwrap(),
+        mcgill_provenance_for_receipt(None, None, None).unwrap(),
         receipt::McgillProvenance::Fresh {
             answers_sha256: None
         }
     );
     assert_eq!(
-        mcgill_provenance_for_receipt(Some(&answers::Mode::Save), Some(pin.clone())).unwrap(),
+        mcgill_provenance_for_receipt(Some(&answers::Mode::Save), Some(pin.clone()), None).unwrap(),
         receipt::McgillProvenance::Fresh {
             answers_sha256: Some(pin.clone())
         }
     );
-    assert!(mcgill_provenance_for_receipt(Some(&answers::Mode::Save), None).is_err());
+    assert!(mcgill_provenance_for_receipt(Some(&answers::Mode::Save), None, None).is_err());
+    let reuse = answers::Mode::Reuse(pin.clone());
     assert_eq!(
-        mcgill_provenance_for_receipt(Some(&answers::Mode::Reuse(pin.clone())), None).unwrap(),
+        mcgill_provenance_for_receipt(Some(&reuse), None, Some(CPU.into())).unwrap(),
         receipt::McgillProvenance::Reused {
-            answers_sha256: pin
+            answers_sha256: pin,
+            answers_cpu_model: CPU.into(),
         }
     );
+    assert!(mcgill_provenance_for_receipt(Some(&reuse), None, None).is_err());
 }
 
 #[test]
@@ -1575,23 +1666,50 @@ fn answers_revision_and_source_bind_clean_checkouts_and_archive_digests() {
     let runtime = json!({
         "mcgill_archive_sha256": mcgill_sha,
         "observer_revision": prod_head,
+        "python": "3.13.5",
+        "octave": "GNU Octave, version 9.4.0",
+        "ffmpeg": "ffmpeg version 6.1.1",
+        "workers": 32,
     });
     let inventory = vec![json!({"id": "DE_0"})];
-    let src = answers::source(
-        &product,
-        &observers,
-        Some(&data_dir),
-        &reader_path,
-        "manifest-sha",
-        &runtime,
-        &inventory,
-    )
-    .unwrap();
-    assert_eq!(src["schema"], 1);
+    let bind = |runtime: &Value, manifest: &str, inventory: &[Value]| {
+        answers::source(
+            &product,
+            &observers,
+            Some(&data_dir),
+            &reader_path,
+            manifest,
+            runtime,
+            inventory,
+        )
+        .unwrap()
+    };
+    let src = bind(&runtime, "manifest-sha", &inventory);
+    assert_eq!(src["schema"], 2);
     assert_eq!(src["manifest"], "manifest-sha");
     assert_eq!(src["runtime"], runtime);
     assert_eq!(src["reader"], reader_sha);
-    assert_eq!(src["observer"], obs_head);
+    // PyTorch and the wheel's own observer are not part of McGill's run.
+    let mut with_torch = runtime.clone();
+    with_torch["torch"] = json!("2.13.0+cpu");
+    assert_eq!(bind(&with_torch, "manifest-sha", &inventory), src);
+    fs::write(observers.join("experiments/verification/odaq.py"), "changed\n").unwrap();
+    assert_eq!(bind(&runtime, "manifest-sha", &inventory), src);
+    // Each of these can change the answers, so each changes what they are bound to.
+    for field in ["python", "octave", "ffmpeg", "workers"] {
+        let mut changed = runtime.clone();
+        changed[field] = json!("changed");
+        assert_ne!(bind(&changed, "manifest-sha", &inventory), src, "{field}");
+    }
+    assert_ne!(bind(&runtime, "other", &inventory), src);
+    assert_ne!(bind(&runtime, "manifest-sha", &[json!({"id": "DE_1"})]), src);
+    for file in [observers.join(ORIGINAL_OBSERVER), reader_path.clone()] {
+        let original = fs::read(&file).unwrap();
+        fs::write(&file, "changed").unwrap();
+        assert_ne!(bind(&runtime, "manifest-sha", &inventory), src, "{}", file.display());
+        fs::write(&file, original).unwrap();
+    }
+    assert_eq!(bind(&runtime, "manifest-sha", &inventory), src);
     assert_eq!(src["observer_script"], obs_script_sha);
     assert_eq!(
         src["inventory"],
@@ -2588,6 +2706,7 @@ fn pass_and_run_orchestrate_compare_reuse_save_answers_and_wheel_only_modes() {
     env.observers_root = observers;
     env.stage_pin = Some(small_pin);
     env.answers_source_override = Some(json!({"schema": 1, "test": "compare"}));
+    env.now = Some(before_expiry());
     let pass_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     env.start_observers = Some(Box::new({
         let lock = lock_line.clone();

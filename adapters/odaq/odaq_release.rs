@@ -23,7 +23,7 @@ use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
-use std::time::Instant;
+use std::time::{Instant, SystemTime};
 
 #[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
@@ -41,6 +41,16 @@ const PINNED_PREPARE_SHA256: &str =
 const PINNED_COLLECTION_SHA256: &str =
     "6fe39832b43b94cf38b684eff626a6ca160ee06c7a556dcda8b301aed2a690a6";
 const PINNED_MCGILL_SHA256: &str = receipt::PINNED_MCGILL_SHA256;
+/// SHA-256 of the saved McGill answers that a release may reuse. The passing fresh receipt
+/// of the run that saved them is in results/mcgill-answers/. `None` refuses every saved file.
+const PINNED_ANSWERS_SHA256: Option<&str> = None;
+/// Which saved answers we use depends on the stage alone, so we refuse these.
+const REMOVED_ENV: [&str; 4] = [
+    "ODAQ_SAVE_ANSWERS",
+    "ODAQ_REUSE_ANSWERS",
+    "SAVE_ANSWERS",
+    "REUSE_ANSWERS",
+];
 // Linux x86_64 CPython 3.13 on the Debian octave worker. These are the
 // torch2fmodel 0.9.9 runtime inputs checked by observer_control.
 const TORCH_WHEEL: &str = "torch-2.13.0+cpu-cp313-cp313-manylinux_2_28_x86_64.whl";
@@ -69,6 +79,7 @@ struct Pins<'a> {
     mcgill_sha256: &'a str,
     collection_sha256: &'a str,
     prepare_sha256: &'a str,
+    answers_sha256: Option<&'a str>,
 }
 
 const DEFAULT_PINS: Pins<'static> = Pins {
@@ -79,6 +90,7 @@ const DEFAULT_PINS: Pins<'static> = Pins {
     mcgill_sha256: PINNED_MCGILL_SHA256,
     collection_sha256: PINNED_COLLECTION_SHA256,
     prepare_sha256: PINNED_PREPARE_SHA256,
+    answers_sha256: PINNED_ANSWERS_SHA256,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -93,9 +105,19 @@ struct Config {
     stage_dir: Option<PathBuf>,
     stage_dir_explicit: bool,
     python: Option<PathBuf>,
-    save_answers: bool,
-    reuse_answers: Option<String>,
     hosted: bool,
+    now: SystemTime,
+}
+
+/// How a run gets McGill's answers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Answers {
+    /// Run all 194 pairs and keep nothing.
+    Fresh,
+    /// Run all 194 pairs and save the answers in the private output directory.
+    Save,
+    /// Run the 4 controls and reuse the saved answers with this SHA-256.
+    Reuse(String),
 }
 
 impl Config {
@@ -111,9 +133,8 @@ impl Config {
             stage_dir: self.stage_dir.as_deref().map(|p| resolve_path(p, cwd)),
             stage_dir_explicit: self.stage_dir_explicit,
             python: self.python.as_deref().map(|p| resolve_path(p, cwd)),
-            save_answers: self.save_answers,
-            reuse_answers: self.reuse_answers.clone(),
             hosted: self.hosted,
+            now: self.now,
         }
     }
 }
@@ -128,12 +149,8 @@ fn check_os(os: &str) -> StepResult<()> {
     Ok(())
 }
 
-fn check_hosted_private_answers(
-    hosted: bool,
-    save_answers: bool,
-    reuse_answers: bool,
-) -> StepResult<()> {
-    if hosted && (save_answers || reuse_answers) {
+fn check_hosted_private_answers(hosted: bool, private: bool) -> StepResult<()> {
+    if hosted && private {
         return Err((
             BLOCKED,
             "private McGill answer saving/reuse is prohibited on GitHub Actions (GITHUB_ACTIONS is set)"
@@ -158,16 +175,10 @@ fn parse_cli_args(args: &[OsString], hosted: bool) -> StepResult<bool> {
         return Ok(true);
     }
     if has_private_answer_arg(args) {
-        if hosted {
-            return Err((
-                BLOCKED,
-                "private McGill answer saving/reuse is prohibited on GitHub Actions (GITHUB_ACTIONS is set)"
-                    .to_owned(),
-            ));
-        }
+        check_hosted_private_answers(hosted, true)?;
         return Err((
             BLOCKED,
-            "configure private McGill answers via ODAQ_SAVE_ANSWERS / ODAQ_REUSE_ANSWERS environment variables, not CLI flags"
+            "odaq_release takes no answer flags; it reuses the saved McGill answers in stage/"
                 .to_owned(),
         ));
     }
@@ -312,40 +323,11 @@ fn resolve_config(get: impl Fn(&str) -> Option<String>, cwd: &Path) -> StepResul
             .filter(|p| p.is_file())
     };
 
-    let save_answers = match nonempty(&get, "ODAQ_SAVE_ANSWERS").as_deref() {
-        None | Some("false" | "0") => false,
-        Some("true" | "1") => true,
-        Some(other) => {
-            return Err((
-                BLOCKED,
-                format!("invalid ODAQ_SAVE_ANSWERS={other:?}; expected true or false"),
-            ));
-        }
-    };
-    let reuse_answers = match nonempty(&get, "ODAQ_REUSE_ANSWERS") {
-        Some(pin) => {
-            if !candidate::is_lower_hex(&pin, 64) {
-                return Err((
-                    BLOCKED,
-                    "invalid ODAQ_REUSE_ANSWERS (expected 64-char lowercase SHA-256)".to_owned(),
-                ));
-            }
-            Some(pin)
-        }
-        None => None,
-    };
-    let save_alias = nonempty(&get, "SAVE_ANSWERS")
-        .is_some_and(|v| !matches!(v.as_str(), "false" | "0"));
-    let reuse_alias = nonempty(&get, "REUSE_ANSWERS").is_some();
-    check_hosted_private_answers(
-        hosted,
-        save_answers || save_alias,
-        reuse_answers.is_some() || reuse_alias,
-    )?;
-    if save_answers && reuse_answers.is_some() {
+    if let Some(key) = REMOVED_ENV.into_iter().find(|key| nonempty(&get, key).is_some()) {
+        check_hosted_private_answers(hosted, true)?;
         return Err((
             BLOCKED,
-            "ODAQ_SAVE_ANSWERS and ODAQ_REUSE_ANSWERS are mutually exclusive".to_owned(),
+            format!("{key} was removed; put the saved McGill answers in stage/ to reuse them"),
         ));
     }
 
@@ -360,9 +342,8 @@ fn resolve_config(get: impl Fn(&str) -> Option<String>, cwd: &Path) -> StepResul
         stage_dir,
         stage_dir_explicit,
         python,
-        save_answers,
-        reuse_answers,
         hosted,
+        now: SystemTime::now(),
     })
 }
 
@@ -388,6 +369,46 @@ fn find_and_verify_file(
         BLOCKED,
         format!("missing pinned {label} (expected SHA-256 {expected_sha256})"),
     ))
+}
+
+/// Reuse the answers in the stage only if the file, the SHA-256 beside it and the reviewed
+/// pin all agree. Anything else about them stops the run: we never fall back to a fresh one.
+fn choose_answers(
+    stage: Option<&Path>,
+    pin: Option<&str>,
+    hosted: bool,
+    now: SystemTime,
+) -> StepResult<Answers> {
+    let file = |name| stage.map(|dir| dir.join(name)).unwrap_or_default();
+    let [answers, sha256] =
+        [candidate::ANSWERS_FILE, candidate::ANSWERS_SHA256_FILE].map(file);
+    let expired = candidate::answers_expired(now);
+    if [&answers, &sha256].iter().all(|path| fs::symlink_metadata(path).is_err()) {
+        return Ok(if hosted || expired { Answers::Fresh } else { Answers::Save });
+    }
+    check_hosted_private_answers(hosted, true)?;
+    if expired {
+        return Err((
+            BLOCKED,
+            "the approval to keep the saved McGill answers ended on 2027-03-16 at 15:29 UTC; delete them"
+                .to_owned(),
+        ));
+    }
+    let pin = pin.ok_or_else(|| {
+        (
+            BLOCKED,
+            "this verifier has no reviewed SHA-256 for saved McGill answers; take them out of stage/ to run fresh"
+                .to_owned(),
+        )
+    })?;
+    let line = format!("{pin}  {}\n", candidate::ANSWERS_FILE);
+    find_and_verify_file(
+        &[sha256],
+        &candidate::sha256_hex(line.as_bytes()),
+        candidate::ANSWERS_SHA256_FILE,
+    )?;
+    find_and_verify_file(&[answers], pin, candidate::ANSWERS_FILE)?;
+    Ok(Answers::Reuse(pin.to_owned()))
 }
 
 struct PrivateWorkDir(PathBuf);
@@ -433,8 +454,19 @@ impl Drop for PrivateWorkDir {
     }
 }
 
+fn describe(answers: &Answers) -> String {
+    match answers {
+        Answers::Fresh => "McGill: all 194 pairs fresh. We do not save the answers.".to_owned(),
+        Answers::Save => {
+            "McGill: all 194 pairs fresh. We save the answers in the output directory.".to_owned()
+        }
+        Answers::Reuse(pin) => format!("McGill: 4 fresh controls, 190 saved answers from {pin}."),
+    }
+}
+
 fn build_replay_args(
     config: &Config,
+    answers: &Answers,
     stage: &Path,
     setup_s: f64,
     acquire_s: f64,
@@ -458,11 +490,10 @@ fn build_replay_args(
         OsString::from("--receipt-sha256-out"),
         sha256_path.as_os_str().to_owned(),
     ];
-    if config.save_answers {
-        args.push(OsString::from("--save-answers"));
-    } else if let Some(ref pin) = config.reuse_answers {
-        args.push(OsString::from("--reuse-answers"));
-        args.push(OsString::from(pin));
+    match answers {
+        Answers::Fresh => {}
+        Answers::Save => args.push(OsString::from("--save-answers")),
+        Answers::Reuse(pin) => args.extend(["--reuse-answers", pin.as_str()].map(OsString::from)),
     }
     args
 }
@@ -473,18 +504,19 @@ fn strip_env(cmd: &mut Command) {
     }
 }
 
-fn check_out_dir_clean(out_dir: &Path, save_answers: bool) -> StepResult<()> {
+fn check_out_dir_clean(out_dir: &Path) -> StepResult<()> {
     if !is_dir_no_symlink(out_dir) {
         return Err((
             BLOCKED,
             "output directory does not exist or is a symlink".to_owned(),
         ));
     }
-    let mut protected = vec!["odaq.json", "odaq.sha256"];
-    if save_answers {
-        protected.push("mcgill-answers.json");
-    }
-    for name in protected {
+    for name in [
+        "odaq.json",
+        "odaq.sha256",
+        candidate::ANSWERS_FILE,
+        candidate::ANSWERS_SHA256_FILE,
+    ] {
         if fs::symlink_metadata(out_dir.join(name)).is_ok() {
             return Err((
                 BLOCKED,
@@ -495,10 +527,10 @@ fn check_out_dir_clean(out_dir: &Path, save_answers: bool) -> StepResult<()> {
     Ok(())
 }
 
-fn load_verified_saved_answers(stage: &Path, expected_sha256: &str) -> StepResult<Vec<u8>> {
-    let src = stage.join("mcgill-answers.json");
+fn load_verified_saved_answers(dir: &Path, expected_sha256: &str) -> StepResult<Vec<u8>> {
+    let src = dir.join(candidate::ANSWERS_FILE);
     let meta = fs::symlink_metadata(&src)
-        .map_err(|_| (FAIL, "missing saved mcgill-answers.json in stage".to_owned()))?;
+        .map_err(|_| (FAIL, "missing saved mcgill-answers.json".to_owned()))?;
     if !meta.is_file() {
         return Err((
             FAIL,
@@ -553,11 +585,7 @@ fn build_replay_command(
 ) -> StepResult<Command> {
     let hosted = process_hosted || config.hosted;
     // Enforce the hosted private-answer ban BEFORE strip_env() clears GITHUB_ACTIONS.
-    check_hosted_private_answers(
-        hosted,
-        config.save_answers || has_private_answer_arg(args),
-        config.reuse_answers.is_some(),
-    )?;
+    check_hosted_private_answers(hosted, has_private_answer_arg(args))?;
     let mut replay = Command::new(replay_bin);
     strip_env(&mut replay);
     if hosted {
@@ -586,7 +614,7 @@ thread_local! {
 fn verify_and_publish_outputs(
     staged_receipt: &Path,
     staged_sha256: &Path,
-    stage: &Path,
+    answers: &Answers,
     acquired_hub_revision: Option<&str>,
     config: &Config,
     verifier_sha: &str,
@@ -610,11 +638,23 @@ fn verify_and_publish_outputs(
         ));
     }
 
-    let saved_answers_bytes = if config.save_answers && acquired_hub_revision.is_some() {
-        let answers_sha = verified_receipt["mcgill"]["answers_sha256"]
-            .as_str()
+    let mcgill = &verified_receipt["mcgill"];
+    let answers_sha = mcgill["answers_sha256"].as_str();
+    let (provenance, expected_sha) = match answers {
+        Answers::Fresh => ("fresh", None),
+        Answers::Save => ("fresh", answers_sha),
+        Answers::Reuse(pin) => ("reused", Some(pin.as_str())),
+    };
+    if mcgill["provenance"] != provenance || answers_sha != expected_sha {
+        return Err((FAIL, "post-flight receipt disagrees about the McGill answers".to_owned()));
+    }
+    // The replay saves the answers beside its staged receipt, in our private work directory.
+    let saved_answers = if *answers == Answers::Save {
+        let sha = answers_sha
             .ok_or_else(|| (FAIL, "saved-answers receipt missing answers_sha256".to_owned()))?;
-        Some(load_verified_saved_answers(stage, answers_sha)?)
+        let dir = staged_receipt.parent().unwrap_or(Path::new(""));
+        let line = format!("{sha}  {}\n", candidate::ANSWERS_FILE);
+        Some((load_verified_saved_answers(dir, sha)?, line))
     } else {
         None
     };
@@ -625,7 +665,7 @@ fn verify_and_publish_outputs(
     let digest = candidate::sha256_hex(&receipt_bytes);
     let sha256_bytes = format!("{digest}  odaq.json\n").into_bytes();
 
-    check_out_dir_clean(&config.out_dir, saved_answers_bytes.is_some())?;
+    check_out_dir_clean(&config.out_dir)?;
     let mut published = Vec::new();
     let publish_one = |name: &str,
                        bytes: &[u8],
@@ -644,14 +684,19 @@ fn verify_and_publish_outputs(
         Ok(())
     };
 
-    if let Some(ref answer_bytes) = saved_answers_bytes {
-        publish_one(
-            "mcgill-answers.json",
-            answer_bytes,
-            Some(0o600),
-            "cannot persist mcgill-answers.json",
-            &mut published,
-        )?;
+    if let Some((bytes, line)) = &saved_answers {
+        for (name, bytes) in [
+            (candidate::ANSWERS_FILE, bytes.as_slice()),
+            (candidate::ANSWERS_SHA256_FILE, line.as_bytes()),
+        ] {
+            publish_one(
+                name,
+                bytes,
+                Some(0o600),
+                "cannot save the McGill answers in the output directory",
+                &mut published,
+            )?;
+        }
     }
     publish_one(
         "odaq.json",
@@ -1021,6 +1066,7 @@ struct Prepared<'a> {
     verified: &'a candidate::VerifiedCandidate,
     python: &'a Path,
     stage: &'a Path,
+    answers: &'a Answers,
     acquired_hub_revision: Option<&'a str>,
     verifier_sha: &'a str,
     observer_sha: &'a str,
@@ -1038,6 +1084,7 @@ fn replay_and_publish(run: &Prepared<'_>, runner: &impl Runner) -> StepResult<Re
     let staged_sha256 = staged_out.join("odaq.sha256");
     let args = build_replay_args(
         run.config,
+        run.answers,
         run.stage,
         run.setup_s,
         run.acquire_s,
@@ -1048,7 +1095,7 @@ fn replay_and_publish(run: &Prepared<'_>, runner: &impl Runner) -> StepResult<Re
     let digest = verify_and_publish_outputs(
         &staged_receipt,
         &staged_sha256,
-        run.stage,
+        run.answers,
         run.acquired_hub_revision,
         run.config,
         run.verifier_sha,
@@ -1069,12 +1116,14 @@ fn run_release_with(
     check_os(os)?;
     let cwd = receipt::resolve_existing_prefix(cwd);
     let config = config.resolved_against(&cwd);
-    check_hosted_private_answers(
+    check_out_dir_clean(&config.out_dir)?;
+    let answers = choose_answers(
+        config.stage_dir.as_deref(),
+        pins.answers_sha256,
         config.hosted,
-        config.save_answers,
-        config.reuse_answers.is_some(),
+        config.now,
     )?;
-    check_out_dir_clean(&config.out_dir, config.save_answers)?;
+    output::say(&describe(&answers));
 
     let expected_version = candidate::expected_version_from_env(
         env::var("TORCH2FMODEL_EXPECTED_VERSION").ok().as_deref(),
@@ -1203,6 +1252,7 @@ fn run_release_with(
         verified: &verified,
         python: &python,
         stage: &stage,
+        answers: &answers,
         acquired_hub_revision,
         verifier_sha: &verifier_sha,
         observer_sha: &observer_sha,
@@ -1283,6 +1333,12 @@ mod tests {
     use std::collections::HashMap;
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    /// 2027-03-16 15:28:59 UTC.
+    fn before_expiry() -> SystemTime {
+        std::time::UNIX_EPOCH + Duration::from_secs(1_805_210_939)
+    }
 
     struct TempDir(PathBuf);
 
@@ -1666,21 +1722,17 @@ mod tests {
         assert_eq!(cfg.candidate_dir, cand);
         assert_eq!(cfg.out_dir, out);
         assert_eq!(cfg.stage_dir, Some(data.join("stage")));
-        assert!(!cfg.save_answers);
-        assert!(cfg.reuse_answers.is_none());
 
         let explicit_cand = root.0.join("explicit-cand");
         let explicit_out = root.0.join("explicit-out");
         fs::create_dir_all(&explicit_cand).unwrap();
         fs::create_dir_all(&explicit_out).unwrap();
-        let pin = "a".repeat(64);
         let override_map: HashMap<&str, String> = [
             ("DEVBOX_DATA_IN", data.display().to_string()),
             ("DEVBOX_DATA_OUT", out.display().to_string()),
             ("CANDIDATE_DIR", explicit_cand.display().to_string()),
             ("OUT_DIR", explicit_out.display().to_string()),
             ("WORKERS", "24".to_owned()),
-            ("ODAQ_REUSE_ANSWERS", pin.clone()),
         ]
         .into_iter()
         .collect();
@@ -1688,7 +1740,6 @@ mod tests {
         assert_eq!(cfg.workers, 24);
         assert_eq!(cfg.candidate_dir, explicit_cand);
         assert_eq!(cfg.out_dir, explicit_out);
-        assert_eq!(cfg.reuse_answers.as_deref(), Some(pin.as_str()));
     }
 
     #[test]
@@ -1712,8 +1763,9 @@ mod tests {
             ("WORKERS", "abc"),
             ("ODAQ_SOURCE", "main"),
             ("ODAQ_SOURCE", "zenodo-23425817"),
-            ("ODAQ_SAVE_ANSWERS", "maybe"),
-            ("ODAQ_REUSE_ANSWERS", "not-a-sha256"),
+            // Removed: the stage alone decides.
+            ("ODAQ_SAVE_ANSWERS", "true"),
+            ("ODAQ_REUSE_ANSWERS", fake_sha.as_str()),
             ("VERIFIER_SHA", fake_sha.as_str()),
             ("OBSERVER_SHA", candidate::PINNED_OBSERVER_SHA),
         ] {
@@ -1738,16 +1790,6 @@ mod tests {
             .collect();
         assert_eq!(
             resolve_config(|k| no_out.get(k).cloned(), &root.0)
-                .unwrap_err()
-                .0,
-            BLOCKED
-        );
-
-        let mut both = base;
-        both.insert("ODAQ_SAVE_ANSWERS", "true".to_owned());
-        both.insert("ODAQ_REUSE_ANSWERS", "a".repeat(64));
-        assert_eq!(
-            resolve_config(|k| both.get(k).cloned(), &root.0)
                 .unwrap_err()
                 .0,
             BLOCKED
@@ -1796,6 +1838,7 @@ mod tests {
             mcgill_sha256: &mcgill_sha,
             collection_sha256: &collection_sha,
             prepare_sha256: &prepare_sha,
+            answers_sha256: None,
         };
         let cfg = Config {
             workers: 32,
@@ -1808,9 +1851,8 @@ mod tests {
             stage_dir: Some(stage.clone()),
             stage_dir_explicit: false,
             python: None,
-            save_answers: false,
-            reuse_answers: None,
             hosted: false,
+            now: before_expiry(),
         };
         let valid_runner = StubRunner::new(v_head.clone(), ReplayAction::WriteValid);
 
@@ -1925,6 +1967,26 @@ mod tests {
         );
         assert!(!out.join("odaq.json").exists());
         assert!(!out.join("odaq.sha256").exists());
+
+        // 9. The same command reuses the saved answers once the stage and the pin have them.
+        let last_flag = || {
+            let record = valid_runner.record.lock().unwrap();
+            record.replay_args.last().unwrap().last().unwrap().clone()
+        };
+        assert_eq!(last_flag(), "--save-answers");
+        let pin = candidate::sha256_hex(b"answers");
+        fs::write(stage.join("mcgill-answers.json"), b"answers").unwrap();
+        fs::write(stage.join("mcgill-answers.sha256"), format!("{pin}  mcgill-answers.json
+")).unwrap();
+        let runs = || valid_runner.record.lock().unwrap().replay_args.len();
+        let before = runs();
+        let (_, msg) =
+            run_release_with(&cfg, &verifier, &root.0, "linux", &pins, &valid_runner).unwrap_err();
+        assert!(msg.contains("no reviewed SHA-256"), "{msg}");
+        assert_eq!(runs(), before);
+        let reviewed = Pins { answers_sha256: Some(&pin), ..pins };
+        run_release_with(&cfg, &verifier, &root.0, "linux", &reviewed, &valid_runner).unwrap_err();
+        assert_eq!((runs(), last_flag()), (before + 1, OsString::from(&pin)));
     }
 
     #[test]
@@ -2009,9 +2071,8 @@ mod tests {
                 stage_dir: None,
                 stage_dir_explicit: false,
                 python: None,
-                save_answers: false,
-                reuse_answers: None,
                 hosted: false,
+                now: before_expiry(),
             };
             let run = Prepared {
                 work: &work,
@@ -2019,6 +2080,7 @@ mod tests {
                 verified: &verified,
                 python: Path::new("python"),
                 stage: &stage,
+                answers: &Answers::Fresh,
                 acquired_hub_revision: None,
                 verifier_sha: &verifier_sha,
                 observer_sha: candidate::PINNED_OBSERVER_SHA,
@@ -2047,12 +2109,12 @@ mod tests {
             stage_dir: Some(PathBuf::from("/data/stage")),
             stage_dir_explicit: true,
             python: Some(PathBuf::from("/data/env/bin/python")),
-            save_answers: false,
-            reuse_answers: Some("e".repeat(64)),
             hosted: false,
+            now: before_expiry(),
         };
         let args = build_replay_args(
             &cfg,
+            &Answers::Reuse("e".repeat(64)),
             Path::new("/data/stage"),
             1.25,
             3.5,
@@ -2168,6 +2230,8 @@ mod tests {
         fs::create_dir_all(&out).unwrap();
         let verified = write_test_candidate(&cand, candidate::CANDIDATE_VERSION);
         let pin = "b".repeat(64);
+        let stage = root.0.join("stage");
+        fs::create_dir(&stage).unwrap();
 
         let base: HashMap<&str, String> = [
             ("CANDIDATE_DIR", cand.display().to_string()),
@@ -2176,15 +2240,15 @@ mod tests {
         .into_iter()
         .collect();
 
-        // Positive control: outside GitHub Actions, save/reuse env vars resolve cleanly
-        // and build_replay_command succeeds with GITHUB_ACTIONS stripped.
-        let mut local_save = base.clone();
-        local_save.insert("ODAQ_SAVE_ANSWERS", "true".to_owned());
-        let local_cfg = resolve_config(|k| local_save.get(k).cloned(), &root.0).unwrap();
-        assert!(local_cfg.save_answers);
+        // Positive control: outside GitHub Actions we save by default, and
+        // build_replay_command succeeds with GITHUB_ACTIONS stripped.
+        let local_cfg = resolve_config(|k| base.get(k).cloned(), &root.0).unwrap();
         assert!(!local_cfg.hosted);
+        let choose = |hosted| choose_answers(Some(&stage), None, hosted, before_expiry());
+        assert_eq!(choose(false), Ok(Answers::Save));
         let local_args = build_replay_args(
             &local_cfg,
+            &Answers::Save,
             &root.0.join("stage"),
             0.1,
             0.2,
@@ -2263,8 +2327,11 @@ mod tests {
         hosted_fresh.insert("GITHUB_ACTIONS", "true".to_owned());
         let hosted_cfg = resolve_config(|k| hosted_fresh.get(k).cloned(), &root.0).unwrap();
         assert!(hosted_cfg.hosted);
+        // On GitHub Actions the default changes to saving nothing.
+        assert_eq!(choose(true), Ok(Answers::Fresh));
         let hosted_args = build_replay_args(
             &hosted_cfg,
+            &Answers::Fresh,
             &root.0.join("stage"),
             0.1,
             0.2,
@@ -2299,9 +2366,9 @@ mod tests {
             );
         }
 
-        // Direct run_release_with guard rejects hosted save/reuse before touching checkouts.
-        let mut bad_hosted_cfg = local_cfg.clone();
-        bad_hosted_cfg.hosted = true;
+        // Saved answers in the stage stop a hosted run before it touches the checkouts.
+        fs::write(stage.join(candidate::ANSWERS_FILE), b"{}").unwrap();
+        let bad_hosted_cfg = Config { stage_dir: Some(stage), ..hosted_cfg };
         let runner = StubRunner::new("1".repeat(40), ReplayAction::WriteNothing);
         let (code, msg) = run_release_with(
             &bad_hosted_cfg,
@@ -2314,6 +2381,100 @@ mod tests {
         .unwrap_err();
         assert_eq!(code, BLOCKED);
         assert!(msg.contains("GITHUB_ACTIONS"), "{msg}");
+    }
+
+    #[test]
+    fn saved_answers_are_reused_only_when_file_sidecar_and_pin_agree() {
+        let root = TempDir::new("choose-answers");
+        let (answers, sidecar) = (root.0.join("mcgill-answers.json"), root.0.join("mcgill-answers.sha256"));
+        let bytes = br#"{"rows":[1,2,3]}"#;
+        let pin = candidate::sha256_hex(bytes);
+        let line = format!("{pin}  mcgill-answers.json\n");
+        let choose = |pin: Option<&str>, seconds| {
+            let now = before_expiry() + Duration::from_secs(seconds);
+            choose_answers(Some(&root.0), pin, false, now)
+        };
+        // Without a file we save, until the approval to keep one ends.
+        assert_eq!(choose(Some(&pin), 0), Ok(Answers::Save));
+        assert_eq!(choose(Some(&pin), 1), Ok(Answers::Fresh));
+        assert_eq!(choose_answers(None, None, false, before_expiry()), Ok(Answers::Save));
+
+        let refused = |pin: Option<&str>, seconds, part: &str| {
+            let (_, message) = choose(pin, seconds).unwrap_err();
+            assert!(message.contains(part), "{message}");
+        };
+        fs::write(&answers, bytes).unwrap();
+        refused(Some(&pin), 0, "missing pinned mcgill-answers.sha256");
+        fs::write(&sidecar, &line).unwrap();
+        assert_eq!(choose(Some(&pin), 0), Ok(Answers::Reuse(pin.clone())));
+        refused(Some(&pin), 1, "2027-03-16");
+        refused(None, 0, "no reviewed SHA-256");
+        // The pair beside each other agree here, but not with the reviewed pin.
+        refused(Some(&"0".repeat(64)), 0, "mcgill-answers.sha256 SHA-256 mismatch");
+        fs::write(&sidecar, line.replacen(&pin, &"0".repeat(64), 1)).unwrap();
+        refused(Some(&pin), 0, "mcgill-answers.sha256 SHA-256 mismatch");
+        fs::write(&sidecar, &line).unwrap();
+        fs::write(&answers, br#"{"rows":[1,2,4]}"#).unwrap();
+        refused(Some(&pin), 0, "mcgill-answers.json SHA-256 mismatch");
+        fs::remove_file(&answers).unwrap();
+        refused(Some(&pin), 0, "missing pinned mcgill-answers.json");
+        #[cfg(unix)]
+        {
+            fs::write(root.0.join("copy"), bytes).unwrap();
+            std::os::unix::fs::symlink("copy", &answers).unwrap();
+            refused(Some(&pin), 0, "regular file");
+        }
+    }
+
+    /// The pin and the passing fresh receipt of the run that saved those answers.
+    fn check_retained(dir: &Path, pin: Option<&str>) -> std::result::Result<(), String> {
+        let Some(pin) = pin else {
+            return if dir.exists() { Err("a receipt without a pin".into()) } else { Ok(()) };
+        };
+        let (_, receipt) = receipt::verify_release_receipt_files(
+            &dir.join("odaq.json"),
+            Some(&dir.join("odaq.sha256")),
+        )
+        .map_err(|e| e.to_string())?;
+        let mcgill = &receipt["mcgill"];
+        if mcgill["provenance"] != "fresh"
+            || mcgill["answers_sha256"] != pin
+            || receipt["candidate"]["mode"] != "public"
+        {
+            return Err("not the fresh public run that saved the pinned answers".into());
+        }
+        Ok(())
+    }
+
+    // This fails when a new observer pin makes the reader refuse the retained receipt. Then
+    // torch2fmodel cannot use it as the earlier fresh run, and we need a new full run.
+    #[test]
+    fn the_answers_pin_comes_with_a_fresh_receipt_that_the_reader_accepts() {
+        let committed = Path::new(env!("CARGO_MANIFEST_DIR")).join("results/mcgill-answers");
+        check_retained(&committed, PINNED_ANSWERS_SHA256).unwrap();
+
+        let root = TempDir::new("retained");
+        let verified = write_test_candidate(&root.0.join("cand"), candidate::CANDIDATE_VERSION);
+        let pin = "a".repeat(64);
+        let fresh = |sha: Option<&String>| receipt::McgillProvenance::Fresh { answers_sha256: sha.cloned() };
+        let reused = receipt::McgillProvenance::Reused {
+            answers_sha256: pin.clone(),
+            answers_cpu_model: "Another CPU".into(),
+        };
+        for (name, mcgill, accepted) in [
+            ("right", fresh(Some(&pin)), true),
+            ("other", fresh(Some(&"b".repeat(64))), false),
+            ("unsaved", fresh(None), false),
+            ("reused", reused, false),
+        ] {
+            let dir = root.0.join(name);
+            fs::create_dir(&dir).unwrap();
+            let doc = make_valid_receipt(&verified, &"3".repeat(40), 32, &mcgill);
+            receipt::write_release_receipt(&doc, &dir.join("odaq.json"), &dir.join("odaq.sha256")).unwrap();
+            assert_eq!(check_retained(&dir, Some(&pin)).is_ok(), accepted, "{name}");
+            assert!(check_retained(&dir, None).is_err(), "{name}");
+        }
+        assert!(check_retained(&root.0.join("missing"), Some(&pin)).is_err());
     }
 
     #[cfg(unix)]
@@ -2404,9 +2565,8 @@ mod tests {
             stage_dir: Some(PathBuf::from("./rel-stage")),
             stage_dir_explicit: true,
             python: Some(PathBuf::from("./rel-python")),
-            save_answers: false,
-            reuse_answers: None,
             hosted: false,
+            now: before_expiry(),
         };
         let pins = Pins {
             build_commit: &v_head,
@@ -2416,6 +2576,7 @@ mod tests {
             mcgill_sha256: &mcgill_sha,
             collection_sha256: "",
             prepare_sha256: "",
+            answers_sha256: None,
         };
         let runner = StubRunner::new(v_head.clone(), ReplayAction::WriteNothing);
         let _ = run_release_with(&raw_rel_cfg, &verifier, &caller, "linux", &pins, &runner);
@@ -2474,6 +2635,7 @@ mod tests {
             mcgill_sha256: &mcgill_sha,
             collection_sha256: &collection_sha,
             prepare_sha256: &prepare_sha,
+            answers_sha256: None,
         };
 
         let make_cfg = |stage: Option<PathBuf>, explicit: bool| Config {
@@ -2487,9 +2649,8 @@ mod tests {
             stage_dir: stage,
             stage_dir_explicit: explicit,
             python: None,
-            save_answers: false,
-            reuse_answers: None,
             hosted: false,
+            now: before_expiry(),
         };
 
         let missing_dir = root.0.join("does-not-exist");
@@ -2580,10 +2741,8 @@ mod tests {
     fn staged_verification_and_atomic_publication_leaves_out_dir_clean_on_failure_and_publishes_cleanly_on_success() {
         let root = TempDir::new("atomic-publish");
         let cand = root.0.join("cand");
-        let stage = root.0.join("stage");
         let staged = root.0.join("staged");
         let out = root.0.join("out");
-        fs::create_dir_all(&stage).unwrap();
         fs::create_dir_all(&staged).unwrap();
         fs::create_dir_all(&out).unwrap();
 
@@ -2598,7 +2757,7 @@ mod tests {
             &verifier_sha,
             32,
             &receipt::McgillProvenance::Fresh {
-                answers_sha256: Some(answer_sha),
+                answers_sha256: Some(answer_sha.clone()),
             },
         );
         let staged_json = staged.join("odaq.json");
@@ -2617,16 +2776,15 @@ mod tests {
             stage_dir: None,
             stage_dir_explicit: false,
             python: None,
-            save_answers: true,
-            reuse_answers: None,
             hosted: false,
+            now: before_expiry(),
         };
 
         // 1. Identity mismatch fails before touching OUT_DIR.
         let (code, _) = verify_and_publish_outputs(
             &staged_json,
             &staged_sha,
-            &stage,
+            &Answers::Save,
             Some(source::DEFAULT_HUB_REVISION),
             &cfg,
             &"9".repeat(40),
@@ -2637,11 +2795,29 @@ mod tests {
         assert_eq!(code, FAIL);
         assert_eq!(fs::read_dir(&out).unwrap().count(), 0);
 
+        // A receipt that says something else about the answers fails too.
+        for wrong in [Answers::Fresh, Answers::Reuse(answer_sha.clone())] {
+            let (code, msg) = verify_and_publish_outputs(
+                &staged_json,
+                &staged_sha,
+                &wrong,
+                Some(source::DEFAULT_HUB_REVISION),
+                &cfg,
+                &verifier_sha,
+                observer_sha,
+                &verified,
+            )
+            .unwrap_err();
+            assert_eq!(code, FAIL);
+            assert!(msg.contains("disagrees about the McGill answers"), "{msg}");
+            assert_eq!(fs::read_dir(&out).unwrap().count(), 0);
+        }
+
         // 2. Missing saved mcgill-answers.json fails before publishing odaq.json or odaq.sha256.
         let (code, msg) = verify_and_publish_outputs(
             &staged_json,
             &staged_sha,
-            &stage,
+            &Answers::Save,
             Some(source::DEFAULT_HUB_REVISION),
             &cfg,
             &verifier_sha,
@@ -2654,11 +2830,11 @@ mod tests {
         assert_eq!(fs::read_dir(&out).unwrap().count(), 0);
 
         // 3. Corrupted saved mcgill-answers.json fails before publishing anything to OUT_DIR.
-        fs::write(stage.join("mcgill-answers.json"), b"corrupted").unwrap();
+        fs::write(staged.join("mcgill-answers.json"), b"corrupted").unwrap();
         let (code, msg) = verify_and_publish_outputs(
             &staged_json,
             &staged_sha,
-            &stage,
+            &Answers::Save,
             Some(source::DEFAULT_HUB_REVISION),
             &cfg,
             &verifier_sha,
@@ -2671,13 +2847,13 @@ mod tests {
         assert_eq!(fs::read_dir(&out).unwrap().count(), 0);
 
         // 4. Pre-existing odaq.sha256 in OUT_DIR blocks publication and leaves sentinel untouched.
-        fs::write(stage.join("mcgill-answers.json"), answer_bytes).unwrap();
+        fs::write(staged.join("mcgill-answers.json"), answer_bytes).unwrap();
         let pre_sha = out.join("odaq.sha256");
         fs::write(&pre_sha, b"sentinel").unwrap();
         let (code, _) = verify_and_publish_outputs(
             &staged_json,
             &staged_sha,
-            &stage,
+            &Answers::Save,
             Some(source::DEFAULT_HUB_REVISION),
             &cfg,
             &verifier_sha,
@@ -2701,7 +2877,7 @@ mod tests {
         let (code, msg) = verify_and_publish_outputs(
             &staged_json,
             &staged_sha,
-            &stage,
+            &Answers::Save,
             Some(source::DEFAULT_HUB_REVISION),
             &cfg,
             &verifier_sha,
@@ -2720,7 +2896,7 @@ mod tests {
         let published_digest = verify_and_publish_outputs(
             &staged_json,
             &staged_sha,
-            &stage,
+            &Answers::Save,
             Some(source::DEFAULT_HUB_REVISION),
             &cfg,
             &verifier_sha,
@@ -2734,7 +2910,11 @@ mod tests {
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
         names.sort();
-        assert_eq!(names, vec!["mcgill-answers.json", "odaq.json", "odaq.sha256"]);
+        assert_eq!(names, ["mcgill-answers.json", "mcgill-answers.sha256", "odaq.json", "odaq.sha256"]);
+        assert_eq!(
+            fs::read_to_string(out.join("mcgill-answers.sha256")).unwrap(),
+            format!("{answer_sha}  mcgill-answers.json\n")
+        );
         assert_eq!(fs::read(out.join("mcgill-answers.json")).unwrap(), answer_bytes);
         #[cfg(unix)]
         assert_eq!(
@@ -2774,7 +2954,7 @@ mod tests {
             let reused_digest = verify_and_publish_outputs(
                 &staged_json,
                 &staged_sha,
-                &stage,
+                &Answers::Save,
                 None,
                 &reused,
                 &verifier_sha,
@@ -2783,6 +2963,9 @@ mod tests {
             )
             .unwrap();
             assert_eq!(reused_digest, staged_digest);
+            // The devbox job stages its own data, so the answers must reach the output there too.
+            let kept = fs::read(reused.out_dir.join("mcgill-answers.json")).unwrap();
+            assert_eq!(kept, answer_bytes);
             let (_, output) = receipt::verify_release_receipt_files(
                 &reused.out_dir.join("odaq.json"),
                 Some(&reused.out_dir.join("odaq.sha256")),
@@ -2796,7 +2979,7 @@ mod tests {
         let (code, _) = verify_and_publish_outputs(
             &staged_json,
             &staged_sha,
-            &stage,
+            &Answers::Save,
             Some(source::DEFAULT_HUB_REVISION),
             &cfg,
             &verifier_sha,

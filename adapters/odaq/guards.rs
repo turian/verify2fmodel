@@ -2,7 +2,9 @@
 //! Octave invocation wrapper, and subprocess RLIMIT_AS + wall-clock timeout guards
 //! for live ODAQ replay (<https://github.com/turian/verify2fmodel/issues/328>).
 
-use std::collections::HashMap;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, HashMap};
 use std::env;
 use std::ffi::{OsStr, OsString};
 use std::fs;
@@ -692,6 +694,59 @@ pub fn execute_octave_guard(
     }
 }
 
+/// What McGill's numbers depend on beyond its source and the recordings: the arguments and
+/// environment that every Octave run gets, and the SHA-256 of each numerical library that
+/// Octave loads. We bind saved answers to these.
+pub fn octave_numerics() -> Result<Value, &'static str> {
+    let shim = OctaveShimDir::prepare()?.ok_or("Octave is not installed")?;
+    let expression = "fft(rand(8)) * rand(8) \\ rand(8, 1); disp(fileread('/proc/self/maps'));";
+    let args = ["--quiet", "--no-gui", "--norc", "--eval", expression].map(String::from);
+    let output = execute_octave_guard(
+        shim.real_octave(),
+        &args,
+        OCTAVE_RLIMIT_AS_BYTES,
+        OCTAVE_INVOCATION_TIMEOUT,
+    )?;
+    if !output.status.success() {
+        return Err("Octave could not list its libraries");
+    }
+    let maps = String::from_utf8(output.stdout).map_err(|_| "Octave library list")?;
+    let script = ["--quiet", "--no-gui", "--norc", "--path", "SHIMS", "trace.m"].map(String::from);
+    Ok(json!({
+        "arguments": build_octave_pinned_args(&script)?,
+        "environment": PINNED_RUNTIME_ENV.into_iter().collect::<BTreeMap<_, _>>(),
+        "libraries": library_digests(&maps)?,
+    }))
+}
+
+/// The SHA-256 of each numerical library in a `/proc/PID/maps` listing, by file name.
+fn library_digests(maps: &str) -> Result<BTreeMap<String, String>, &'static str> {
+    // Every Octave loads one of each of these. LAPACK can be part of the BLAS library.
+    const NEEDED: [&str; 5] = ["liboctave", "liboctinterp", "libfftw3", "blas", "libm.so"];
+    let mut paths = BTreeMap::new();
+    for path in maps.lines().filter_map(|line| line.split_whitespace().nth(5)) {
+        let name = Path::new(path).file_name().and_then(OsStr::to_str).unwrap_or("");
+        if (name.contains(".so") && NEEDED.iter().any(|part| name.contains(part)))
+            || name.contains("lapack")
+        {
+            let known = paths.entry(name.to_owned()).or_insert(path);
+            if *known != path {
+                return Err("two Octave libraries have one name");
+            }
+        }
+    }
+    if !NEEDED.iter().all(|part| paths.keys().any(|name| name.contains(part))) {
+        return Err("Octave did not load the expected numerical libraries");
+    }
+    paths
+        .into_iter()
+        .map(|(name, path)| {
+            let bytes = fs::read(path).map_err(|_| "unreadable Octave library")?;
+            Ok((name, format!("{:x}", Sha256::digest(bytes))))
+        })
+        .collect()
+}
+
 /// Dispatch entrypoint for `replay_odaq` when invoked as the `octave` PATH shim
 /// (via symlink `argv[0]` basename `"octave"`) or explicitly with `--octave-guard`.
 pub fn maybe_run_octave_guard(argv0: Option<&OsStr>, raw_args: &[OsString]) -> Option<ExitCode> {
@@ -770,6 +825,52 @@ mod tests {
         ] {
             check_glibc_tunables_fma(Some(harmless)).unwrap();
         }
+    }
+
+    #[test]
+    fn every_numerical_library_is_named_with_its_digest() {
+        let root = env::temp_dir().join(format!("odaq-libraries-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let names = [
+            "liboctave.so.12.0.0",
+            "liboctinterp.so.13.0.0",
+            "libfftw3.so.3.6.10",
+            "libblas.so.3",
+            "liblapack.so.3",
+            "libopenblasp-r0.3.29.so",
+            "libm.so.6",
+        ];
+        let line = |name: &str| {
+            let path = root.join(name);
+            fs::write(&path, name).unwrap();
+            // The kernel lists each library once per segment.
+            format!("7f00-7f01 r-xp 00000000 fe:01 42   {}\n", path.display()).repeat(2)
+        };
+        let maps: String = names.iter().map(|name| line(name)).collect();
+        let other = line("libcurl.so.4") + "7f00-7f01 rw-p 00000000 00:00 0 [heap]\n7f00-7f01 rw-p 0 0 0\n";
+        let found = library_digests(&(maps.clone() + &other)).unwrap();
+        assert_eq!(found.len(), names.len());
+        for name in names {
+            assert_eq!(found[name], format!("{:x}", Sha256::digest(name)), "{name}");
+        }
+        // A changed file changes only its own digest.
+        fs::write(root.join("libm.so.6"), "patched").unwrap();
+        let patched = library_digests(&maps).unwrap();
+        let changed: Vec<_> = names.into_iter().filter(|n| patched[*n] != found[*n]).collect();
+        assert_eq!(changed, ["libm.so.6"]);
+        for missing in ["liboctave", "liboctinterp", "libfftw3", "blas", "libm.so"] {
+            let fewer: String = maps
+                .lines()
+                .filter(|l| !l.contains(missing))
+                .map(|l| format!("{l}\n"))
+                .collect();
+            assert!(library_digests(&fewer).is_err(), "{missing}");
+        }
+        fs::create_dir(root.join("other")).unwrap();
+        assert!(library_digests(&(maps.clone() + &line("other/libm.so.6"))).is_err());
+        fs::remove_file(root.join("libblas.so.3")).unwrap();
+        assert!(library_digests(&maps).is_err());
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
