@@ -46,7 +46,7 @@ macro_rules! archived {
     };
 }
 
-const ARCHIVED: [(&str, &str); 7] = [
+const ARCHIVED: [(&str, &str); 8] = [
     archived!("0.9.2"),
     archived!("0.9.3"),
     archived!("0.9.4"),
@@ -54,6 +54,7 @@ const ARCHIVED: [(&str, &str); 7] = [
     archived!("0.9.6"),
     archived!("0.9.7"),
     archived!("0.9.8"),
+    archived!("0.9.9"),
 ];
 const CONDITIONS: [(&str, u64); 6] = [
     ("DE", 70),
@@ -122,9 +123,8 @@ const MARKERS: [&str; 41] = [
 
 /// Index of the first release recorded under the current product pin.
 const SEEDS: usize = 3;
-/// Index of the first release recorded under the current observer pin too. None is, because
-/// we raised that pin again after recording 0.9.8.
-const CURRENT: usize = ARCHIVED.len();
+/// Index of the first release recorded under the current observer pin too.
+const CURRENT: usize = 7;
 
 /// The reader takes receipts for its own pins only, so it refuses releases
 /// 0.9.2 to 0.9.8. The rule must give the same verdict on each. With the observer pin
