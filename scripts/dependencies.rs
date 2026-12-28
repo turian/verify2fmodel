@@ -6,7 +6,12 @@ use std::io::Write;
 use std::path::Path;
 use std::process::{Command, ExitCode, Stdio};
 use std::{env, fs};
-use verify2fmodel::json::parse_unique_value;
+
+mod dependency_rules;
+mod verifier;
+
+use dependency_rules::candidate_ref;
+use verifier::json::parse_unique_value;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 type Package = (&'static str, String, String);
@@ -109,55 +114,6 @@ fn full_commit(reference: &str) -> bool {
             .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-// A called workflow may check out the candidate its caller names. We accept that only
-// where torch2fmodel is the caller and must name one, no other event can supply it, and
-// the same job runs the `bundle` reader for torch2fmodel. That reader refuses a
-// `source_sha` other than the full commit of the calling run.
-fn candidate_ref(step: &Value, job: &Value, on: &Value) -> bool {
-    const PRODUCT: &str = "github.repository == 'turian/torch2fmodel'";
-    // The two workflows run the reader from different directories.
-    const BUNDLE: [&str; 2] = [
-        r#"cd "$RUNNER_TEMP/replay" && "$GITHUB_WORKSPACE/verifier/target/debug/bundle""#,
-        "$GITHUB_WORKSPACE/target/debug/bundle",
-    ];
-    let source = &on["workflow_call"]["inputs"]["source_sha"];
-    let dispatched = on["workflow_dispatch"]["inputs"]
-        .as_object()
-        .is_some_and(|inputs| inputs.keys().any(|k| k.eq_ignore_ascii_case("source_sha")));
-    if source["required"] != true
-        || source.get("default").is_some()
-        || dispatched
-        || step["with"]["repository"] != "turian/torch2fmodel"
-    {
-        return false;
-    }
-    let bundled = job["steps"].as_array().is_some_and(|steps| {
-        steps.iter().any(|step| {
-            step["if"] == PRODUCT
-                && step.get("continue-on-error").is_none()
-                && step["env"]["CANDIDATE"] == "${{ toJSON(inputs) }}"
-                && step["run"]
-                    .as_str()
-                    .is_some_and(|run| BUNDLE.contains(&run))
-        })
-    });
-    let Some(reference) = step["with"]["ref"].as_str() else {
-        return false;
-    };
-    // Any other caller skips the reader, so it must skip this checkout or get our commit.
-    bundled
-        && if reference == "${{ inputs.source_sha }}" {
-            step["if"] == PRODUCT
-        } else {
-            reference
-                .strip_prefix("${{ ")
-                .and_then(|s| s.strip_prefix(PRODUCT))
-                .and_then(|s| s.strip_prefix(" && inputs.source_sha || '"))
-                .and_then(|s| s.strip_suffix("' }}"))
-                .is_some_and(full_commit)
-        }
-}
-
 fn check_policy(text: &str, expected: &Coverage) -> Result<()> {
     let config = yaml(text)?;
     let mut actual = Coverage::new();
@@ -231,7 +187,8 @@ fn is_lower_hex64(value: &str) -> bool {
 }
 
 fn parse_matrix_key(expr: &str) -> Option<&str> {
-    let inner = expr.strip_prefix("${{")?.strip_suffix("}}")?.trim();
+    let inner = expr.strip_prefix("${{")?.strip_suffix("}}")?;
+    let inner = inner.trim_matches(|c: char| c.is_ascii_whitespace());
     let key = inner.strip_prefix("matrix.")?;
     let mut bytes = key.bytes();
     let first = bytes.next()?;
@@ -606,7 +563,7 @@ impl Inventory {
                 .unwrap_or_default();
             if spec.contains("==") {
                 let (name, version) = pinned(spec)?;
-                self.pypi(&name.to_lowercase(), public_version(version)?)?;
+                self.pypi(name, public_version(version)?)?;
             }
         }
         Ok(())
@@ -1049,6 +1006,8 @@ fn github_get(url: &str, token: Option<&str>) -> Result<(Value, Option<String>)>
         "30",
         "--proto",
         "=https",
+        "--proto-redir",
+        "=https",
         "-H",
         "Accept: application/vnd.github+json",
         url,
@@ -1104,6 +1063,8 @@ fn request(url: &str, body: &[u8]) -> Result<Vec<u8>> {
         "30",
         "--proto",
         "=https",
+        "--proto-redir",
+        "=https",
         "-H",
         "Content-Type: application/json",
         "--data-binary",
@@ -1153,17 +1114,38 @@ fn report(rows: &[Package], response: &[u8]) -> Result<Value> {
     Ok(json!({"versions": rows.len(), "matches": findings}))
 }
 
-fn audit(mut inv: Inventory) -> Result<ExitCode> {
-    let token = github_token();
+fn audit_queries(
+    mut inv: Inventory,
+    followed: &[&str],
+    tags: impl Fn(&str) -> Result<Value>,
+) -> Result<(Vec<Package>, Vec<Value>)> {
     for (repo, sha) in inv.actions {
-        let tags = fetch_tags(&repo, |url| github_get(url, token.as_deref()))?;
-        let version = release(&tags, &sha).map_err(|e| format!("{repo}: {e}"))?;
+        if followed.contains(&repo.as_str()) {
+            inv.packages.insert(("Git commit", repo, sha));
+            continue;
+        }
+        let version = release(&tags(&repo)?, &sha).map_err(|e| format!("{repo}: {e}"))?;
         inv.packages.insert(("GitHub Actions", repo, version));
     }
     let rows: Vec<_> = inv.packages.into_iter().collect();
-    let queries: Vec<_> = rows.iter().map(|(ecosystem, name, version)| {
-        json!({"package": {"ecosystem": ecosystem, "name": name}, "version": version})
-    }).collect();
+    let queries = rows
+        .iter()
+        .map(|(ecosystem, name, version)| {
+            if *ecosystem == "Git commit" {
+                json!({"commit": version})
+            } else {
+                json!({"package": {"ecosystem": ecosystem, "name": name}, "version": version})
+            }
+        })
+        .collect();
+    Ok((rows, queries))
+}
+
+fn audit(inv: Inventory) -> Result<ExitCode> {
+    let token = github_token();
+    let (rows, queries) = audit_queries(inv, dependency_rules::FOLLOWED_BY_COMMIT, |repo| {
+        fetch_tags(repo, |url| github_get(url, token.as_deref()))
+    })?;
     let body = serde_json::to_vec(&json!({"queries": queries}))?;
     eprintln!("OSV request SHA-256: {:x}", Sha256::digest(&body));
     let response = request("https://api.osv.dev/v1/querybatch", &body)?;
@@ -1208,6 +1190,24 @@ mod tests {
         "bf65ac1a0af10f92c522d91ac096c7c0a39657647b155577e7836c2cbbb4526c";
     const UV_CHECKSUM_B: &str =
         "e419bf07533bdbf48795fc793601c834dd79db57a8c49ce8e25cfe3a8639958d";
+
+    #[test]
+    fn a_followed_action_uses_its_exact_commit_in_osv() {
+        let inventory = || {
+            let mut inv = Inventory::default();
+            inv.actions.insert("org/followed".into(), SHA.into());
+            inv
+        };
+        let (rows, queries) =
+            audit_queries(inventory(), &["org/followed"], |_| panic!("unexpected tag lookup")).unwrap();
+        assert_eq!(rows, vec![("Git commit", "org/followed".into(), SHA.into())]);
+        assert_eq!(queries, vec![json!({"commit": SHA})]);
+        // Any other action needs a release.
+        assert!(audit_queries(inventory(), &["org/other"], |_| Ok(json!([]))).is_err());
+        let tags = json!([{"name": "v1.2.3", "commit": {"sha": SHA}}]);
+        let (rows, _) = audit_queries(inventory(), &[], |_| Ok(tags.clone())).unwrap();
+        assert_eq!(rows, vec![("GitHub Actions", "org/followed".into(), "1.2.3".into())]);
+    }
 
     #[test]
     fn pull_requests_test_the_merge_commit() {
@@ -1323,85 +1323,6 @@ mod tests {
             let error = Inventory::default().workflow(&planted).unwrap_err();
             assert!(error.to_string().contains("full commit"), "{planted}");
         }
-    }
-
-    #[test]
-    fn only_a_called_workflow_checks_out_the_named_candidate() {
-        const CALLED: &str = include_str!("../.github/workflows/verify-candidate.yml");
-        const ODAQ: &str = include_str!("../.github/workflows/odaq.yml");
-        const INPUT: &str = "source_sha: {type: string, required: true}";
-        let refused = |good: &str, from: &str, to: &str| {
-            assert!(good.contains(from), "nothing to plant: {from}");
-            let error = Inventory::default()
-                .workflow(&good.replacen(from, to, 1))
-                .unwrap_err();
-            assert!(error.to_string().contains("full commit"), "{from} -> {to}");
-        };
-        for good in [CALLED, ODAQ] {
-            Inventory::default().workflow(good).unwrap();
-            refused(good, INPUT, "source_sha: {type: string}");
-            refused(good, INPUT, "source_sha: {type: string, required: false}");
-            refused(
-                good,
-                INPUT,
-                "source_sha: {type: string, required: true, default: main}",
-            );
-            refused(good, "CANDIDATE: ${{ toJSON(inputs) }}", "CANDIDATE: '{}'");
-            refused(good, "target/debug/bundle\"\n", "target/debug/other\"\n");
-        }
-        refused(CALLED, "run: cd \"$RUNNER_TEMP/replay\" && ", "run: echo ");
-        refused(
-            ODAQ,
-            "run: \"$GITHUB_WORKSPACE/target/debug/bundle",
-            "run: \"echo $GITHUB_WORKSPACE/target/debug/bundle",
-        );
-        // Only here is the command a plain YAML scalar that can take a suffix.
-        refused(CALLED, "target/debug/bundle\"\n", "target/debug/bundle\" || true\n");
-        for input in ["source_sha", "Source_SHA"] {
-            refused(
-                ODAQ,
-                "  workflow_dispatch:\n    inputs:\n",
-                &format!(
-                    "  workflow_dispatch:\n    inputs:\n      {input}: {{type: string, default: main}}\n"
-                ),
-            );
-        }
-        const GUARD: &str = "github.repository == 'turian/torch2fmodel' && ";
-        let start = CALLED
-            .find(&format!("${{{{ {GUARD}inputs.source_sha || '"))
-            .unwrap();
-        let fallback = CALLED[start..].lines().next().unwrap();
-        // Without the guard, any caller could name a branch and skip the reader.
-        let unguarded = fallback.replace(GUARD, "");
-        let other_caller = fallback.replace("torch2fmodel", "other");
-        let branch = format!("${{{{ {GUARD}inputs.source_sha || 'main' }}}}");
-        let moving = format!("${{{{ {GUARD}inputs.source_sha || github.ref }}}}");
-        for bad in [
-            unguarded.as_str(),
-            &other_caller,
-            &branch,
-            &moving,
-            "${{ inputs.source_sha }}",
-            "${{ inputs.ref }}",
-        ] {
-            refused(CALLED, fallback, bad);
-        }
-        // The same holds when `workflow_call` is the only event.
-        let mut called_only = yaml(CALLED).unwrap();
-        called_only["on"]
-            .as_object_mut()
-            .unwrap()
-            .retain(|event, _| event == "workflow_call");
-        let called_only = serde_json::to_string(&called_only).unwrap();
-        Inventory::default().workflow(&called_only).unwrap();
-        for bad in [unguarded.as_str(), "${{ inputs.source_sha }}"] {
-            refused(&called_only, fallback, bad);
-        }
-        let conditional = "        if: *candidate\n        uses: actions/checkout@";
-        refused(ODAQ, conditional, "        uses: actions/checkout@");
-        refused(ODAQ, conditional, "        if: always()\n        uses: actions/checkout@");
-        let product = "repository: turian/torch2fmodel\n          ref: ${{ inputs.";
-        refused(ODAQ, product, &product.replace("torch2fmodel", "other"));
     }
 
     #[test]
@@ -1618,6 +1539,10 @@ mod tests {
             "a-b==1.3\n-r other.txt",
             "a-b==1.3 b-c>=2.0",
             "a-b==1.3 @ https://example.com/a.whl",
+            "good==1.0\ng @ https://example.com/g.whl",
+            "good==1.0\nhttps://example.com/g.whl",
+            "good==1.0\n./g",
+            "good==1.0\n-e ../g",
         ] {
             assert!(Inventory::default().requirements(bad).is_err(), "{bad}");
         }
@@ -1669,6 +1594,10 @@ mod tests {
             "uv run --with-requirements requirements.txt tool",
             "uv run --with-requirements=requirements.txt tool",
             "uv run --with-editable . tool",
+            "uv run --with git+https://example.com/r tool",
+            "uv run --with=https://example.com/g.whl tool",
+            "uv run --with ./g tool",
+            "uv run -w ../g tool",
         ] {
             let wf = format!("jobs:\n  c:\n    steps:\n      - run: {bad_run}");
             assert!(Inventory::default().workflow(&wf).is_err(), "{bad_run}");
@@ -1710,6 +1639,12 @@ mod tests {
             inv.workflow(&composite.replace(SHA, &"a".repeat(40)))
                 .is_err()
         );
+        // GitHub ignores the case of an action's owner and name.
+        let other_case = composite
+            .replace("actions/checkout", "Actions/Checkout")
+            .replace(SHA, &"b".repeat(40));
+        let error = inv.workflow(&other_case).unwrap_err().to_string();
+        assert!(error.contains("conflicting pins"), "{error}");
     }
 
     #[test]
@@ -1726,9 +1661,15 @@ mod tests {
                 .unwrap(),
             None
         );
-        assert!(
-            next_link("Link: <https://evil.example/tags?page=2>; rel=\"next\"").is_err()
-        );
+        for bad_link in [
+            "Link: <https://evil.example/tags?page=2>; rel=\"next\"",
+            "Link: <https://api.github.com.evil.example/tags?page=2>; rel=\"next\"",
+            "Link: https://api.github.com/repositories/1/tags?page=2; rel=\"next\"",
+        ] {
+            assert!(next_link(bad_link).is_err(), "{bad_link}");
+        }
+        assert!(split_http_response(b"not-http").is_err());
+        assert!(split_http_response(b"HTTP/2 200\r\nno-body-separator").is_err());
 
         let page1 = "https://api.github.com/repos/org/act/tags?per_page=100";
         let page2 = "https://api.github.com/repositories/1/tags?per_page=100&page=2";
@@ -1769,6 +1710,13 @@ mod tests {
         assert!(
             fetch_tags("org/act", |url| Ok((json!([]), Some(url.to_owned())))).is_err()
         );
+        let mut page = 1;
+        let endless = fetch_tags("org/act", |_| {
+            page += 1;
+            let next = format!("https://api.github.com/repositories/1/tags?page={page}");
+            Ok((json!([]), Some(next)))
+        });
+        assert!(endless.is_err());
 
         assert_eq!(
             auth_config("ghs_valid_123").unwrap(),
@@ -1826,6 +1774,10 @@ mod tests {
         let repeated = br#"{"results":[{},{}],"results":[{},{}]}"#;
         let err = super::report(&rows, repeated).unwrap_err().to_string();
         assert!(err.contains("duplicate JSON key"), "{err}");
+        // A plain parser keeps the last list and loses the advisory.
+        let repeated = r#"{"results":[{}, {"vulns":[{"id":"OSV-1"}],"vulns":[]}]}"#;
+        assert_eq!(serde_json::from_str::<Value>(repeated).unwrap(), clean);
+        assert!(super::report(&rows, repeated.as_bytes()).is_err());
     }
 
     #[test]
@@ -1883,6 +1835,8 @@ mod tests {
             format!("'{padded}'"),
             "'${{ env.UV_CHECKSUM }}'".to_owned(),
             "'${{ matrix.uv_checksum }}'".to_owned(),
+            "'${{ matrix.uv_checksum }} extra'".to_owned(),
+            "'${{ matrix.1bad }}'".to_owned(),
         ] {
             let wf = format!(
                 "jobs:\n  build:\n    steps:\n      - uses: astral-sh/setup-uv@{SHA}\n        with:\n          version: '0.13.10'\n          checksum: {bad_yaml}\n"
@@ -1960,6 +1914,32 @@ mod tests {
             .to_string();
         assert!(err.contains("matrix.uv_checksum"), "{err}");
 
+        let covered = |checksum: &str| {
+            top_level_with_uncovered_include.replace(
+                "          - os: macos-latest\n",
+                &format!("          - os: macos-latest\n            uv_checksum: '{checksum}'\n"),
+            )
+        };
+        Inventory::default().workflow(&covered(UV_CHECKSUM_B)).unwrap();
+        let err = Inventory::default()
+            .workflow(&covered(&UV_CHECKSUM_B.to_uppercase()))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("value in matrix.include"), "{err}");
+
+        // One excluded pair leaves the other row with the same bad checksum.
+        let bad_axis = |exclude: &str| {
+            format!(
+                "jobs:\n  smoke:\n    strategy:\n      matrix:\n        os: [ubuntu-latest, macos-latest]\n        uv_checksum: ['{UV_CHECKSUM_A}', bad]\n        exclude:\n          - {exclude}\n    steps:\n      - uses: astral-sh/setup-uv@{SHA}\n        with:\n          version: '0.13.10'\n          checksum: ${{{{ matrix.uv_checksum }}}}\n"
+            )
+        };
+        Inventory::default().workflow(&bad_axis("{uv_checksum: bad}")).unwrap();
+        let err = Inventory::default()
+            .workflow(&bad_axis("{os: macos-latest, uv_checksum: bad}"))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("value for every matrix row"), "{err}");
+
         // Axis matrix covered via include (or exclude) passes; uncovered fails.
         let axis_covered = format!(
             r#"jobs:
@@ -2000,6 +1980,11 @@ mod tests {
 "#
         );
         Inventory::default().workflow(&axis_excluded).unwrap();
+        let doc = yaml(&axis_excluded).unwrap();
+        let (rows, _) = resolve_matrix_rows(&doc["jobs"]["smoke"]).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["os"], "ubuntu-latest");
+        assert_eq!(rows[0]["uv_checksum"], UV_CHECKSUM_A);
 
         let mut pins = Inventory::default();
         pins.workflow(&axis_covered).unwrap();
