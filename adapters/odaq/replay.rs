@@ -475,11 +475,10 @@ fn candidate_command(
     Ok(piped(cmd))
 }
 
-/// The McGill driver. `-S` leaves out site-packages, where the wheel is installed. `copy`
-/// holds the only files that it can read from our checkouts.
+/// The McGill driver. `-S` leaves out site-packages, where the wheel is installed.
 fn original_command(
     python: &Path,
-    copy: &Path,
+    copy: &driver::PrivateCopy,
     octave_shim: Option<&guards::OctaveShimDir>,
 ) -> Command {
     let [program, args @ ..] = limited();
@@ -487,8 +486,8 @@ fn original_command(
     cmd.args(args)
         .arg(python)
         .args(["-I", "-S"])
-        .arg(copy.join(driver::SCRIPT))
-        .arg(copy);
+        .arg(copy.path().join(driver::SCRIPT))
+        .arg(copy.path());
     if let Some(shim) = octave_shim {
         cmd.env("PATH", shim.prepended_path())
             .env(guards::REAL_OCTAVE_ENV, shim.real_octave());
@@ -520,7 +519,7 @@ impl Observers {
         let original = stage
             .map(|_| {
                 let shim = guards::OctaveShimDir::prepare()?.ok_or("Octave is not installed")?;
-                let copy = shim.dir().join("torch2fmodel");
+                let into = shim.dir().join("torch2fmodel");
                 let data = env::var_os("DEVBOX_DATA_DIR").ok_or("missing McGill data root")?;
                 let from = driver::Sources {
                     product,
@@ -528,7 +527,7 @@ impl Observers {
                     reader: Path::new("reader.py"),
                     archive: &Path::new(&data).join("extras/mcgill.tar.gz"),
                 };
-                driver::copy(&copy, &from, &receipt::MCGILL_FILES)?;
+                let copy = driver::copy(&into, &from, &receipt::MCGILL_FILES)?;
                 Observer::spawn(original_command(&python, &copy, Some(&shim)), Some(shim))
             })
             .transpose()?;
@@ -1825,7 +1824,13 @@ impl ReceiptPins<'_> {
                 return Err(format!("expected {field} mismatch").into());
             }
         }
-        Ok(if complete { "MATCHED ALL PINS" } else { "VALID RECEIPT" })
+        Ok(if self.saved_answers {
+            "VALID SAVED-ANSWERS RECEIPT"
+        } else if complete {
+            "MATCHED ALL PINS"
+        } else {
+            "VALID RECEIPT"
+        })
     }
 
     /// The receipt and all five pins can come from one author. Say whether a record that
@@ -2040,9 +2045,24 @@ mod tests {
     #[test]
     fn observer_commands_set_every_numeric_pin() {
         let [python, product, wheel] = ["env/bin/python", "product", "wheel"].map(Path::new);
+        // Any Git checkout will do, because this copy holds none of the files.
+        let checkout = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let from = driver::Sources {
+            product: checkout,
+            observers: checkout,
+            reader: checkout,
+            archive: checkout,
+        };
+        let into = env::temp_dir().join(format!("odaq-commands-{}", std::process::id()));
+        fs::create_dir(&into).unwrap();
+        let original = original_command(python, &driver::copy(&into, &from, &[]).unwrap(), None);
+        fs::remove_dir_all(&into).unwrap();
+        // The script and the only directory that it gets are the private copy.
+        let args: Vec<_> = original.get_args().map(Path::new).collect();
+        assert!(args.ends_with(&[&into.join(driver::SCRIPT), &into]), "{args:?}");
         for cmd in [
             candidate_command(python, product, wheel, &sandbox::Mounts::default()).unwrap(),
-            original_command(python, product, None),
+            original,
         ] {
             // The command's own settings, so that an inherited variable cannot hide a gap.
             for (key, value) in guards::PINNED_RUNTIME_ENV {

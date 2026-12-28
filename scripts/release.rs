@@ -1511,6 +1511,53 @@ mod tests {
         }
     }
 
+    /// The passing fresh receipt of the run that saved the pinned McGill answers. A test of
+    /// `odaq_release` reads all of it whenever a set is pinned.
+    const SAVED_ANSWERS_RECEIPT: &str = "results/mcgill-answers/odaq.json";
+
+    /// A release ran all 194 McGill pairs, or it reused the answers of that earlier run.
+    fn mcgill_answers_are_backed(mcgill: &Value, earlier: Option<&Value>) -> bool {
+        let is = |row: &Value, provenance: &str, fresh: u64, reused: u64| {
+            row["provenance"] == provenance
+                && row["fresh_pairs"] == fresh
+                && row["reused_pairs"] == reused
+        };
+        is(mcgill, "fresh", 194, 0)
+            || is(mcgill, "reused", 4, 190)
+                && earlier.is_some_and(|earlier| {
+                    is(earlier, "fresh", 194, 0)
+                        && ["answers_sha256", "answers_cpu_model", "files_sha256"]
+                            .iter()
+                            .all(|key| !mcgill[*key].is_null() && mcgill[*key] == earlier[*key])
+                })
+    }
+
+    #[test]
+    fn a_recorded_release_reuses_only_the_answers_of_the_retained_receipt() {
+        let fresh = json!({
+            "provenance": "fresh", "fresh_pairs": 194, "reused_pairs": 0,
+            "answers_sha256": "a", "answers_cpu_model": "Saved CPU", "files_sha256": {"trace.m": "b"},
+        });
+        let mut reused = fresh.clone();
+        reused["provenance"] = json!("reused");
+        reused["fresh_pairs"] = json!(4);
+        reused["reused_pairs"] = json!(190);
+        assert!(mcgill_answers_are_backed(&fresh, None));
+        assert!(mcgill_answers_are_backed(&reused, Some(&fresh)));
+        assert!(!mcgill_answers_are_backed(&reused, None));
+        assert!(!mcgill_answers_are_backed(&reused, Some(&reused)));
+        for key in fresh.as_object().unwrap().keys() {
+            for value in [Value::Null, json!("other")] {
+                let mut changed = reused.clone();
+                changed[key] = value.clone();
+                assert!(!mcgill_answers_are_backed(&changed, Some(&fresh)), "{key}");
+                let mut changed = fresh.clone();
+                changed[key] = value;
+                assert!(!mcgill_answers_are_backed(&reused, Some(&changed)), "earlier {key}");
+            }
+        }
+    }
+
     #[test]
     fn records_describe_the_same_candidate() {
         check_candidate("0.9.0");
@@ -2071,9 +2118,10 @@ mod tests {
             assert_eq!(study["observer_sha"], replay["observer_sha"]);
             assert_eq!(study["historical_product_sha"], historical);
             assert_eq!(study["source_sha"], manifest["source_sha"]);
-            assert_eq!(study["mcgill"]["provenance"], "fresh");
-            assert_eq!(study["mcgill"]["fresh_pairs"], 194);
-            assert_eq!(study["mcgill"]["reused_pairs"], 0);
+            let earlier = fs::read(SAVED_ANSWERS_RECEIPT).ok();
+            let earlier = earlier.map(|bytes| serde_json::from_slice::<Value>(&bytes).unwrap());
+            let earlier = earlier.as_ref().map(|receipt| &receipt["mcgill"]);
+            assert!(mcgill_answers_are_backed(&study["mcgill"], earlier), "{version}");
             assert_eq!(study["mcgill"]["archive_sha256"], ODAQ_INPUTS[2]);
             assert_eq!(study["odaq_source"]["manifest_sha256"], ODAQ_INPUTS[0]);
             assert_eq!(

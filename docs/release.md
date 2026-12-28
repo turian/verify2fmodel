@@ -487,8 +487,9 @@ target/debug/replay_odaq --verify-receipt results/mcgill-answers/odaq.json \
 This accepts a fresh public run from another observer or product commit, if its
 [McGill files](../adapters/odaq/README.md#what-the-saved-answers-depend-on) are the ones we use
 now. **A new observer commit therefore needs no new full run unless one of those files
-changed.** The refusal names the file. Without the option, the reader still requires the
-pinned commits, as it must for a release's own receipt.
+changed.** The refusal names the file. The reader then prints `VALID SAVED-ANSWERS RECEIPT`,
+whatever other pins we give. Without the option, it still requires the pinned commits, as it
+must for a release's own receipt.
 
 Standalone `make odaq-release` has completed end to end on a 32-vCPU Ubuntu
 24.04 Modal worker for `torch2fmodel 0.9.4` in `1,790.95 s`, with

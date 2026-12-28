@@ -148,6 +148,39 @@ fn shorter_lane_ignores_batch_padding() {
     assert_eq!(gates[1]["detected"], json!([false]));
 }
 
+/// A made-up binding with every part that a saved set must name.
+fn complete_source() -> Value {
+    let sha = "a".repeat(64);
+    let libraries = [
+        "liboctave.so.11",
+        "liboctinterp.so.12",
+        "libfftw3.so.3",
+        "libopenblasp-r0.3.29.so",
+        "libm.so.6",
+        "libsndfile.so.1",
+        "audioread.oct",
+        "fftw.oct",
+    ];
+    json!({
+        "schema": 2,
+        "files": receipt::mcgill_files(),
+        "manifest": sha,
+        "inventory": sha,
+        "runtime": {
+            "python": "3.13.5",
+            "ffmpeg": "ffmpeg version 6.1.1",
+            "octave": "GNU Octave, version 9.4.0",
+            "workers": 32,
+            "thread_limits": {"OMP_NUM_THREADS": "1", "MKL_NUM_THREADS": "1"},
+        },
+        "octave": {
+            "arguments": ["--norc"],
+            "environment": {"LANG": "C.UTF-8", "HOME": "/nonexistent"},
+            "libraries": libraries.map(|name| (name, sha.as_str())).into_iter().collect::<HashMap<_, _>>(),
+        },
+    })
+}
+
 #[test]
 fn private_answers_reuse_only_mcgill_and_keep_every_trial() {
     use crate::checks::{replay_plan, tests::fixture};
@@ -182,10 +215,36 @@ fn private_answers_reuse_only_mcgill_and_keep_every_trial() {
     let dir = std::env::temp_dir().join(format!("odaq-private-{}", std::process::id()));
     fs::create_dir(&dir).unwrap();
     let file = dir.join("mcgill-answers.json");
-    let source = json!({"runtime": {"python": "3.13.5"}, "octave": {"libraries": {
-        "libm.so.6": "a", "libopenblasp-r0.3.29.so": "b"
-    }}});
+    let source = complete_source();
     answers::preflight(&dir, &answers::Mode::Save, before_expiry()).unwrap();
+    // Answers that do not say what they depend on are never saved.
+    for part in [
+        "/files",
+        "/files/reader.py",
+        "/manifest",
+        "/inventory",
+        "/runtime/python",
+        "/runtime/ffmpeg",
+        "/runtime/octave",
+        "/runtime/workers",
+        "/runtime/thread_limits",
+        "/octave",
+        "/octave/arguments",
+        "/octave/environment",
+        "/octave/libraries",
+        "/octave/libraries/libm.so.6",
+    ] {
+        for gap in [Value::Null, json!(""), json!({})] {
+            let mut incomplete = source.clone();
+            *incomplete.pointer_mut(part).unwrap() = gap;
+            let error = answers::save(&dir, &incomplete, &cold, CPU).unwrap_err().to_string();
+            assert!(error.contains("would not say which"), "{part}: {error}");
+        }
+    }
+    let mut incomplete = source.clone();
+    incomplete["octave"]["libraries"].as_object_mut().unwrap().remove("libsndfile.so.1").unwrap();
+    assert!(answers::save(&dir, &incomplete, &cold, CPU).is_err());
+    assert!(!file.exists());
     cold.get_mut(&identity(&rows[0])).unwrap()["unneeded"] = json!("discarded");
     let pin = answers::save(&dir, &source, &cold, CPU).unwrap();
     assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o600);
@@ -209,7 +268,10 @@ fn private_answers_reuse_only_mcgill_and_keep_every_trial() {
         message.contains("answers: octave/libraries/libm.so.6. To run all 194 pairs fresh"),
         "{message}"
     );
-    patched["octave"]["libraries"] = json!({"libm.so.6": "a", "libopenblasp-r0.3.30.so": "c"});
+    let libraries = patched["octave"]["libraries"].as_object_mut().unwrap();
+    libraries.insert("libm.so.6".into(), json!("a".repeat(64)));
+    libraries.remove("libopenblasp-r0.3.29.so").unwrap();
+    libraries.insert("libopenblasp-r0.3.30.so".into(), json!("c".repeat(64)));
     let message = refusal(&pin, &patched);
     for name in ["libopenblasp-r0.3.29.so", "libopenblasp-r0.3.30.so"] {
         assert!(message.contains(name), "{message}");
@@ -228,6 +290,17 @@ fn private_answers_reuse_only_mcgill_and_keep_every_trial() {
         original_summary(&rows, &warm, &actual, "warm", Some(&cpu)).unwrap(),
         summary
     );
+    // Every saved field of a control counts, not only the score.
+    let control = fresh[&identity(&pilot[0])].clone();
+    let saved = answers::load(&dir, &pin, &source, &rows).unwrap();
+    answers::check_pilot(&saved, &fresh, CPU).unwrap();
+    let fields = ["bounds", "warmup", "stored", "reads", "detected", "adb_b", "clipped"];
+    for field in fields {
+        let mut other = fresh.clone();
+        other.get_mut(&identity(&pilot[0])).unwrap()[field] = json!("changed");
+        assert_ne!(control[field], "changed", "{field}");
+        assert!(answers::check_pilot(&saved, &other, CPU).is_err(), "{field}");
+    }
     fresh.get_mut(&identity(&rows[0])).unwrap()["raw"] = json!(102.0_f64.next_up());
     // A wrong control stops the run and says whether the CPU can explain it.
     for (cpu, reason) in [
@@ -240,7 +313,7 @@ fn private_answers_reuse_only_mcgill_and_keep_every_trial() {
         })
         .unwrap_err()
         .to_string();
-        for part in [reason, "The Octave libraries are the same", "out of stage/"] {
+        for part in [reason, "The Octave libraries that we list are the same", "out of stage/"] {
             assert!(error.contains(part), "{error}");
         }
     }
@@ -371,7 +444,7 @@ fn hosted_comparison_requires_both_full_passes_and_never_reads_or_saves_files() 
 #[test]
 fn memory_trial_requires_exact_rows_even_below_tolerance() {
     let (pairs, expected, mut actual) = checks::tests::fixture();
-    let source = json!({"runtime":"pinned"});
+    let source = complete_source();
     let summarize = |refs: &Expected, observations: &Actual| {
         let cpu = cpu_summary(&pairs, observations, true).unwrap();
         original_summary(&pairs, refs, observations, "comparison", Some(&cpu)).unwrap()
@@ -1301,6 +1374,10 @@ fn verify_receipt_subcommand_accepts_valid_and_rejects_tampered() {
         assert_eq!(maybe_verify_receipt(&duplicate), Some(ExitCode::from(2)));
     }
     assert_eq!(label(&args), "MATCHED ALL PINS");
+    // It does not check a release's own observer commit, so its answer has a name of its own.
+    args.push("--saved-answers".into());
+    assert_eq!(label(&args), "VALID SAVED-ANSWERS RECEIPT");
+    args.pop();
 
     // The option for the receipt behind saved answers accepts another observer commit. It
     // refuses a run that saved no answers, and the plain reader refuses the other commit.
@@ -1679,7 +1756,9 @@ fn only_the_reviewed_mcgill_files_run() {
     let mut copy = |files: &[(&str, &str)]| {
         runs += 1;
         let into = root.join(format!("copy-{runs}"));
-        driver::copy(&into, &from, files).map(|()| into).map_err(|e| e.to_string())
+        driver::copy(&into, &from, files)
+            .map(|copy| copy.path().to_owned())
+            .map_err(|e| e.to_string())
     };
     let git = |dir: &Path, args: &[&str]| {
         let output = Command::new("git").current_dir(dir).args(args).output().unwrap();
@@ -1726,21 +1805,21 @@ fn only_the_reviewed_mcgill_files_run() {
 #[test]
 fn saved_answers_name_what_changed() {
     let files = receipt::mcgill_files();
-    let runtime = json!({
-        "torch": "2.13.0+cpu",
-        "observer_revision": "a".repeat(40),
-        "mcgill_archive_sha256": PINNED_MCGILL,
-        "python": "3.13.5",
-        "octave": "GNU Octave, version 9.4.0",
-        "ffmpeg": "ffmpeg version 6.1.1",
-        "workers": 32,
-    });
-    let octave = json!({"libraries": {"libm.so.6": "a"}});
+    let Value::Object(mut complete) = complete_source() else { unreachable!() };
+    let (mut runtime, octave) = (complete["runtime"].take(), complete["octave"].take());
+    runtime["torch"] = json!("2.13.0+cpu");
+    runtime["observer_revision"] = json!("a".repeat(40));
+    runtime["mcgill_archive_sha256"] = json!(PINNED_MCGILL);
+    let (manifest, other) = ("a".repeat(64), "b".repeat(64));
+    let manifest = manifest.as_str();
     let (pairs, expected, _) = checks::tests::fixture();
     let bind = |files: &Value, runtime: &Value, octave: &Value, manifest: &str, pairs: &[Value]| {
         answers::source(files, manifest, runtime, octave, pairs).unwrap()
     };
-    let source = bind(&files, &runtime, &octave, "m", &pairs);
+    let source = bind(&files, &runtime, &octave, manifest, &pairs);
+    // The live run builds its binding here, before the trials.
+    assert!(answers::source(&files, "", &runtime, &octave, &pairs).is_err());
+    assert!(answers::source(&files, manifest, &runtime, &json!({}), &pairs).is_err());
     let dir = std::env::temp_dir().join(format!("odaq-answer-files-{}", std::process::id()));
     fs::create_dir(&dir).unwrap();
     let pin = answers::save(&dir, &source, &expected, CPU).unwrap();
@@ -1751,7 +1830,7 @@ fn saved_answers_name_what_changed() {
     let mut later = runtime.clone();
     later["torch"] = json!("2.15.0+cpu");
     later["observer_revision"] = json!("b".repeat(40));
-    assert_eq!(reuse(&bind(&files, &later, &octave, "m", &pairs)), Ok(()));
+    assert_eq!(reuse(&bind(&files, &later, &octave, manifest, &pairs)), Ok(()));
 
     let refused = |source: &Value, name: &str| {
         let message = reuse(source).unwrap_err();
@@ -1762,17 +1841,24 @@ fn saved_answers_name_what_changed() {
     for (name, _) in receipt::MCGILL_FILES {
         let mut changed = files.clone();
         changed[name] = json!("0".repeat(64));
-        refused(&bind(&changed, &runtime, &octave, "m", &pairs), &format!("files/{name}"));
+        refused(&bind(&changed, &runtime, &octave, manifest, &pairs), &format!("files/{name}"));
     }
     for field in ["python", "octave", "ffmpeg", "workers"] {
         let mut changed = runtime.clone();
         changed[field] = json!("changed");
-        refused(&bind(&files, &changed, &octave, "m", &pairs), &format!("runtime/{field}"));
+        refused(&bind(&files, &changed, &octave, manifest, &pairs), &format!("runtime/{field}"));
     }
-    let patched = json!({"libraries": {"libm.so.6": "b"}});
-    refused(&bind(&files, &runtime, &patched, "m", &pairs), "octave/libraries/libm.so.6");
-    refused(&bind(&files, &runtime, &octave, "other", &pairs), "manifest");
-    refused(&bind(&files, &runtime, &octave, "m", &pairs[1..]), "inventory");
+    let mut changed = runtime.clone();
+    changed["thread_limits"]["OMP_NUM_THREADS"] = json!("3");
+    let limited = bind(&files, &changed, &octave, manifest, &pairs);
+    refused(&limited, "runtime/thread_limits/OMP_NUM_THREADS");
+    for (at, value) in [("libraries/libm.so.6", other.as_str()), ("environment/LANG", "C")] {
+        let mut changed = octave.clone();
+        *changed.pointer_mut(&format!("/{at}")).unwrap() = json!(value);
+        refused(&bind(&files, &runtime, &changed, manifest, &pairs), &format!("octave/{at}"));
+    }
+    refused(&bind(&files, &runtime, &octave, &other, &pairs), "manifest");
+    refused(&bind(&files, &runtime, &octave, manifest, &pairs[1..]), "inventory");
 
     let path = dir.join("mcgill-answers.json");
     let mut claim: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
@@ -2476,7 +2562,7 @@ fn study_enforces_toctou_checkout_stability_and_writes_verified_release_receipt(
     );
     let receipt_out = root.join("odaq.json");
     let sha_out = root.join("odaq.sha256");
-    let args = Options {
+    let mut args = Options {
         product: product.clone(),
         candidate: Some(root.join("cand")),
         stage: stage.clone(),
@@ -2554,6 +2640,27 @@ fn study_enforces_toctou_checkout_stability_and_writes_verified_release_receipt(
         (total_s - (1.25 + 2.5 + replay_s)).abs() < 1e-4,
         "total_s={total_s}, replay_s={replay_s}"
     );
+
+    // A run that saves answers writes the file that its receipt names, beside the receipt.
+    let (rows_saved, expected_saved) = build_study_fixture(true);
+    let saving = fake_study_observer(
+        None,
+        rows_saved,
+        expected_saved,
+        candidate::PINNED_HISTORICAL_PRODUCT_SHA.to_owned(),
+        PINNED_MCGILL.to_owned(),
+        || {},
+    );
+    let beside = root.join("saved");
+    fs::create_dir(&beside).unwrap();
+    args.answers = Some(answers::Mode::Save);
+    args.receipt_out = Some(beside.join("odaq.json"));
+    args.receipt_sha256_out = None;
+    pinned_env.answers_source_override = Some(complete_source());
+    study(&args, None, saving, &wheel_sha, Some(&cand), &pinned_env).unwrap();
+    let written = fs::read(beside.join("mcgill-answers.json")).unwrap();
+    let (_, saved_doc) = receipt::verify_release_receipt_files(&beside.join("odaq.json"), None).unwrap();
+    assert_eq!(saved_doc["mcgill"]["answers_sha256"], candidate::sha256_hex(&written));
 
     // 3. Pilot-only mode (extend=false, timing=false) exits early after pilot.
     let mut pilot_args = Options {
@@ -2717,7 +2824,7 @@ fn pass_and_run_orchestrate_compare_reuse_save_answers_and_wheel_only_modes() {
     compare_opts.compare = true;
     env.observers_root = observers;
     env.stage_pin = Some(small_pin);
-    env.answers_source_override = Some(json!({"schema": 1, "test": "compare"}));
+    env.answers_source_override = Some(complete_source());
     env.now = Some(before_expiry());
     let pass_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     env.start_observers = Some(Box::new({

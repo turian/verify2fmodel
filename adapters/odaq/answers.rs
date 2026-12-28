@@ -1,6 +1,7 @@
 //! A private, independently pinned set of McGill observations. Emits a release receipt only with explicit --receipt-out.
-use super::candidate::{ANSWERS_FILE as FILE, ANSWERS_SHA256_FILE, answers_expired};
-use super::{Actual, Expected, Result, identity, require};
+use super::candidate::{ANSWERS_FILE as FILE, ANSWERS_SHA256_FILE, answers_expired, is_lower_hex};
+use super::receipt::MCGILL_FILES;
+use super::{Actual, Expected, Result, guards, identity, require};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::fs;
@@ -42,12 +43,53 @@ pub fn preflight(dir: &Path, mode: &Mode, now: SystemTime) -> Result<()> {
             "McGill answers already exist or are inaccessible",
         ),
         Mode::Reuse(pin) => require(
-            file.is_ok_and(|m| m.is_file())
-                && pin.len() == 64
-                && pin.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')),
+            file.is_ok_and(|m| m.is_file()) && is_lower_hex(pin, 64),
             "expected private McGill answers and a trusted SHA-256",
         ),
     }
+}
+
+fn is_digest(value: &Value) -> bool {
+    value.as_str().is_some_and(|text| is_lower_hex(text, 64))
+}
+
+/// Refuse a binding with a gap. Two empty entries would be equal, and hide a change.
+fn check_complete(source: &Value) -> Result<()> {
+    let (files, runtime, octave) = (&source["files"], &source["runtime"], &source["octave"]);
+    let (named, libraries) = (files.as_object(), octave["libraries"].as_object());
+    let filled = |value: &Value| match value {
+        Value::Null => false,
+        Value::String(text) => !text.is_empty(),
+        Value::Array(items) => !items.is_empty(),
+        Value::Object(fields) => !fields.is_empty(),
+        _ => true,
+    };
+    for (complete, name) in [
+        (is_digest(&source["manifest"]), "stage manifest"),
+        (is_digest(&source["inventory"]), "pairs"),
+        (
+            named.is_some_and(|f| f.len() == MCGILL_FILES.len() && f.values().all(is_digest)),
+            "18 files",
+        ),
+        (
+            ["python", "ffmpeg", "octave", "workers", "thread_limits"]
+                .iter()
+                .all(|key| filled(&runtime[*key])),
+            "runtime",
+        ),
+        (filled(&octave["arguments"]) && filled(&octave["environment"]), "Octave settings"),
+        (
+            libraries.is_some_and(|l| {
+                guards::names_every_library(l.keys()) && l.values().all(is_digest)
+            }),
+            "Octave libraries",
+        ),
+    ] {
+        if !complete {
+            return Err(format!("the McGill answers would not say which {name} they need").into());
+        }
+    }
+    Ok(())
 }
 
 /// Everything that can change McGill's answers. `files` are the digests that `driver::copy`
@@ -66,10 +108,12 @@ pub fn source(
         recorded.remove(key);
     }
     // The wheel is the system under test. Recompute every scalar and batch result.
-    Ok(json!({
+    let source = json!({
         "schema": 2, "files": files, "manifest": manifest, "runtime": runtime, "octave": octave,
         "inventory": digest(&serde_json::to_vec(inventory)?),
-    }))
+    });
+    check_complete(&source)?;
+    Ok(source)
 }
 
 // Save only the decision and score fields the independent comparator consumes.
@@ -93,6 +137,7 @@ fn projection(row: &Value) -> Value {
 }
 
 fn encode(source: &Value, expected: &Expected, cpu_model: &str) -> Result<Vec<u8>> {
+    check_complete(source)?;
     require(expected.len() == 194, "incomplete McGill answers")?;
     let mut keys: Vec<_> = expected.keys().collect();
     keys.sort_unstable();
@@ -172,7 +217,7 @@ fn decode(bytes: &[u8], pin: &str, source: &Value, pairs: &[Value]) -> Result<Sa
 }
 
 /// Require each fresh control to equal its saved answer bit for bit. The bindings already
-/// match here, so a disagreement can come from the CPU but not from a library.
+/// match here, so a disagreement can come from the CPU but not from a library that we list.
 pub fn check_pilot(saved: &Saved, fresh: &Expected, cpu_model: &str) -> Result<()> {
     require(fresh.len() == 4, "incomplete fresh pilot")?;
     for (key, row) in fresh {
@@ -185,7 +230,7 @@ pub fn check_pilot(saved: &Saved, fresh: &Expected, cpu_model: &str) -> Result<(
             };
             return Err(format!(
                 "a fresh McGill control differs from its saved answer. {cpu}. \
-                 The Octave libraries are the same. {}",
+                 The Octave libraries that we list are the same. {}",
                 run_fresh()
             )
             .into());

@@ -295,7 +295,7 @@ and expiry before use. Delete the retained copy by March 16, 2027 at
 | --- | --- | --- |
 | Neither file | All 194 McGill pairs | `mcgill-answers.json` and `mcgill-answers.sha256` in the output directory, with owner-only access |
 | Both files, with the SHA-256 that [the runner](odaq_release.rs) names in `PINNED_ANSWERS_SHA256` | 4 fresh controls, then the 190 saved answers | Nothing new |
-| Anything else | We stop before any paid work | Nothing |
+| Anything else | No trial. If the stage has the pinned answers but no `manifest.json`, we first download the recordings and then stop | Nothing |
 
 We never save or reuse answers on GitHub Actions. From the expiry on we refuse the saved
 file, and a run without one no longer saves its answers.
@@ -331,15 +331,21 @@ value for everything else that we found can change them:
 - The stage manifest, which also names the FFmpeg that decoded the audio, and the ordered pairs.
 - The Python version, the worker count and the thread limits. We did not show that these
   have no effect, so we keep them.
-- The Octave version, its arguments and environment, and the SHA-256 of each numerical library
-  that it loads: its own two, FFTW, BLAS, LAPACK and the C mathematics library.
+- The Octave version, its arguments and its environment. Octave inherits nothing from the job.
+  It gets [the variables that we set](guards.rs) and the four `TRACE_` variables that name
+  each pair's files and mode.
+- The SHA-256 of each library that computes or reads audio for Octave: its own two, FFTW, BLAS,
+  LAPACK, the C mathematics library, `libsndfile`, and the `.oct` files that it has loaded.
+
+We save nothing if one of these is missing from the record.
 
 If we change one of the 18 files on purpose, we update its SHA-256 in the list, remove the
 answers pin with its receipt, and run all 194 pairs again.
 
 When one of these differs, we stop after the wheel check and before the trials, and name what
 changed. A library update on the worker appears by file name. We bind Octave's own `.m`
-scripts through its version alone.
+scripts through its version alone, and do not list the other libraries that it loads, such as
+the Fortran and C++ runtimes.
 
 **The processor is recorded, not required.** The receipt names the CPU model that computed
 the answers beside this run's. If a control differs, the message says whether the CPU model

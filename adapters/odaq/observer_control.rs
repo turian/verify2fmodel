@@ -37,8 +37,8 @@ fn mcgill_runs_from_its_listed_files(config: &Config, python: &Path, work: &Path
         reader: Path::new(driver::READER),
         archive: Path::new(driver::ARCHIVE),
     };
-    let copy = work.join("mcgill");
-    driver::copy(&copy, &from, &files)?;
+    let copy = driver::copy(&work.join("mcgill"), &from, &files)?;
+    let copy = copy.path();
     let prepare = || {
         Command::new(python)
             .args(["-I", "-S", "-B", "-c", PREPARE])

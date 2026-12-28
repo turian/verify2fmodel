@@ -5,7 +5,7 @@
 use super::Result;
 use super::candidate::sha256_hex;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// It writes each WAV pair, starts Octave and returns the parsed answers. It is the only file
@@ -21,8 +21,18 @@ pub struct Sources<'a> {
     pub archive: &'a Path,
 }
 
+/// The directory that `copy` filled. Nothing else makes one, so a caller that needs it cannot
+/// start McGill's process from a checkout.
+pub struct PrivateCopy(PathBuf);
+
+impl PrivateCopy {
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
 /// Require every file to have its reviewed SHA-256, and copy those from the checkouts.
-pub fn copy(into: &Path, from: &Sources, files: &[(&str, &str)]) -> Result<()> {
+pub fn copy(into: &Path, from: &Sources, files: &[(&str, &str)]) -> Result<PrivateCopy> {
     for (name, digest) in files {
         let path = match *name {
             READER => from.reader.to_owned(),
@@ -55,5 +65,5 @@ pub fn copy(into: &Path, from: &Sources, files: &[(&str, &str)]) -> Result<()> {
     }
     fs::write(into.join(".git"), format!("gitdir: {directory}"))
         .map_err(|_| "cannot copy the McGill files")?;
-    Ok(())
+    Ok(PrivateCopy(into.to_owned()))
 }
