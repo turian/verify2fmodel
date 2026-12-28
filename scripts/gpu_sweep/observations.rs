@@ -40,7 +40,6 @@ impl Index {
     }
 }
 
-/// Write the waveforms that our observer reads.
 /// The waveforms that a command writes, and the digest we pinned for them.
 pub(super) fn generated(command: &str) -> Option<(Vec<u8>, &'static str)> {
     (command == "gpu-sweep-inputs").then(|| (inputs::waves(), scores::INPUT))
@@ -235,6 +234,7 @@ pub(super) mod tests {
             ("/wheel_sha256", json!(RELEASED), "another wheel"),
             ("/schema", json!("v0"), "schema"),
             ("/torch", json!(""), "runtime identity"),
+            ("/torch", json!("\u{feff}"), "runtime identity"),
             ("/gpu/single", json!([]), "observation"),
             ("/cpu", Value::Null, "observation"),
         ] {

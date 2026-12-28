@@ -14,7 +14,7 @@ fn words(text: &str) -> Vec<String> {
     let mut spaced = String::new();
     for c in text.replace("\\\n", " ").replace("\\n", "\n").chars() {
         match c {
-            '\n' | ';' | '&' | '|' | '(' => spaced.push_str(" \n "),
+            '\n' | ';' | '&' | '|' | '(' | '`' => spaced.push_str(" \n "),
             c if c.is_whitespace() || "\"',)[]".contains(c) => spaced.push(' '),
             c => spaced.push(c),
         }
@@ -22,9 +22,15 @@ fn words(text: &str) -> Vec<String> {
     spaced.split(' ').filter(|word| !word.is_empty()).map(str::to_owned).collect()
 }
 
+/// Drop what make reads in front of a recipe's command, as in `@curl`.
+fn without_recipe_prefix(word: &str) -> &str {
+    word.trim_start_matches(['@', '-', '+'])
+}
+
 /// Whether a word runs curl, as in `/usr/bin/curl`. A URL may end in that name too.
 fn names_curl(word: &str) -> bool {
-    !word.contains("://") && word.rsplit(['/', '\\', '=', '`']).next() == Some("curl")
+    let word = without_recipe_prefix(word);
+    !word.contains("://") && word.rsplit(['/', '\\', '=']).next() == Some("curl")
 }
 
 /// Whether the words after `curl`, up to the next one, give up before two minutes.
@@ -52,9 +58,11 @@ fn gives_up_early(after: &[String]) -> bool {
 fn short_shell(text: &str) -> usize {
     let words = words(text);
     let runs = |at: usize| {
-        let start = words[..at].iter().rposition(|word| word == "\n").map_or(0, |end| end + 1);
+        // `run:` starts a command in a workflow step written on one line.
+        let start = words[..at].iter().rposition(|word| word == "\n" || word == "run:");
+        let start = start.map_or(0, |end| end + 1);
         let before = &words[start..at];
-        !before.iter().any(|word| word == "install") && !before.windows(2).any(|w| w == ["command", "-v"])
+        !before.iter().any(|word| word == "install") && !before.windows(2).any(|w| without_recipe_prefix(&w[0]) == "command" && w[1] == "-v")
     };
     (0..words.len())
         .filter(|&at| names_curl(&words[at]) && runs(at) && gives_up_early(&words[at + 1..]))
@@ -227,6 +235,13 @@ fn a_short_or_missing_retry_is_found_in_every_form() {
         format!("curl -O {LONG} {URL}\ncurl -O {URL}"),
         format!("apt-get install -y curl && curl -O {URL}"),
         format!("command -v curl\ncurl -O {URL}"),
+        format!("get:\n\t@curl -O {URL}"),
+        format!("get:\n\t-curl -O {URL}"),
+        format!("get:\n\t+curl -O {URL}"),
+        format!("get:\n\t@-curl -O {URL}"),
+        format!("get:\n\t@/usr/bin/curl -O --retry 2 {URL}"),
+        format!("pip install `curl -fsS {URL}`"),
+        format!("- {{name: install, run: curl -O {URL}}}"),
     ] {
         assert_eq!(short_retries(&command, Language::Shell), 1, "{command}");
     }
@@ -240,6 +255,8 @@ fn a_short_or_missing_retry_is_found_in_every_form() {
         "make # then curl -O x".to_owned(),
         "sudo apt-get install -y jq curl".to_owned(),
         "run: command -v curl >/dev/null || exit 2".to_owned(),
+        "get:\n\t@command -v curl >/dev/null || exit 2".to_owned(),
+        format!("get:\n\t@curl -O {LONG} {URL}"),
     ] {
         assert_eq!(short_retries(&command, Language::Shell), 0, "{command}");
     }

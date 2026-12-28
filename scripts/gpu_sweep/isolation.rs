@@ -285,6 +285,7 @@ mod tests {
             ("/cuda", json!("12.6")),
             ("/torchmetrics", json!("1.7.0")),
             ("/driver/1", json!("")),
+            ("/python", json!("\u{feff}")),
             ("/fixture_sha256", json!("")),
             ("/observations/6/mode", json!("eager")),
             ("/observations", json!([])),
