@@ -125,7 +125,7 @@ and check the sdist digest. Public qualification also requires the
 The [original 0.9.0 replay](https://github.com/turian/verify2fmodel/tree/ad8246a21c2c8f405012b760e1a99446313bfd60)
 predates the release tag.
 
-Before running a new release qualification (for example `0.9.8`), we land the
+Before running a new release qualification (for example `0.9.9`), we land the
 cross-repo prerequisites in three steps, strictly in order.
 
 1. **Observer compatibility in torch2fmodel.** We confirm that the pinned
@@ -152,9 +152,9 @@ cross-repo prerequisites in three steps, strictly in order.
    omit the old top-level alias. We check both the old and new drivers
    with [a synthetic build](../adapters/odaq/observer_control.rs).
    We reproduce both pinned 0.9.4 archive digests and reject the pair as
-   0.9.8. We export the [reviewed package snapshot](https://github.com/turian/torch2fmodel/tree/6c354bcdd09e8c8a1ef83daf3ca1d4702c1335d5)
+   0.9.9. We export the [reviewed package snapshot](https://github.com/turian/torch2fmodel/tree/f052c6feac5018e76b4a3404a97d079febea7084)
    with the split Torch requirements and GPU manifest. We change only the
-   project version, check both runtime file hashes and build a 0.9.8 test
+   project version, check both runtime file hashes and build a 0.9.9 test
    pair. We replay synthetic inputs through both drivers. This
    checks the handoff and the imports. It cannot qualify release files.
 2. **Candidate pin in verify2fmodel.** We update `CANDIDATE` in
@@ -170,14 +170,17 @@ cross-repo prerequisites in three steps, strictly in order.
    the outgoing candidate there. In
    [the synthetic build](../adapters/odaq/observer_control.rs) we pin a snapshot of the
    product and, in [odaq_release.rs](../adapters/odaq/odaq_release.rs), the digests of the
-   bumped `pyproject.toml` and `uv.lock`. If step 1 updated the observers, we pin the `observers`
+   bumped `pyproject.toml` and `uv.lock`. Neither file may then change in torch2fmodel before the
+   build. If step 1 updated the observers, we pin the `observers`
    checkout in both workflows to that reviewed torch2fmodel commit. We merge that
    reviewed PR to verify2fmodel `main` before bumping `Cargo.toml`,
    `lakefile.toml`, or `CITATION.cff`.
 3. **Product pin and qualification in torch2fmodel.** We pin both reusable
    workflow references in
    `torch2fmodel/.github/workflows/release-qualification.yml` to the reviewed
-   verify2fmodel `main` SHA from step 2. We rehearse without corpus data for a
+   verify2fmodel `main` SHA from step 2. `PINNED_OBSERVER_SHA` in its
+   `scripts/publish_candidate.py` moves to our `observers` pin in the same change, or the
+   publisher refuses the ODAQ receipt. We rehearse without corpus data for a
    [new archive handoff](https://github.com/turian/torch2fmodel/issues/276) and
    then run qualification on the bumped product candidate.
 
@@ -320,6 +323,10 @@ It replays detection, autograd and metric state with independent observer pins.
 Verifier CI uses the published 0.9.5 wheel as the positive control. We update
 the candidate version when preparing the paired release.
 
+The same job checks scores and metric copies inside `torch.func.functionalize` on the
+candidate. Verifier CI uses the published 0.9.8 wheel there, whose known failures the
+claims excuse by its digest, and refuses the same answers from a wheel with another digest.
+
 ## Reproduce the development-wheel research study
 
 To read an existing study, substitute its saved SHA, run and attempt in this
@@ -346,7 +353,7 @@ opt-in `odaq_source=zenodo`.
 
 On an approved 32-vCPU Linux worker outside GitHub Actions, we run
 `make odaq-release`. On devbox we admit it with
-`devbox run -workload octave -size 8xlarge -data-in DIR -data-out NEW_DIR turian/verify2fmodel@<sha> -- make odaq-release`
+`devbox run -provider hetzner -workload octave -cold -size 8xlarge -timeout 2h -data-in DIR -data-out NEW_DIR turian/verify2fmodel@<sha> -- make odaq-release`
 ([verify2fmodel#233](https://github.com/turian/verify2fmodel/issues/233)).
 The target does the following.
 
@@ -455,11 +462,13 @@ schema 2 receipt with the version in its directory name. It runs this reader on
 receipts made with the current observer and driver. The 0.9.7 receipt is the first
 that we record for a release. The 0.9.5 and 0.9.6 receipts used observer `1be924f9`.
 The 0.9.8 receipt uses the same observer. Its McGill comparison is fresh, because the
-0.9.7 run saved no answers. The 0.9.8 run saved none either.
+0.9.7 run saved no answers. The 0.9.8 run saved none either. The 0.9.9 candidate
+uses a later observer, `904aae7d`, so it needs a fresh McGill comparison too.
 
 With `--receipt-out`, `--save-answers` and `--reuse-answers <SHA256>` runs can
 emit a standalone `schema_version: 2` release receipt. `make odaq-release` does
-the same with `ODAQ_SAVE_ANSWERS=true` or `ODAQ_REUSE_ANSWERS=<SHA256>`. Without
+the same with `ODAQ_SAVE_ANSWERS=true` or `ODAQ_REUSE_ANSWERS=<SHA256>`. No archived
+receipt used either option, and devbox admits only `make odaq-release` without arguments. Without
 `--receipt-out`, those private noncommercial research modes emit no
 release receipt. Saved McGill answers remain reusable only while the runtime
 versions, `runtime.workers`, and pinned driver, checker, and observer digests
@@ -514,9 +523,9 @@ following directories and files.
   checkout has no loose references, we run `git branch qualification HEAD`
   in that checkout before staging it. This keeps `.git/refs` in the transfer.
   We check the transferred commit and require a clean working tree.
-- For 0.9.8 we copy `pyproject.toml` and `uv.lock` from the candidate
+- For 0.9.9 we copy `pyproject.toml` and `uv.lock` from the candidate
   commit into `candidate-runtime/`. Their digests bind the split requirements
-  and the 0.9.8 version. We obtain the CPython 3.13 Linux x86_64 CPU wheel from this lock
+  and the 0.9.9 version. We obtain the CPython 3.13 Linux x86_64 CPU wheel from this lock
   and verify its SHA-256 against `TORCH_SHA256` in the
   [runner](../adapters/odaq/odaq_release.rs). Its 191,815,667 bytes exceed
   the 128 MiB per-file transfer limit. We run
@@ -533,7 +542,7 @@ separate from a successful staging check.
 ### Hosted workflow
 
 We keep the hosted `odaq.yml` workflow for manual and research runs. Its
-`CANDIDATE_VERSION` is pinned to `0.9.8`. On Actions we save the run ID and
+`CANDIDATE_VERSION` is pinned to `0.9.9`. On Actions we save the run ID and
 attempt and export aggregates only.
 
 ```sh
