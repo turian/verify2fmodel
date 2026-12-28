@@ -44,7 +44,8 @@ const PINNED_COLLECTION_SHA256: &str =
 const PINNED_MCGILL_SHA256: &str = receipt::PINNED_MCGILL_SHA256;
 /// SHA-256 of the saved McGill answers that a release may reuse. The passing fresh receipt
 /// of the run that saved them is in results/mcgill-answers/. `None` refuses every saved file.
-const PINNED_ANSWERS_SHA256: Option<&str> = None;
+const PINNED_ANSWERS_SHA256: Option<&str> =
+    Some("805bc73720996aae6b89d0a04f617ca5a6402570d7b07bc044759de7442a1b27");
 /// Which saved answers we use depends on the stage alone, so we refuse these.
 const REMOVED_ENV: [&str; 4] = [
     "ODAQ_SAVE_ANSWERS",

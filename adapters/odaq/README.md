@@ -302,7 +302,8 @@ file, and a run without one no longer saves its answers.
 
 To adopt a set of answers, we review the passing fresh receipt of the run that saved them.
 We commit that receipt under `results/mcgill-answers/` and set the pin in the same pull
-request. A test requires both or neither. No set is pinned yet, so we refuse every saved file.
+request. A test requires both or neither. The pinned set comes from a run on the
+published 0.9.9 archives.
 
 We always recompute both CPU paths of the wheel for all 210 trials. Four fresh McGill
 controls must equal their saved answers bit for bit before we use the other 190. We also
