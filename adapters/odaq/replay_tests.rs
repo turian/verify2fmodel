@@ -1672,7 +1672,8 @@ fn answers_revision_and_source_bind_clean_checkouts_and_archive_digests() {
         "workers": 32,
     });
     let inventory = vec![json!({"id": "DE_0"})];
-    let bind = |runtime: &Value, manifest: &str, inventory: &[Value]| {
+    let octave = json!({"libraries": {"libm.so.6": "a"}});
+    let bind_octave = |octave: &Value, runtime: &Value, manifest: &str, inventory: &[Value]| {
         answers::source(
             &product,
             &observers,
@@ -1680,9 +1681,13 @@ fn answers_revision_and_source_bind_clean_checkouts_and_archive_digests() {
             &reader_path,
             manifest,
             runtime,
+            octave,
             inventory,
         )
         .unwrap()
+    };
+    let bind = |runtime: &Value, manifest: &str, inventory: &[Value]| {
+        bind_octave(&octave, runtime, manifest, inventory)
     };
     let src = bind(&runtime, "manifest-sha", &inventory);
     assert_eq!(src["schema"], 2);
@@ -1702,6 +1707,8 @@ fn answers_revision_and_source_bind_clean_checkouts_and_archive_digests() {
         assert_ne!(bind(&changed, "manifest-sha", &inventory), src, "{field}");
     }
     assert_ne!(bind(&runtime, "other", &inventory), src);
+    let patched = json!({"libraries": {"libm.so.6": "b"}});
+    assert_ne!(bind_octave(&patched, &runtime, "manifest-sha", &inventory), src);
     assert_ne!(bind(&runtime, "manifest-sha", &[json!({"id": "DE_1"})]), src);
     for file in [observers.join(ORIGINAL_OBSERVER), reader_path.clone()] {
         let original = fs::read(&file).unwrap();
@@ -1718,7 +1725,7 @@ fn answers_revision_and_source_bind_clean_checkouts_and_archive_digests() {
 
     // Missing data root, wrong archive digest, wrong observer_revision, missing reader.
     assert_eq!(
-        answers::source(&product, &observers, None, &reader_path, "m", &runtime, &inventory)
+        answers::source(&product, &observers, None, &reader_path, "m", &runtime, &octave, &inventory)
             .unwrap_err()
             .to_string(),
         "missing McGill data root"
@@ -1733,6 +1740,7 @@ fn answers_revision_and_source_bind_clean_checkouts_and_archive_digests() {
             &reader_path,
             "m",
             &bad_archive,
+            &octave,
             &inventory
         )
         .unwrap_err()
@@ -1749,6 +1757,7 @@ fn answers_revision_and_source_bind_clean_checkouts_and_archive_digests() {
             &reader_path,
             "m",
             &bad_rev,
+            &octave,
             &inventory
         )
         .unwrap_err()
@@ -1763,6 +1772,7 @@ fn answers_revision_and_source_bind_clean_checkouts_and_archive_digests() {
             &root.join("missing.py"),
             "m",
             &runtime,
+            &octave,
             &inventory
         )
         .unwrap_err()

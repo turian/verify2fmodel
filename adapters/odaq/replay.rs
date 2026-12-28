@@ -1440,17 +1440,16 @@ impl ReplayEnv {
         if let Some(ref src) = self.answers_source_override {
             return Ok(src.clone());
         }
-        let mut source = answers::source(
+        answers::source(
             product,
             &self.observers_root,
             self.data_dir.as_deref(),
             &self.reader_path,
             pin,
             runtime,
+            &guards::octave_numerics()?,
             inventory,
-        )?;
-        source["octave"] = guards::octave_numerics()?;
-        Ok(source)
+        )
     }
 
     fn observe_provenance(&self, product: &Path) -> Result<(String, String)> {

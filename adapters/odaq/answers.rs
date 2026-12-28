@@ -80,6 +80,7 @@ pub fn source(
     reader: &Path,
     manifest: &str,
     runtime: &Value,
+    octave: &Value,
     inventory: &[Value],
 ) -> Result<Value> {
     let hash = |file: &Path| {
@@ -101,7 +102,7 @@ pub fn source(
     runtime.as_object_mut().ok_or("runtime provenance")?.remove("torch");
     // The wheel is the system under test. Recompute every scalar and batch result.
     Ok(json!({
-        "schema": 2, "manifest":manifest, "runtime": runtime,
+        "schema": 2, "manifest":manifest, "runtime": runtime, "octave": octave,
         "inventory": digest(&serde_json::to_vec(inventory)?),
         "reader": hash(reader)?,
         "observer_script": hash(&observers.join(super::ORIGINAL_OBSERVER))?,
