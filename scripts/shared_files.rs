@@ -3,14 +3,16 @@
 //! The two repositories hold the same `scripts/shared-files.txt`, one `SHA-256  path` line
 //! per shared file. A change to one of these files fails the test below until the manifest
 //! changes too, and the message says to make the same change in the other repository. What
-//! differs between the two belongs in `scripts/product.rs` and `scripts/verifier.rs`.
+//! differs between the two belongs in `scripts/product.rs`, `scripts/verifier.rs`,
+//! `scripts/context_sources.rs` and `scripts/dependency_rules.rs`.
 //!
-//! One repository cannot see offline that the other still has the old manifest. With both
-//! checkouts at hand, `cargo run --bin shared_files -- ../OTHER` compares them.
+//! One repository cannot see offline that the other still has the old manifest. The weekly
+//! workflow compares the main branches of the two. With both checkouts at hand,
+//! `cargo run --bin shared_files -- ../OTHER` does the same.
 
 use sha2::{Digest, Sha256};
 use std::fs;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 mod product;
@@ -18,38 +20,56 @@ mod product;
 mod scratch_dir;
 
 const MANIFEST: &str = "scripts/shared-files.txt";
-const OWN_SOURCE: &str = "scripts/shared_files.rs";
+/// What the manifest must list, in this order. This file is on the list, so whoever drops or
+/// adds a file changes a shared file too, and reads that the other repository needs the change.
+const SHARED: &[&str] = &[
+    "adapters/odaq/check_stage.rs",
+    "build.rs",
+    "context",
+    "scripts/check_lake.rs",
+    "scripts/context.rs",
+    "scripts/dependencies.rs",
+    "scripts/devbox_run.rs",
+    "scripts/gpu-matrix.yaml",
+    "scripts/gpu_sweep.rs",
+    "scripts/gpu_sweep/tests.rs",
+    "scripts/kani_launcher.rs",
+    "scripts/mutant_verdict.rs",
+    "scripts/rust_tests.rs",
+    "scripts/scratch_dir.rs",
+    "scripts/shared_files.rs",
+    "scripts/toolchains.rs",
+    "src/bin/mutation-audit.rs",
+    "src/json.rs",
+    "verification/float_bits.rs",
+    "verification/guarded_child.rs",
+    "verification/wav.rs",
+    "verification/wav_guard.rs",
+];
 
 fn read(root: &Path, name: &str) -> Result<Vec<u8>, String> {
     fs::read(root.join(name)).map_err(|e| format!("{}: {e}", root.join(name).display()))
 }
 
-/// The manifest's digests and paths, sorted by path without repeats.
+/// The manifest's digests and paths, which must be those in `SHARED`.
 fn entries(manifest: &str) -> Result<Vec<(&str, &str)>, String> {
-    let mut entries: Vec<(&str, &str)> = Vec::new();
-    for line in manifest.lines() {
-        let (digest, path) = line
-            .split_once("  ")
-            .ok_or_else(|| format!("{MANIFEST}: want `SHA-256  path`, got {line:?}"))?;
-        if !Path::new(path)
-            .components()
-            .all(|part| matches!(part, Component::Normal(_)))
-        {
-            return Err(format!(
-                "{MANIFEST}: {path:?} must be a path inside the repository"
-            ));
-        }
-        if entries.last().is_some_and(|(_, last)| *last >= path) {
-            return Err(format!(
-                "{MANIFEST}: sort the paths and list each one once, at {path:?}"
-            ));
-        }
-        entries.push((digest, path));
+    let entries = manifest
+        .lines()
+        .map(|line| {
+            line.split_once("  ")
+                .ok_or_else(|| format!("{MANIFEST}: want `SHA-256  path`, got {line:?}"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let listed: Vec<&str> = entries.iter().map(|(_, path)| *path).collect();
+    if listed == SHARED {
+        return Ok(entries);
     }
-    if !entries.iter().any(|(_, path)| *path == OWN_SOURCE) {
-        return Err(format!("{MANIFEST} must list {OWN_SOURCE}"));
-    }
-    Ok(entries)
+    let missing: Vec<&&str> = SHARED.iter().filter(|path| !listed.contains(path)).collect();
+    let extra: Vec<&&str> = listed.iter().filter(|path| !SHARED.contains(path)).collect();
+    Err(format!(
+        "{MANIFEST} must list the files of `SHARED` in scripts/shared_files.rs, once each and in \
+         that order. Missing: {missing:?}. Not in `SHARED`: {extra:?}."
+    ))
 }
 
 /// Compare every shared file under `root` with the manifest there, and count them.
@@ -85,12 +105,18 @@ fn check(root: &Path) -> Result<usize, String> {
 /// Also require another checkout to hold the same manifest and files.
 fn check_with(root: &Path, others: &[PathBuf]) -> Result<usize, String> {
     let count = check(root)?;
+    let ours = String::from_utf8(read(root, MANIFEST)?).map_err(|e| e.to_string())?;
     for other in others {
         check(other).map_err(|e| format!("in {}:\n{e}", other.display()))?;
-        if read(root, MANIFEST)? != read(other, MANIFEST)? {
+        let theirs = String::from_utf8(read(other, MANIFEST)?).map_err(|e| e.to_string())?;
+        if ours != theirs {
+            let differ: Vec<&str> =
+                ours.lines().filter(|line| !theirs.lines().any(|l| l == *line)).collect();
             return Err(format!(
-                "{MANIFEST} differs in {}. Make the change that one side lacks there too.",
-                other.display()
+                "{MANIFEST} differs in {}. Make the change that one side lacks there too. \
+                 These lines are only here:\n\n{}",
+                other.display(),
+                differ.join("\n")
             ));
         }
     }
@@ -166,24 +192,30 @@ mod tests {
         fs::write(copy.path().join(MANIFEST), manifest.replace(&old, &line)).unwrap();
         check(copy.path()).unwrap();
         let message = check_with(root(), &others).unwrap_err();
-        assert!(message.contains("differs in"), "{message}");
+        assert!(message.contains("differs in") && message.contains(&old), "{message}");
 
         fs::remove_file(file).unwrap();
         assert!(check(copy.path()).unwrap_err().contains(path));
     }
 
     #[test]
-    fn a_manifest_that_checks_less_is_refused() {
-        let own = format!("{}  {OWN_SOURCE}\n", "0".repeat(64));
-        entries(&own).unwrap();
-        for manifest in [
-            String::new(),
-            format!("{own}{own}"),
-            format!("{own}{}  a\n", "0".repeat(64)),
-            format!("{own}{}\n", "0".repeat(64)),
-            format!("{own}{}  ../outside\n", "0".repeat(64)),
-        ] {
-            assert!(entries(&manifest).is_err(), "{manifest}");
+    fn a_manifest_without_any_one_file_is_refused() {
+        let manifest = fs::read_to_string(root().join(MANIFEST)).unwrap();
+        let lines: Vec<&str> = manifest.lines().collect();
+        entries(&manifest).unwrap();
+        for (at, line) in lines.iter().enumerate() {
+            let mut fewer = lines.clone();
+            fewer.remove(at);
+            let message = entries(&fewer.join("\n")).unwrap_err();
+            assert!(message.contains(SHARED[at]), "{message}");
+
+            let mut twice = lines.clone();
+            twice.insert(at, line);
+            assert!(entries(&twice.join("\n")).is_err(), "{line}");
         }
+        for extra in ["0  zzz", "0 zzz", "0  ../outside"] {
+            assert!(entries(&format!("{manifest}{extra}\n")).is_err(), "{extra}");
+        }
+        assert!(entries("").is_err());
     }
 }

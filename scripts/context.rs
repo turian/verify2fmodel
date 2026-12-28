@@ -7,27 +7,29 @@ use std::{
 };
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
-const REPO: &str = "verify2fmodel";
-const OPTIONS: &str = "-h --help --model --pdf --paper --kabal --standard --reference --mcgill --study --comparisons --sources --repo --all";
-const HELP: &str = "usage: context [-h] [--model] [--pdf PDF] [--paper] [--standard] [--reference]
-               [--study] [--comparisons] [--sources] [--repo] [--all]
 
-Print selected audit sources together as UTF-8 text for private review.
+mod context_sources;
+mod product;
+use context_sources::{HELP, OPTIONS, VALUED};
 
-options:
-  -h, --help            show this help message and exit
-  --model               April 2020 McGill calibration
-  --pdf PDF             also read a local PDF, e.g. Kastner and Herre (2019)
-  --paper, --kabal      Kabal report v2 (needs pdftotext)
-  --standard            ITU-R BS.1387-1 (needs pdftotext)
-  --reference, --mcgill
-                        McGill PQevalAudio Basic v1r0
-  --study               Torcoli et al. (2021) PDF text
-  --comparisons         audioeval-rs 2f and PyEvalAudio
-  --sources             model, three public PDFs and all three implementations
-  --repo                verifier files at the local Git HEAD
-  --all                 combine --sources and --repo
-";
+/// What the reader asked for.
+struct Request<'a> {
+    flags: Vec<&'static str>,
+    /// What follows the `VALUED` option, which only one of the two verifiers has.
+    #[allow(dead_code)]
+    value: Option<String>,
+    /// Every source, from `--sources` or `--all`.
+    sources: bool,
+    root: &'a Path,
+    /// The commit of this checkout, when its files are printed too.
+    revision: Option<String>,
+}
+
+impl Request<'_> {
+    fn has(&self, name: &str) -> bool {
+        self.flags.contains(&name)
+    }
+}
 
 // Drain stdout while feeding stdin. A PDF or a tar stream can fill both pipes.
 fn output(cmd: &mut Command, data: &[u8]) -> Result<Vec<u8>> {
@@ -106,15 +108,12 @@ fn fetch_in(cache: &Path, url: &str, digest: &str) -> Result<Vec<u8>> {
 }
 
 fn fetch(url: &str, digest: &str) -> Result<Vec<u8>> {
-    if !is_valid_source_pin(url, digest) {
-        return Err("Invalid source pin".into());
-    }
     let cache = env::var_os("XDG_CACHE_HOME")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .or_else(|| env::home_dir().map(|p| p.join(".cache")))
         .ok_or("Missing cache directory")?
-        .join(REPO);
+        .join(product::PACKAGE);
     fetch_in(&cache, url, digest)
 }
 
@@ -233,7 +232,7 @@ fn usage(message: String) -> ! {
 
 fn run() -> Result<String> {
     let mut flags = Vec::new();
-    let mut local_pdf = None;
+    let mut path = None;
     let mut args = env::args().skip(1);
     while let Some(arg) = args.next() {
         let (key, value) = arg
@@ -252,13 +251,13 @@ fn run() -> Result<String> {
                 options.join(", ")
             )),
         };
-        if option == "--pdf" {
-            local_pdf = Some(match value {
+        if Some(option) == VALUED {
+            path = Some(match value {
                 Some(path) => path.to_owned(),
                 None => args
                     .next()
                     .filter(|v| !v.starts_with('-') || v == "-")
-                    .unwrap_or_else(|| usage("argument --pdf: expected one argument".into())),
+                    .unwrap_or_else(|| usage(format!("argument {option}: expected one argument"))),
             });
             flags.push(option);
             continue;
@@ -274,7 +273,6 @@ fn run() -> Result<String> {
         return Ok(HELP.into());
     }
     let has = |name: &str| flags.contains(&name);
-    let sources = has("--sources") || has("--all");
     // Compile with an absolute source path. Leave the caller's cwd unchanged.
     let root = Path::new(file!())
         .ancestors()
@@ -294,79 +292,14 @@ fn run() -> Result<String> {
     } else {
         None
     };
-    let mut parts = Vec::new();
-
-    if let Some(path) = local_pdf {
-        let data = fs::read(&path).map_err(|e| match e.kind() {
-            io::ErrorKind::NotFound => {
-                format!("context: [Errno 2] No such file or directory: '{path}'")
-            }
-            _ => format!("context: {path}: {e}"),
-        })?;
-        parts.push(format!(
-            "===== Reader-supplied PDF =====\nSHA-256 {}\n\n{}",
-            sha256(&data)?,
-            pdf(&data)?
-        ));
-    }
-    if has("--model") || sources {
-        parts.push(
-            "===== AudioLabs · April 2020 McGill calibration · our transcription =====
-https://www.audiolabs-erlangen.de/resources/2019-WASPAA-SEBASS#NewModelParams
-Original model (2019) https://doi.org/10.1109/WASPAA.2019.8937179
-
-x = -0.0282 * AvgModDiff1 - 0.8628
-raw = 56.1345 / (1 + x*x) - 27.1451 * ADB + 86.3515
-score = min(100, max(0, raw))"
-                .to_owned(),
-        );
-    }
-    if has("--study") || sources {
-        parts.push(section(
-            "Torcoli, Kastner and Herre (2021) · arXiv v1 · extracted PDF text",
-            "https://arxiv.org/pdf/2110.11438v1",
-            "bde62f73c1691db494b9499662eb08a47c4e239d7002e775e624d3d6c9df8b61",
-            pdf,
-        )?);
-    }
-    if has("--paper") || has("--kabal") || sources {
-        parts.push(section(
-            "Peter Kabal · Interpretation of ITU-R BS.1387 · report v2 · extracted PDF text",
-            "https://www.mmsp.ece.mcgill.ca/Documents/Reports/2002/KabalR2002v2.pdf",
-            "ec66459e9d49450420bb3624e073cb52939362b0a59cc6cd53f9465e9d23d722",
-            pdf,
-        )?);
-    }
-    if has("--standard") || sources {
-        parts.push(section(
-            "ITU-R BS.1387-1 (2001) · extracted PDF text",
-            "https://www.itu.int/dms_pubrec/itu-r/rec/bs/R-REC-BS.1387-1-200111-S%21%21PDF-E.pdf",
-            "1a5da5f3cf550ff01438530145ef1988c2fc01463f66d9355e868b35213655b1",
-            pdf,
-        )?);
-    }
-    if has("--reference") || has("--mcgill") || sources {
-        parts.push(section(
-            "Peter Kabal · McGill PQevalAudio Basic v1r0",
-            "https://www.mmsp.ece.mcgill.ca/Documents/Downloads/PQevalAudio/PQevalAudio-v1r0.tar.gz",
-            "3ea1d0d6edc72ca5a13566369e011c35a485c81d72b0d4812e6025252a175b7a",
-            |data| archive(data, Some(&|n| n.ends_with(".m") || n.ends_with("/README"))),
-        )?);
-    }
-    if has("--comparisons") || sources {
-        parts.push(section(
-            "Comparison · audioeval-rs · 2f crate and power table generators",
-            "https://codeload.github.com/valadaptive/audioeval-rs/tar.gz/bc70c427edd30b88ae4ff166aed37781fc072e0b",
-            "a0b9039afc338dea57c79b9850fea98060fdad5579be79ab629079d64be14929",
-            |data| archive(data, Some(&|n| n.contains("/crates/2f/") || n.contains("/scripts/pow_two_f"))),
-        )?);
-        parts.push(section(
-            "Comparison · PyEvalAudio · 2f package and SASSEC notebook",
-            "https://codeload.github.com/peladeaucome/PyEvalAudio/tar.gz/f6850b207a15d5722ae988b1eb169e2f8a7ba68e",
-            "aa21afdb88f9538f18dcb3a7977bac4c5d2bcdc4bd8403ae20b54cd61903bd57",
-            |data| archive(data, Some(&|n| (n.contains("/Installation/PyEvalAudio/") && n.ends_with(".py")) || n.ends_with("/test_csv.ipynb"))),
-        )?);
-    }
+    let request = Request {
+        sources: has("--sources") || has("--all"),
+        flags,
+        value: path,
+        root: &root,
+        revision,
+    };
+    let parts = context_sources::parts(&request)?;
 
     let mut sections = Vec::new();
     let wrap = |label: &str, text: String| {
@@ -377,10 +310,10 @@ score = min(100, max(0, raw))"
     if !parts.is_empty() {
         sections.push(wrap("REFERENCE MATERIAL", parts.join("\n\n")));
     }
-    if let Some(rev) = revision {
-        let files = archive(&git(&root, &["archive", "--format=tar", &rev])?, None)?;
+    if let Some(rev) = request.revision {
+        let files = archive(&git(request.root, &["archive", "--format=tar", &rev])?, None)?;
         sections.push(wrap(
-            &format!("VERIFIER UNDER REVIEW · turian/{REPO} @ {rev}"),
+            &format!("VERIFIER UNDER REVIEW · turian/{} @ {rev}", product::PACKAGE),
             files,
         ));
     }
@@ -441,38 +374,39 @@ fn repo_follows_the_tree_without_a_file_list() {
 #[test]
 fn fetch_rejects_uppercase_and_malformed_sha256_pins() {
     let url = "https://127.0.0.1:1/unreachable";
-    let witness = "A196681577a501e38f36abd377261940a2abb882103283c705cfff1c62870d59";
-    let lower = "a196681577a501e38f36abd377261940a2abb882103283c705cfff1c62870d59";
-    // Negative control: `is_ascii_hexdigit` accepted uppercase [A-F] before the fix.
-    assert!(witness.bytes().all(|b| b.is_ascii_hexdigit()));
-    assert!(is_valid_source_pin(url, lower));
+    let valid = "2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881";
+    let upper = valid.to_uppercase();
+    // `is_ascii_hexdigit` once accepted this digest.
+    assert!(upper.bytes().all(|b| b.is_ascii_hexdigit()));
+    let last_upper = format!("{}F", "a".repeat(63));
+    let long = format!("{valid}0");
+    let non_hex = format!("g{}", &valid[1..]);
 
-    let short = "a".repeat(63);
-    let long = "a".repeat(65);
-    let trailing_upper = format!("{}F", "a".repeat(63));
-    let non_hex = "g".repeat(64);
-    for (bad_url, bad_digest) in [
-        (url, witness),
-        (url, trailing_upper.as_str()),
-        (url, short.as_str()),
+    // A cache of our own, so a regression cannot read or write the real one.
+    let temp = env::temp_dir().join(format!("context-fetch-test-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&temp);
+    fs::create_dir_all(&temp).unwrap();
+    // Even a cached file does not excuse a bad pin.
+    for cached in [valid, upper.as_str()] {
+        fs::write(temp.join(cached), b"x").unwrap();
+    }
+    let read = fetch_in(&temp, url, valid);
+    let mut refused = Vec::new();
+    for (url, digest) in [
+        (url, upper.as_str()),
+        (url, last_upper.as_str()),
+        (url, ""),
+        (url, &valid[..63]),
         (url, long.as_str()),
         (url, non_hex.as_str()),
-        ("http://127.0.0.1:1/unreachable", lower),
+        ("http://127.0.0.1:1/unreachable", valid),
     ] {
-        assert!(!is_valid_source_pin(bad_url, bad_digest));
-        assert_eq!(
-            fetch(bad_url, bad_digest).unwrap_err().to_string(),
-            "Invalid source pin",
-            "url={bad_url} digest={bad_digest}"
-        );
+        refused.push((format!("{url} {digest}"), fetch_in(&temp, url, digest)));
+        refused.push((format!("{url} {digest}"), fetch(url, digest)));
     }
-
-    // Even when a cached file exists under the uppercase digest name, `fetch_in`
-    // rejects the invalid pin before reading the cache path.
-    let temp = env::temp_dir().join(format!("context-pin-test-{}", std::process::id()));
-    fs::create_dir_all(&temp).unwrap();
-    fs::write(temp.join(witness), b"x").unwrap();
-    let err = fetch_in(&temp, url, witness).unwrap_err().to_string();
     fs::remove_dir_all(&temp).unwrap();
-    assert_eq!(err, "Invalid source pin");
+    assert_eq!(read.unwrap(), b"x");
+    for (pin, result) in refused {
+        assert_eq!(result.unwrap_err().to_string(), "Invalid source pin", "{pin}");
+    }
 }
