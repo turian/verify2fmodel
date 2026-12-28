@@ -388,11 +388,12 @@ download. Without this override we check a staged manifest under
 We resolve relative paths at the caller's working directory, following
 directory symlinks before interpreting a subsequent `..`.
 
-We never save or reuse private McGill answers on GitHub Actions. When
-`GITHUB_ACTIONS` is present the runner blocks both modes, including the
-environment options `ODAQ_SAVE_ANSWERS=true` and `ODAQ_REUSE_ANSWERS`.
-On an approved research worker we keep saved answers in private storage
-and export only the cleared receipt and digest.
+A fresh run saves McGill's answers in the output directory, and the next run
+reuses them when we put them in `stage/` and their SHA-256 is pinned in the runner.
+[The runbook](../adapters/odaq/README.md#reuse-private-mcgill-answers-offline) says what
+they depend on. The answers are private and expire on March 16, 2027, so the output
+directory must be inside the approved owner-only one. We publish only `odaq.json` and
+`odaq.sha256` from it. When `GITHUB_ACTIONS` is present we neither save nor reuse answers.
 
 Each standalone `odaq.json` receipt observes `verifier_sha`, `observer_sha`,
 and `historical_product_sha` strictly from clean git checkouts. `odaq_release`, and
@@ -405,8 +406,8 @@ following values.
 
 - The candidate source commit and both candidate archive filenames and SHA-256 digests.
 - The staged manifest digest and the McGill archive digest.
-- Explicit provenance (`fresh` 194-pair vs `reused` 4-fresh + 190-reused with
-  `answers_sha256`).
+- Explicit provenance (`fresh` 194-pair vs `reused` 4-fresh + 190-reused), with
+  `answers_sha256` and `answers_cpu_model` for the saved answers.
 - Runtime versions (`python`, `torch`, `octave`, `ffmpeg`, `workers`,
   `cpu_cores`, `cpu_model`).
 - Full 210-trial / 194-pair / 22-reference / 121,191-frame coverage.
@@ -466,15 +467,16 @@ The 0.9.8 receipt uses the same observer. Its McGill comparison is fresh, becaus
 uses a later observer, `904aae7d`, so it needs a fresh McGill comparison too.
 
 With `--receipt-out`, `--save-answers` and `--reuse-answers <SHA256>` runs can
-emit a standalone `schema_version: 2` release receipt. `make odaq-release` does
-the same with `ODAQ_SAVE_ANSWERS=true` or `ODAQ_REUSE_ANSWERS=<SHA256>`. No archived
-receipt used either option, and devbox admits only `make odaq-release` without arguments. Without
-`--receipt-out`, those private noncommercial research modes emit no
-release receipt. Saved McGill answers remain reusable only while the runtime
-versions, `runtime.workers`, and pinned driver, checker, and observer digests
-stay byte-identical. Downstream release checks decide whether public
-qualification requires `mcgill.provenance == "fresh"` or accepts a traced
-`reused` receipt.
+emit a standalone `schema_version: 2` release receipt. `make odaq-release` passes one
+of them according to the files in `stage/`. No archived receipt saved or reused
+answers. Without `--receipt-out`, those private noncommercial research modes emit no
+release receipt.
+
+torch2fmodel accepts a `reused` receipt only with an earlier fresh one that names the same
+answers. We keep that one in `results/mcgill-answers/`, because the receipt of a version we
+already recorded cannot change. This reader must still accept it. **When we pin a new
+observer commit, the reader refuses the retained receipt, and we need a new full run**, even
+though the answers themselves would not change.
 
 Standalone `make odaq-release` has completed end to end on a 32-vCPU Ubuntu
 24.04 Modal worker for `torch2fmodel 0.9.4` in `1,790.95 s`, with
@@ -509,8 +511,9 @@ crates.io and PyPI. We supply the other inputs through `-data-in` with the
 following directories and files.
 
 - We put the authenticated candidate under `qualified-dist/` and the private
-  stage under `stage/`, including its original notices. For a fresh comparison
-  we omit all saved answers. We keep this directory outside Git and Actions.
+  stage under `stage/`, including its original notices. To reuse McGill's answers we add
+  `mcgill-answers.json` and `mcgill-answers.sha256` to `stage/`. For a fresh comparison we
+  leave both out. We keep this directory outside Git and Actions.
 - We stage the [pinned reader](https://github.com/turian/torchzimtohrli/blob/ece944926a161d2cd4dab900d4e70b8ee0d942d8/benchmarks/odaq.py)
   as `reader.py` and the [McGill archive](https://www.mmsp.ece.mcgill.ca/Documents/Downloads/PQevalAudio/PQevalAudio-v1r0.tar.gz)
   as `extras/mcgill.tar.gz`. We use clean Git checkouts at the
