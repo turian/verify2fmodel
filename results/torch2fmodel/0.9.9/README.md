@@ -38,7 +38,7 @@ The devices still round differently. On the sustained signal some almost equal v
 | Torch 2.14.1+cu130 | B200, B300 (advisory) | 338 | 64 |
 | Torch 2.14.1+cu130 | RTX PRO 6000 | 376 | 64 |
 
-**The B300 needed five attempts.** The first four received a card named "NVIDIA B300 SXM6 PC". Our probe lists only "NVIDIA B300 SXM6 AC", so it stopped at the name, before any comparison. The fifth received the listed card and passed. We ran no test on the other card.
+**The B300 needed six runs.** The first four received a card named "NVIDIA B300 SXM6 PC". Our probe lists only "NVIDIA B300 SXM6 AC", so it stopped at the name, before any comparison. For the fifth we let the probe [accept both names](https://github.com/turian/torch2fmodel/commit/fee843bc029fb8dad588944350f3bcb38867e33f). It received the listed card and passed, but we do not count it, because that probe is not the one in the release commit. The sixth used the release commit's probe, received the listed card and passed with the same results. We ran no test on the other card.
 
 The A10 row came from an A10G, as in 0.9.5. The three archives in between used an A10.
 
