@@ -282,6 +282,9 @@ For [0.9.8](../results/torch2fmodel/0.9.8/README.md) all eight devices pass, and
 hold that archive to eight passes. The A10 reported 25,308,430,336 bytes of memory,
 where every earlier A10 and A10G reported 23,707,451,392. The logs do not say why.
 On a later release we accept either size for an A10 and only the smaller for an A10G.
+For [0.9.9](../results/torch2fmodel/0.9.9/README.md) all eight devices pass again. Its
+A10 row came from an A10G. Four earlier B300 runs received a card with a name that our
+probe does not list, and stopped before any comparison.
 On a later release we accept an A10G with 80 streaming multiprocessors or an
 A10 with 72, and we reject crossed pairs. A failed sustained gradient must carry
 a count observed on that model. The L40S, B200 and RTX PRO 6000 have each given
@@ -459,11 +462,11 @@ publication. The product checks its own release requirements separately.
 A receipt relabelled consistently to another version is still a `VALID RECEIPT`
 unless we give `--expected-version`. The boundary job compares each committed
 schema 2 receipt with the version in its directory name. It runs this reader on
-receipts made with the current observer and driver. The 0.9.7 receipt is the first
-that we record for a release. The 0.9.5 and 0.9.6 receipts used observer `1be924f9`.
-The 0.9.8 receipt uses the same observer. Its McGill comparison is fresh, because the
-0.9.7 run saved no answers. The 0.9.8 run saved none either. The 0.9.9 candidate
-uses a later observer, `904aae7d`, so it needs a fresh McGill comparison too.
+receipts made with the current observer and driver. The 0.9.9 receipt is the first
+of those that we record for a release. The 0.9.5 and 0.9.6 receipts used observer
+`1be924f9`, and those of 0.9.7 and 0.9.8 used `9e9c095e`. The McGill comparisons of
+0.9.8 and 0.9.9 are fresh, because the run before each saved no answers.
+The 0.9.9 run saved none either.
 
 With `--receipt-out`, `--save-answers` and `--reuse-answers <SHA256>` runs can
 emit a standalone `schema_version: 2` release receipt. `make odaq-release` does
