@@ -170,14 +170,17 @@ cross-repo prerequisites in three steps, strictly in order.
    the outgoing candidate there. In
    [the synthetic build](../adapters/odaq/observer_control.rs) we pin a snapshot of the
    product and, in [odaq_release.rs](../adapters/odaq/odaq_release.rs), the digests of the
-   bumped `pyproject.toml` and `uv.lock`. If step 1 updated the observers, we pin the `observers`
+   bumped `pyproject.toml` and `uv.lock`. Neither file may then change in torch2fmodel before the
+   build. If step 1 updated the observers, we pin the `observers`
    checkout in both workflows to that reviewed torch2fmodel commit. We merge that
    reviewed PR to verify2fmodel `main` before bumping `Cargo.toml`,
    `lakefile.toml`, or `CITATION.cff`.
 3. **Product pin and qualification in torch2fmodel.** We pin both reusable
    workflow references in
    `torch2fmodel/.github/workflows/release-qualification.yml` to the reviewed
-   verify2fmodel `main` SHA from step 2. We rehearse without corpus data for a
+   verify2fmodel `main` SHA from step 2. `PINNED_OBSERVER_SHA` in its
+   `scripts/publish_candidate.py` moves to our `observers` pin in the same change, or the
+   publisher refuses the ODAQ receipt. We rehearse without corpus data for a
    [new archive handoff](https://github.com/turian/torch2fmodel/issues/276) and
    then run qualification on the bumped product candidate.
 
@@ -320,6 +323,10 @@ It replays detection, autograd and metric state with independent observer pins.
 Verifier CI uses the published 0.9.5 wheel as the positive control. We update
 the candidate version when preparing the paired release.
 
+The same job checks scores and metric copies inside `torch.func.functionalize` on the
+candidate. Verifier CI uses the published 0.9.8 wheel there, whose known failures the
+claims excuse by its digest, and refuses the same answers from a wheel with another digest.
+
 ## Reproduce the development-wheel research study
 
 To read an existing study, substitute its saved SHA, run and attempt in this
@@ -346,7 +353,7 @@ opt-in `odaq_source=zenodo`.
 
 On an approved 32-vCPU Linux worker outside GitHub Actions, we run
 `make odaq-release`. On devbox we admit it with
-`devbox run -workload octave -size 8xlarge -data-in DIR -data-out NEW_DIR turian/verify2fmodel@<sha> -- make odaq-release`
+`devbox run -provider hetzner -workload octave -cold -size 8xlarge -timeout 2h -data-in DIR -data-out NEW_DIR turian/verify2fmodel@<sha> -- make odaq-release`
 ([verify2fmodel#233](https://github.com/turian/verify2fmodel/issues/233)).
 The target does the following.
 
@@ -460,7 +467,8 @@ uses a later observer, `904aae7d`, so it needs a fresh McGill comparison too.
 
 With `--receipt-out`, `--save-answers` and `--reuse-answers <SHA256>` runs can
 emit a standalone `schema_version: 2` release receipt. `make odaq-release` does
-the same with `ODAQ_SAVE_ANSWERS=true` or `ODAQ_REUSE_ANSWERS=<SHA256>`. Without
+the same with `ODAQ_SAVE_ANSWERS=true` or `ODAQ_REUSE_ANSWERS=<SHA256>`. No archived
+receipt used either option, and devbox admits only `make odaq-release` without arguments. Without
 `--receipt-out`, those private noncommercial research modes emit no
 release receipt. Saved McGill answers remain reusable only while the runtime
 versions, `runtime.workers`, and pinned driver, checker, and observer digests
