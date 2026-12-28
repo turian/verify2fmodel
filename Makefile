@@ -28,7 +28,7 @@ target/suite: src/bin/suite.rs scripts/required_steps.rs rust-toolchain.toml
 	@mkdir -p "$(@D)"
 	@$(RUSTC) --edition=2024 "$<" -o "$@"
 
-target/context: scripts/context.rs rust-toolchain.toml
+target/context: scripts/context.rs scripts/context_sources.rs scripts/product.rs rust-toolchain.toml
 	@mkdir -p "$(@D)"
 	@$(RUSTC) --edition=2024 "$(CURDIR)/$<" -o "$@"
 

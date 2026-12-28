@@ -7,6 +7,7 @@ use serde_json::Value;
 use std::io::{self, BufRead, Read};
 use std::process::ExitCode;
 use std::{env, fs};
+use verify2fmodel::json::is_blank;
 
 fn row(
     lines: &mut impl Iterator<Item = io::Result<String>>,
@@ -102,7 +103,7 @@ fn decode(input: impl BufRead, pack: &Value) -> Result<Vec<(String, String, Stri
         return Err(format!("expected {SCHEMA}").into());
     }
     for field in ["implementation", "revision"] {
-        if header[field].as_str().is_none_or(|s| s.trim().is_empty()) {
+        if header[field].as_str().is_none_or(is_blank) {
             return Err(format!("expected nonempty {field}").into());
         }
     }

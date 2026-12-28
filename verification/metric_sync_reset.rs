@@ -314,13 +314,13 @@ mod tests {
         assert!(check(&other, &good.to_string()).unwrap_err().contains("wheel_sha256 mismatch"));
 
         // The published fix must be right, and neither release may stand in for the other.
-        let fixed = opts(PinPolicy::SyncResetRelease, pinned_observation::FIXED_WHEEL);
+        let fixed = opts(PinPolicy::SyncResetRelease, pinned_observation::fixed_release::FIXED_WHEEL);
         let mut later = good.clone();
-        later["torch2fmodel_version"] = pinned_observation::FIXED_VERSION.into();
+        later["torch2fmodel_version"] = pinned_observation::fixed_release::FIXED_VERSION.into();
         assert!(check(&fixed, &later.to_string()).unwrap_err().starts_with("compute, then sync:"));
         later["observed"] = serde_json::to_value(right()).unwrap();
         let passed = check(&fixed, &later.to_string()).unwrap();
-        assert!(passed.starts_with("PASS") && passed.contains(pinned_observation::FIXED_WHEEL));
+        assert!(passed.starts_with("PASS") && passed.contains(pinned_observation::fixed_release::FIXED_WHEEL));
         for (files, seen) in [(&pinned, &later), (&fixed, &good)] {
             assert!(check(files, &seen.to_string()).unwrap_err().contains("wheel_sha256 mismatch"));
         }

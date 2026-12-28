@@ -42,6 +42,7 @@ on:
       - results/torch2fmodel/0.9.4/evidence.json
       - scripts/devbox_run.rs
       - .github/stage-bubblewrap.rs
+      - scripts/scratch_dir.rs
       - verification/metric_state.rs
       - verification/metric_merge_transforms.rs
       - verification/metric_copies.rs
@@ -57,6 +58,7 @@ on:
       - verification/weighted_derivatives.rs
       - verification/observation_input.rs
       - verification/pinned_observation.rs
+      - verification/fixed_release.rs
       - verification/records.rs
       - src/json.rs
       - rust-toolchain.toml

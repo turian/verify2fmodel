@@ -8,6 +8,7 @@ on:
       - Cargo.lock
       - src/lib.rs
       - src/calibration.rs
+      - src/json.rs
       - verification/**
       - adapters/margins/**
       - adapters/release/feed.rs

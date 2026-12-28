@@ -3503,6 +3503,71 @@ fn record_and_study_reject_matching_uncalibrated_april_2020_scores() {
 }
 
 #[test]
+fn a_mcgill_driver_that_cannot_start_fails_before_the_cpu_trials() {
+    let root = std::env::temp_dir().join(format!("odaq-dead-driver-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let stage = root.join("stage");
+    fs::create_dir(&stage).unwrap();
+    let (rows, expected) = build_study_fixture(false);
+    let mut env = ReplayEnv::live();
+    env.stage_pin = Some(write_stage_manifest(&stage, &rows));
+    let args = Options {
+        product: root.clone(),
+        candidate: None,
+        stage,
+        workers: 4,
+        wheel_only: false,
+        timing: false,
+        extend: false,
+        compare: false,
+        answers: None,
+        receipt_out: None,
+        receipt_sha256_out: None,
+        setup_seconds: 0.0,
+        acquire_seconds: 0.0,
+    };
+    let revision = candidate::PINNED_HISTORICAL_PRODUCT_SHA.to_owned();
+    let mut obs = fake_study_observer(None, rows, expected, revision, PINNED_MCGILL.to_owned(), || {});
+    let Some(Observer { io: ObserverIo::Fake { fail_exit, .. } }) = &mut obs.original else {
+        panic!("expected a fake McGill driver");
+    };
+    *fail_exit = true;
+    // No CPU trial has an answer that we could read, so reading one first gives another error.
+    let ObserverIo::Fake { handler, .. } = &mut obs.candidate.io else {
+        panic!("expected a fake candidate");
+    };
+    *handler = Box::new(|req| {
+        let info = json!({"torch": "2.13.0+cpu"}).to_string();
+        Ok(if req.get("inputs").is_some() { vec![info] } else { Vec::new() })
+    });
+    let error = study(&args, None, obs, &"a".repeat(64), None, &env).err().unwrap().to_string();
+    assert_eq!(error, "the McGill driver stopped before its first answer");
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn a_live_driver_is_running_and_an_exited_one_is_not() {
+    let start = || {
+        // `cat` runs until we close its input.
+        let child = Command::new("/bin/cat")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        Observer::from_child(child, None).unwrap()
+    };
+    let mut observer = start();
+    observer.check_running().unwrap();
+    let ObserverIo::Child { child, .. } = &mut observer.io else {
+        panic!("expected a process");
+    };
+    child.stdin.take();
+    child.wait().unwrap();
+    assert!(observer.check_running().is_err());
+}
+
+#[test]
 fn runtime_provenance_is_validated_before_logging_and_aliased_receipt_paths_are_rejected() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};

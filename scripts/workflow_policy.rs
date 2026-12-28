@@ -13,8 +13,8 @@ fn parse_yaml(yaml: &str) -> Result<Value, String> {
 
 /// What follows `mod` on a line that declares or opens a module.
 fn module(line: &str) -> Option<&str> {
-    let line = line.strip_prefix("pub(crate) ").or_else(|| line.strip_prefix("pub ")).unwrap_or(line);
-    line.strip_prefix("mod ")
+    let visible = ["pub(crate) ", "pub(super) ", "pub "].iter().find_map(|v| line.strip_prefix(v));
+    visible.unwrap_or(line).strip_prefix("mod ")
 }
 
 /// Drop the top-level test modules, declared or inline, and keep what follows them.
@@ -51,6 +51,9 @@ fn modules_declared_after_a_test_module_are_kept() {
     let text = "#[cfg(test)]\n#[path = \"x\"]\nmod t {\n    mod c;\n}\n#[path = \"y.rs\"]\n#[cfg(test)]\nmod u;\n\
         #[path = \"z.rs\"]\nmod b;\n";
     assert_eq!(without_test_modules(text), "#[path = \"z.rs\"]\nmod b;\n");
+    for visibility in ["", "pub ", "pub(crate) ", "pub(super) "] {
+        assert_eq!(module(&format!("{visibility}mod a;")), Some("a;"), "{visibility:?}");
+    }
 }
 
 /// Its test module has a `#[path]` of its own, whose files no release build compiles.
@@ -224,6 +227,16 @@ fn path_filtered_workflows_run_when_their_programs_change() {
     }
     assert!(problems.is_empty(), "{}", problems.join("\n"));
     assert!(checked > 5);
+
+    // Planted mistake: drop the file that holds the published fix, which the programs declare
+    // as `pub(super) mod`.
+    let pinned = include_str!("../.github/workflows/pinned-claims.yml");
+    let dropped = pinned.replacen("      - verification/fixed_release.rs\n", "", 1);
+    assert_ne!(dropped, pinned);
+    assert_eq!(
+        missed_sources(&filters(&dropped).unwrap(), &named_programs(&dropped)),
+        ["verification/fixed_release.rs"]
+    );
 
     // Planted mistakes: drop a file that a program named through `$bin/` compiles, or another.
     let candidate = include_str!("../.github/workflows/verify-candidate.yml");

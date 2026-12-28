@@ -29,7 +29,7 @@ All eight [CUDA runs](cuda.json) failed the sustained samplewise gradient compar
 | Torch 2.14.1+cu130 | B300 (advisory) | 41,954 |
 | Torch 2.14.1+cu130 | B200, RTX PRO 6000 | 46,720 |
 
-These are the same two failure patterns as in 0.9.6, with the same coordinates and maxima. The L40S and B200 each gave the other pattern this time, so a GPU model does not fix the pattern. We have not traced the cause. The raw-score gradient differences stay below 2.7 × 10⁻⁶. The AvgModDiff1B gradient, which `cuda.json` does not store, differs by up to 2.93 × 10⁻⁶.
+These are the same two failure patterns as in 0.9.6, with the same coordinates and maxima. The L40S and B200 each gave the other pattern this time, so a GPU model does not fix the pattern. We have not traced the cause. We refused the first A100 attempt before scoring because the worker supplied an 80 GB card, and repeated it on the 40 GB card. The raw-score gradient differences stay below 2.7 × 10⁻⁶. The AvgModDiff1B gradient, which `cuda.json` does not store, differs by up to 2.93 × 10⁻⁶.
 
 Each GPU passed the 182 SASSEC pairs, six traces, both asymmetric cases and all three ADBB gradient comparisons. Both finite difference steps that preserved branch decisions passed. These directional checks cannot establish samplewise agreement. For the first time we also compared an ordinary call, with no stage of the scorer replaced, with the observed one. The score and the gradients of the score and both features agreed on every GPU. A planted cut in the state between tiles changed all three gradients and was detected.
 

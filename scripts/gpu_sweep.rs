@@ -162,7 +162,7 @@ fn verify(dir: &Path, index_hash: &str, wheel: &Path, observations_only: bool) -
         return Err(Blocked("wrong matrix version or product".into()));
     }
     let wheel = pinned(wheel, &index.wheel_sha256, 32 << 20)?;
-    observations::replay(dir, &index, &mut coverage)?;
+    observations::replay(dir, &index, &wheel, &mut coverage)?;
     coverage.complete()?;
     if !observations_only {
         scan(&wheel)?;
@@ -225,7 +225,11 @@ pub(super) fn cli(args: &[String]) -> Option<ExitCode> {
             [wheel, hash] => pinned(Path::new(wheel), hash, 32 << 20).and_then(|data| scan(&data)),
             _ => Err(Blocked("verify-gpu-wheel WHEEL WHEEL_SHA256".into())),
         },
-        _ => observations::print_inputs(args)?,
+        name if args.len() == 1 => {
+            let (bytes, pin) = observations::generated(name)?;
+            emit(&bytes, pin)
+        }
+        _ => return None,
     };
     Some(match result {
         Ok(()) => ExitCode::SUCCESS,
