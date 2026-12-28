@@ -1,5 +1,5 @@
 use super::super::{cuda_matrix, json};
-use super::{Blocked, Check, Coverage, Failed, Path, Value, emit};
+use super::{Blocked, Check, Coverage, Failed, Path, Value};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 pub(super) use verify2fmodel::json::parse_record;
@@ -41,14 +41,13 @@ impl Index {
 }
 
 /// Write the waveforms that our observer reads.
-pub(super) fn print_inputs(args: &[String]) -> Option<Check<()>> {
-    match args {
-        [name] if name == "gpu-sweep-inputs" => Some(emit(&inputs::waves(), scores::INPUT)),
-        _ => None,
-    }
+/// The waveforms that a command writes, and the digest we pinned for them.
+pub(super) fn generated(command: &str) -> Option<(Vec<u8>, &'static str)> {
+    (command == "gpu-sweep-inputs").then(|| (inputs::waves(), scores::INPUT))
 }
 
-pub(super) fn replay(dir: &Path, index: &Index, coverage: &mut Coverage) -> Check<()> {
+/// Our records do not depend on what else the wheel declares, so we do not read `_wheel`.
+pub(super) fn replay(dir: &Path, index: &Index, _wheel: &[u8], coverage: &mut Coverage) -> Check<()> {
     // The archived summaries predate the observer and keep their own reader.
     if index.files.contains_key("cuda.json") {
         return summaries(dir, index, coverage);
@@ -172,25 +171,25 @@ pub(super) mod tests {
         bundle.use_documented_index();
         let mut coverage = Coverage::new();
         assert_eq!(
-            replay(&bundle.dir, &bundle.index, &mut coverage),
+            replay(&bundle.dir, &bundle.index, b"", &mut coverage),
             Err(Failed("8/8 CUDA configurations failed".into()))
         );
         assert!(coverage.complete().is_ok());
         bundle.add("unexpected.json", b"{}");
         assert!(matches!(
-            replay(&bundle.dir, &bundle.index, &mut Coverage::new()),
+            replay(&bundle.dir, &bundle.index, b"", &mut Coverage::new()),
             Err(Blocked(_))
         ));
         bundle.index.files.remove("unexpected.json");
         bundle.index.observer_commit = Some("a".repeat(40));
         assert!(matches!(
-            replay(&bundle.dir, &bundle.index, &mut Coverage::new()),
+            replay(&bundle.dir, &bundle.index, b"", &mut Coverage::new()),
             Err(Blocked(_))
         ));
         bundle.index.observer_commit = None;
         bundle.index.wheel_sha256 = "a".repeat(64);
         assert_eq!(
-            replay(&bundle.dir, &bundle.index, &mut Coverage::new()),
+            replay(&bundle.dir, &bundle.index, b"", &mut Coverage::new()),
             Err(Blocked("CUDA evidence refers to another wheel".into()))
         );
     }
@@ -202,7 +201,7 @@ pub(super) mod tests {
         bundle.index.observer_commit = Some(scores::OBSERVER.into());
         bundle.add("T4.json", REHEARSAL);
         let mut coverage = Coverage::new();
-        replay(&bundle.dir, &bundle.index, &mut coverage).unwrap();
+        replay(&bundle.dir, &bundle.index, b"", &mut coverage).unwrap();
         assert_eq!(coverage.seen.len(), 1);
         assert!(matches!(coverage.complete(), Err(Blocked(reason)) if reason.contains("A10")));
     }
@@ -329,8 +328,9 @@ pub(super) mod tests {
 
     #[test]
     fn inputs_keep_their_pinned_bytes_and_cases() {
-        let bytes = inputs::waves();
-        assert_eq!(digest(&bytes), scores::INPUT);
+        let (bytes, pin) = generated("gpu-sweep-inputs").unwrap();
+        assert_eq!(digest(&bytes), pin);
+        assert_eq!(pin, scores::INPUT);
         assert_eq!(bytes.len(), 3 * 3 * inputs::SAMPLES * 4);
         let signals: Vec<_> = bytes.chunks(inputs::SAMPLES * 4).collect();
         // Each case shares one reference, and only the last is an identical pair.

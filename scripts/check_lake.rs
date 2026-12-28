@@ -704,18 +704,15 @@ fn require_network_denied(outside: &Output, inside: &Output) -> Result {
     Ok(())
 }
 
+/// Try every option that a build uses, so that a bubblewrap without one of them is refused here.
+fn probe_command(bwrap: &Path) -> Command {
+    let mut probe = Command::new(bwrap);
+    probe.args(LakeRunner::bwrap_args(Path::new("/usr"), &[], "/usr/bin/true", &[]));
+    probe
+}
+
 fn probe_bwrap(bwrap: &Path) -> Result {
-    let output = Command::new(bwrap)
-        .args([
-            "--unshare-user",
-            "--unshare-net",
-            "--die-with-parent",
-            "--ro-bind",
-            "/",
-            "/",
-            "--",
-            "/usr/bin/true",
-        ])
+    let output = probe_command(bwrap)
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .output()?;
@@ -1465,11 +1462,35 @@ mod tests {
     }
 
     #[test]
+    fn every_library_and_consumer_check_is_covered() {
+        // Lake would build a library that we forgot, so read the names from the lakefile.
+        let lakefile: toml::Table = include_str!("../lakefile.toml").parse().unwrap();
+        let mut declared: Vec<_> = lakefile["lean_lib"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|lib| lib["name"].as_str().unwrap())
+            .collect();
+        let mut ours: Vec<_> = libraries().collect();
+        declared.sort_unstable();
+        ours.sort_unstable();
+        assert_eq!(ours, declared);
+        let mut checks: Vec<_> =
+            lake::CONSUMER_CHECKS.lines().filter(|line| line.starts_with("#check ")).collect();
+        checks.sort_unstable();
+        checks.dedup();
+        assert_eq!(checks.len(), lake::CONSUMER_CHECK_COUNT);
+    }
+
+    #[test]
     fn the_sandbox_keeps_every_isolation_option() {
         let args = LakeRunner::bwrap_args(Path::new("/scratch"), &[], "lake", &["build"]);
         let args: Vec<_> = args.iter().map(|a| a.to_str().unwrap()).collect();
         assert_eq!(missing_isolation(&args), Vec::<&str>::new());
         assert!(!args.contains(&"--share-net") && !args.contains(&"--cap-add"));
+        let probe = probe_command(Path::new("bwrap"));
+        let probe: Vec<_> = probe.get_args().map(|a| a.to_str().unwrap()).collect();
+        assert_eq!(missing_isolation(&probe), Vec::<&str>::new());
         // Planted mistake: leave out one option at a time.
         for flag in [
             "--unshare-user",

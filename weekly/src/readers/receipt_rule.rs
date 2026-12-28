@@ -46,12 +46,14 @@ macro_rules! archived {
     };
 }
 
-const ARCHIVED: [(&str, &str); 5] = [
+const ARCHIVED: [(&str, &str); 7] = [
     archived!("0.9.2"),
     archived!("0.9.3"),
     archived!("0.9.4"),
     archived!("0.9.5"),
     archived!("0.9.6"),
+    archived!("0.9.7"),
+    archived!("0.9.8"),
 ];
 const CONDITIONS: [(&str, u64); 6] = [
     ("DE", 70),
@@ -120,11 +122,13 @@ const MARKERS: [&str; 41] = [
 
 /// Index of the first release recorded under the current product pin.
 const SEEDS: usize = 3;
-/// Index of the first release recorded under the current observer pin too. None is yet.
-const CURRENT: usize = 5;
+/// Index of the first release recorded under the current observer pin too. None is, because
+/// we raised that pin again after recording 0.9.8.
+const CURRENT: usize = ARCHIVED.len();
 
 /// The reader takes receipts for its own pins only, so it refuses releases
-/// 0.9.2 to 0.9.6. The rule must give the same verdict on all five.
+/// 0.9.2 to 0.9.8. The rule must give the same verdict on each. With the observer pin
+/// replaced, both must accept every release from `SEEDS` on.
 pub fn archived_receipts_get_the_expected_verdict() {
     for (release, (receipt, digest)) in ARCHIVED.into_iter().enumerate() {
         let case = Case {
@@ -137,6 +141,20 @@ pub fn archived_receipts_get_the_expected_verdict() {
             (case.observe(), case.expected(None)),
             (current, current),
             "archived receipt {release} (reader, rule)"
+        );
+        let mut repinned: Value = serde_json::from_str(receipt).expect("archived receipt");
+        repinned["observer_sha"] = PINNED_OBSERVER_SHA.into();
+        let bytes = (encode(&repinned) + "\n").into_bytes();
+        let case = Case {
+            digest: Some(format!("{}  odaq.json\n", sha256_hex(&bytes))),
+            bytes,
+            name: Some("odaq.json"),
+        };
+        let seeds = release >= SEEDS;
+        assert_eq!(
+            (case.observe(), case.expected(None)),
+            (seeds, seeds),
+            "archived receipt {release} under the current observer pin (reader, rule)"
         );
     }
 }

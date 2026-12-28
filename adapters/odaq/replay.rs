@@ -620,6 +620,16 @@ impl Observer {
         }
     }
 
+    /// Fail if a driver whose answer we read only later has already stopped.
+    fn check_running(&mut self) -> Result<()> {
+        let running = match &mut self.io {
+            ObserverIo::Child { child, .. } => matches!(child.try_wait(), Ok(None)),
+            #[cfg(test)]
+            ObserverIo::Fake { fail_exit, .. } => !*fail_exit,
+        };
+        require(running, "the McGill driver stopped before its first answer")
+    }
+
     fn read_line(&mut self) -> Result<String> {
         self.read_line_timeout(guards::OBSERVER_BATCH_TIMEOUT)
     }
@@ -1545,6 +1555,8 @@ fn study(
     let mut progress = Progress::new("CPU trials", pairs.len(), false, 0);
     progress.plan(&groups);
     for group in groups {
+        // The CPU trials take most of an hour. Do not wait for them to report a dead driver.
+        original.check_running()?;
         record(&group, &parse_group(&installed.read_line()?)?, &mut actual)?;
         progress.update(actual.len());
     }

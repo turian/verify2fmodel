@@ -4,6 +4,7 @@
 use super::{Blocked, Check, Failed, Value};
 use serde::Deserialize;
 use std::collections::BTreeMap;
+use verify2fmodel::json::is_blank;
 
 /// The record's attachment name in a sweep.
 pub(super) const NAME: &str = "L40S-2.json";
@@ -104,7 +105,7 @@ fn identity(r: &Record, wheel: &str) -> Check<()> {
         || r.torchmetrics != "1.9.0"
         || [&r.installed, &r.python, &r.driver[0], &r.driver[1]]
             .iter()
-            .any(|s| s.trim().is_empty())
+            .any(|s| is_blank(s))
     {
         return blocked("incomplete runtime identity");
     }

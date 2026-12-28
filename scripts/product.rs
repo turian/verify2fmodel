@@ -51,6 +51,8 @@ pub mod lake {
     pub const RENAMED_LIB: &str = "PcmBounds";
     pub const RENAMED_THEOREM: &str = "bounds_exchange";
     pub const NAMESPACE: &str = "FirstSlice.PcmBounds";
+    /// How many `#check` lines follow, so that losing one is a deliberate change.
+    pub const CONSUMER_CHECK_COUNT: usize = 34;
     /// What a consumer checks after it imports the first default target.
     pub const CONSUMER_CHECKS: &str = "\
 #check (FirstSlice.PcmBounds.fiveSampleHit : Int → Int → Int → Int → Int → Bool)

@@ -5,21 +5,8 @@ use super::{CheckCliOptions, PinPolicy, records, resolve_cli_provenance, verify_
 use serde::{Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
 
-/// The release whose known failures the claims pin, and the published release with every fix.
-const KNOWN_VERSION: &str = "0.9.6";
-pub(super) const FIXED_VERSION: &str = "0.9.8";
-pub(super) const FIXED_WHEEL: &str =
-    "beffe8a35140e857d7495a2cc843c8a1ac873bb9085a1398a72231ad498baded";
-
-/// The version and wheel to require of an observation that names version `seen`. A claim
-/// that pins a known failure also accepts the published fix, and nothing else.
-pub(super) fn release<'a>(seen: &str, version: &'a str, wheel: &'a str) -> (&'a str, &'a str) {
-    if version == KNOWN_VERSION && seen == FIXED_VERSION {
-        (FIXED_VERSION, FIXED_WHEEL)
-    } else {
-        (version, wheel)
-    }
-}
+#[path = "fixed_release.rs"]
+pub(super) mod fixed_release;
 
 pub(super) struct Claim {
     /// What the refusal of candidate pins calls this check.
