@@ -478,7 +478,7 @@ The 0.9.9 run saved none either.
 
 With `--receipt-out`, `--save-answers` and `--reuse-answers <SHA256>` runs can
 emit a standalone `schema_version: 2` release receipt. `make odaq-release` passes one
-of them according to the files in `stage/`. No archived receipt saved or reused
+of them according to the files in `stage/`. No release record saved or reused
 answers. Without `--receipt-out`, those private noncommercial research modes emit no
 release receipt.
 
