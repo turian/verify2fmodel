@@ -37,7 +37,7 @@ fixed-branch finite differences passed on all eight GPU models, including
 the advisory B300. All eight failed the sustained samplewise gradient
 comparison. In frozen cases A, B and C the signed decibel decision first
 differed at frame 85, band 101. On [0.9.8](../results/torch2fmodel/0.9.8/README.md)
-all eight pass these comparisons.
+and [0.9.9](../results/torch2fmodel/0.9.9/README.md) all eight pass these comparisons.
 
 ## Frames
 
