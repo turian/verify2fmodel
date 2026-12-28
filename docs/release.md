@@ -37,9 +37,13 @@ and the [original 0.9.0 qualification](release-0.9.0.md).
 4. We review the [export inventory](provenance.md) and merge the reviewed PR.
    We assess historical extraction logs separately and omit logs and generated
    modules from the release.
-   We check both proof runs at the merged SHA. The approved Torch tag must
-   exist before the public consumer check. We check its target against the
-   qualified Torch commit before publishing either GitHub Release.
+   We check both proof runs at the merged SHA. We check the target of the
+   Torch tag against the qualified Torch commit before publishing either
+   GitHub Release.
+5. **We publish in this order:** torch2fmodel's tag, then
+   [our check on `main`](#check-the-merged-revision), then our own tag and release, then
+   torch2fmodel's notes and its upload to PyPI. The check needs the first tag, so before
+   that it fails at the step "Confirm the matching scorer tag exists".
 
 ## Rehearse the consumers before merging
 
@@ -84,9 +88,12 @@ When extraction also has a push run on this revision, the reader requires it to
 pass too, even if `--run` names a manual run. We rerun a failed push run; a new
 manual run does not replace it.
 
+**We dispatch the next check only after torch2fmodel's `$tag` is public.**
+
 ```sh
 (
   set -eu
+  git ls-remote --exit-code https://github.com/turian/torch2fmodel.git "refs/tags/$tag"
   test "$ref" = "$(gh api "repos/$repo/commits/main" --jq .sha)"
   gh workflow run check-release.yml -R "$repo" --ref main -f tag="$tag"
   gh run list -R "$repo" -w check-release.yml --commit "$ref" \
@@ -284,7 +291,7 @@ where every earlier A10 and A10G reported 23,707,451,392. The logs do not say wh
 On a later release we accept either size for an A10 and only the smaller for an A10G.
 For [0.9.9](../results/torch2fmodel/0.9.9/README.md) all eight devices pass again. Its
 A10 row came from an A10G. Four earlier B300 runs received a card with a name that our
-probe does not list, and stopped before any comparison.
+probe did not list, and stopped before any comparison.
 On a later release we accept an A10G with 80 streaming multiprocessors or an
 A10 with 72, and we reject crossed pairs. A failed sustained gradient must carry
 a count observed on that model. The L40S, B200 and RTX PRO 6000 have each given
@@ -522,9 +529,8 @@ following directories and files.
   and `observers/` ([wheel observer](https://github.com/turian/torch2fmodel/tree/904aae7d8a3f5460416ad3545c662005d7a37809)).
   We retain Git metadata and use sparse checkouts of
   `/.gitignore` and `/experiments/` so the transfer contains no symlinks.
-  The transfer copies files and omits empty directories. If a detached
-  checkout has no loose references, we run `git branch qualification HEAD`
-  in that checkout before staging it. This keeps `.git/refs` in the transfer.
+  The transfer copies files and omits empty directories, so we add a branch
+  to keep `.git/refs` in it. [The commands](#make-the-two-sparse-checkouts) are below.
   We check the transferred commit and require a clean working tree.
 - For 0.9.9 we copy `pyproject.toml` and `uv.lock` from the candidate
   commit into `candidate-runtime/`. Their digests bind the split requirements
@@ -541,6 +547,29 @@ wheels with required hashes, without an index. We check the installation
 and run the synthetic controls before reading the stage. We keep the
 [full replay result](https://github.com/turian/verify2fmodel/issues/362)
 separate from a successful staging check.
+
+#### Make the two sparse checkouts
+
+`DIR` is the absolute path of the staged directory, which holds no `product/` or `observers/` yet.
+
+```sh
+(
+  set -eu
+  checkout() {
+    git init -q "${DIR:?staged directory}/$1"
+    cd "$DIR/$1"
+    git sparse-checkout set --no-cone /.gitignore /experiments/
+    git fetch -q --depth 1 https://github.com/turian/torch2fmodel.git "$2"
+    git checkout -q --detach FETCH_HEAD
+    git branch qualification HEAD
+    test "$(git rev-parse HEAD)" = "$2"
+    test -z "$(git status --porcelain --untracked-files=all)"
+    test -z "$(find . -type l)"
+  }
+  checkout product f22e46423100923636dc121b35275674caaffcab
+  checkout observers 904aae7d8a3f5460416ad3545c662005d7a37809
+)
+```
 
 ### Hosted workflow
 
