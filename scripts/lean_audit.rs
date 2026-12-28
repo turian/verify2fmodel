@@ -1569,8 +1569,8 @@ mod tests {
     fn a_lone_carriage_return_does_not_end_a_comment() {
         // Lean ends a line comment at a newline only. The file reader must not
         // turn the carriage return into one, which would open a string here.
-        let scratch = TempDir::new().unwrap();
-        let path = scratch.0.join("t.lean");
+        let scratch = ScratchDir::new("lean-audit").unwrap();
+        let path = scratch.path().join("t.lean");
         fs::write(&path, "-- \r\"\nunsafe def _b := 0\n-- \r\"\n").unwrap();
         require_rejection(escape_free("t", &read(&path).unwrap()), AMBIGUOUS_TOKEN).unwrap();
         fs::write(&path, "-- \"\r\nunsafe def _b := 0\r\n").unwrap();
