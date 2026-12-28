@@ -45,6 +45,7 @@ on:
       - scripts/scratch_dir.rs
       - verification/metric_state.rs
       - verification/metric_merge_transforms.rs
+      - verification/copy_verdict.rs
       - verification/metric_copies.rs
       - verification/scoring_context.rs
       - verification/float_bits.rs
@@ -289,7 +290,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: turian/torch2fmodel
-          ref: ae20c0c40c35636da54c9ead16a95405fd997912
+          ref: f052c6feac5018e76b4a3404a97d079febea7084
           path: odaq-snapshot
           persist-credentials: false
       - name: Reproduce the missing scorer and verify the candidate with the pinned ODAQ driver

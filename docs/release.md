@@ -152,7 +152,7 @@ cross-repo prerequisites in three steps, strictly in order.
    omit the old top-level alias. We check both the old and new drivers
    with [a synthetic build](../adapters/odaq/observer_control.rs).
    We reproduce both pinned 0.9.4 archive digests and reject the pair as
-   0.9.9. We export the [reviewed package snapshot](https://github.com/turian/torch2fmodel/tree/ae20c0c40c35636da54c9ead16a95405fd997912)
+   0.9.9. We export the [reviewed package snapshot](https://github.com/turian/torch2fmodel/tree/f052c6feac5018e76b4a3404a97d079febea7084)
    with the split Torch requirements and GPU manifest. We change only the
    project version, check both runtime file hashes and build a 0.9.9 test
    pair. We replay synthetic inputs through both drivers. This
