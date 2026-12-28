@@ -189,6 +189,9 @@ pub(super) fn check(opts: &CheckCliOptions, buf: &str) -> Result<String, String>
         version: &o.torch2fmodel_version,
     })?;
     let pinned = index == 0;
+    if !pinned {
+        features::read_older(&wheel)?;
+    }
     let older = if pinned { "" } else { features::OLDER };
     let result = verdict(pinned, &obs.torch2fmodel_version, &obs.observed)?;
     Ok(format!(
@@ -349,5 +352,36 @@ mod tests {
         assert!(verdict(false, "0.9.8", &right).unwrap().starts_with("PASS"));
         assert!(verdict(false, VERSION, &wrong).unwrap().starts_with("KNOWN FAILURE"));
         assert!(verdict(true, "0.9.8", &right).is_err());
+    }
+
+    #[test]
+    fn the_published_fix_must_answer_the_clips_we_send() {
+        use pinned_observation::fixed_release::{FIXED_VERSION, FIXED_WHEEL};
+        let read = |samples: usize, version: &str, wheel: &str| {
+            let scores = FEATURES.map(|rank| rank.map(|pair| features::expected(pair, true).unwrap()));
+            let seen = Observation {
+                schema: OBSERVATION.into(),
+                recipe_sha256: format!("{:x}", Sha256::digest(recipe_of(samples))),
+                python: "3".into(),
+                torch: "2".into(),
+                torchmetrics: "1".into(),
+                torch2fmodel_version: version.into(),
+                observed: planted_observed(scores, version == VERSION).unwrap(),
+            };
+            let opts = CheckCliOptions {
+                wheel_path: None,
+                wheel_sha256: Some(wheel.into()),
+                observer_path: None,
+                observer_sha256: Some(OBSERVER.into()),
+                installation_sha256: Some(PINNED_INSTALLATION_HELPER_SHA256.into()),
+                pin_policy: PinPolicy::DistSyncRelease,
+            };
+            check(&opts, &serde_json::to_string(&seen).unwrap())
+        };
+        let [sent, older] = SAMPLES;
+        assert!(read(sent, FIXED_VERSION, FIXED_WHEEL).unwrap().starts_with("PASS"));
+        assert!(read(older, VERSION, WHEEL).unwrap().contains(features::OLDER));
+        let refused = read(older, FIXED_VERSION, FIXED_WHEEL).unwrap_err();
+        assert!(refused.contains("needs a record of the current recipe"), "{refused}");
     }
 }

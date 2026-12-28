@@ -28,3 +28,10 @@ fn only_a_known_failure_accepts_the_published_fix_and_each_version_keeps_its_whe
     assert!(!accepts(known, KNOWN_VERSION, FIXED_WHEEL));
     assert!(!accepts(("0.9.5", "older wheel"), FIXED_VERSION, FIXED_WHEEL));
 }
+
+#[test]
+fn the_wheel_is_the_one_in_the_record_of_its_version() {
+    let record = format!("{}/results/torch2fmodel/{FIXED_VERSION}/checksums.sha256", env!("CARGO_MANIFEST_DIR"));
+    let line = format!("{FIXED_WHEEL}  torch2fmodel-{FIXED_VERSION}-py3-none-any.whl");
+    assert!(std::fs::read_to_string(record).unwrap().lines().any(|row| row == line));
+}

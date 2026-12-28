@@ -1,6 +1,6 @@
 //! Compiled Jacobians over the score, which PyTorch before 2.12 can return as zeros.
 //! torch2fmodel 0.9.6 passes the zeros on. A later release must raise an error there instead.
-//! We replay the published 0.9.6 and 0.9.8 wheels.
+//! We replay the published 0.9.6 and 0.9.9 wheels.
 //! See "PyTorch returns zero for a compiled Jacobian over torch2fmodel" in docs/reference-bugs.md.
 use super::*;
 use features::Features;
@@ -247,6 +247,9 @@ pub(super) fn check(opts: &CheckCliOptions, buf: &str) -> Result<String, String>
         version: &o.torch2fmodel_version,
     })?;
     let clip = &CLIPS[index];
+    if clip.features.is_none() {
+        features::read_older(&wheel)?;
+    }
     let result = verdict(clip, &obs)?;
     let older = if clip.features.is_none() { features::OLDER } else { "" };
     Ok(format!(
@@ -435,6 +438,30 @@ mod tests {
         assert!(verdict(older, &right).unwrap().starts_with("PASS"));
         // A record of one clip does not pass for the other.
         assert!(verdict(&CLIPS[0], &right).is_err());
+    }
+
+    #[test]
+    fn the_published_fix_must_answer_the_clip_we_send() {
+        use pinned_observation::fixed_release::{FIXED_VERSION, FIXED_WHEEL};
+        let read = |clip: &Clip, version: &str, wheel: &str| {
+            let mut seen = observation(clip, "2.13.0+cpu", false).unwrap();
+            seen.recipe_sha256 = format!("{:x}", Sha256::digest(recipe_of(clip)));
+            seen.torch2fmodel_version = version.into();
+            let opts = CheckCliOptions {
+                wheel_path: None,
+                wheel_sha256: Some(wheel.into()),
+                observer_path: None,
+                observer_sha256: Some(OBSERVER.into()),
+                installation_sha256: Some(PINNED_INSTALLATION_HELPER_SHA256.into()),
+                pin_policy: PinPolicy::CompiledRelease,
+            };
+            check(&opts, &serde_json::to_string(&seen).unwrap())
+        };
+        let [sent, older] = &CLIPS;
+        assert!(read(sent, FIXED_VERSION, FIXED_WHEEL).unwrap().starts_with("PASS"));
+        assert!(read(older, VERSION, WHEEL).unwrap().contains(features::OLDER));
+        let refused = read(older, FIXED_VERSION, FIXED_WHEEL).unwrap_err();
+        assert!(refused.contains("needs a record of the current recipe"), "{refused}");
     }
 
     #[test]
