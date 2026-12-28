@@ -113,8 +113,7 @@ fn installed_candidate() -> Result<()> {
         stage_dir: None,
         stage_dir_explicit: false,
         python: None,
-        save_answers: false,
-        reuse_answers: None,
+        now: SystemTime::now(),
         hosted: true,
     };
     let bin = root.join("verifier/target/debug");
