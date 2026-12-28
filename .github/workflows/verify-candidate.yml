@@ -55,6 +55,7 @@ on:
       - verification/weighted_derivatives.rs
       - verification/observation_input.rs
       - verification/pinned_observation.rs
+      - verification/fixed_release.rs
       - verification/records.rs
       - src/json.rs
       - rust-toolchain.toml

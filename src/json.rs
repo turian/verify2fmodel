@@ -6,6 +6,13 @@ use serde::de::{
 };
 use serde_json::{Map, Number, Value};
 
+/// Whether a required name says nothing: it is empty or holds only white space. We count as
+/// white space every character that Rust or JavaScript does. Rust's `str::trim` keeps U+FEFF,
+/// and `\s` in a JSON Schema pattern leaves out U+0085.
+pub fn is_blank(text: &str) -> bool {
+    text.chars().all(|c| c.is_whitespace() || c == '\u{feff}')
+}
+
 /// A JSON value whose objects are required to have unique keys at every depth.
 #[derive(Clone, Debug, PartialEq)]
 pub struct UniqueValue(pub Value);
@@ -206,6 +213,17 @@ impl<'de> Deserializer<'de> for Named {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_name_of_white_space_alone_is_blank() {
+        for blank in ["", " \t\n", "\u{feff}", "\u{85}", "\u{a0}\u{3000}\u{feff}"] {
+            assert!(is_blank(blank), "{blank:?}");
+        }
+        // U+200B is not white space in either language.
+        for name in ["a", "\u{feff}a", " a ", "\u{200b}"] {
+            assert!(!is_blank(name), "{name:?}");
+        }
+    }
 
     #[test]
     fn a_value_that_json_cannot_hold_is_named_in_the_error() {

@@ -49,6 +49,7 @@ use std::collections::BTreeMap;
 use std::f64::consts::PI;
 use std::io::{self, Read};
 use std::process::ExitCode;
+use verify2fmodel::json::is_blank;
 
 const RECIPE_SCHEMA: &str = "constant-tables-recipe-v1";
 const OBSERVATION_SCHEMA: &str = "constant-tables-observation-v1";
@@ -1827,7 +1828,7 @@ fn verify_observation_against_specs(
     }
 
     // Validate submitted provenance pins.
-    if obs.torch2fmodel_version.trim().is_empty() || obs.torch.trim().is_empty() {
+    if is_blank(&obs.torch2fmodel_version) || is_blank(&obs.torch) {
         return Err("missing torch2fmodel_version or torch provenance field".into());
     }
     if !is_lower_hex(&obs.torch2fmodel_commit, 40) {
@@ -1872,7 +1873,7 @@ fn verify_observation_against_specs(
             if obs
                 .cuda_device
                 .as_deref()
-                .is_none_or(|d| d.trim().is_empty())
+                .is_none_or(is_blank)
             {
                 return Err(
                     "incomplete CUDA coverage: missing cuda_device (use --cpu-only explicitly for CPU-only verification)".into(),

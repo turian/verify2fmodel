@@ -3,6 +3,7 @@
 use super::{Blocked, Check, Failed, Value};
 use serde::Deserialize;
 use verify2fmodel::april_2020_raw;
+use verify2fmodel::json::is_blank;
 
 /// The reviewed torch2fmodel commit and the SHA-256 of the observer file there.
 pub(super) const OBSERVER: &str = "f9f3e88872d87070956e48bc159e31147f8d7a89";
@@ -99,7 +100,7 @@ pub(super) fn check(raw: Value, sku: &str, wheel: &str) -> Check<Device> {
     }
     if [&o.python, &o.torch, &o.cuda, &o.gpu_name]
         .iter()
-        .any(|s| s.trim().is_empty())
+        .any(|s| is_blank(s))
         || o.gpu_bytes == 0
     {
         return Err(Blocked(format!("{sku} incomplete runtime identity")));

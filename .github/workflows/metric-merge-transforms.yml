@@ -10,6 +10,7 @@ on:
       - verification/copy_verdict.rs
       - verification/metric_copies.rs
       - verification/metric_merge_transforms.rs
+      - verification/fixed_release.rs
       - verification/observation_input.rs
       - verification/records.rs
       - verification/scoring_context.rs

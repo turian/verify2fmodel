@@ -401,6 +401,20 @@ mod tests {
     }
 
     #[test]
+    fn every_cargo_lock_is_tested_or_named() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let output = Command::new("git").arg("-C").arg(root).args(["ls-files", "*Cargo.lock"]).output();
+        let files = String::from_utf8(output.unwrap().stdout).unwrap();
+        assert!(files.lines().any(|file| file == "Cargo.lock"), "{files:?}");
+        for lock in files.lines() {
+            let folder = lock.trim_end_matches("Cargo.lock").trim_end_matches('/');
+            let manifest = lock.replace("Cargo.lock", "Cargo.toml");
+            let named = TESTS_NOT_RUN.iter().any(|(name, _)| *name == folder);
+            assert!(named || TEST_MANIFESTS.contains(&manifest.as_str()), "{lock}");
+        }
+    }
+
+    #[test]
     fn digest_check_rejects_changed_bytes() {
         let path = env::temp_dir().join(format!("rust-tests-digest-{}", std::process::id()));
         let digest = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";

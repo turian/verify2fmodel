@@ -1281,6 +1281,26 @@ mod tests {
     }
 
     #[test]
+    fn a_run_step_is_a_nonempty_string() {
+        let judge = |run: &str| {
+            let steps = format!("jobs:\n  check:\n    steps:\n      - run: {run}\n");
+            Inventory::default().workflow(&steps).map_err(|error| error.to_string())
+        };
+        judge("make test").unwrap();
+        for bad in ["''", "[make, test]", "7"] {
+            assert!(judge(bad).unwrap_err().contains("nonempty string"), "{bad}");
+        }
+    }
+
+    #[test]
+    fn git_reads_the_repository_we_name() {
+        let git = repository_git(Path::new("."));
+        for name in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"] {
+            assert!(git.get_envs().any(|(key, value)| key == name && value.is_none()), "{name}");
+        }
+    }
+
+    #[test]
     fn other_repository_checkouts_name_a_commit() {
         let workflow = format!(
             "env: {{PIN: main}}\njobs:\n  check:\n    env: {{PIN: {SHA}}}\n    steps:\n      - uses: actions/checkout@{SHA}\n        with:\n          repository: other/observer\n          ref: {SHA}\n"

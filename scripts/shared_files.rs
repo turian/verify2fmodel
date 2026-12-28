@@ -32,6 +32,7 @@ const SHARED: &[&str] = &[
     "scripts/context.rs",
     "scripts/dependencies.rs",
     "scripts/devbox_run.rs",
+    "scripts/download_retries.rs",
     "scripts/gpu-matrix.yaml",
     "scripts/gpu_sweep.rs",
     "scripts/gpu_sweep/tests.rs",
