@@ -1314,8 +1314,8 @@ fn verify_receipt_subcommand_accepts_valid_and_rejects_tampered() {
     let mut earlier = doc.clone();
     earlier["observer_sha"] = json!("1".repeat(40));
     earlier["candidate"]["mode"] = json!("public");
-    let saved = json!({"answers_sha256": "a".repeat(64), "answers_cpu_model": CPU,
-        "files_sha256": receipt::mcgill_files()});
+    let saved = json!({"answers_sha256": "a".repeat(64), "files_sha256": receipt::mcgill_files(),
+        "answers_cpu_model": doc["runtime"]["cpu_model"]});
     earlier["mcgill"].as_object_mut().unwrap().extend(saved.as_object().unwrap().clone());
     let earlier_path = dir.join("earlier.json");
     fs::write(&earlier_path, receipt::receipt_line(&earlier).unwrap()).unwrap();
