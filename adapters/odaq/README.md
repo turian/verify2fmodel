@@ -310,17 +310,32 @@ apply today's checks of a McGill result to each saved one.
 
 ### What the saved answers depend on
 
-McGill's process starts without site-packages, so it cannot import PyTorch. From the
-`observers/` checkout it runs only `odaq_original.py`. We therefore reuse answers when only
-the wheel, PyTorch, the `observers/` commit or our comparison code changed. We require the
-same value for everything else that we found can change them:
+McGill's process starts without site-packages, so it cannot import PyTorch. It reads 18 files
+besides the recordings and Octave. [`MCGILL_FILES`](receipt.rs) lists them with their SHA-256:
 
-- McGill's archive, `odaq_original.py`, the historical product commit and the reader.
+- `odaq_original.py`, which writes each pair as WAV files, starts Octave and returns the answers.
+  It is the only one from the `observers/` checkout.
+- 15 files from the historical `product/` checkout: the Octave scripts, our patch to McGill's
+  source, and the code that reads Octave's output.
+- McGill's archive and `reader.py`, from the stage's data directory.
+
+[We copy the checkout files](driver.rs) to a private directory and run only the copies. A file
+that is missing from the list stops the run, and so does one whose contents differ. CI starts
+the driver from the listed files alone and checks that it needs each of them.
+
+We therefore reuse answers when only the wheel, PyTorch, the `observers/` commit or our
+comparison code changed. The receipt names the commits as information, and lists the 18
+SHA-256s in `mcgill.files_sha256` whenever it names saved answers. We also require the same
+value for everything else that we found can change them:
+
 - The stage manifest, which also names the FFmpeg that decoded the audio, and the ordered pairs.
 - The Python version, the worker count and the thread limits. We did not show that these
   have no effect, so we keep them.
 - The Octave version, its arguments and environment, and the SHA-256 of each numerical library
   that it loads: its own two, FFTW, BLAS, LAPACK and the C mathematics library.
+
+If we change one of the 18 files on purpose, we update its SHA-256 in the list, remove the
+answers pin with its receipt, and run all 194 pairs again.
 
 When one of these differs, we stop after the wheel check and before the trials, and name what
 changed. A library update on the worker appears by file name. We bind Octave's own `.m`

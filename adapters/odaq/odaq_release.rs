@@ -2432,10 +2432,9 @@ mod tests {
         let Some(pin) = pin else {
             return if dir.exists() { Err("a receipt without a pin".into()) } else { Ok(()) };
         };
-        let (_, receipt) = receipt::verify_receipt_files(
+        let (_, receipt) = receipt::verify_saved_answers_files(
             &dir.join("odaq.json"),
             Some(&dir.join("odaq.sha256")),
-            receipt::Purpose::SavedAnswers,
         )
         .map_err(|e| e.to_string())?;
         if receipt["mcgill"]["answers_sha256"] != pin {

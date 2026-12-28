@@ -410,7 +410,7 @@ following values.
 - The candidate source commit and both candidate archive filenames and SHA-256 digests.
 - The staged manifest digest and the McGill archive digest.
 - Explicit provenance (`fresh` 194-pair vs `reused` 4-fresh + 190-reused), with
-  `answers_sha256` and `answers_cpu_model` for the saved answers.
+  `answers_sha256`, `answers_cpu_model` and `files_sha256` for the saved answers.
 - Runtime versions (`python`, `torch`, `octave`, `ffmpeg`, `workers`,
   `cpu_cores`, `cpu_model`).
 - Full 210-trial / 194-pair / 22-reference / 121,191-frame coverage.
@@ -477,9 +477,18 @@ release receipt.
 
 torch2fmodel accepts a `reused` receipt only with an earlier fresh one that names the same
 answers. We keep that one in `results/mcgill-answers/`, because the receipt of a version we
-already recorded cannot change. This reader must still accept it. **When we pin a new
-observer commit, the reader refuses the retained receipt, and we need a new full run**, even
-though the answers themselves would not change.
+already recorded cannot change. We read it with `--saved-answers`:
+
+```sh
+target/debug/replay_odaq --verify-receipt results/mcgill-answers/odaq.json \
+  --receipt-sha256 results/mcgill-answers/odaq.sha256 --saved-answers
+```
+
+This accepts a fresh public run from another observer or product commit, if its
+[McGill files](../adapters/odaq/README.md#what-the-saved-answers-depend-on) are the ones we use
+now. **A new observer commit therefore needs no new full run unless one of those files
+changed.** The refusal names the file. Without the option, the reader still requires the
+pinned commits, as it must for a release's own receipt.
 
 Standalone `make odaq-release` has completed end to end on a 32-vCPU Ubuntu
 24.04 Modal worker for `torch2fmodel 0.9.4` in `1,790.95 s`, with

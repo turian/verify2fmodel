@@ -393,7 +393,7 @@ impl serde_json::ser::Formatter for Compact {
     }
 }
 
-fn receipt_line(receipt: &Value) -> Result<String> {
+pub fn receipt_line(receipt: &Value) -> Result<String> {
     let mut sorted = receipt.clone();
     sorted.sort_all_objects();
     let mut bytes = Vec::new();
@@ -801,7 +801,7 @@ fn check_mcgill_files(found: &Value) -> Result<()> {
 
 /// What a receipt has to show.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Purpose {
+enum Purpose {
     /// The wheel passed with the observer and product commits that this verifier pins.
     Release,
     /// An earlier public run computed all of McGill's answers from the files that this
@@ -1253,6 +1253,8 @@ pub fn write_release_receipt(
     Ok(digest)
 }
 
+// The weekly checks and the tests call this one.
+#[allow(dead_code)]
 pub fn verify_release_receipt_bytes(
     bytes: &[u8],
     sha256_text: Option<&str>,
@@ -1304,7 +1306,15 @@ pub fn verify_release_receipt_files(
     verify_receipt_files(receipt_path, sha256_path, Purpose::Release)
 }
 
-pub fn verify_receipt_files(
+/// Check the earlier receipt behind saved answers.
+pub fn verify_saved_answers_files(
+    receipt_path: &Path,
+    sha256_path: Option<&Path>,
+) -> Result<(String, Value)> {
+    verify_receipt_files(receipt_path, sha256_path, Purpose::SavedAnswers)
+}
+
+fn verify_receipt_files(
     receipt_path: &Path,
     sha256_path: Option<&Path>,
     purpose: Purpose,

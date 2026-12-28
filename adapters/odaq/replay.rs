@@ -2,10 +2,10 @@
 mod acquire;
 mod answers;
 mod candidate;
-mod driver;
 mod checks;
 #[path = "../../scripts/devbox_run.rs"]
 mod devbox_run;
+mod driver;
 #[allow(dead_code)]
 #[path = "../../verification/fixtures.rs"]
 mod fixtures;
@@ -1924,12 +1924,12 @@ fn maybe_verify_receipt(args: &[OsString]) -> Option<ExitCode> {
         eprintln!("{VERIFY_RECEIPT_USAGE}");
         return Some(ExitCode::from(2));
     };
-    let purpose = if pins.saved_answers {
-        receipt::Purpose::SavedAnswers
+    let verify = if pins.saved_answers {
+        receipt::verify_saved_answers_files
     } else {
-        receipt::Purpose::Release
+        receipt::verify_release_receipt_files
     };
-    let result = receipt::verify_receipt_files(&receipt_path, sha256_path.as_deref(), purpose)
+    let result = verify(&receipt_path, sha256_path.as_deref())
         .and_then(|(digest, doc)| {
             Ok((pins.check(&digest, &doc)?, pins.check_run(&digest, &doc)?, digest))
         });

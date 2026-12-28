@@ -1302,6 +1302,26 @@ fn verify_receipt_subcommand_accepts_valid_and_rejects_tampered() {
     }
     assert_eq!(label(&args), "MATCHED ALL PINS");
 
+    // The option for the receipt behind saved answers accepts another observer commit. It
+    // refuses a run that saved no answers, and the plain reader refuses the other commit.
+    let read = |path: &Path, options: &[&str]| {
+        let command = [OsString::from("--verify-receipt"), path.into()];
+        let options = options.iter().map(OsString::from);
+        maybe_verify_receipt(&command.into_iter().chain(options).collect::<Vec<_>>())
+    };
+    assert_eq!(read(&receipt_path, &["--saved-answers"]), Some(ExitCode::FAILURE));
+    assert_eq!(read(&receipt_path, &["--saved-answers"; 2]), Some(ExitCode::from(2)));
+    let mut earlier = doc.clone();
+    earlier["observer_sha"] = json!("1".repeat(40));
+    earlier["candidate"]["mode"] = json!("public");
+    let saved = json!({"answers_sha256": "a".repeat(64), "answers_cpu_model": CPU,
+        "files_sha256": receipt::mcgill_files()});
+    earlier["mcgill"].as_object_mut().unwrap().extend(saved.as_object().unwrap().clone());
+    let earlier_path = dir.join("earlier.json");
+    fs::write(&earlier_path, receipt::receipt_line(&earlier).unwrap()).unwrap();
+    assert_eq!(read(&earlier_path, &["--saved-answers"]), Some(ExitCode::SUCCESS));
+    assert_eq!(read(&earlier_path, &[]), Some(ExitCode::FAILURE));
+
     // Planted mistake: nobody ran this receipt, yet all five pins match. The reader says
     // that no run was checked, and refuses the record of a run that wrote another receipt.
     let run_line = |args: &[OsString]| {
