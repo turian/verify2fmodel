@@ -2,7 +2,9 @@
 //! Octave invocation wrapper, and subprocess RLIMIT_AS + wall-clock timeout guards
 //! for live ODAQ replay (<https://github.com/turian/verify2fmodel/issues/328>).
 
-use std::collections::HashMap;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, HashMap};
 use std::env;
 use std::ffi::{OsStr, OsString};
 use std::fs;
@@ -45,6 +47,32 @@ pub const PINNED_RUNTIME_ENV: [(&str, &str); 4] = [
     ("MKL_NUM_THREADS", "1"),
     ("OPENBLAS_NUM_THREADS", "1"),
     ("OPENBLAS_CORETYPE", OPENBLAS_CORETYPE),
+];
+
+/// Octave starts with `PINNED_RUNTIME_ENV`, these and `TRACE_INPUTS`, and with nothing else that
+/// we inherit. Octave 9.4.0 and its libraries read many more, such as `OCTAVE_HOME`,
+/// `LD_LIBRARY_PATH` and `GLIBC_TUNABLES`. It reads no start-up file, so it uses `HOME` only to
+/// save its command history.
+const OCTAVE_ENV: [(&str, &str); 3] = [
+    ("HOME", "/nonexistent"),
+    ("LANG", "C.UTF-8"),
+    ("PATH", "/usr/bin:/bin"),
+];
+
+/// What `trace.py` sets for each call and `trace.m` reads.
+const TRACE_INPUTS: [&str; 4] = ["TRACE_REFERENCE", "TRACE_TEST", "TRACE_MODE", "TRACE_OPERANDS"];
+
+/// Octave loads one of each. `libsndfile` reads the WAV files through `audioread.oct`. LAPACK is
+/// absent because it can be part of the BLAS library.
+const OCTAVE_LIBRARIES: [&str; 8] = [
+    "liboctave",
+    "liboctinterp",
+    "libfftw3",
+    "blas",
+    "libm.so",
+    "libsndfile",
+    "audioread.oct",
+    "fftw.oct",
 ];
 
 /// Octave preamble enforcing deterministic single-thread FFTW before executing McGill scripts.
@@ -447,7 +475,8 @@ fn read_in_background(mut pipe: impl Read + Send + 'static) -> mpsc::Receiver<Ve
 }
 
 /// Build the command for `run_command`: a `prlimit --as=<bytes>` address-space cap
-/// on Linux, and on Unix a new process group so that strays can be killed with it.
+/// on Linux, and on Unix a new process group so that strays can be killed with it. The child
+/// inherits no variable. It gets `envs` alone.
 fn guarded_command(
     program: &Path,
     args: &[&str],
@@ -470,10 +499,9 @@ fn guarded_command(
         direct.args(args);
         direct
     };
-    for &(key, value) in envs {
-        cmd.env(key, value);
-    }
-    cmd.stdin(Stdio::null())
+    cmd.env_clear()
+        .envs(envs.iter().copied())
+        .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     #[cfg(unix)]
@@ -649,6 +677,11 @@ impl OctaveShimDir {
         Err("cannot allocate private Octave shim directory")
     }
 
+    /// Private to this run and deleted with it.
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
     pub fn prepended_path(&self) -> OsString {
         let mut entries = vec![self.dir.clone()];
         if let Some(existing) = env::var_os("PATH") {
@@ -668,8 +701,12 @@ impl Drop for OctaveShimDir {
     }
 }
 
-/// Execute the guarded Octave invocation against `real_octave`, verifying the FMA canary,
-/// pinned runtime environment, FFTW preamble injection, `RLIMIT_AS`, and timeout.
+fn octave_env() -> BTreeMap<&'static str, &'static str> {
+    PINNED_RUNTIME_ENV.into_iter().chain(OCTAVE_ENV).collect()
+}
+
+/// Execute the guarded Octave invocation against `real_octave` in its own environment, with the
+/// FMA canary, FFTW preamble injection, `RLIMIT_AS`, and timeout.
 pub fn execute_octave_guard(
     real_octave: &Path,
     raw_args: &[String],
@@ -679,17 +716,80 @@ pub fn execute_octave_guard(
     verify_fma_canary()?;
     let pinned_args = build_octave_pinned_args(raw_args)?;
     let arg_refs: Vec<&str> = pinned_args.iter().map(String::as_str).collect();
-    let cmd = guarded_command(
-        real_octave,
-        &arg_refs,
-        &PINNED_RUNTIME_ENV,
-        max_address_space_bytes,
-    )?;
-    validate_child_env(&cmd)?;
+    let inputs = TRACE_INPUTS.map(|key| (key, env::var(key).ok()));
+    let inputs = inputs.iter().filter_map(|(key, value)| Some((*key, value.as_deref()?)));
+    let envs: Vec<_> = octave_env().into_iter().chain(inputs).collect();
+    let cmd = guarded_command(real_octave, &arg_refs, &envs, max_address_space_bytes)?;
     match run_command(cmd, timeout)? {
         GuardedOutcome::Exited(output) => Ok(output),
         GuardedOutcome::TimedOut => Err("guarded Octave invocation timed out"),
     }
+}
+
+/// What McGill's numbers depend on beyond its source and the recordings: the arguments and
+/// environment that every Octave run gets, and the SHA-256 of each library that computes or
+/// reads audio for it. We bind saved answers to these.
+pub fn octave_numerics() -> Result<Value, &'static str> {
+    let shim = OctaveShimDir::prepare()?.ok_or("Octave is not installed")?;
+    numerics_of(shim.real_octave())
+}
+
+fn numerics_of(real_octave: &Path) -> Result<Value, &'static str> {
+    // `audioinfo` finds no file, but Octave has loaded `audioread.oct` and `libsndfile` by then.
+    let expression = "fft(rand(8)) * rand(8) \\ rand(8, 1); \
+                      try, audioinfo(''); end_try_catch; \
+                      disp(fileread('/proc/self/maps'));";
+    let args = ["--quiet", "--no-gui", "--norc", "--eval", expression].map(String::from);
+    let output = execute_octave_guard(
+        real_octave,
+        &args,
+        OCTAVE_RLIMIT_AS_BYTES,
+        OCTAVE_INVOCATION_TIMEOUT,
+    )?;
+    if !output.status.success() {
+        return Err("Octave could not list its libraries");
+    }
+    let maps = String::from_utf8(output.stdout).map_err(|_| "Octave library list")?;
+    let script = ["--quiet", "--no-gui", "--norc", "--path", "SHIMS", "trace.m"].map(String::from);
+    Ok(json!({
+        "arguments": build_octave_pinned_args(&script)?,
+        "environment": octave_env(),
+        "inputs": TRACE_INPUTS,
+        "libraries": library_digests(&maps)?,
+    }))
+}
+
+/// Whether a list of library names has each of `OCTAVE_LIBRARIES`.
+pub fn names_every_library<'a>(names: impl Iterator<Item = &'a String> + Clone) -> bool {
+    OCTAVE_LIBRARIES.iter().all(|part| names.clone().any(|name| name.contains(part)))
+}
+
+/// The SHA-256 of each `OCTAVE_LIBRARIES` file, LAPACK library and other `.oct` file in a
+/// `/proc/PID/maps` listing, by file name.
+fn library_digests(maps: &str) -> Result<BTreeMap<String, String>, &'static str> {
+    let mut paths = BTreeMap::new();
+    for path in maps.lines().filter_map(|line| line.split_whitespace().nth(5)) {
+        let name = Path::new(path).file_name().and_then(OsStr::to_str).unwrap_or("");
+        if (name.contains(".so") && OCTAVE_LIBRARIES.iter().any(|part| name.contains(part)))
+            || name.contains("lapack")
+            || name.ends_with(".oct")
+        {
+            let known = paths.entry(name.to_owned()).or_insert(path);
+            if *known != path {
+                return Err("two Octave libraries have one name");
+            }
+        }
+    }
+    if !names_every_library(paths.keys()) {
+        return Err("Octave did not load the expected libraries");
+    }
+    paths
+        .into_iter()
+        .map(|(name, path)| {
+            let bytes = fs::read(path).map_err(|_| "unreadable Octave library")?;
+            Ok((name, format!("{:x}", Sha256::digest(bytes))))
+        })
+        .collect()
 }
 
 /// Dispatch entrypoint for `replay_odaq` when invoked as the `octave` PATH shim
@@ -773,6 +873,56 @@ mod tests {
     }
 
     #[test]
+    fn every_numerical_library_is_named_with_its_digest() {
+        let root = env::temp_dir().join(format!("odaq-libraries-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let names = [
+            "liboctave.so.12.0.0",
+            "liboctinterp.so.13.0.0",
+            "libfftw3.so.3.6.10",
+            "libblas.so.3",
+            "liblapack.so.3",
+            "libopenblasp-r0.3.29.so",
+            "libm.so.6",
+            "libsndfile.so.1.0.37",
+            "audioread.oct",
+            "fftw.oct",
+            "__init_gnuplot__.oct",
+        ];
+        let line = |name: &str| {
+            let path = root.join(name);
+            fs::write(&path, name).unwrap();
+            // The kernel lists each library once per segment.
+            format!("7f00-7f01 r-xp 00000000 fe:01 42   {}\n", path.display()).repeat(2)
+        };
+        let maps: String = names.iter().map(|name| line(name)).collect();
+        let other = line("libcurl.so.4") + "7f00-7f01 rw-p 00000000 00:00 0 [heap]\n7f00-7f01 rw-p 0 0 0\n";
+        let found = library_digests(&(maps.clone() + &other)).unwrap();
+        assert_eq!(found.len(), names.len());
+        for name in names {
+            assert_eq!(found[name], format!("{:x}", Sha256::digest(name)), "{name}");
+        }
+        // A changed file changes only its own digest.
+        fs::write(root.join("libm.so.6"), "patched").unwrap();
+        let patched = library_digests(&maps).unwrap();
+        let changed: Vec<_> = names.into_iter().filter(|n| patched[*n] != found[*n]).collect();
+        assert_eq!(changed, ["libm.so.6"]);
+        for missing in OCTAVE_LIBRARIES {
+            let fewer: String = maps
+                .lines()
+                .filter(|l| !l.contains(missing))
+                .map(|l| format!("{l}\n"))
+                .collect();
+            assert!(library_digests(&fewer).is_err(), "{missing}");
+        }
+        fs::create_dir(root.join("other")).unwrap();
+        assert!(library_digests(&(maps.clone() + &line("other/libm.so.6"))).is_err());
+        fs::remove_file(root.join("libblas.so.3")).unwrap();
+        assert!(library_digests(&maps).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn live_replay_refuses_other_architectures() {
         let mut host = FmaHostProbe {
             is_x86_64: true,
@@ -810,23 +960,85 @@ mod tests {
         }
     }
 
+    /// Octave or one of its libraries reads each of these.
+    #[cfg(target_os = "linux")]
+    const PLANTED: [(&str, &str); 6] = [
+        ("GLIBC_TUNABLES", "glibc.malloc.arena_max=2"),
+        ("LD_LIBRARY_PATH", "/planted"),
+        ("OCTAVE_HOME", "/planted"),
+        ("OCTAVE_PATH", "/planted"),
+        ("OMP_NUM_THREADS", "3"),
+        ("TRACE_MODE", "anchor"),
+    ];
+
+    /// Runs with `PLANTED` in its environment. A script stands in for Octave.
     #[cfg(target_os = "linux")]
     #[test]
-    fn guarded_octave_child_receives_the_pins() {
-        // `-h` makes the arguments pass through unchanged, so the shell prints its environment.
-        let args = ["-c", "env", "-h"].map(String::from);
-        let output = execute_octave_guard(
-            Path::new("/bin/sh"),
-            &args,
-            512 * 1024 * 1024,
-            Duration::from_secs(5),
-        )
-        .unwrap();
-        let text = String::from_utf8_lossy(&output.stdout);
-        for (key, value) in PINNED_RUNTIME_ENV {
-            let expected = format!("{key}={value}");
-            assert!(text.lines().any(|line| line == expected), "{expected}");
+    #[ignore = "another test starts it as a child process"]
+    fn stand_in_octave_child() {
+        let Some(root) = env::var_os("VERIFY2FMODEL_STAND_IN").map(PathBuf::from) else {
+            return;
+        };
+        for (key, value) in PLANTED {
+            assert_eq!(env::var(key).unwrap(), value);
         }
+        let mut maps = String::new();
+        for part in OCTAVE_LIBRARIES {
+            let name = if part.contains('.') { part.to_owned() } else { format!("{part}.so.1") };
+            fs::write(root.join(&name), part).unwrap();
+            maps += &format!("0-1 r-xp 0 fe:01 42 {}\n", root.join(name).display());
+        }
+        let octave = root.join("octave");
+        let files = ["environment", "arguments", "maps", "status"].map(|name| root.join(name));
+        let [environment, arguments, listing, status] = files.each_ref().map(|path| path.display());
+        let script = format!(
+            "#!/bin/sh\nenv > {environment}\necho \"$*\" > {arguments}\ncat {listing}\nexit $(cat {status})\n"
+        );
+        fs::write(&octave, script).unwrap();
+        fs::set_permissions(&octave, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+        let numerics = |maps: &str, code: &str| {
+            fs::write(&files[2], maps).unwrap();
+            fs::write(&files[3], code).unwrap();
+            numerics_of(&octave)
+        };
+
+        let bound = numerics(&maps, "0").unwrap();
+        let libraries = bound["libraries"].as_object().unwrap();
+        assert_eq!(libraries.len(), OCTAVE_LIBRARIES.len());
+        assert!(names_every_library(libraries.keys()));
+        let arguments = fs::read_to_string(&files[1]).unwrap();
+        assert!(arguments.contains(OCTAVE_FFTW_PIN_PREAMBLE) && arguments.contains("audioinfo"));
+        // The binding names every variable that Octave found, and `TRACE_MODE` by its name.
+        let found = fs::read_to_string(&files[0]).unwrap();
+        let mut found: BTreeMap<_, _> = found.lines().filter_map(|l| l.split_once('=')).collect();
+        for set_by_the_shell in ["PWD", "SHLVL", "_"] {
+            found.remove(set_by_the_shell);
+        }
+        assert_eq!(found.remove("TRACE_MODE"), Some("anchor"));
+        assert_eq!(json!(found), bound["environment"]);
+        assert_eq!(bound["inputs"], json!(TRACE_INPUTS));
+        assert_eq!(bound["environment"]["OMP_NUM_THREADS"], "1");
+
+        assert_eq!(numerics(&maps, "1"), Err("Octave could not list its libraries"));
+        assert_eq!(numerics("", "0"), Err("Octave did not load the expected libraries"));
+        println!("STAND-IN CHECKED");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn octave_gets_only_the_environment_that_we_bind() {
+        let root = env::temp_dir().join(format!("odaq-stand-in-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let child = Command::new(env::current_exe().unwrap())
+            .args(["--exact", "guards::tests::stand_in_octave_child", "--ignored", "--nocapture"])
+            .env("VERIFY2FMODEL_STAND_IN", &root)
+            .envs(PLANTED)
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&child.stdout);
+        let checked = child.status.success() && text.contains("STAND-IN CHECKED");
+        assert!(checked, "{text}{}", String::from_utf8_lossy(&child.stderr));
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[cfg(unix)]

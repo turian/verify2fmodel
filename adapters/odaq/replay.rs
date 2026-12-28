@@ -5,6 +5,7 @@ mod candidate;
 mod checks;
 #[path = "../../scripts/devbox_run.rs"]
 mod devbox_run;
+mod driver;
 #[allow(dead_code)]
 #[path = "../../verification/fixtures.rs"]
 mod fixtures;
@@ -36,7 +37,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitCode, Stdio};
 use std::sync::mpsc;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 type Actual = HashMap<String, Value>;
@@ -45,13 +46,12 @@ type Expected = HashMap<(String, String), Value>;
 const DEVELOPMENT_WHEEL: &str = "19126c1f2ed3f1234b8dc9b3a1c62950b2cd8d7abffdfbf6da223501e9086c19";
 const PINNED_MCGILL: &str = "3ea1d0d6edc72ca5a13566369e011c35a485c81d72b0d4812e6025252a175b7a";
 const CANDIDATE_OBSERVER: &str = "experiments/verification/odaq.py";
-const ORIGINAL_OBSERVER: &str = "experiments/verification/odaq_original.py";
 const MAX_OBSERVER_LINE: u64 = 64 << 20;
 const PROBABILITY_TOLERANCE: f64 = 1e-9;
 const THREADS: [&str; 3] = ["OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"];
 const USAGE: &str = "replay_odaq PRODUCT [--candidate-dir DIR] [--check-wheel-only | --stage DIR] [--workers 4|16|24|32] [--timing-only | --compare-reuse | --save-answers | --reuse-answers SHA256] [--receipt-out PATH [--receipt-sha256-out PATH] [--setup-seconds SECS] [--acquire-seconds SECS]]";
 const VERIFY_RECEIPT_USAGE: &str =
-    "replay_odaq --verify-receipt PATH [--receipt-sha256 PATH] [--expected-version VERSION] [--expected-sha256 HASH] [--expected-wheel-sha256 HASH] [--expected-source-sha COMMIT] [--expected-verifier-sha COMMIT] [--devbox-run-receipt PATH]";
+    "replay_odaq --verify-receipt PATH [--receipt-sha256 PATH] [--saved-answers] [--expected-version VERSION] [--expected-sha256 HASH] [--expected-wheel-sha256 HASH] [--expected-source-sha COMMIT] [--expected-verifier-sha COMMIT] [--devbox-run-receipt PATH]";
 const PILOT: [(&str, usize); 4] = [
     ("DE_ElephantsDream_LD0/", 0),
     ("LP_11_guitar/", 2),
@@ -380,6 +380,17 @@ fn options(mut args: impl Iterator<Item = String>, extend: bool, hosted: bool) -
     })
 }
 
+impl Options {
+    /// Save beside the receipt when there is one, so that a release run never writes to its
+    /// inputs. Saved answers are always read from the stage.
+    fn answers_dir(&self) -> &Path {
+        match (&self.answers, &self.receipt_out) {
+            (Some(answers::Mode::Save), Some(receipt)) => receipt.parent().unwrap_or(Path::new("")),
+            _ => &self.stage,
+        }
+    }
+}
+
 // Separate processes own the candidate's Torch calls and the pool of original-driver
 // workers. The candidate never holds an expected value, and the original driver's
 // interpreter cannot import the wheel.
@@ -467,7 +478,7 @@ fn candidate_command(
 /// The McGill driver. `-S` leaves out site-packages, where the wheel is installed.
 fn original_command(
     python: &Path,
-    product: &Path,
+    copy: &driver::PrivateCopy,
     octave_shim: Option<&guards::OctaveShimDir>,
 ) -> Command {
     let [program, args @ ..] = limited();
@@ -475,8 +486,8 @@ fn original_command(
     cmd.args(args)
         .arg(python)
         .args(["-I", "-S"])
-        .arg(observer_root().join(ORIGINAL_OBSERVER))
-        .arg(product);
+        .arg(copy.path().join(driver::SCRIPT))
+        .arg(copy.path());
     if let Some(shim) = octave_shim {
         cmd.env("PATH", shim.prepended_path())
             .env(guards::REAL_OCTAVE_ENV, shim.real_octave());
@@ -507,8 +518,17 @@ impl Observers {
         let candidate = Observer::spawn(candidate, None)?;
         let original = stage
             .map(|_| {
-                let shim = guards::OctaveShimDir::prepare()?;
-                Observer::spawn(original_command(&python, product, shim.as_ref()), shim)
+                let shim = guards::OctaveShimDir::prepare()?.ok_or("Octave is not installed")?;
+                let into = shim.dir().join("torch2fmodel");
+                let data = env::var_os("DEVBOX_DATA_DIR").ok_or("missing McGill data root")?;
+                let from = driver::Sources {
+                    product,
+                    observers: &observer_root(),
+                    reader: Path::new("reader.py"),
+                    archive: &Path::new(&data).join("extras/mcgill.tar.gz"),
+                };
+                let copy = driver::copy(&into, &from, &receipt::MCGILL_FILES)?;
+                Observer::spawn(original_command(&python, &copy, Some(&shim)), Some(shim))
             })
             .transpose()?;
         Ok(Self {
@@ -1103,6 +1123,32 @@ fn synthetic(mut observer: Observer) -> Result<()> {
     Ok(())
 }
 
+/// Check one McGill row by itself and return its padding.
+fn check_original(pair: &Value, row: &Value) -> Result<u64> {
+    let start = array(&row["reads"])?
+        .last()
+        .and_then(|read| read[0].as_u64())
+        .ok_or("original reads")?;
+    let samples = pair["samples_per_channel"].as_u64().ok_or("sample count")?;
+    let padding = start
+        .checked_add(checks::FRAME_SAMPLES)
+        .ok_or("read position")?
+        .saturating_sub(samples);
+    checks::validate_physical_schedule(
+        samples,
+        None,
+        &row["bounds"],
+        &row["warmup"],
+        &row["stored"],
+        None,
+        &row["reads"],
+        padding,
+        &row["detected"],
+    )?;
+    checks::check_score_calibration(row)?;
+    Ok(padding)
+}
+
 fn originals(group: &[Value], response: Value) -> Result<Expected> {
     let rows = array(&response)?;
     require(rows.len() == group.len(), "original coverage")?;
@@ -1111,28 +1157,7 @@ fn originals(group: &[Value], response: Value) -> Result<Expected> {
         let key = identity(pair);
         require(row["pair"] == json!(key), "original row order")?;
         let mut row = row.clone();
-        let start = array(&row["reads"])?
-            .last()
-            .and_then(|read| read[0].as_u64())
-            .ok_or("original reads")?;
-        let samples = pair["samples_per_channel"].as_u64().ok_or("sample count")?;
-        let padding = start
-            .checked_add(checks::FRAME_SAMPLES)
-            .ok_or("read position")?
-            .saturating_sub(samples);
-        checks::validate_physical_schedule(
-            samples,
-            None,
-            &row["bounds"],
-            &row["warmup"],
-            &row["stored"],
-            None,
-            &row["reads"],
-            padding,
-            &row["detected"],
-        )?;
-        checks::check_score_calibration(&row)?;
-        row["padding"] = padding.into();
+        row["padding"] = check_original(pair, &row)?.into();
         require(expected.insert(key, row).is_none(), "duplicate original")?;
     }
     Ok(expected)
@@ -1152,16 +1177,17 @@ fn report(
 
 fn complete_originals(
     mut expected: Expected,
-    saved: Option<Expected>,
+    saved: Option<answers::Saved>,
+    cpu_model: &str,
     remaining: &[Value],
     workers: usize,
     actual: &Actual,
     mut observe: impl FnMut(&[Value]) -> Result<Value>,
 ) -> Result<Expected> {
     if let Some(saved) = saved {
-        answers::check_pilot(&saved, &expected)?;
-        say("Private comparison only. McGill originals: 4 fresh, 190 reused.");
-        return Ok(saved);
+        answers::check_pilot(&saved, &expected, cpu_model)?;
+        say("McGill originals: 4 fresh, 190 reused.");
+        return Ok(saved.rows);
     }
     let mut progress = Progress::new(
         "McGill pairs",
@@ -1233,6 +1259,7 @@ fn observe_receipt_provenance(
 fn mcgill_provenance_for_receipt(
     mode: Option<&answers::Mode>,
     saved_digest: Option<String>,
+    saved_cpu: Option<String>,
 ) -> Result<receipt::McgillProvenance> {
     match mode {
         Some(answers::Mode::Save) => {
@@ -1243,6 +1270,7 @@ fn mcgill_provenance_for_receipt(
         }
         Some(answers::Mode::Reuse(digest)) => Ok(receipt::McgillProvenance::Reused {
             answers_sha256: digest.clone(),
+            answers_cpu_model: saved_cpu.ok_or("missing saved CPU model")?,
         }),
         None => Ok(receipt::McgillProvenance::Fresh {
             answers_sha256: None,
@@ -1336,8 +1364,6 @@ struct ReplayEnv {
     observers_root: PathBuf,
     expected_observer_sha: String,
     expected_product_sha: String,
-    data_dir: Option<PathBuf>,
-    reader_path: PathBuf,
     #[cfg(test)]
     stage_pin: Option<String>,
     #[cfg(test)]
@@ -1355,6 +1381,8 @@ struct ReplayEnv {
     #[cfg(test)]
     answers_source_override: Option<Value>,
     #[cfg(test)]
+    now: Option<SystemTime>,
+    #[cfg(test)]
     inputs_log_hook: Option<std::sync::Arc<std::sync::Mutex<Vec<String>>>>,
 }
 
@@ -1366,8 +1394,6 @@ impl ReplayEnv {
             observers_root: observer_root(),
             expected_observer_sha: candidate::PINNED_OBSERVER_SHA.to_owned(),
             expected_product_sha: candidate::PINNED_HISTORICAL_PRODUCT_SHA.to_owned(),
-            data_dir: env::var_os("DEVBOX_DATA_DIR").map(PathBuf::from),
-            reader_path: PathBuf::from("reader.py"),
             #[cfg(test)]
             stage_pin: None,
             #[cfg(test)]
@@ -1385,6 +1411,8 @@ impl ReplayEnv {
             #[cfg(test)]
             answers_source_override: None,
             #[cfg(test)]
+            now: None,
+            #[cfg(test)]
             inputs_log_hook: None,
         }
     }
@@ -1398,9 +1426,16 @@ impl ReplayEnv {
         say(line);
     }
 
+    fn now(&self) -> SystemTime {
+        #[cfg(test)]
+        if let Some(now) = self.now {
+            return now;
+        }
+        SystemTime::now()
+    }
+
     fn answers_source(
         &self,
-        product: &Path,
         pin: &str,
         runtime: &Value,
         inventory: &[Value],
@@ -1409,15 +1444,8 @@ impl ReplayEnv {
         if let Some(ref src) = self.answers_source_override {
             return Ok(src.clone());
         }
-        answers::source(
-            product,
-            &self.observers_root,
-            self.data_dir.as_deref(),
-            &self.reader_path,
-            pin,
-            runtime,
-            inventory,
-        )
+        let octave = guards::octave_numerics()?;
+        answers::source(&receipt::mcgill_files(), pin, runtime, &octave, inventory)
     }
 
     fn observe_provenance(&self, product: &Path) -> Result<(String, String)> {
@@ -1536,7 +1564,7 @@ fn study(
     let runtime = runtime_provenance(args.workers, &info)?;
     env.log_inputs_line(&format!("Inputs {pin} {wheel} {runtime}"));
     let provenance = (args.compare || args.answers.is_some())
-        .then(|| env.answers_source(&args.product, pin, &runtime, inventory))
+        .then(|| env.answers_source(pin, &runtime, inventory))
         .transpose()?;
     let saved = match (cold, &args.answers, &provenance) {
         (Some(trial), _, Some(source)) => Some(trial.restore(source, &pairs)?),
@@ -1546,6 +1574,8 @@ fn study(
         (None, None | Some(answers::Mode::Save), _) => None,
         _ => return Err("missing reference provenance".into()),
     };
+    let host = receipt::HostInfo::detect();
+    let saved_cpu = saved.as_ref().map(|saved| saved.cpu_model.clone());
     let groups = batches(&pairs)?;
     let cpu_start = Instant::now();
     // The pilot runs alongside the CPU trials. We hold its answers until those finish.
@@ -1589,6 +1619,7 @@ fn study(
     let expected = complete_originals(
         expected,
         saved,
+        &host.cpu_model,
         &remaining,
         args.workers,
         &actual,
@@ -1630,7 +1661,8 @@ fn study(
         let saved_digest = match &args.answers {
             Some(answers::Mode::Save) => {
                 let source = provenance.as_ref().ok_or("McGill answer provenance")?;
-                let digest = answers::save(&args.stage, source, &expected)?;
+                let digest =
+                    answers::save(args.answers_dir(), source, &expected, &host.cpu_model)?;
                 say(&format!(
                     "Saved private McGill answers. McGill originals: 194 fresh. Answer SHA-256 {digest}"
                 ));
@@ -1639,8 +1671,7 @@ fn study(
             _ => None,
         };
         let mcgill_provenance =
-            mcgill_provenance_for_receipt(args.answers.as_ref(), saved_digest)?;
-        let host = receipt::HostInfo::detect();
+            mcgill_provenance_for_receipt(args.answers.as_ref(), saved_digest, saved_cpu)?;
         let timings = receipt::Timings {
             setup_s: args.setup_seconds,
             acquire_s: args.acquire_seconds,
@@ -1673,13 +1704,18 @@ fn study(
         } else {
             let source = provenance.as_ref().ok_or("McGill answer provenance")?;
             return Ok(Some(answers::Trial::cold(
-                source, &expected, wheel, &actual, &aggregate,
+                source,
+                &expected,
+                wheel,
+                &actual,
+                &aggregate,
+                &host.cpu_model,
             )?));
         }
     } else if let Some(mode) = &args.answers {
         if let answers::Mode::Save = mode {
             let source = provenance.as_ref().ok_or("McGill answer provenance")?;
-            let digest = answers::save(&args.stage, source, &expected)?;
+            let digest = answers::save(args.answers_dir(), source, &expected, &host.cpu_model)?;
             say(&format!(
                 "Private comparison only. McGill originals: 194 fresh. Answer SHA-256 {digest}"
             ));
@@ -1708,7 +1744,7 @@ fn pass(
     env: &mut ReplayEnv,
 ) -> Result<Option<answers::Trial>> {
     if let Some(mode) = &args.answers {
-        answers::preflight(&args.stage, mode)?;
+        answers::preflight(args.answers_dir(), mode, env.now())?;
     }
     let (candidate, wheel, digest) = if let Some(ref directory) = args.candidate {
         let expected_version = env.expected_version()?;
@@ -1767,6 +1803,8 @@ struct ReceiptPins<'a> {
     source: Option<&'a str>,
     verifier: Option<&'a str>,
     devbox_run: Option<&'a Path>,
+    /// Check the receipt behind reused McGill answers instead of a release's own.
+    saved_answers: bool,
 }
 
 impl ReceiptPins<'_> {
@@ -1786,7 +1824,13 @@ impl ReceiptPins<'_> {
                 return Err(format!("expected {field} mismatch").into());
             }
         }
-        Ok(if complete { "MATCHED ALL PINS" } else { "VALID RECEIPT" })
+        Ok(if self.saved_answers {
+            "VALID SAVED-ANSWERS RECEIPT"
+        } else if complete {
+            "MATCHED ALL PINS"
+        } else {
+            "VALID RECEIPT"
+        })
     }
 
     /// The receipt and all five pins can come from one author. Say whether a record that
@@ -1827,6 +1871,12 @@ fn receipt_options(args: &[OsString]) -> Option<(PathBuf, Option<PathBuf>, Recei
     while let Some(arg) = iter.next() {
         if !arg.as_encoded_bytes().starts_with(b"-") {
             if receipt_path.replace(PathBuf::from(arg)).is_some() {
+                return None;
+            }
+            continue;
+        }
+        if arg == "--saved-answers" {
+            if std::mem::replace(&mut pins.saved_answers, true) {
                 return None;
             }
             continue;
@@ -1879,7 +1929,12 @@ fn maybe_verify_receipt(args: &[OsString]) -> Option<ExitCode> {
         eprintln!("{VERIFY_RECEIPT_USAGE}");
         return Some(ExitCode::from(2));
     };
-    let result = receipt::verify_release_receipt_files(&receipt_path, sha256_path.as_deref())
+    let verify = if pins.saved_answers {
+        receipt::verify_saved_answers_files
+    } else {
+        receipt::verify_release_receipt_files
+    };
+    let result = verify(&receipt_path, sha256_path.as_deref())
         .and_then(|(digest, doc)| {
             Ok((pins.check(&digest, &doc)?, pins.check_run(&digest, &doc)?, digest))
         });
@@ -1990,9 +2045,24 @@ mod tests {
     #[test]
     fn observer_commands_set_every_numeric_pin() {
         let [python, product, wheel] = ["env/bin/python", "product", "wheel"].map(Path::new);
+        // Any Git checkout will do, because this copy holds none of the files.
+        let checkout = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let from = driver::Sources {
+            product: checkout,
+            observers: checkout,
+            reader: checkout,
+            archive: checkout,
+        };
+        let into = env::temp_dir().join(format!("odaq-commands-{}", std::process::id()));
+        fs::create_dir(&into).unwrap();
+        let original = original_command(python, &driver::copy(&into, &from, &[]).unwrap(), None);
+        fs::remove_dir_all(&into).unwrap();
+        // The script and the only directory that it gets are the private copy.
+        let args: Vec<_> = original.get_args().map(Path::new).collect();
+        assert!(args.ends_with(&[&into.join(driver::SCRIPT), &into]), "{args:?}");
         for cmd in [
             candidate_command(python, product, wheel, &sandbox::Mounts::default()).unwrap(),
-            original_command(python, product, None),
+            original,
         ] {
             // The command's own settings, so that an inherited variable cannot hide a gap.
             for (key, value) in guards::PINNED_RUNTIME_ENV {

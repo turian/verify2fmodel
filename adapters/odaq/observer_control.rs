@@ -10,6 +10,54 @@ const SDIST: &str = "9f31437d279961f733bdc5b0c52b5987a4081d6b5897f62b1dac3927a50
 const OLD_DRIVER: &str = "491f4d35d0210c5cdd0daead2003980547bd8a46";
 const SNAPSHOT: &str = "f052c6feac5018e76b4a3404a97d079febea7084";
 
+// Import and prepare the McGill driver from a copy of only its reviewed files. An unlisted
+// import or Octave file fails here. We have no McGill archive in this job, so we replace the
+// two steps that read it.
+const PREPARE: &str = "
+import sys, tempfile
+from pathlib import Path
+sys.path.insert(1, sys.argv[1] + '/experiments/frozen-challenge')
+from evaluate import observe, prepare_observer
+import trace
+assert trace.ARCHIVES['mcgill'][0] == sys.argv[2] and (trace.HERE / 'trace.m').is_file()
+trace.extract = lambda name, tmp: tmp
+trace.instrument = lambda source, shims: None
+with tempfile.TemporaryDirectory() as tmp:
+    prepare_observer(Path(tmp))
+";
+
+fn mcgill_runs_from_its_listed_files(config: &Config, python: &Path, work: &Path) -> Result<()> {
+    let files: Vec<_> = receipt::MCGILL_FILES
+        .into_iter()
+        .filter(|(name, _)| name.starts_with("experiments/"))
+        .collect();
+    let from = driver::Sources {
+        product: &config.product_dir,
+        observers: &config.observers_dir,
+        reader: Path::new(driver::READER),
+        archive: Path::new(driver::ARCHIVE),
+    };
+    let copy = driver::copy(&work.join("mcgill"), &from, &files)?;
+    let copy = copy.path();
+    let prepare = || {
+        Command::new(python)
+            .args(["-I", "-S", "-B", "-c", PREPARE])
+            .args([copy.as_os_str(), PINNED_MCGILL_SHA256.as_ref()])
+            .envs(["DEVBOX_DATA_DIR", "DEVBOX_OUT_DIR"].map(|key| (key, work)))
+            .status()
+    };
+    assert!(prepare()?.success());
+    // Each file is needed. Without it the driver stops.
+    for (name, _) in files.iter().filter(|(name, _)| *name != driver::SCRIPT) {
+        let (path, aside) = (copy.join(name), work.join("aside"));
+        fs::rename(&path, &aside)?;
+        assert!(!prepare()?.success(), "{name} is not needed");
+        fs::rename(&aside, &path)?;
+    }
+    println!("The McGill driver starts from its reviewed files alone.");
+    Ok(())
+}
+
 fn build(source: &Path, dist: &Path) -> Result<()> {
     let built = Command::new("uv")
         .current_dir(source)
@@ -113,8 +161,7 @@ fn installed_candidate() -> Result<()> {
         stage_dir: None,
         stage_dir_explicit: false,
         python: None,
-        save_answers: false,
-        reuse_answers: None,
+        now: SystemTime::now(),
         hosted: true,
     };
     let bin = root.join("verifier/target/debug");
@@ -123,6 +170,7 @@ fn installed_candidate() -> Result<()> {
         check_stage_bin: bin.join("check_stage"),
     };
     let python = runner.prepare_python(&config, &verified, &work.0).unwrap();
+    mcgill_runs_from_its_listed_files(&config, &python, &work.0)?;
 
     // Only this synthetic test can inspect the failed observer's stderr.
     // The study continues to suppress all observer output on failure.

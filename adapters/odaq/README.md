@@ -289,38 +289,90 @@ of Git, CI storage, public uploads and caches. Check the permissions
 and expiry before use. Delete the retained copy by March 16, 2027 at
 11:29 a.m. Eastern.
 
-We need `bwrap` in `/usr/bin` or `/bin`, or its path in `COMPARATOR_BWRAP`.
+`make odaq-release` chooses from the files in `stage/`. It takes no option for this.
 
+| In `stage/` | What we run | What we keep |
+| --- | --- | --- |
+| Neither file | All 194 McGill pairs | `mcgill-answers.json` and `mcgill-answers.sha256` in the output directory, with owner-only access |
+| Both files, with the SHA-256 that [the runner](odaq_release.rs) names in `PINNED_ANSWERS_SHA256` | 4 fresh controls, then the 190 saved answers | Nothing new |
+| Anything else | No trial. If the stage has the pinned answers but no `manifest.json`, we first download the recordings and then stop | Nothing |
+
+We never save or reuse answers on GitHub Actions. From the expiry on we refuse the saved
+file, and a run without one no longer saves its answers.
+
+To adopt a set of answers, we review the passing fresh receipt of the run that saved them.
+We commit that receipt under `results/mcgill-answers/` and set the pin in the same pull
+request. A test requires both or neither. No set is pinned yet, so we refuse every saved file.
+
+We always recompute both CPU paths of the wheel for all 210 trials. Four fresh McGill
+controls must equal their saved answers bit for bit before we use the other 190. We also
+apply today's checks of a McGill result to each saved one.
+
+### What the saved answers depend on
+
+McGill's process starts without site-packages, so it cannot import PyTorch. It reads 18 files
+besides the recordings and Octave. [`MCGILL_FILES`](receipt.rs) lists them with their SHA-256:
+
+- `odaq_original.py`, which writes each pair as WAV files, starts Octave and returns the answers.
+  It is the only one from the `observers/` checkout.
+- 15 files from the historical `product/` checkout: the Octave scripts, our patch to McGill's
+  source, and the code that reads Octave's output.
+- McGill's archive and `reader.py`, from the stage's data directory.
+
+[We copy the checkout files](driver.rs) to a private directory and run only the copies. A file
+that is missing from the list stops the run, and so does one whose contents differ. CI starts
+the driver from the listed files alone and checks that it needs each of them.
+
+We therefore reuse answers when only the wheel, PyTorch, the `observers/` commit or our
+comparison code changed. The receipt names the commits as information, and lists the 18
+SHA-256s in `mcgill.files_sha256` whenever it names saved answers. We also require the same
+value for everything else that we found can change them:
+
+- The stage manifest, which also names the FFmpeg that decoded the audio, and the ordered pairs.
+- The Python version, the worker count and the thread limits. We did not show that these
+  have no effect, so we keep them.
+- The Octave version, its arguments and its environment. Octave inherits nothing from the job.
+  It gets [the variables that we set](guards.rs) and the four `TRACE_` variables that name
+  each pair's files and mode.
+- The SHA-256 of each library that computes or reads audio for Octave: its own two, FFTW, BLAS,
+  LAPACK, the C mathematics library, `libsndfile`, and the `.oct` files that it has loaded.
+
+We save nothing if one of these is missing from the record.
+
+If we change one of the 18 files on purpose, we update its SHA-256 in the list, remove the
+answers pin with its receipt, and run all 194 pairs again.
+
+When one of these differs, we stop after the wheel check and before the trials, and name what
+changed. A library update on the worker appears by file name. We bind Octave's own `.m`
+scripts through its version alone, and do not list the other libraries that it loads, such as
+the Fortran and C++ runtimes.
+
+**The processor is recorded, not required.** The receipt names the CPU model that computed
+the answers beside this run's. If a control differs, the message says whether the CPU model
+changed. We have not measured whether the other 190 pairs agree between CPU types
+(`UNMEASURED`), because only the four controls run again.
+
+To run all 194 pairs fresh after any refusal, we take `mcgill-answers.json` and
+`mcgill-answers.sha256` out of `stage/`. We report an integrity failure before we restart, and
+we never repin a failed file.
+
+### Run the replay directly
+
+We need `bwrap` in `/usr/bin` or `/bin`, or its path in `COMPARATOR_BWRAP`.
 Use the timing study setup with clean, pinned product and observer checkouts.
 On the worker, set `DEVBOX_DATA_DIR` and `DEVBOX_OUT_DIR` to `$PWD`.
-Stage the inputs once for both passes. Check the complete manifest and
-payloads after transfer, even if the file count is correct. We caught
-[a truncated payload](https://github.com/turian/verify2fmodel/issues/67)
-this way. Run the full comparison once to save the answers.
+Check the complete manifest and payloads after transfer, even if the file count is
+correct. We caught [a truncated payload](https://github.com/turian/verify2fmodel/issues/67)
+this way.
 
 ```sh
 EXTEND=true "$VERIFY/target/debug/replay_odaq" "$PRODUCT" --candidate-dir "$CANDIDATE" --stage "$STAGE" --workers 24 --save-answers
-```
-
-After a successful comparison we write `mcgill-answers.json` in the
-stage with owner-only access and print its SHA-256. Record that digest
-independently. If using a temporary worker, copy the answers back to the
-approved directory and verify the copy before teardown. Before expiry,
-set `ANSWER_SHA256` from the independent record. Computing it from the
-file under test would defeat the integrity check.
-
-```sh
 EXTEND=true "$VERIFY/target/debug/replay_odaq" "$PRODUCT" --candidate-dir "$CANDIDATE" --stage "$STAGE" --workers 24 --reuse-answers "$ANSWER_SHA256"
 ```
 
-We revalidate the stage, ordered inputs, reader, historical source, observer,
-driver, comparison code and runtime. We always recompute both CPU paths for
-all 210 trials. We rerun four McGill pairs and require exact agreement with
-the saved pilot before using the other 190. A mismatch stops the comparison.
-A new wheel alone does not invalidate the references.
-If the file is absent, expired or stale, use a fresh full comparison only
-with permission for the inputs and the new study. Report
-integrity failures before restarting. Never repin a failed file.
+The first command writes `mcgill-answers.json` in the stage, or beside the receipt with
+`--receipt-out`, and prints its SHA-256. We record that digest independently and set
+`ANSWER_SHA256` from the record. Computing it from the file under test would defeat the check.
 
 Without `--receipt-out`, these private noncommercial research modes emit no
 release receipt. With `--receipt-out PATH` alongside `--candidate-dir DIR` and
@@ -352,7 +404,8 @@ even if the caller specified a requested source or the candidate declared one.
 The receipt records whether all 194 McGill pairs ran fresh
 (`mcgill.provenance = "fresh"`) or whether 4 fresh Octave pilot controls
 verified 190 reused pairs against a pinned `mcgill.answers_sha256`
-(`mcgill.provenance = "reused"`). We check any emitted receipt offline with
+(`mcgill.provenance = "reused"`). Beside each digest, `mcgill.answers_cpu_model` names the
+processor that computed the answers. We check any emitted receipt offline with
 [an independent set of receipt and release pins](../../docs/release.md#checking-a-standalone-receipt).
 
 ## When will the replay finish?

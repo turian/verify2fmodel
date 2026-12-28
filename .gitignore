@@ -1,3 +1,6 @@
 /target/
 /formal/rust/target/
 /.lake/
+# Private McGill answers and their digest.
+mcgill-answers.json
+mcgill-answers.sha256
