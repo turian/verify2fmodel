@@ -2663,6 +2663,29 @@ fn study_enforces_toctou_checkout_stability_and_writes_verified_release_receipt(
     let (_, saved_doc) = receipt::verify_release_receipt_files(&beside.join("odaq.json"), None).unwrap();
     assert_eq!(saved_doc["mcgill"]["answers_sha256"], candidate::sha256_hex(&written));
 
+    // A run that reuses them names the CPU of the run that saved them, beside its own.
+    let mut elsewhere: Value = serde_json::from_slice(&written).unwrap();
+    elsewhere["cpu_model"] = json!("Another CPU");
+    let elsewhere = serde_json::to_vec(&elsewhere).unwrap();
+    fs::write(stage.join("mcgill-answers.json"), &elsewhere).unwrap();
+    let (rows_reused, expected_reused) = build_study_fixture(true);
+    let reusing = fake_study_observer(
+        None,
+        rows_reused,
+        expected_reused,
+        candidate::PINNED_HISTORICAL_PRODUCT_SHA.to_owned(),
+        PINNED_MCGILL.to_owned(),
+        || panic!("reused answers must not invoke non-pilot McGill chunks"),
+    );
+    args.answers = Some(answers::Mode::Reuse(candidate::sha256_hex(&elsewhere)));
+    args.receipt_out = Some(beside.join("reused.json"));
+    study(&args, None, reusing, &wheel_sha, Some(&cand), &pinned_env).unwrap();
+    let (_, reused_doc) =
+        receipt::verify_release_receipt_files(&beside.join("reused.json"), None).unwrap();
+    assert_eq!(reused_doc["mcgill"]["provenance"], "reused");
+    assert_eq!(reused_doc["mcgill"]["answers_cpu_model"], "Another CPU");
+    assert_eq!(reused_doc["runtime"]["cpu_model"], saved_doc["runtime"]["cpu_model"]);
+
     // 3. Pilot-only mode (extend=false, timing=false) exits early after pilot.
     let mut pilot_args = Options {
         product: product.clone(),
@@ -2703,6 +2726,24 @@ fn study_enforces_toctou_checkout_stability_and_writes_verified_release_receipt(
     assert!(study(&pilot_args, None, timing_obs, &wheel_sha, None, &env).unwrap().is_none());
 
     fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn the_live_binding_holds_this_machines_octave_and_our_file_list() {
+    let mut runtime = complete_source()["runtime"].clone();
+    runtime["torch"] = json!("2.13.0+cpu");
+    let bound = ReplayEnv::live().answers_source(&"b".repeat(64), &runtime, &[]);
+    match guards::octave_numerics() {
+        // Most test machines have no Octave. Then we must refuse, and not bind a stand-in.
+        Err(missing) => assert_eq!(bound.unwrap_err().to_string(), missing),
+        Ok(octave) => {
+            let bound = bound.unwrap();
+            assert_eq!(bound["octave"], octave);
+            assert_eq!(bound["files"], receipt::mcgill_files());
+            assert_eq!(bound["manifest"], "b".repeat(64));
+            assert_eq!(bound["runtime"], complete_source()["runtime"]);
+        }
+    }
 }
 
 #[test]
@@ -2816,6 +2857,12 @@ fn pass_and_run_orchestrate_compare_reuse_save_answers_and_wheel_only_modes() {
         pass(&reuse_opts, None, &mut env).err().unwrap().to_string(),
         "expected private McGill answers and a trusted SHA-256"
     );
+    // The live run asks the machine for the time, and refuses once the approval has ended.
+    let (before, live) = (SystemTime::now(), ReplayEnv::live().now());
+    assert!((before..=SystemTime::now()).contains(&live));
+    env.now = Some(before_expiry() + Duration::from_secs(1));
+    let error = pass(&reuse_opts, None, &mut env).err().unwrap().to_string();
+    assert!(error.contains("the approval to keep McGill answers ended"), "{error}");
 
     // Full compare-reuse (cold + warm pass) and save/reuse-answers through run().
     let (rows_small, expected_small) = build_study_fixture(false);

@@ -1546,6 +1546,13 @@ mod tests {
         reused["reused_pairs"] = json!(190);
         assert!(mcgill_answers_are_backed(&fresh, None));
         assert!(mcgill_answers_are_backed(&reused, Some(&fresh)));
+        // A fresh run that left pairs out, whether it says so or not.
+        for (ran, reused) in [(193, 0), (193, 1), (194, 1)] {
+            let mut partial = fresh.clone();
+            partial["fresh_pairs"] = json!(ran);
+            partial["reused_pairs"] = json!(reused);
+            assert!(!mcgill_answers_are_backed(&partial, None), "{ran} {reused}");
+        }
         assert!(!mcgill_answers_are_backed(&reused, None));
         assert!(!mcgill_answers_are_backed(&reused, Some(&reused)));
         for key in fresh.as_object().unwrap().keys() {

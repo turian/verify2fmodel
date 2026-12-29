@@ -1946,8 +1946,10 @@ mod tests {
         assert_eq!(code, FAIL);
         assert!(msg.contains("post-flight receipt verification failed"), "{msg}");
 
-        // 7. Pre-existing odaq.json or odaq.sha256 in OUT_DIR blocks start.
-        for stale in ["odaq.json", "odaq.sha256"] {
+        // 7. A receipt or saved answers of an earlier run in OUT_DIR block the start.
+        let runs = || valid_runner.record.lock().unwrap().replay_args.len();
+        let before = runs();
+        for stale in ["odaq.json", "odaq.sha256", "mcgill-answers.json", "mcgill-answers.sha256"] {
             let p = out.join(stale);
             fs::write(&p, b"stale").unwrap();
             let (code, msg) =
@@ -1955,6 +1957,7 @@ mod tests {
                     .unwrap_err();
             assert_eq!(code, BLOCKED);
             assert!(msg.contains(stale), "{msg}");
+            assert_eq!(runs(), before, "{stale}");
             fs::remove_file(&p).unwrap();
         }
 
@@ -1980,7 +1983,6 @@ mod tests {
         fs::write(stage.join("mcgill-answers.json"), b"answers").unwrap();
         fs::write(stage.join("mcgill-answers.sha256"), format!("{pin}  mcgill-answers.json
 ")).unwrap();
-        let runs = || valid_runner.record.lock().unwrap().replay_args.len();
         let before = runs();
         let (_, msg) =
             run_release_with(&cfg, &verifier, &root.0, "linux", &pins, &valid_runner).unwrap_err();
@@ -2425,6 +2427,50 @@ mod tests {
             fs::write(root.0.join("copy"), bytes).unwrap();
             std::os::unix::fs::symlink("copy", &answers).unwrap();
             refused(Some(&pin), 0, "regular file");
+        }
+    }
+
+    /// Whether a receipt names the commit, archives and qualification run of a recorded release.
+    fn names_recorded(candidate: &serde_json::Value, recorded: &serde_json::Value) -> bool {
+        let archives = [("wheel_filename", "wheel_sha256"), ("sdist_filename", "sdist_sha256")];
+        ["version", "source_sha", "mode"].iter().all(|key| candidate[key] == recorded[key])
+            && candidate["run_id"] == recorded["run_id"].to_string()
+            && candidate["qualification_verifier_sha"] == recorded["verifier"]["revision"]
+            && archives.iter().all(|(name, sha256)| {
+                let name = candidate[name].as_str().unwrap_or_default();
+                candidate[sha256].is_string()
+                    && recorded["artifacts"][name]["sha256"] == candidate[sha256]
+            })
+    }
+
+    // The digest beside the retained receipt proves nothing: whoever edits one can edit both.
+    #[test]
+    fn the_retained_receipt_names_a_release_that_we_recorded() {
+        let results = Path::new(env!("CARGO_MANIFEST_DIR")).join("results");
+        let read = |path: PathBuf| -> serde_json::Value {
+            serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
+        };
+        if PINNED_ANSWERS_SHA256.is_none() {
+            return;
+        }
+        let candidate = read(results.join("mcgill-answers/odaq.json"))["candidate"].take();
+        let version = candidate["version"].as_str().unwrap();
+        let recorded = read(results.join("torch2fmodel").join(version).join("qualification.json"));
+        assert!(names_recorded(&candidate, &recorded));
+        for key in [
+            "version",
+            "source_sha",
+            "mode",
+            "run_id",
+            "qualification_verifier_sha",
+            "wheel_filename",
+            "wheel_sha256",
+            "sdist_filename",
+            "sdist_sha256",
+        ] {
+            let mut changed = candidate.clone();
+            changed[key] = json!("0".repeat(40));
+            assert!(!names_recorded(&changed, &recorded), "{key}");
         }
     }
 

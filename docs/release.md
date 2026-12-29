@@ -475,8 +475,8 @@ in `candidate.qualification_verifier_sha`. Neither outcome authorizes
 publication. The product checks its own release requirements separately.
 
 A receipt relabelled consistently to another version is still a `VALID RECEIPT`
-unless we give `--expected-version`. The boundary job compares each committed
-schema 2 receipt with the version in its directory name. It runs this reader on
+unless we give `--expected-version`. The boundary job compares each
+schema 2 receipt under `results/torch2fmodel/` with the version in its directory name. It runs this reader on
 receipts made with the current observer and driver. The 0.9.9 and 0.9.10 receipts are
 the ones that we record for a release. The 0.9.5 and 0.9.6 receipts used observer
 `1be924f9`, and those of 0.9.7 and 0.9.8 used `9e9c095e`. The McGill comparisons of
@@ -542,6 +542,8 @@ following directories and files.
   stage under `stage/`, including its original notices. To reuse McGill's answers we add
   `mcgill-answers.json` and `mcgill-answers.sha256` to `stage/`. For a fresh comparison we
   leave both out. We keep this directory outside Git and Actions.
+  [Before we rent the worker](#check-the-saved-answers-before-we-rent-a-worker) we check that these
+  files are the pinned ones, because older ones stop the run only there.
 - We stage the [pinned reader](https://github.com/turian/torchzimtohrli/blob/ece944926a161d2cd4dab900d4e70b8ee0d942d8/benchmarks/odaq.py)
   as `reader.py` and the [McGill archive](https://www.mmsp.ece.mcgill.ca/Documents/Downloads/PQevalAudio/PQevalAudio-v1r0.tar.gz)
   as `extras/mcgill.tar.gz`. We use clean Git checkouts at the
@@ -568,6 +570,24 @@ wheels with required hashes, without an index. We check the installation
 and run the synthetic controls before reading the stage. We keep the
 [full replay result](https://github.com/turian/verify2fmodel/issues/362)
 separate from a successful staging check.
+
+#### Check the saved answers before we rent a worker
+
+`DIR` is the staged directory. We run this in the clean verifier checkout that we will send. It
+passes if `stage/` has neither file, or both with the pinned SHA-256.
+
+```sh
+(
+  set -eu
+  cd "${DIR:?staged directory}/stage"
+  pin=$(grep -A1 '^const PINNED_ANSWERS_SHA256' "$OLDPWD/adapters/odaq/odaq_release.rs" |
+    grep -Eo '[0-9a-f]{64}' || true)
+  if test -e mcgill-answers.json || test -e mcgill-answers.sha256; then
+    test "$(cat mcgill-answers.sha256)" = "${pin:?no pinned answers}  mcgill-answers.json"
+    shasum -a 256 -c mcgill-answers.sha256
+  fi
+)
+```
 
 #### Make the two sparse checkouts
 
