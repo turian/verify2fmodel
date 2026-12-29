@@ -54,12 +54,12 @@ const REMOVED_ENV: [&str; 4] = [
     "REUSE_ANSWERS",
 ];
 // Linux x86_64 CPython 3.13 on the Debian octave worker. These are the
-// torch2fmodel 0.9.9 runtime inputs checked by observer_control.
+// torch2fmodel 0.9.10 runtime inputs checked by observer_control.
 const TORCH_WHEEL: &str = "torch-2.13.0+cpu-cp313-cp313-manylinux_2_28_x86_64.whl";
 const TORCH_SHA256: &str = "3fbf9c9d1f3c10c2d59d04aca426dee9ccc6ceb32d255c61e93acc3b4f75fae6";
 const TORCH_BYTES: u64 = 191_815_667;
-const LOCK_SHA256: &str = "42660a8a356205db44e21cfe1160a0b8180ed6b92f20f2d00c8488dabe35b88c";
-const PROJECT_SHA256: &str = "06402ee08bd3d888a52ff2d08856b5e2262434aad54f6e8e54f1048e537a9a16";
+const LOCK_SHA256: &str = "716e7911465230a9ba5b13397ac97495b186a256e76ac561105f628e7b2ecd5e";
+const PROJECT_SHA256: &str = "83ede04bba37750ec02a9a6b703a4e233fe863c33c0f6c6777c95a203681093c";
 const THREADS: [&str; 3] = ["OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"];
 const STRIPPED_ENV: [&str; 8] = [
     "GITHUB_ACTIONS",
