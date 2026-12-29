@@ -132,7 +132,7 @@ and check the sdist digest. Public qualification also requires the
 The [original 0.9.0 replay](https://github.com/turian/verify2fmodel/tree/ad8246a21c2c8f405012b760e1a99446313bfd60)
 predates the release tag.
 
-Before running a new release qualification (for example `0.9.9`), we land the
+Before running a new release qualification (for example `0.9.10`), we land the
 cross-repo prerequisites in three steps, strictly in order.
 
 1. **Observer compatibility in torch2fmodel.** We confirm that the pinned
@@ -159,9 +159,9 @@ cross-repo prerequisites in three steps, strictly in order.
    omit the old top-level alias. We check both the old and new drivers
    with [a synthetic build](../adapters/odaq/observer_control.rs).
    We reproduce both pinned 0.9.4 archive digests and reject the pair as
-   0.9.9. We export the [reviewed package snapshot](https://github.com/turian/torch2fmodel/tree/f052c6feac5018e76b4a3404a97d079febea7084)
+   0.9.10. We export the [reviewed package snapshot](https://github.com/turian/torch2fmodel/tree/f052c6feac5018e76b4a3404a97d079febea7084)
    with the split Torch requirements and GPU manifest. We change only the
-   project version, check both runtime file hashes and build a 0.9.9 test
+   project version, check both runtime file hashes and build a 0.9.10 test
    pair. We replay synthetic inputs through both drivers. This
    checks the handoff and the imports. It cannot qualify release files.
 2. **Candidate pin in verify2fmodel.** We update `CANDIDATE` in
@@ -545,9 +545,9 @@ following directories and files.
   The transfer copies files and omits empty directories, so we add a branch
   to keep `.git/refs` in it. [The commands](#make-the-two-sparse-checkouts) are below.
   We check the transferred commit and require a clean working tree.
-- For 0.9.9 we copy `pyproject.toml` and `uv.lock` from the candidate
+- For 0.9.10 we copy `pyproject.toml` and `uv.lock` from the candidate
   commit into `candidate-runtime/`. Their digests bind the split requirements
-  and the 0.9.9 version. We obtain the CPython 3.13 Linux x86_64 CPU wheel from this lock
+  and the 0.9.10 version. We obtain the CPython 3.13 Linux x86_64 CPU wheel from this lock
   and verify its SHA-256 against `TORCH_SHA256` in the
   [runner](../adapters/odaq/odaq_release.rs). Its 191,815,667 bytes exceed
   the 128 MiB per-file transfer limit. We run
@@ -587,7 +587,7 @@ separate from a successful staging check.
 ### Hosted workflow
 
 We keep the hosted `odaq.yml` workflow for manual and research runs. Its
-`CANDIDATE_VERSION` is pinned to `0.9.9`. On Actions we save the run ID and
+`CANDIDATE_VERSION` is pinned to `0.9.10`. On Actions we save the run ID and
 attempt and export aggregates only.
 
 ```sh

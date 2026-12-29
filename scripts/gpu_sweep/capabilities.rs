@@ -7,7 +7,7 @@ use zip::ZipArchive;
 
 const PACKAGE: &str = "torch2fmodel";
 // The product candidate advances before the verifier package version.
-pub(crate) const VERSION: &str = "0.9.9";
+pub(crate) const VERSION: &str = "0.9.10";
 pub(crate) const MODULES: &[&str] = &[
     "__init__.py",
     "_basic_bands.py",

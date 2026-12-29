@@ -131,7 +131,7 @@ fn installed_candidate() -> Result<()> {
         let path = runtime.join(file);
         let original = fs::read_to_string(&path)?;
         assert_ne!(candidate::sha256_hex(original.as_bytes()), digest);
-        let updated = original.replace("version = \"0.9.8\"", &format!("version = \"{version}\""));
+        let updated = original.replace("version = \"0.9.9\"", &format!("version = \"{version}\""));
         assert_eq!(candidate::sha256_hex(updated.as_bytes()), digest, "{file}");
         fs::write(path, updated)?;
     }
