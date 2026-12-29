@@ -1570,6 +1570,7 @@ mod tests {
         check_candidate("0.9.7");
         check_candidate("0.9.8");
         check_candidate("0.9.9");
+        check_candidate("0.9.10");
     }
 
     fn check_candidate(version: &str) {
@@ -1821,7 +1822,7 @@ mod tests {
                 assert_eq!(gpu["multi_gpu_smoke"]["wheel_sha256"], hashes[wheel]);
                 (234, 37)
             }
-            "0.9.5" | "0.9.6" | "0.9.7" | "0.9.8" | "0.9.9" => {
+            "0.9.5" | "0.9.6" | "0.9.7" | "0.9.8" | "0.9.9" | "0.9.10" => {
                 // The worker reports its Octave version and the staged decoder banner.
                 assert_eq!(study["runtime"]["octave"], "GNU Octave, version 9.4.0");
                 assert_eq!(
@@ -1835,7 +1836,7 @@ mod tests {
                 assert_eq!(replay["schema_version"], 2);
                 assert_eq!(
                     replay["observer_sha"],
-                    if version == "0.9.9" {
+                    if matches!(version, "0.9.9" | "0.9.10") {
                         "904aae7d8a3f5460416ad3545c662005d7a37809"
                     } else if matches!(version, "0.9.7" | "0.9.8") {
                         "9e9c095ec128376321f7df752b5a6d07e679cd75"
@@ -1844,7 +1845,21 @@ mod tests {
                     }
                 );
                 assert_eq!(gpu["runtime"]["commit"], manifest["source_sha"]);
-                if version == "0.9.9" {
+                if version == "0.9.10" {
+                    // The byte-exact record above covers all eight attachments.
+                    assert_eq!(
+                        digest("record.sha256"),
+                        "aaac12e6089934ca450cd46470d32b95351f759c2fa0ecac80afc7927a33c0b8"
+                    );
+                    assert_eq!(
+                        manifest["verifier"]["revision"],
+                        "8ea848ee02ba44326794fdea113630b25607eb1c"
+                    );
+                    assert_eq!(
+                        replay["gate_sha256"],
+                        "62c565ce38db9d5d47457fa2a5f7a1c92cb1ad4d5f5ab02c9d2326202292f157"
+                    );
+                } else if version == "0.9.9" {
                     // The byte-exact record above covers all eight attachments.
                     assert_eq!(
                         digest("record.sha256"),
@@ -1930,7 +1945,7 @@ mod tests {
                         "47a2a38bf477ba96e9168faff750c5a4d7cd437e938611d0d96835a9cd6e5b42"
                     );
                 }
-                let passes = matches!(version, "0.9.8" | "0.9.9");
+                let passes = matches!(version, "0.9.8" | "0.9.9" | "0.9.10");
                 assert_eq!(cuda_matrix::check(&gpu, &manifest).unwrap(), if passes { 0 } else { 8 });
                 let sweep = rows(&gpu, "modal_sweep").unwrap();
                 assert_eq!(sweep.len(), 8);
@@ -1955,6 +1970,7 @@ mod tests {
                 assert_eq!(gpu["multi_gpu_smoke"]["verdict"], "PASS");
                 assert_eq!(gpu["multi_gpu_smoke"]["wheel_sha256"], hashes[wheel]);
                 match version {
+                    "0.9.10" => (566, 49),
                     "0.9.9" => (573, 49),
                     "0.9.8" => (513, 46),
                     "0.9.7" => (506, 46),
@@ -1966,7 +1982,7 @@ mod tests {
         };
         assert_eq!(gpu["runtime"]["wheel"], wheel);
         assert_eq!(gpu["runtime"]["sha256"], hashes[wheel]);
-        let verdict = if matches!(version, "0.9.8" | "0.9.9") { "PASS" } else { "FAIL" };
+        let verdict = if matches!(version, "0.9.8" | "0.9.9" | "0.9.10") { "PASS" } else { "FAIL" };
         assert_eq!(gpu["qualification"]["verdict"], verdict);
         validate_cuda_receipt(&gpu, false).unwrap();
 
@@ -2012,6 +2028,17 @@ mod tests {
                 assert_eq!(row["tests"], expected_tests);
                 assert_eq!(row["total_tests"], 282);
                 assert_eq!(row["skipped"], expected_skipped);
+                assert_eq!(row["expected_failures"], 3);
+            } else if version == "0.9.10" {
+                let (passed, skipped, base_skipped) = match py {
+                    "3.15.0" => (566, 68, 152),
+                    "3.14.0" => (576, 58, 143),
+                    _ => (578, 56, 141),
+                };
+                assert_eq!(row["tests"], passed);
+                assert_eq!(row["total_tests"], 637);
+                assert_eq!(row["skipped"], skipped);
+                assert_eq!(row["base_skipped"], base_skipped);
                 assert_eq!(row["expected_failures"], 3);
             } else if version == "0.9.9" {
                 let (passed, skipped, base_skipped) = match py {
@@ -2064,7 +2091,7 @@ mod tests {
                 assert_eq!(row["tests"], tests.len());
             }
             assert_eq!(row["examples"], examples);
-            assert_eq!(row["modules"], if matches!(version, "0.9.7" | "0.9.8" | "0.9.9") { 17 } else { 15 });
+            assert_eq!(row["modules"], match version { "0.9.10" => 16, "0.9.7" | "0.9.8" | "0.9.9" => 17, _ => 15 });
             assert_eq!(row["checkout_rejected_and_restored"], true);
         }
         environments.sort_unstable();
@@ -2075,7 +2102,7 @@ mod tests {
             ("3.13.9", "2.13.0+cpu"),
             ("3.14.0", "2.13.0+cpu"),
         ];
-        if matches!(version, "0.9.6" | "0.9.7" | "0.9.8" | "0.9.9") {
+        if matches!(version, "0.9.6" | "0.9.7" | "0.9.8" | "0.9.9" | "0.9.10") {
             expected.push(("3.13.18", "2.14.1+cpu"));
             expected.push(("3.15.0", "2.15.0+cpu"));
         } else {
@@ -2088,7 +2115,7 @@ mod tests {
         assert_eq!(replay["profile"], "mcgill-v1r0-basic");
         assert_eq!(study["profile"], "mcgill-v1r0-basic");
         // ODAQ records the historical product checkout. The workflow pins the observer.
-        let historical = if matches!(version, "0.9.5" | "0.9.6" | "0.9.7" | "0.9.8" | "0.9.9") {
+        let historical = if matches!(version, "0.9.5" | "0.9.6" | "0.9.7" | "0.9.8" | "0.9.9" | "0.9.10") {
             "f22e46423100923636dc121b35275674caaffcab"
         } else {
             "491f4d35d0210c5cdd0daead2003980547bd8a46"

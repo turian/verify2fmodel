@@ -48,7 +48,7 @@ macro_rules! archived {
     };
 }
 
-const ARCHIVED: [(&str, &str); 8] = [
+const ARCHIVED: [(&str, &str); 9] = [
     archived!("0.9.2"),
     archived!("0.9.3"),
     archived!("0.9.4"),
@@ -57,6 +57,7 @@ const ARCHIVED: [(&str, &str); 8] = [
     archived!("0.9.7"),
     archived!("0.9.8"),
     archived!("0.9.9"),
+    archived!("0.9.10"),
 ];
 const CONDITIONS: [(&str, u64); 6] = [
     ("DE", 70),
