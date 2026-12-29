@@ -292,6 +292,8 @@ On a later release we accept either size for an A10 and only the smaller for an 
 For [0.9.9](../results/torch2fmodel/0.9.9/README.md) all eight devices pass again. Its
 A10 row came from an A10G. Four earlier B300 runs received a card with a name that our
 probe did not list, and stopped before any comparison.
+For [0.9.10](../results/torch2fmodel/0.9.10/README.md) all eight devices pass too.
+Its L40S reported 50,921,144,320 bytes of memory, a size that we accept for that record only.
 On a later release we accept an A10G with 80 streaming multiprocessors or an
 A10 with 72, and we reject crossed pairs. A failed sustained gradient must carry
 a count observed on that model. The L40S, B200 and RTX PRO 6000 have each given
@@ -470,16 +472,17 @@ publication. The product checks its own release requirements separately.
 A receipt relabelled consistently to another version is still a `VALID RECEIPT`
 unless we give `--expected-version`. The boundary job compares each committed
 schema 2 receipt with the version in its directory name. It runs this reader on
-receipts made with the current observer and driver. The 0.9.9 receipt is the first
-of those that we record for a release. The 0.9.5 and 0.9.6 receipts used observer
+receipts made with the current observer and driver. The 0.9.9 and 0.9.10 receipts are
+the ones that we record for a release. The 0.9.5 and 0.9.6 receipts used observer
 `1be924f9`, and those of 0.9.7 and 0.9.8 used `9e9c095e`. The McGill comparisons of
 0.9.8 and 0.9.9 are fresh, because the run before each saved no answers.
-The 0.9.9 run saved none either.
+The 0.9.9 run saved none either. [A later run on the published 0.9.9 files](../results/mcgill-answers/odaq.json)
+did, and 0.9.10 is the first release that reuses them.
 
 With `--receipt-out`, `--save-answers` and `--reuse-answers <SHA256>` runs can
 emit a standalone `schema_version: 2` release receipt. `make odaq-release` passes one
-of them according to the files in `stage/`. No release record saved or reused
-answers. Without `--receipt-out`, those private noncommercial research modes emit no
+of them according to the files in `stage/`. No release record saved
+answers, and the 0.9.10 record is the first that reused them. Without `--receipt-out`, those private noncommercial research modes emit no
 release receipt.
 
 torch2fmodel accepts a `reused` receipt only with an earlier fresh one that names the same
