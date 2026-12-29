@@ -25,7 +25,7 @@ jobs:
   shared-files:
     name: Files shared with verifyzimtohrli
     # A pull request may land in one repository first, so we compare only the main branches.
-    if: github.event_name != 'pull_request'
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:

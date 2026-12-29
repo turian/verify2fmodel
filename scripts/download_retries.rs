@@ -15,7 +15,7 @@ fn words(text: &str) -> Vec<String> {
     for c in text.replace("\\\n", " ").replace("\\n", "\n").chars() {
         match c {
             '\n' | ';' | '&' | '|' | '(' | '`' => spaced.push_str(" \n "),
-            c if c.is_whitespace() || "\"',)[]".contains(c) => spaced.push(' '),
+            c if c.is_whitespace() || "\"',)[]}".contains(c) => spaced.push(' '),
             c => spaced.push(c),
         }
     }
@@ -240,6 +240,8 @@ fn a_short_or_missing_retry_is_found_in_every_form() {
         format!("get:\n\t+curl -O {URL}"),
         format!("get:\n\t@-curl -O {URL}"),
         format!("get:\n\t@/usr/bin/curl -O --retry 2 {URL}"),
+        format!("get:\n\t$(Q)curl -O {URL}"),
+        format!("get:\n\t${{Q}}curl -O {URL}"),
         format!("pip install `curl -fsS {URL}`"),
         format!("- {{name: install, run: curl -O {URL}}}"),
     ] {
@@ -257,6 +259,7 @@ fn a_short_or_missing_retry_is_found_in_every_form() {
         "run: command -v curl >/dev/null || exit 2".to_owned(),
         "get:\n\t@command -v curl >/dev/null || exit 2".to_owned(),
         format!("get:\n\t@curl -O {LONG} {URL}"),
+        format!("get:\n\t${{Q}}curl -O {LONG} {URL}"),
     ] {
         assert_eq!(short_retries(&command, Language::Shell), 0, "{command}");
     }
@@ -311,8 +314,12 @@ fn an_untracked_file_does_not_stop_the_search() {
     let latin = b"# caf\xe9\nrun([\"curl\", \"-O\", url])\n";
     fs::write(dir.path().join("latin.py"), latin).unwrap();
     std::os::unix::fs::symlink("missing", dir.path().join("broken.py")).unwrap();
+    // `make` includes this one.
+    fs::write(dir.path().join("fetch.mk"), "get:\n\tcurl -O $(URL)\n").unwrap();
     let mut sources = Vec::new();
     download_sources(dir.path(), &mut sources);
-    let [(path, source)] = sources.as_slice() else { panic!("{sources:?}") };
-    assert_eq!(short_retries(source, language(path)), 1);
+    assert_eq!(sources.len(), 2, "{sources:?}");
+    for (path, source) in &sources {
+        assert_eq!(short_retries(source, language(path)), 1, "{}", path.display());
+    }
 }

@@ -391,6 +391,9 @@ fn fetch_rejects_uppercase_and_malformed_sha256_pins() {
         fs::write(temp.join(cached), b"x").unwrap();
     }
     let read = fetch_in(&temp, url, valid);
+    // A cached file must still hold the pinned bytes.
+    fs::write(temp.join(valid), b"y").unwrap();
+    let changed = fetch_in(&temp, url, valid);
     let mut refused = Vec::new();
     for (url, digest) in [
         (url, upper.as_str()),
@@ -406,6 +409,8 @@ fn fetch_rejects_uppercase_and_malformed_sha256_pins() {
     }
     fs::remove_dir_all(&temp).unwrap();
     assert_eq!(read.unwrap(), b"x");
+    let changed = changed.unwrap_err().to_string();
+    assert!(changed.starts_with("SHA-256 mismatch"), "{changed}");
     for (pin, result) in refused {
         assert_eq!(result.unwrap_err().to_string(), "Invalid source pin", "{pin}");
     }
