@@ -2564,7 +2564,11 @@ mod tests {
     #[test]
     fn reject_substituted_table_environment_and_run() {
         let receipt = std::str::from_utf8(EMBEDDED_RECEIPT_BYTES).unwrap();
+        let recorded: Value = serde_json::from_str(receipt).unwrap();
         for (original, changed, expected) in [
+            // `str::trim` keeps a byte order mark, which nobody can see.
+            ("2.14.1+cu130", "\u{feff}", "missing torch2fmodel_version or torch"),
+            (recorded["cuda_device"].as_str().unwrap(), "\u{feff}", "missing cuda_device"),
             ("2.14.1+cu130", "2.14.1+cu126", "torch version mismatch"),
             ("NVIDIA L4", "NVIDIA L40S", "device or run identity mismatch"),
             ("L4:2", "L4:1", "device or run identity mismatch"),

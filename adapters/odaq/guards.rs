@@ -963,13 +963,16 @@ mod tests {
 
     /// Octave or one of its libraries reads each of these.
     #[cfg(target_os = "linux")]
-    const PLANTED: [(&str, &str); 6] = [
+    const PLANTED: [(&str, &str); 9] = [
         ("GLIBC_TUNABLES", "glibc.malloc.arena_max=2"),
         ("LD_LIBRARY_PATH", "/planted"),
         ("OCTAVE_HOME", "/planted"),
         ("OCTAVE_PATH", "/planted"),
         ("OMP_NUM_THREADS", "3"),
+        ("TRACE_REFERENCE", "r.wav"),
+        ("TRACE_TEST", "t.wav"),
         ("TRACE_MODE", "anchor"),
+        ("TRACE_OPERANDS", "o.bin"),
     ];
 
     /// Runs with `PLANTED` in its environment. A script stands in for Octave.
@@ -1009,15 +1012,17 @@ mod tests {
         assert!(names_every_library(libraries.keys()));
         let arguments = fs::read_to_string(&files[1]).unwrap();
         assert!(arguments.contains(OCTAVE_FFTW_PIN_PREAMBLE) && arguments.contains("audioinfo"));
-        // The binding names every variable that Octave found, and `TRACE_MODE` by its name.
+        // The binding names every variable that Octave found, and those of `trace.py` by name.
         let found = fs::read_to_string(&files[0]).unwrap();
         let mut found: BTreeMap<_, _> = found.lines().filter_map(|l| l.split_once('=')).collect();
         for set_by_the_shell in ["PWD", "SHLVL", "_"] {
             found.remove(set_by_the_shell);
         }
-        assert_eq!(found.remove("TRACE_MODE"), Some("anchor"));
+        for (key, value) in &PLANTED[5..] {
+            assert_eq!(found.remove(key), Some(*value), "{key}");
+        }
         assert_eq!(json!(found), bound["environment"]);
-        assert_eq!(bound["inputs"], json!(TRACE_INPUTS));
+        assert_eq!(bound["inputs"], json!(PLANTED[5..].iter().map(|p| p.0).collect::<Vec<_>>()));
         assert_eq!(bound["environment"]["OMP_NUM_THREADS"], "1");
 
         assert_eq!(numerics(&maps, "1"), Err("Octave could not list its libraries"));

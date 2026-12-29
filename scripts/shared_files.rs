@@ -193,6 +193,9 @@ mod tests {
         for part in [&line, product::SIBLING, MANIFEST, "Make the same change"] {
             assert!(message.contains(part), "{part}: {message}");
         }
+        // Its manifest still agrees with ours, so only reading its files finds the change.
+        let message = check_with(root(), &others).unwrap_err();
+        assert!(message.starts_with("in ") && message.contains(&line), "{message}");
 
         // With the new line, this copy passes alone and only the comparison finds the drift.
         let manifest = fs::read_to_string(copy.path().join(MANIFEST)).unwrap();
@@ -220,6 +223,10 @@ mod tests {
             let mut twice = lines.clone();
             twice.insert(at, line);
             assert!(entries(&twice.join("\n")).is_err(), "{line}");
+
+            let mut other = lines.clone();
+            other[at] = "0  zzz";
+            assert!(entries(&other.join("\n")).is_err(), "{line}");
         }
         for extra in ["0  zzz", "0 zzz", "0  ../outside"] {
             assert!(entries(&format!("{manifest}{extra}\n")).is_err(), "{extra}");

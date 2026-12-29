@@ -117,6 +117,7 @@ mod tests {
         for (record, binary) in [pretty, inline].iter().flat_map(|r| BINARIES.map(|b| (r, b))) {
             assert!(recorded(record, binary));
             assert!(!recorded(&record.replace("0.68.0", "0.67.0"), binary));
+            assert!(!recorded(&record.replace("0.68.0", "0.68.01"), binary));
             // The package without this binary: something else put a file there.
             assert!(!recorded(&record.replace(&format!("\"{binary}\""), "\"x\""), binary));
         }
@@ -143,7 +144,14 @@ mod tests {
             assert!(!found(), "without a bundle the launcher would download one");
             fs::create_dir_all(home.join(format!("kani-{VERSION}"))).unwrap();
             assert!(found());
-            assert!(start(&bin, Path::new("home")).is_err(), "a relative home");
+            // The same bundle, named from the directory that the tests run in.
+            let mut relative = PathBuf::new();
+            for _ in env::current_dir().unwrap().canonicalize().unwrap().components().skip(1) {
+                relative.push("..");
+            }
+            relative.push(home.canonicalize().unwrap().strip_prefix("/").unwrap());
+            assert!(relative.join(format!("kani-{VERSION}")).is_dir());
+            assert!(start(&bin, &relative).is_err(), "a relative home");
             // Another launcher downloads its own bundle beside the staged one.
             record(&right.replace(VERSION, "0.67.0"));
             assert!(!found());

@@ -38,7 +38,7 @@ The devices still round differently. On the sustained signal some almost equal v
 | Torch 2.14.1+cu130 | B200, B300 (advisory) | 338 | 64 |
 | Torch 2.14.1+cu130 | RTX PRO 6000 | 376 | 64 |
 
-The table comes from one complete run over the eight GPUs, and each passed on its first attempt there. We had started that run once before. It was interrupted after the T4, A10, A100 and L40S had passed, so we repeated it from the start and do not count the first one.
+The table comes from one complete run over the eight GPUs, and each passed on its first attempt there. We had started that run once before. It was interrupted after the T4, A10, A100 and L40S had passed, so we repeated it from the start and do not count the first one. Its L40S reported the usual 47,719,186,432 bytes of memory.
 
 The L40S in the table reported 50,921,144,320 bytes of memory. Every L40S in our earlier records reported 47,719,186,432, and so did the two in the isolation run below. The logs do not say why. Its scores, gradients and sign counts equal those of the L40S in 0.9.9. Our reader refused this size, so we changed it to accept exactly this size, for this record only.
 

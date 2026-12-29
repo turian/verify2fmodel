@@ -1818,7 +1818,13 @@ mod tests {
             "pos": {"line": 4, "column": 0},
             "data": "'Audit.thm' does not depend on any axioms\n",
         });
-        check(&file, &[msg], &["Audit.thm"], &[]).unwrap();
+        let reports = [msg];
+        check(&file, &reports, &["Audit.thm"], &[]).unwrap();
+        // Lean ran a second command and reported nothing for it.
+        let repeated = format!("{}#print axioms Audit.thm\n", fs::read_to_string(&file).unwrap());
+        fs::write(&file, repeated).unwrap();
+        let err = check(&file, &reports, &["Audit.thm"], &[]).unwrap_err();
+        assert!(err.starts_with("unmatched Lean commands"), "{err}");
 
         // Direct checks for require_rejection error matching, names formatting, and lean_messages.
         assert_eq!(

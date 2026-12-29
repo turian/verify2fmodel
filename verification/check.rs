@@ -469,6 +469,8 @@ mod tests {
         for bad_header in [
             serde_json::json!({"schema": "wrong", "stages": ["window"], "implementation": "x", "revision": "1"}),
             serde_json::json!({"schema": SCHEMA, "stages": ["window"], "implementation": "   ", "revision": "1"}),
+            // `str::trim` keeps a byte order mark, which nobody can see.
+            serde_json::json!({"schema": SCHEMA, "stages": ["window"], "implementation": "\u{feff}", "revision": "1"}),
             serde_json::json!({"schema": SCHEMA, "stages": ["window"], "implementation": "x", "revision": ""}),
             serde_json::json!({"schema": SCHEMA, "stages": [], "implementation": "x", "revision": "1"}),
             serde_json::json!({"schema": SCHEMA, "stages": ["unknown"], "implementation": "x", "revision": "1"}),

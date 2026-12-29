@@ -872,6 +872,18 @@ fn the_0_9_10_archive_passes_on_every_device() {
         let error = check(&resized, &manifest).unwrap_err();
         assert!(error.contains("L40S CUDA runtime"), "{size}: {error}");
     }
+    // No earlier archive may hold the larger size.
+    for version in ["0.9.5", "0.9.6", "0.9.7", "0.9.8", "0.9.9"] {
+        let read = |name: &str| {
+            let path = format!("results/torch2fmodel/{version}/{name}");
+            super::json(&std::fs::read_to_string(path).unwrap()).unwrap()
+        };
+        let (mut earlier, manifest) = (read("cuda.json"), read("qualification.json"));
+        check(&earlier, &manifest).unwrap();
+        earlier["modal_sweep"][3]["runtime"]["gpu_bytes"] = json!(50921144320_u64);
+        let error = check(&earlier, &manifest).unwrap_err();
+        assert!(error.contains("L40S CUDA runtime"), "{version}: {error}");
+    }
     gpu["modal_sweep"][1]["runtime"]["gpu"] = json!("NVIDIA A10G");
     gpu["modal_sweep"][1]["runtime"]["sm_count"] = json!(80);
     let error = check(&gpu, &manifest).unwrap_err();
@@ -908,6 +920,12 @@ fn fresh_evidence_accepts_each_a10_model_with_its_own_count() {
     assert_eq!(gpu["modal_sweep"][1]["runtime"]["gpu"], "NVIDIA A10G");
     add_ordinary_calls(&mut gpu);
     assert_eq!(check(&gpu, &manifest).unwrap(), 8);
+
+    // Only the 0.9.10 archive may hold the larger L40S.
+    let mut larger = gpu.clone();
+    larger["modal_sweep"][3]["runtime"]["gpu_bytes"] = json!(50921144320_u64);
+    let error = check(&larger, &manifest).unwrap_err();
+    assert!(error.contains("L40S CUDA runtime"), "{error}");
 
     let mut plain = gpu.clone();
     plain["modal_sweep"][1]["runtime"]["gpu"] = json!("NVIDIA A10");
