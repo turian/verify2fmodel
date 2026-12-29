@@ -154,40 +154,40 @@ jobs:
           "$verifier" inputs |
           env/bin/python -IB "$observer" --wheel "$wheel" |
           "$verifier" check "$wheel" "$observer"
-      - name: Require both claims on the published 0.9.9 wheel
+      - name: Require both claims on the published 0.9.10 wheel
         working-directory: ${{ runner.temp }}
         env:
-          TORCH2FMODEL_EXPECTED_VERSION: "0.9.9"
+          TORCH2FMODEL_EXPECTED_VERSION: "0.9.10"
         run: >-
           set -o pipefail &&
-          wheel="wheel/torch2fmodel-0.9.9-py3-none-any.whl" &&
-          curl --proto '=https' --proto-redir '=https' -fsS --retry 7 --retry-max-time 180 -o "$wheel" https://files.pythonhosted.org/packages/be/b5/8280f67b2f30cada106dc8494bcb06a93dffdc89c7d36c61224514024a64/torch2fmodel-0.9.9-py3-none-any.whl &&
-          echo "1d16b6187e6ac03475a2fc148d8b12df54d73dfe57c591d0c39e5f2412e8358c  $wheel" | sha256sum --strict --check &&
+          wheel="wheel/torch2fmodel-0.9.10-py3-none-any.whl" &&
+          curl --proto '=https' --proto-redir '=https' -fsS --retry 7 --retry-max-time 180 -o "$wheel" https://files.pythonhosted.org/packages/9c/eb/6384306e35c888f92dc94642d3564ed113eb082248ea2ff37d320cce2679/torch2fmodel-0.9.10-py3-none-any.whl &&
+          echo "9508cc2b896331eda92bcaf647b231415344baa7fc3f64e55c08efab65e41f6a  $wheel" | sha256sum --strict --check &&
           uv pip install --python env/bin/python --no-deps --no-index --reinstall "$wheel" &&
           observer="$GITHUB_WORKSPACE/observers/experiments/verification/metric_subclass_transforms.py" &&
           claims="$GITHUB_WORKSPACE/verifier/target/debug/metric-merge-transform-claims" &&
           "$claims" inputs |
           env/bin/python -I "$observer" --wheel "$wheel" |
           "$claims" check --wheel "$wheel" --observer "$observer"
-      - name: Require the claims shared with torchzimtohrli on the published 0.9.9 wheel
+      - name: Require the claims shared with torchzimtohrli on the published 0.9.10 wheel
         working-directory: ${{ runner.temp }}
         env:
-          TORCH2FMODEL_EXPECTED_VERSION: "0.9.9"
+          TORCH2FMODEL_EXPECTED_VERSION: "0.9.10"
         run: >-
           set -o pipefail &&
-          wheel="wheel/torch2fmodel-0.9.9-py3-none-any.whl" &&
+          wheel="wheel/torch2fmodel-0.9.10-py3-none-any.whl" &&
           observer="$GITHUB_WORKSPACE/context-observer/experiments/verification/scoring_context.py" &&
           verifier="$GITHUB_WORKSPACE/verifier/target/debug/scoring-context-claims" &&
           "$verifier" inputs |
           env/bin/python -IB "$observer" --wheel "$wheel" |
           "$verifier" check "$wheel" "$observer"
-      - name: Require right copies of unusual metric subclasses on the published 0.9.9 wheel
+      - name: Require right copies of unusual metric subclasses on the published 0.9.10 wheel
         working-directory: ${{ runner.temp }}
         env:
-          TORCH2FMODEL_EXPECTED_VERSION: "0.9.9"
+          TORCH2FMODEL_EXPECTED_VERSION: "0.9.10"
         run: >-
           set -o pipefail &&
-          wheel="wheel/torch2fmodel-0.9.9-py3-none-any.whl" &&
+          wheel="wheel/torch2fmodel-0.9.10-py3-none-any.whl" &&
           observer="$GITHUB_WORKSPACE/copies-observer/experiments/verification/metric_copies.py" &&
           verifier="$GITHUB_WORKSPACE/verifier/target/debug/metric-copies-claims" &&
           "$verifier" inputs |
