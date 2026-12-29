@@ -431,7 +431,7 @@ mod tests {
     #[test]
     fn we_still_read_older_records() {
         let older = &CLIPS[1];
-        assert_eq!(format!("{:x}", Sha256::digest(recipe_of(older))), "1f08501e2b3cacafe315768d909333b04a82049140473d7e086ca6167ac57af2");
+        assert_eq!(to_hex(Sha256::digest(recipe_of(older))), "1f08501e2b3cacafe315768d909333b04a82049140473d7e086ca6167ac57af2");
         let lost = observation(older, "2.8.0+cpu", true).unwrap();
         assert!(verdict(older, &lost).unwrap().starts_with("KNOWN FAILURE"));
         let right = observation(older, "2.13.0+cpu", false).unwrap();
@@ -445,7 +445,7 @@ mod tests {
         use pinned_observation::fixed_release::{FIXED_VERSION, FIXED_WHEEL};
         let read = |clip: &Clip, version: &str, wheel: &str| {
             let mut seen = observation(clip, "2.13.0+cpu", false).unwrap();
-            seen.recipe_sha256 = format!("{:x}", Sha256::digest(recipe_of(clip)));
+            seen.recipe_sha256 = to_hex(Sha256::digest(recipe_of(clip)));
             seen.torch2fmodel_version = version.into();
             let opts = CheckCliOptions {
                 wheel_path: None,

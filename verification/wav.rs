@@ -3,6 +3,8 @@
 
 #[path = "guarded_child.rs"]
 mod guarded_child;
+#[path = "../scripts/verifier.rs"]
+mod verifier;
 
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -19,6 +21,7 @@ use std::sync::{
     atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 use std::time::{Duration, Instant};
+use verifier::hex::to_hex;
 
 #[cfg(unix)]
 use std::os::unix::fs::DirBuilderExt;
@@ -557,7 +560,7 @@ pub struct FfmpegCommandOutput {
 }
 
 pub fn sha256_hex(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+    to_hex(Sha256::digest(bytes))
 }
 
 fn canonical_zero(v: f64) -> f64 {

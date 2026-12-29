@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, env, fs, io::{Read, Write}, path::{Path, PathBuf},
           process::{Command, ExitCode, Stdio}};
+use verify2fmodel::hex::to_hex;
 
 #[path = "../adapters/release/feed.rs"]
 mod feed;
@@ -272,7 +273,7 @@ fn compare_case(input: &Input, lean: &[String], seen: &Seen) -> Result<()> {
 /// Return every disagreement, by case.
 fn compare(model: &Model, obs: &Observation) -> Result<Vec<String>> {
     if obs.schema != "exact-models-observation-v1"
-        || obs.recipe_sha256 != format!("{:x}", Sha256::digest(recipe()))
+        || obs.recipe_sha256 != to_hex(Sha256::digest(recipe()))
     {
         return Err("the observation is not for these inputs".into());
     }

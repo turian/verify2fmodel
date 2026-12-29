@@ -15,6 +15,7 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
+use verify2fmodel::hex::to_hex;
 #[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
@@ -250,7 +251,7 @@ pub fn timing_receipt(
         "study": "ODAQ-v1-BSU-timing-only", "qualifies_release": false,
         "manifest_sha256": manifest, "wheel_sha256": observed_wheel, "runtime": runtime,
         "pilot_pairs_excluded": 4, "timed_pairs": ordered.len(),
-        "selection_sha256": format!("{:x}", Sha256::digest(encoded)),
+        "selection_sha256": to_hex(Sha256::digest(encoded)),
         "mcgill_seconds": seconds, "pairs_per_minute": pairs_per_minute,
     }))
 }
@@ -411,7 +412,7 @@ pub fn write_receipt(receipt: &Value, summary: &Path, outputs: &Path) -> Result<
         return Err("full replay receipt required".into());
     }
     let line = receipt_line(receipt)?;
-    let digest = format!("{:x}", Sha256::digest(line.as_bytes()));
+    let digest = to_hex(Sha256::digest(line.as_bytes()));
     let append = |path: &Path, text: String| {
         OpenOptions::new()
             .create(true)
@@ -1504,7 +1505,7 @@ mod tests {
         assert_eq!(line, archived);
         assert!(!line.contains("withheld row"));
         assert!(line.ends_with('\n'));
-        let digest = format!("{:x}", Sha256::digest(line.as_bytes()));
+        let digest = to_hex(Sha256::digest(line.as_bytes()));
         assert_eq!(
             report,
             format!(

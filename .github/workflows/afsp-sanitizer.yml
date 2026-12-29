@@ -8,6 +8,8 @@ on:
     paths: &inputs
       - .github/workflows/afsp-sanitizer.yml
       - src/bin/afsp-sanitizer-run.rs
+      - src/lib.rs
+      - src/hex.rs
       - verification/pcm16_wav.rs
       - rust-toolchain.toml
       - Cargo.toml

@@ -43,6 +43,7 @@ on:
       - scripts/devbox_run.rs
       - .github/stage-bubblewrap.rs
       - scripts/scratch_dir.rs
+      - scripts/verifier.rs
       - verification/metric_state.rs
       - verification/metric_merge_transforms.rs
       - verification/copy_verdict.rs
@@ -61,6 +62,7 @@ on:
       - verification/pinned_observation.rs
       - verification/fixed_release.rs
       - verification/records.rs
+      - src/hex.rs
       - src/json.rs
       - rust-toolchain.toml
       - formal/inputs.sha256

@@ -24,6 +24,7 @@ use std::fs::{self, File};
 use std::io::{Cursor, Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
+use verify2fmodel::hex::to_hex;
 use zip::ZipArchive;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -453,7 +454,7 @@ pub(crate) fn record_digest(data: &[u8]) -> String {
 }
 
 pub(crate) fn sha256(data: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(data))
+    to_hex(Sha256::digest(data))
 }
 
 pub(crate) fn expect_sha(

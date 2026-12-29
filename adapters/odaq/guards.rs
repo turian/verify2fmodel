@@ -14,6 +14,7 @@ use std::process::{Child, Command, ExitCode, ExitStatus, Output, Stdio};
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
+use verify2fmodel::hex::to_hex;
 
 #[cfg(unix)]
 use nix::sys::signal::{Signal, kill, killpg};
@@ -787,7 +788,7 @@ fn library_digests(maps: &str) -> Result<BTreeMap<String, String>, &'static str>
         .into_iter()
         .map(|(name, path)| {
             let bytes = fs::read(path).map_err(|_| "unreadable Octave library")?;
-            Ok((name, format!("{:x}", Sha256::digest(bytes))))
+            Ok((name, to_hex(Sha256::digest(bytes))))
         })
         .collect()
 }
@@ -900,7 +901,7 @@ mod tests {
         let found = library_digests(&(maps.clone() + &other)).unwrap();
         assert_eq!(found.len(), names.len());
         for name in names {
-            assert_eq!(found[name], format!("{:x}", Sha256::digest(name)), "{name}");
+            assert_eq!(found[name], to_hex(Sha256::digest(name)), "{name}");
         }
         // A changed file changes only its own digest.
         fs::write(root.join("libm.so.6"), "patched").unwrap();

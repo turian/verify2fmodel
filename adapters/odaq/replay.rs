@@ -38,6 +38,7 @@ use std::process::{Child, Command, ExitCode, Stdio};
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
+use verify2fmodel::hex::to_hex;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 type Actual = HashMap<String, Value>;
@@ -1301,7 +1302,7 @@ fn load_stage_manifest(stage: &Path, expected_pin: &str) -> Result<Vec<Value>> {
     )?;
     let bytes = fs::read(&manifest_path).map_err(|_| "unreadable ODAQ stage")?;
     require(
-        format!("{:x}", Sha256::digest(&bytes)) == expected_pin,
+        to_hex(Sha256::digest(&bytes)) == expected_pin,
         "unexpected ODAQ manifest",
     )?;
     let text = std::str::from_utf8(&bytes).map_err(|_| "unexpected ODAQ manifest")?;

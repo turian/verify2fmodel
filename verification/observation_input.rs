@@ -4,6 +4,7 @@ use sha2::{Digest, Sha256};
 use std::fs::File;
 use std::io::{self, Read};
 use std::path::Path;
+use verify2fmodel::hex::to_hex;
 
 const MAX_ARTIFACT: u64 = 128 * 1024 * 1024;
 
@@ -25,7 +26,7 @@ fn digest(mut input: impl Read, mut remaining: u64) -> io::Result<String> {
     let mut buf = [0; 16 * 1024];
     loop {
         let n = match input.read(&mut buf) {
-            Ok(0) => return Ok(format!("{:x}", hash.finalize())),
+            Ok(0) => return Ok(to_hex(hash.finalize())),
             Ok(n) => n,
             Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
             Err(err) => return Err(err),
@@ -87,7 +88,7 @@ pub fn claim_any<T: DeserializeOwned + Serialize, const MAX_MIB: u32>(
     let obs: T = super::records::decode(text.as_bytes())
         .map_err(|e| format!("invalid observation: {e}"))?;
     let (seen_schema, seen_recipe) = header(&obs);
-    let answers = recipes.iter().position(|recipe| seen_recipe == format!("{:x}", Sha256::digest(recipe)));
+    let answers = recipes.iter().position(|recipe| seen_recipe == to_hex(Sha256::digest(recipe)));
     match answers {
         Some(index) if seen_schema == schema => Ok((wheel, obs, index)),
         _ => Err("the observation is not for these inputs".into()),
@@ -120,7 +121,7 @@ mod tests {
         let len = data.len() as u64;
         assert_eq!(
             digest(data.as_slice(), len).unwrap(),
-            format!("{:x}", Sha256::digest(&data))
+            to_hex(Sha256::digest(&data))
         );
         assert_eq!(
             digest(data.as_slice(), len - 1).unwrap_err().kind(),
@@ -142,7 +143,7 @@ mod tests {
         std::fs::write(&wheel, "w").unwrap();
         std::fs::write(&observer, "o").unwrap();
         std::fs::write(dir.join("installation.py"), "i").unwrap();
-        let hash = |text: &str| format!("{:x}", Sha256::digest(text));
+        let hash = |text: &str| to_hex(Sha256::digest(text));
         let pins = [hash("o"), hash("i")];
         let good = format!(r#"{{"schema":"s","recipe":"{}"}}"#, hash("r"));
         let run = |observer_pin: &str, helper_pin: &str, text: &str| {

@@ -12,6 +12,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
+use verify2fmodel::hex::to_hex;
 
 // The reviewed verifier pins the candidate release version and observer revisions.
 pub const CANDIDATE_VERSION: &str = "0.9.10";
@@ -93,7 +94,7 @@ pub fn answers_expired(now: SystemTime) -> bool {
 }
 
 pub fn sha256_hex(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+    to_hex(Sha256::digest(bytes))
 }
 
 pub fn wheel_filename(version: &str) -> String {

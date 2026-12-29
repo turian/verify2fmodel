@@ -23,6 +23,7 @@ use std::fs;
 use std::path::Path;
 use std::process::ExitCode;
 use verify2fmodel::april_2020_raw;
+use verify2fmodel::hex::to_hex;
 
 const RECEIPT_SCHEMA: &str = "multigpu-cuda-receipt-v1";
 const PINNED_WHEEL_SHA256: &str =
@@ -210,7 +211,7 @@ fn sha256_f64_le(values: &[f64]) -> String {
     for &v in values {
         hasher.update(v.to_le_bytes());
     }
-    format!("{:x}", hasher.finalize())
+    to_hex(hasher.finalize())
 }
 
 fn verify_lane_score(lane: usize, m: f64, a: f64, raw: f64, clipped: f64) -> Result<(), String> {

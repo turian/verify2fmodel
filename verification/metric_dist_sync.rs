@@ -346,7 +346,7 @@ mod tests {
 
     #[test]
     fn we_still_read_older_records() {
-        assert_eq!(format!("{:x}", Sha256::digest(recipe_of(SAMPLES[1]))), "3383b723a21c9b4fc587a2f12e5ef277c450595bb445e783eb585d4db01a45ec");
+        assert_eq!(to_hex(Sha256::digest(recipe_of(SAMPLES[1]))), "3383b723a21c9b4fc587a2f12e5ef277c450595bb445e783eb585d4db01a45ec");
         let scores = [[10.0, 50.0], [30.0, 60.0]];
         let (right, wrong) = [false, true].map(|known| planted_observed(scores, known).unwrap()).into();
         assert!(verdict(false, "0.9.8", &right).unwrap().starts_with("PASS"));
@@ -361,7 +361,7 @@ mod tests {
             let scores = FEATURES.map(|rank| rank.map(|pair| features::expected(pair, true).unwrap()));
             let seen = Observation {
                 schema: OBSERVATION.into(),
-                recipe_sha256: format!("{:x}", Sha256::digest(recipe_of(samples))),
+                recipe_sha256: to_hex(Sha256::digest(recipe_of(samples))),
                 python: "3".into(),
                 torch: "2".into(),
                 torchmetrics: "1".into(),

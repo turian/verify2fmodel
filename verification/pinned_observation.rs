@@ -4,6 +4,7 @@
 use super::{CheckCliOptions, PinPolicy, records, resolve_cli_provenance, verify_provenance};
 use serde::{Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
+use verify2fmodel::hex::to_hex;
 
 #[path = "fixed_release.rs"]
 pub(super) mod fixed_release;
@@ -52,7 +53,7 @@ pub(super) fn open_any<T: DeserializeOwned + Serialize>(
     }
     let obs: T = records::decode(buf.as_bytes())
         .map_err(|e| format!("invalid {name} observation: {e}"))?;
-    let digests: Vec<_> = recipes.iter().map(|recipe| format!("{:x}", Sha256::digest(recipe))).collect();
+    let digests: Vec<_> = recipes.iter().map(|recipe| to_hex(Sha256::digest(recipe))).collect();
     let seen = header(&obs);
     let answers = digests.iter().position(|sha| seen.recipe_sha256 == sha);
     let (Some(index), true) = (answers, seen.schema_accepted) else {

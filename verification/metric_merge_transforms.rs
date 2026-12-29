@@ -21,6 +21,7 @@ use sha2::{Digest, Sha256};
 use std::io;
 use std::path::Path;
 use std::process::ExitCode;
+use verify2fmodel::hex::to_hex;
 
 const RECIPE: &str = "metric-subclass-transforms-recipe-v1";
 const OBSERVATION: &str = "metric-subclass-transforms-observation-v1";
@@ -240,7 +241,7 @@ struct Provenance {
 fn check(buf: &str, files: &Provenance, candidate: bool) -> Result<String, String> {
     let obs: Observation = records::decode(buf.as_bytes())
         .map_err(|e| format!("invalid metric observation: {e}"))?;
-    let sha = format!("{:x}", Sha256::digest(recipe()));
+    let sha = to_hex(Sha256::digest(recipe()));
     if obs.schema != OBSERVATION || obs.recipe_sha256 != sha {
         return Err(format!("expected {OBSERVATION} and recipe {sha}"));
     }
@@ -407,7 +408,7 @@ mod tests {
     fn observation(observed: Observed) -> String {
         serde_json::to_string(&Observation {
             schema: OBSERVATION.into(),
-            recipe_sha256: format!("{:x}", Sha256::digest(recipe())),
+            recipe_sha256: to_hex(Sha256::digest(recipe())),
             python: "3".into(),
             torch: "2".into(),
             torchmetrics: "1".into(),
@@ -428,7 +429,7 @@ mod tests {
     #[test]
     fn the_record_must_match_the_recipe_and_name_its_runtime() {
         let good = observation(published(VERSION));
-        let sha = format!("{:x}", Sha256::digest(recipe()));
+        let sha = to_hex(Sha256::digest(recipe()));
         for (from, to) in [
             (sha.as_str(), WHEEL),
             (OBSERVATION, RECIPE),

@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, ExitStatus, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
+use verify2fmodel::hex::to_hex;
 
 #[path = "../../verification/pcm16_wav.rs"]
 mod pcm16_wav;
@@ -133,7 +134,7 @@ struct Receipt {
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+    to_hex(Sha256::digest(bytes))
 }
 
 fn bound_text(text: &str, max_bytes: usize) -> Option<String> {

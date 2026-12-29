@@ -374,6 +374,7 @@ fn main() -> ExitCode {
 mod tests {
     use super::*;
     use sha2::{Digest, Sha256};
+    use verify2fmodel::hex::to_hex;
 
     /// Right results. The scores of the older clip can be any between 1 and 90.
     fn right(pinned: bool) -> Vec<Pair> {
@@ -452,7 +453,7 @@ mod tests {
 
     #[test]
     fn we_still_read_older_records() {
-        assert_eq!(format!("{:x}", Sha256::digest(recipe(SAMPLES[1]))), "a11896229b4cd206aedf915c732ef2c33ea7325147bc6db9b38ebc5021a09952");
+        assert_eq!(to_hex(Sha256::digest(recipe(SAMPLES[1]))), "a11896229b4cd206aedf915c732ef2c33ea7325147bc6db9b38ebc5021a09952");
     }
 
     #[test]

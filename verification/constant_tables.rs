@@ -49,6 +49,7 @@ use std::collections::BTreeMap;
 use std::f64::consts::PI;
 use std::io::{self, Read};
 use std::process::ExitCode;
+use verify2fmodel::hex::to_hex;
 use verify2fmodel::json::is_blank;
 
 const RECIPE_SCHEMA: &str = "constant-tables-recipe-v1";
@@ -654,7 +655,7 @@ fn sha256_f64_le(values: &[f64]) -> String {
     for &value in values {
         hasher.update(value.to_le_bytes());
     }
-    format!("{:x}", hasher.finalize())
+    to_hex(hasher.finalize())
 }
 
 fn sha256_i64_le(values: &[i64]) -> String {
@@ -662,7 +663,7 @@ fn sha256_i64_le(values: &[i64]) -> String {
     for &value in values {
         hasher.update(value.to_le_bytes());
     }
-    format!("{:x}", hasher.finalize())
+    to_hex(hasher.finalize())
 }
 
 fn f64_ulp_distance(a: f64, b: f64) -> Option<u64> {
@@ -1798,7 +1799,7 @@ fn canonical_recipe_bytes() -> Vec<u8> {
 fn canonical_recipe_sha256() -> String {
     let mut hasher = Sha256::new();
     hasher.update(canonical_recipe_bytes());
-    format!("{:x}", hasher.finalize())
+    to_hex(hasher.finalize())
 }
 
 fn is_lower_hex(s: &str, len: usize) -> bool {

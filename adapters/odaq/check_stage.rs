@@ -8,7 +8,10 @@ use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use verifier::hex::to_hex;
 
+#[path = "../../scripts/verifier.rs"]
+mod verifier;
 #[allow(dead_code)]
 #[path = "../../verification/wav.rs"]
 mod wav;
@@ -67,7 +70,7 @@ fn digest(path: &Path) -> Result<String> {
     loop {
         let n = file.read(&mut buffer).map_err(|_| UNREADABLE)?;
         if n == 0 {
-            return Ok(format!("{:x}", hash.finalize()));
+            return Ok(to_hex(hash.finalize()));
         }
         hash.update(&buffer[..n]);
     }
@@ -89,7 +92,7 @@ fn read_checked_manifest(stage: &Path, pin: &str) -> Result<(PathBuf, Vec<u8>)> 
     let manifest = stage.join("manifest.json");
     regular(&manifest, MISSING)?;
     let data = fs::read(manifest).map_err(|_| UNREADABLE)?;
-    if format!("{:x}", Sha256::digest(&data)) != pin {
+    if to_hex(Sha256::digest(&data)) != pin {
         return Err(MANIFEST);
     }
     Ok((stage, data))
@@ -119,7 +122,7 @@ fn verify_manifest_pcm(stage: &Path, data: &[u8]) -> Result<usize> {
                 return Err(AUDIO);
             }
             let pcm = fs::read(&path).map_err(|_| UNREADABLE)?;
-            if format!("{:x}", Sha256::digest(&pcm)) != sha {
+            if to_hex(Sha256::digest(&pcm)) != sha {
                 return Err(PAYLOAD);
             }
             wav::validate_f32le_pcm_bytes(&pcm, 2, pair.samples_per_channel).map_err(|err| {
@@ -226,7 +229,7 @@ mod tests {
     ];
 
     fn sha(bytes: &[u8]) -> String {
-        format!("{:x}", Sha256::digest(bytes))
+        to_hex(Sha256::digest(bytes))
     }
 
     struct Stage {

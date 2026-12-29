@@ -4,6 +4,7 @@
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::path::Path;
+use verify2fmodel::hex::to_hex;
 
 const ATTACHMENTS: [&str; 8] = [
     "checksums.sha256",
@@ -30,7 +31,7 @@ pub fn check(folder: &Path) -> Result<(), String> {
     let read = |name: &str| super::evidence_file(&folder.join(name).to_string_lossy(), false)
         .map_err(|e| format!("{name}: {e}"));
     let record = |name: &str| super::json(&read(name)?).map_err(|e| format!("{name}: {e}"));
-    let digest = |name: &str| read(name).map(|text| format!("{:x}", Sha256::digest(text)));
+    let digest = |name: &str| read(name).map(|text| to_hex(Sha256::digest(text)));
 
     let mut listed = String::new();
     for name in ATTACHMENTS {
@@ -129,7 +130,7 @@ fn a_complete_record_of_this_candidate_is_required() {
             .iter()
             .map(|name| {
                 let bytes = std::fs::read(folder.join(name)).unwrap();
-                format!("{:x}  {name}\n", Sha256::digest(bytes))
+                format!("{}  {name}\n", to_hex(Sha256::digest(bytes)))
             })
             .collect();
         std::fs::write(folder.join("record.sha256"), listed).unwrap();
@@ -167,7 +168,7 @@ fn a_complete_record_of_this_candidate_is_required() {
     restore();
     std::fs::copy(root.join("0.9.5/odaq.json"), folder.join("odaq.json")).unwrap();
     let stale = std::fs::read(folder.join("odaq.json")).unwrap();
-    let listed = format!("{:x}  odaq.json\n", Sha256::digest(stale));
+    let listed = format!("{}  odaq.json\n", to_hex(Sha256::digest(stale)));
     std::fs::write(folder.join("odaq.sha256"), listed).unwrap();
     relist();
     rejects("not a passing study");
@@ -180,7 +181,7 @@ fn a_complete_record_of_this_candidate_is_required() {
     // Change one field and keep every digest of the changed file consistent,
     // so only the named condition can reject the record.
     let digest = |name: &str| {
-        format!("{:x}", Sha256::digest(std::fs::read(folder.join(name)).unwrap()))
+        to_hex(Sha256::digest(std::fs::read(folder.join(name)).unwrap()))
     };
     let load = |name: &str| -> serde_json::Value {
         serde_json::from_slice(&std::fs::read(folder.join(name)).unwrap()).unwrap()

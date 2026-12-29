@@ -8,6 +8,10 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::Path;
+use verifier::hex::to_hex;
+
+#[path = "verifier.rs"]
+mod verifier;
 
 const MAX_RECORD_BYTES: u64 = 4 << 20;
 const MAX_LOG_BYTES: u64 = 256 << 20;
@@ -118,7 +122,7 @@ pub fn check(
             ));
         }
     }
-    let digest = |bytes: &[u8]| format!("{:x}", Sha256::digest(bytes));
+    let digest = |bytes: &[u8]| to_hex(Sha256::digest(bytes));
     Ok(Matched { record_sha256: digest(&raw), log_sha256: digest(&log) })
 }
 
@@ -185,7 +189,7 @@ mod tests {
             check(&fixture::write(&dir, &expected, change), &expected, parse)
         };
         let matched = run(&|_, _| ()).unwrap();
-        let digest = |name| format!("{:x}", Sha256::digest(fs::read(dir.join(name)).unwrap()));
+        let digest = |name| to_hex(Sha256::digest(fs::read(dir.join(name)).unwrap()));
         assert_eq!(matched, Matched { record_sha256: digest("run.json"), log_sha256: digest("run.log") });
 
         for (field, wrong) in [

@@ -1,6 +1,6 @@
 //! Compare the actual discrete decision to an independently ordered oracle.
 #![forbid(unsafe_code)]
-// The readers name the verifier crate. We give them the same calibration source.
+// The readers name the verifier crate. We give them the same calibration and hex sources.
 #[cfg(feature = "readers")]
 extern crate self as verify2fmodel;
 #[cfg(feature = "readers")]
@@ -8,6 +8,9 @@ extern crate self as verify2fmodel;
 mod calibration;
 #[cfg(feature = "readers")]
 pub use calibration::april_2020_raw;
+#[cfg(feature = "readers")]
+#[path = "../../src/hex.rs"]
+pub mod hex;
 #[cfg(test)]
 #[allow(dead_code)]
 #[path = "../../adapters/margins/check.rs"]

@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, env, fs::File, io::{BufRead, BufReader, Write},
           process::{Command, Stdio}};
+use verify2fmodel::hex::to_hex;
 
 const WHEEL: &str = "7fea34e7aa0f0e4c7074a2c9ff05ed06b271ae646525ae1cc4cdcc6f9e5ac12f";
 const PROFILE: &str = "mcgill-basic-v1r0";
@@ -127,7 +128,7 @@ fn digest(case: &Case) -> String {
             bytes[offset..offset + 2].copy_from_slice(&level.to_le_bytes());
         }
     }
-    format!("{:x}", Sha256::digest(bytes))
+    to_hex(Sha256::digest(bytes))
 }
 
 fn recipe(case: &Case) -> Value {
