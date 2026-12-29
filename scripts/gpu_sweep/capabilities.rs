@@ -25,26 +25,28 @@ pub(crate) const MODULES: &[&str] = &[
     "temporal.py",
     "waveform.py",
 ];
-/// Modules that first ship in a release after the named one. torch2fmodel 0.9.6 lacks
-/// them, and every later wheel must carry them.
-const ADDED: &[(&str, [u32; 3])] = &[
-    ("_compile.py", [0, 9, 6]),
-    ("experimental.py", [0, 9, 6]),
+/// Modules that only some releases ship, with the first and the last one that do.
+/// A wheel must carry each of them in that range and nowhere else.
+const RANGED: &[(&str, [u32; 3], Option<[u32; 3]>)] = &[
+    ("_compile.py", [0, 9, 7], None),
+    ("experimental.py", [0, 9, 7], Some([0, 9, 9])),
 ];
 
 /// The exact modules of one release. A version that is not three plain numbers
-/// gets no later module.
+/// gets none of the ranged modules.
 pub(crate) fn modules(version: &str) -> impl Iterator<Item = &'static str> + Clone {
     let parts = version
         .split('.')
         .map(|part| part.parse::<u32>().ok().filter(|n| n.to_string() == part))
         .collect::<Option<Vec<_>>>()
         .and_then(|parts| <[u32; 3]>::try_from(parts).ok());
-    let added = ADDED
+    let ranged = RANGED
         .iter()
-        .filter(move |(_, after)| parts.is_some_and(|parts| parts > *after))
-        .map(|&(name, _)| name);
-    MODULES.iter().copied().chain(added)
+        .filter(move |(_, first, last)| {
+            parts.is_some_and(|parts| parts >= *first && last.is_none_or(|last| parts <= last))
+        })
+        .map(|&(name, _, _)| name);
+    MODULES.iter().copied().chain(ranged)
 }
 pub(crate) const FILE: &str = "gpu-capabilities.json";
 pub(crate) const MANIFEST: &str = concat!(
@@ -212,24 +214,38 @@ fn wheel_controls() {
 }
 
 #[test]
-fn later_modules_follow_the_reviewed_version() {
-    for (name, _) in ADDED {
+fn ranged_modules_follow_the_reviewed_version() {
+    for (name, shipped, absent) in [
+        (
+            "_compile.py",
+            &["0.9.7", "0.9.9", "0.9.10", "0.10.0", "1.0.0"][..],
+            &["0.9.6"][..],
+        ),
+        (
+            "experimental.py",
+            &["0.9.7", "0.9.8", "0.9.9"][..],
+            &["0.9.6", "0.9.10", "0.10.0", "1.0.0"][..],
+        ),
+    ] {
         let module = format!("{PACKAGE}/{name}");
-        let added = |files: &mut std::collections::BTreeMap<String, String>| {
-            files.insert(module.clone(), "# fixture".into());
-        };
-        assert_eq!(
-            check_version(&fixture_version("0.9.6", added), "0.9.6"),
-            Err("unexpected GPU wheel member"),
-            "0.9.6 never shipped {name}"
-        );
-        for later in ["0.9.7", "0.9.8", "0.9.9", "0.10.0", "1.0.0"] {
-            check_version(&fixture_version(later, |_| {}), later).unwrap();
-            let missing = fixture_version(later, |files| {
+        for version in absent {
+            check_version(&fixture_version(version, |_| {}), version).unwrap();
+            let added = fixture_version(version, |files| {
+                files.insert(module.clone(), "# fixture".into());
+            });
+            assert_eq!(
+                check_version(&added, version),
+                Err("unexpected GPU wheel member"),
+                "{version} does not ship {name}"
+            );
+        }
+        for version in shipped {
+            check_version(&fixture_version(version, |_| {}), version).unwrap();
+            let missing = fixture_version(version, |files| {
                 assert!(files.remove(&module).is_some());
             });
             assert_eq!(
-                check_version(&missing, later),
+                check_version(&missing, version),
                 Err("incomplete GPU wheel inventory")
             );
         }
