@@ -231,6 +231,11 @@ At each release, once the files are on PyPI, we add the new wheel and source arc
 `PUBLISHED` in [bundle.rs](../adapters/release/bundle.rs), raise the expected counts in
 `every_published_archive_passes`, and add the version to the download loop in
 [verify-candidate.yml](../.github/workflows/verify-candidate.yml).
+We also move the checks of the published release to the new wheel: the pin in
+[fixed_release.rs](../verification/fixed_release.rs), the steps in
+[pinned-claims.yml](../.github/workflows/pinned-claims.yml) and
+[metric-merge-transforms.yml](../.github/workflows/metric-merge-transforms.yml), and each sentence in
+[reference-bugs.md](reference-bugs.md) that names the wheel we test in CI.
 
 We also validate distribution dependency metadata in [bundle.rs](../adapters/release/bundle.rs)
 for both wheel `METADATA` and sdist `PKG-INFO`, `pyproject.toml`, and `pyproject.toml.orig`.
