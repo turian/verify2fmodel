@@ -2,8 +2,8 @@
 
 /// The release whose known failures the claims pin, and the published release with every fix.
 const KNOWN_VERSION: &str = "0.9.6";
-pub const FIXED_VERSION: &str = "0.9.9";
-pub const FIXED_WHEEL: &str = "1d16b6187e6ac03475a2fc148d8b12df54d73dfe57c591d0c39e5f2412e8358c";
+pub const FIXED_VERSION: &str = "0.9.10";
+pub const FIXED_WHEEL: &str = "9508cc2b896331eda92bcaf647b231415344baa7fc3f64e55c08efab65e41f6a";
 
 /// The version and wheel to require of an observation that names version `seen`. A claim
 /// that pins a known failure also accepts the published fix, and nothing else.

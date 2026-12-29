@@ -1,6 +1,6 @@
 //! Compiled Jacobians over the score, which PyTorch before 2.12 can return as zeros.
 //! torch2fmodel 0.9.6 passes the zeros on. A later release must raise an error there instead.
-//! We replay the published 0.9.6 and 0.9.9 wheels.
+//! We replay the published 0.9.6 and 0.9.10 wheels.
 //! See "PyTorch returns zero for a compiled Jacobian over torch2fmodel" in docs/reference-bugs.md.
 use super::*;
 use features::Features;
