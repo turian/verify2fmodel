@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::{env, io::{self, Write}, path::Path, process::ExitCode};
+use verify2fmodel::hex::to_hex;
 
 mod features;
 mod float_bits;
@@ -154,14 +155,14 @@ fn verdict(clip: &Clip, known_wrong: bool, results: &Results) -> Result<()> {
 fn zero(gradient: &mut Gradient) {
     gradient.nonzero = 0;
     gradient.l1 = float_bits::hex(0.0);
-    gradient.sha256 = format!("{:x}", Sha256::digest([0_u8; 4 * CLIPS[0].samples]));
+    gradient.sha256 = to_hex(Sha256::digest([0_u8; 4 * CLIPS[0].samples]));
 }
 
 /// Mistakes to plant in right results: a name, and what happens to them.
 const MISTAKES: [(&str, fn(&mut Results)); 5] = [
     ("a zero first gradient, as in 0.9.6", |results| zero(&mut results.first)),
     ("a first gradient with other bytes", |results| {
-        results.first.sha256 = format!("{:x}", Sha256::digest(&results.first.sha256));
+        results.first.sha256 = to_hex(Sha256::digest(&results.first.sha256));
     }),
     ("zero gradients on every call", |results| {
         zero(&mut results.first);
@@ -317,7 +318,7 @@ mod tests {
 
     #[test]
     fn we_still_read_older_records() {
-        assert_eq!(format!("{:x}", Sha256::digest(recipe(&CLIPS[1]))), "450ecac3d6674dcb2960a338d6e85a3920bc0780c2f2806548010099e3a05812");
+        assert_eq!(to_hex(Sha256::digest(recipe(&CLIPS[1]))), "450ecac3d6674dcb2960a338d6e85a3920bc0780c2f2806548010099e3a05812");
     }
 
     #[test]

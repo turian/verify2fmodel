@@ -286,7 +286,7 @@ mod tests {
         let pinned = opts(PinPolicy::SyncResetRelease, WHEEL);
         let good = serde_json::to_value(Observation {
             schema: OBSERVATION.into(),
-            recipe_sha256: format!("{:x}", Sha256::digest(recipe())),
+            recipe_sha256: to_hex(Sha256::digest(recipe())),
             python: "3".into(),
             torch: "2".into(),
             torchmetrics: "1".into(),

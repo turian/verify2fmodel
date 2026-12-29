@@ -11,7 +11,7 @@ mod dependency_rules;
 mod verifier;
 
 use dependency_rules::candidate_ref;
-use verifier::json::parse_unique_value;
+use verifier::{hex::to_hex, json::parse_unique_value};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 type Package = (&'static str, String, String);
@@ -1147,7 +1147,7 @@ fn audit(inv: Inventory) -> Result<ExitCode> {
         fetch_tags(repo, |url| github_get(url, token.as_deref()))
     })?;
     let body = serde_json::to_vec(&json!({"queries": queries}))?;
-    eprintln!("OSV request SHA-256: {:x}", Sha256::digest(&body));
+    eprintln!("OSV request SHA-256: {}", to_hex(Sha256::digest(&body)));
     let response = request("https://api.osv.dev/v1/querybatch", &body)?;
     let output = report(&rows, &response)?;
     println!("{}", serde_json::to_string_pretty(&output)?);

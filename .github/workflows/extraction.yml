@@ -11,6 +11,7 @@ on:
       - Cargo.lock
       - scripts/toolchains.rs
       - scripts/verifier.rs
+      - src/hex.rs
       - src/json.rs
       - src/lib.rs
       - src/calibration.rs

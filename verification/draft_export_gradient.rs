@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, env, io::{self, Write}, path::Path, process::ExitCode};
+use verify2fmodel::hex::to_hex;
 
 mod float_bits;
 mod observation_input;
@@ -227,7 +228,7 @@ fn check(wheel: &Path, observer: &Path, input: impl io::Read) -> Result<String> 
     let text = observation_input::observation::<1>(input).map_err(|e| e.to_string())?;
     let obs: Observation =
         records::decode(text.as_bytes()).map_err(|e| format!("invalid observation: {e}"))?;
-    if obs.schema != SCHEMA || obs.recipe_sha256 != format!("{:x}", Sha256::digest(recipe())) {
+    if obs.schema != SCHEMA || obs.recipe_sha256 != to_hex(Sha256::digest(recipe())) {
         return Err("the observation is not for these inputs".into());
     }
     let result = judge(wheel == WRONG_WHEEL, &obs.results)?;

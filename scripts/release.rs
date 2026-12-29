@@ -1344,7 +1344,8 @@ fn apply_cuda_structured_evidence(
 
 fn apply_worker_log(entry: &mut Value, log: &str) -> Result<(), String> {
     use sha2::{Digest, Sha256};
-    if entry["stdout_stderr_sha256"] != format!("{:x}", Sha256::digest(log.as_bytes())) {
+    use verify2fmodel::hex::to_hex;
+    if entry["stdout_stderr_sha256"] != to_hex(Sha256::digest(log.as_bytes())) {
         return Err("worker log SHA-256 mismatch".into());
     }
     let evidence = extract_cuda_structured_evidence(log)?;
@@ -1473,6 +1474,7 @@ mod tests {
     use sha2::{Digest, Sha256};
     use std::collections::HashSet;
     use std::path::Path;
+    use verify2fmodel::hex::to_hex;
 
     #[test]
     fn release_evidence_limits_reject_truncated_json_and_logs() {
@@ -1577,12 +1579,7 @@ mod tests {
         let folder = Path::new("results/torch2fmodel").join(version);
         let read = |name: &str| fs::read(folder.join(name)).unwrap();
         let record = |name: &str| serde_json::from_slice::<Value>(&read(name)).unwrap();
-        let digest = |name: &str| {
-            Sha256::digest(read(name))
-                .iter()
-                .map(|b| format!("{b:02x}"))
-                .collect::<String>()
-        };
+        let digest = |name: &str| to_hex(Sha256::digest(read(name)));
         let separate_odaq = !matches!(version, "0.9.0" | "0.9.1");
         let names: &[&str] = if separate_odaq {
             &[
@@ -2952,7 +2949,7 @@ mod tests {
         let apply = |version: &str, log: &str| {
             let mut entry = gpu["modal_sweep"][0].clone();
             entry["runtime"]["version"] = json!(version);
-            entry["stdout_stderr_sha256"] = json!(format!("{:x}", Sha256::digest(log.as_bytes())));
+            entry["stdout_stderr_sha256"] = json!(to_hex(Sha256::digest(log.as_bytes())));
             apply_worker_log(&mut entry, log).map(|()| entry)
         };
         let applied = apply("1.0.0", &current).unwrap();

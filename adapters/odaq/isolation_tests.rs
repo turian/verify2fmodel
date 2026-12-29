@@ -23,7 +23,7 @@ fn store(stage: &Path, samples: usize, value: impl Fn(usize, usize) -> i16) -> S
     let bytes: Vec<u8> = (0..2 * samples)
         .flat_map(|i| (f32::from(value(i / samples, i % samples)) / 32768.0).to_le_bytes())
         .collect();
-    let digest = format!("{:x}", Sha256::digest(&bytes));
+    let digest = to_hex(Sha256::digest(&bytes));
     fs::write(stage.join(format!("{digest}.f32le")), bytes).unwrap();
     digest
 }
@@ -146,7 +146,7 @@ impl Live {
         }
         let mut observer = Observer::spawn(cmd, None).unwrap();
         let lock = parse_lock(&observer.read_line().unwrap()).unwrap();
-        let digest = format!("{:x}", Sha256::digest(fs::read(wheel).unwrap()));
+        let digest = to_hex(Sha256::digest(fs::read(wheel).unwrap()));
         verify_observer_lock(&lock, &digest).unwrap();
         observer
     }

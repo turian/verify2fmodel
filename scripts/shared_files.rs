@@ -14,10 +14,12 @@ use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use verifier::hex::to_hex;
 
 mod product;
 #[cfg(test)]
 mod scratch_dir;
+mod verifier;
 
 const MANIFEST: &str = "scripts/shared-files.txt";
 /// What the manifest must list, in this order. This file is on the list, so whoever drops or
@@ -44,6 +46,7 @@ const SHARED: &[&str] = &[
     "scripts/shared_files.rs",
     "scripts/toolchains.rs",
     "src/bin/mutation-audit.rs",
+    "src/hex.rs",
     "src/json.rs",
     "verification/copy_verdict.rs",
     "verification/float_bits.rs",
@@ -85,7 +88,7 @@ fn check(root: &Path) -> Result<usize, String> {
     for (digest, path) in &entries {
         match read(root, path) {
             Ok(data) => {
-                let actual = format!("{:x}", Sha256::digest(data));
+                let actual = to_hex(Sha256::digest(data));
                 if actual != *digest {
                     problems.push(format!("{actual}  {path}"));
                 }
@@ -186,14 +189,14 @@ mod tests {
         assert_ne!(changed, original);
         fs::write(&file, &changed).unwrap();
         let message = check(copy.path()).unwrap_err();
-        let line = format!("{:x}  {path}", Sha256::digest(&changed));
+        let line = format!("{}  {path}", to_hex(Sha256::digest(&changed)));
         for part in [&line, product::SIBLING, MANIFEST, "Make the same change"] {
             assert!(message.contains(part), "{part}: {message}");
         }
 
         // With the new line, this copy passes alone and only the comparison finds the drift.
         let manifest = fs::read_to_string(copy.path().join(MANIFEST)).unwrap();
-        let old = format!("{:x}  {path}", Sha256::digest(&original));
+        let old = format!("{}  {path}", to_hex(Sha256::digest(&original)));
         fs::write(copy.path().join(MANIFEST), manifest.replace(&old, &line)).unwrap();
         check(copy.path()).unwrap();
         let message = check_with(root(), &others).unwrap_err();

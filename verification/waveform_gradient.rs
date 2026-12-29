@@ -15,6 +15,7 @@ use std::f64::consts::TAU;
 use std::io;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use verify2fmodel::hex::to_hex;
 
 pub const PROTOCOL_ID: &str = "directional-f64-v1";
 pub const RECIPE_SCHEMA: &str = "waveform-gradient-recipe-v1";
@@ -452,7 +453,7 @@ pub fn sample_digest(x: &[f64]) -> String {
     for v in x {
         digest.update(v.to_le_bytes());
     }
-    format!("{:x}", digest.finalize())
+    to_hex(digest.finalize())
 }
 
 pub fn encode_f64le_hex(x: &[f64]) -> String {
@@ -2326,7 +2327,7 @@ pub fn canonical_recipe_bytes() -> Vec<u8> {
 }
 
 pub fn canonical_recipe_sha256() -> String {
-    format!("{:x}", Sha256::digest(canonical_recipe_bytes()))
+    to_hex(Sha256::digest(canonical_recipe_bytes()))
 }
 
 // ---------------------------------------------------------------------------

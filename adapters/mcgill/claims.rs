@@ -13,6 +13,7 @@ use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::Path;
 use std::process::ExitCode;
+use verify2fmodel::hex::to_hex;
 
 const PINS_SCHEMA: &str = "mcgill-reference-pins-v1";
 const SUMMARY_SCHEMA: &str = "mcgill-characterization-summary-v2";
@@ -712,7 +713,7 @@ fn check_pin_summary(
         return Err("summary digest must be non-zero 64-character lowercase hex");
     }
 
-    let actual_pins_sha = format!("{:x}", Sha256::digest(pins_bytes));
+    let actual_pins_sha = to_hex(Sha256::digest(pins_bytes));
     if summary.pins_sha256 != actual_pins_sha {
         return Err("pins.json SHA-256 mismatch: re-run Modal Octave lane and update summary");
     }
@@ -806,8 +807,8 @@ fn check_pin_summary(
     let unequal = &summary.lanes.unequal_length_and_data_bounds;
     let wav_8192 = generate_witness_sine_wav(8192);
     let wav_4096 = generate_witness_sine_wav(4096);
-    let sha_8192 = format!("{:x}", Sha256::digest(&wav_8192));
-    let sha_4096 = format!("{:x}", Sha256::digest(&wav_4096));
+    let sha_8192 = to_hex(Sha256::digest(&wav_8192));
+    let sha_4096 = to_hex(Sha256::digest(&wav_4096));
     if unequal.status != "passed"
         || !is_modal_app_id(&unequal.modal_app_id)
         || !is_github_issue_comment_url(&unequal.measurement_record_url, "turian/verify2fmodel", 259)
@@ -1484,7 +1485,7 @@ mod tests {
             &results_dir,
         )
         .expect("committed McGill characterization summary must match release pins");
-        assert_eq!(checked.pins_sha256, format!("{:x}", Sha256::digest(PINS_BYTES)));
+        assert_eq!(checked.pins_sha256, to_hex(Sha256::digest(PINS_BYTES)));
 
         // Negative control 1: changing 1 byte in pins.json without updating summary fails.
         let mut bumped = PINS_BYTES.to_vec();
@@ -1567,7 +1568,7 @@ mod tests {
         repinned_summary["octave_banner"] = json!(next_oct_banner);
         repinned_summary["ffmpeg_banner"] = json!(next_ff_banner);
         repinned_summary["pins_sha256"] =
-            json!(format!("{:x}", Sha256::digest(&repinned_pins_bytes)));
+            json!(to_hex(Sha256::digest(&repinned_pins_bytes)));
         let repinned_summary_bytes = serde_json::to_vec_pretty(&repinned_summary).unwrap();
         let repinned_results = make_temp_results_dir("repinned");
         let mut repinned_record: Value =
@@ -1822,11 +1823,11 @@ mod tests {
         assert_eq!(wav_8192.len(), 16_428);
         assert_eq!(wav_4096.len(), 8_236);
         assert_eq!(
-            format!("{:x}", Sha256::digest(&wav_8192)),
+            to_hex(Sha256::digest(&wav_8192)),
             "eb3ab317d2f2676c32d591f6cc595e41630e2bc0b569d26d5ba74e5367c0cdc2"
         );
         assert_eq!(
-            format!("{:x}", Sha256::digest(&wav_4096)),
+            to_hex(Sha256::digest(&wav_4096)),
             "bc9a4977e54c80620d129fd41076e5fbcc4edac14742e127c9b7e9704736853f"
         );
         assert_eq!(&wav_8192[44..8236], &wav_4096[44..8236]);

@@ -1,6 +1,6 @@
 //! Replay single-sample window traces and the stereo detection witness.
 //! The receipt records values at the transform and detection calls.
-use super::{Digest, Sha256, hash, spectral_coverage::samples, wave};
+use super::{Digest, Sha256, hash, spectral_coverage::samples, to_hex, wave};
 use serde_json::{Value, json};
 
 const TORCH: [&str; 4] = [
@@ -130,7 +130,7 @@ fn check_sustained(receipt: &Value) -> Result<(), &'static str> {
 fn frame_edges_and_negative_controls() {
     let bytes = include_bytes!("frame_edges.json");
     assert_eq!(
-        format!("{:x}", Sha256::digest(bytes)),
+        to_hex(Sha256::digest(bytes)),
         "a46cef1835d0b3d3b5b4683ccb49785e76476b04863f14b1ac9ed47cff2987f6"
     );
     let receipt: Value = serde_json::from_slice(bytes).unwrap();

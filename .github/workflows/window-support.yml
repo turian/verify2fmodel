@@ -14,6 +14,7 @@ on:
       - src/bin/window-support.rs
       - src/bin/endpoint-sweep.rs
       - verification/records.rs
+      - src/hex.rs
       - src/json.rs
       - src/lib.rs
       - verification/spectral_samples.rs

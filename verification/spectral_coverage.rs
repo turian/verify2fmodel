@@ -1,7 +1,7 @@
 //! Replay frozen measurements on synthetic, interleaved 48 kHz PCM16.
 //! We reconstruct the input digests and independently compute the frame span
 //! and AudioLabs scores. This test does not run the external implementations.
-use super::{Digest, Sha256, hash};
+use super::{Digest, Sha256, hash, to_hex};
 use serde::Deserialize;
 
 const PAIRS: [(&str, &str); 5] = [
@@ -233,7 +233,7 @@ fn verify(receipt: &Receipt) -> Result<(), String> {
 fn replay_both_orders_and_reject_planted_mistakes() {
     let bytes = include_bytes!("spectral_coverage.json");
     assert_eq!(
-        format!("{:x}", Sha256::digest(bytes)),
+        to_hex(Sha256::digest(bytes)),
         "64c01c26d016ad15addeb5fccb2f77469ae84c10992162137fd1ab42198f808d"
     );
     let load = || serde_json::from_slice::<Receipt>(bytes).unwrap();

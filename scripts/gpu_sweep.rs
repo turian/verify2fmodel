@@ -7,10 +7,13 @@ use std::collections::BTreeSet;
 use std::io::{Read, Write};
 use std::path::Path;
 use std::process::ExitCode;
+use verifier::hex::to_hex;
 
 mod capabilities;
 // What this product observes, and the readers of those observations.
 mod observations;
+#[path = "verifier.rs"]
+mod verifier;
 use Problem::*;
 use observations::Index;
 
@@ -41,7 +44,7 @@ struct Cell {
 }
 
 fn digest(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+    to_hex(Sha256::digest(bytes))
 }
 
 /// Write generated waveforms, unless this machine generated other bytes than we pinned.

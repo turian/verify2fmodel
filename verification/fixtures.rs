@@ -2,12 +2,13 @@
 use serde_json::{Deserializer, Value};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
+use verify2fmodel::hex::to_hex;
 
 pub const SCHEMA: &str = "verify2fmodel-results-v1";
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 pub fn sha256(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+    to_hex(Sha256::digest(bytes))
 }
 
 pub fn parse(text: &str) -> Result<Value> {

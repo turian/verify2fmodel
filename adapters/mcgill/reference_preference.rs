@@ -15,7 +15,7 @@
 
 use super::pcm16_wav::pcm16_wav;
 use sha2::{Digest, Sha256};
-use verify2fmodel::april_2020_raw;
+use verify2fmodel::{april_2020_raw, hex::to_hex};
 
 /// Raw score of identical PCM16 inputs: both features zero.
 const IDENTITY_RAW: f64 = 118.530_892_824_624_54;
@@ -113,10 +113,7 @@ fn scaled(reference: &[i16], percent: i32) -> Vec<i16> {
 }
 
 fn sha256(bytes: &[u8]) -> String {
-    Sha256::digest(bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    to_hex(Sha256::digest(bytes))
 }
 
 /// Check that each observation ranks against identity as recorded, on the raw

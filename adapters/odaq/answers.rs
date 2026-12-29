@@ -9,6 +9,7 @@ use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::time::SystemTime;
+use verify2fmodel::hex::to_hex;
 
 pub enum Mode {
     Save,
@@ -28,7 +29,7 @@ fn run_fresh() -> String {
 }
 
 fn digest(data: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(data))
+    to_hex(Sha256::digest(data))
 }
 
 pub fn preflight(dir: &Path, mode: &Mode, now: SystemTime) -> Result<()> {

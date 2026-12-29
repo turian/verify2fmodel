@@ -42,6 +42,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicU64, Ordering};
+use verify2fmodel::hex::to_hex;
 
 const RECIPE_SCHEMA: &str = "metric-state-recipe-v1";
 const OBSERVATION_SCHEMA: &str = "metric-state-observation-v1";
@@ -906,7 +907,7 @@ fn canonical_recipe_bytes() -> Vec<u8> {
 }
 
 fn canonical_recipe_sha256() -> String {
-    format!("{:x}", Sha256::digest(canonical_recipe_bytes()))
+    to_hex(Sha256::digest(canonical_recipe_bytes()))
 }
 
 fn expectations() -> Vec<CaseExpectation> {
@@ -1749,7 +1750,7 @@ fn canonical_contract_v2_recipe_bytes() -> Vec<u8> {
 }
 
 fn canonical_contract_v2_recipe_sha256() -> String {
-    format!("{:x}", Sha256::digest(canonical_contract_v2_recipe_bytes()))
+    to_hex(Sha256::digest(canonical_contract_v2_recipe_bytes()))
 }
 
 fn check_full_state_snapshot(

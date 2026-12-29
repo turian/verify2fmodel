@@ -129,6 +129,7 @@ fn expected_row([r, e]: [&str; 2], (retained, avg_mod_diff_1b, adb_b): Expected)
 #[test]
 fn the_inputs_are_the_ones_in_the_receipts() {
     use sha2::{Digest, Sha256};
+    use verify2fmodel::hex::to_hex;
     for (name, digests, ..) in CASES {
         let (reference, estimate) = samples(name);
         assert_eq!([super::hash(&reference), super::hash(&estimate)], digests, "{name}");
@@ -136,7 +137,7 @@ fn the_inputs_are_the_ones_in_the_receipts() {
     let mut stream = Vec::new();
     run(true, &mut std::iter::empty(), &mut stream).unwrap();
     assert_eq!(
-        format!("{:x}", Sha256::digest(stream)),
+        to_hex(Sha256::digest(stream)),
         "a1b6679d95f534ac3bb7dcce3972165a15cb08ccde263a2fb41b1a3eeb794549"
     );
 }

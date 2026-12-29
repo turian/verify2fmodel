@@ -9,6 +9,7 @@ use std::io::{Cursor, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::{env, fs};
+use verify2fmodel::hex::to_hex;
 use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -145,7 +146,7 @@ fn main() -> Result<()> {
     fs::write(&path, &bytes)?;
     println!(
         "{}",
-        json!({"path": path, "fault": fault, "wheel_sha256": format!("{:x}", Sha256::digest(&bytes))})
+        json!({"path": path, "fault": fault, "wheel_sha256": to_hex(Sha256::digest(&bytes))})
     );
     Ok(())
 }

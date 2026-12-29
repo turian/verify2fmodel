@@ -2,6 +2,7 @@
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::io::{self, Write};
+use verify2fmodel::hex::to_hex;
 
 #[path = "../../verification/full_clip.rs"]
 mod full_clip;
@@ -183,7 +184,7 @@ fn studies() -> [Study; 4] {
 
 fn hash(pcm: &[i16]) -> String {
     let bytes: Vec<_> = pcm.iter().flat_map(|x| x.to_le_bytes()).collect();
-    format!("{:x}", Sha256::digest(bytes))
+    to_hex(Sha256::digest(bytes))
 }
 
 fn check_row(
@@ -391,7 +392,7 @@ fn normalized(
         for x in xs {
             hash.update(x.to_le_bytes());
         }
-        format!("{:x}", hash.finalize())
+        to_hex(hash.finalize())
     };
     let mut scores = [0.0; 4];
     for (i, (reference, estimate)) in [(&x, &x), (&x, &one), (&x, &rounded), (&rounded, &rounded)]
@@ -672,7 +673,7 @@ mod tests {
 
         let samples = [0_i16, 1, -1, i16::MIN, i16::MAX];
         let raw_bytes: [u8; 10] = [0, 0, 1, 0, 0xff, 0xff, 0x00, 0x80, 0xff, 0x7f];
-        assert_eq!(hash(&samples), format!("{:x}", Sha256::digest(raw_bytes)));
+        assert_eq!(hash(&samples), to_hex(Sha256::digest(raw_bytes)));
 
         for (raw, want) in [
             (-1.0, false),
@@ -1057,7 +1058,7 @@ mod tests {
             for v in xs {
                 h.update(v.to_le_bytes());
             }
-            format!("{:x}", h.finalize())
+            to_hex(h.finalize())
         };
         let norm_pairs = [(&x, &x), (&x, &one), (&x, &rounded), (&rounded, &rounded)];
         let make_norm_rows = |scores: [f64; 4]| -> Vec<String> {

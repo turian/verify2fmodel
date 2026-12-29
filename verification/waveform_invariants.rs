@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, env, fs, io, path::Path, process::{Command, ExitCode}};
+use verify2fmodel::hex::to_hex;
 
 mod observation_input;
 mod records;
@@ -479,8 +480,8 @@ fn check(wheel: &Path, observer: &Path, input: impl io::Read) -> Result<String> 
     }
     let count = verdict(&obs.results)?;
     Ok(format!(
-        "PASS {count} claims, each rejected a planted mistake\nrecipe {:x}, wheel {wheel}, observer {OBSERVER}, torch {}",
-        Sha256::digest(recipe()), obs.torch
+        "PASS {count} claims, each rejected a planted mistake\nrecipe {}, wheel {wheel}, observer {OBSERVER}, torch {}",
+        to_hex(Sha256::digest(recipe())), obs.torch
     ))
 }
 

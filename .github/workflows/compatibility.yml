@@ -7,7 +7,9 @@ on:
       - Cargo.toml
       - Cargo.lock
       - src/lib.rs
+      - scripts/verifier.rs
       - src/calibration.rs
+      - src/hex.rs
       - src/json.rs
       - verification/**
       - adapters/margins/**

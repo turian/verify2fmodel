@@ -187,6 +187,7 @@ fn private_answers_reuse_only_mcgill_and_keep_every_trial() {
     use sha2::{Digest, Sha256};
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
+    use verify2fmodel::hex::to_hex;
 
     let (mut rows, expected, mut actual) = fixture();
     for row in &mut rows {
@@ -367,7 +368,7 @@ fn private_answers_reuse_only_mcgill_and_keep_every_trial() {
             change != "nothing",
             "{change} with the reviewed digest"
         );
-        let new_pin = format!("{:x}", Sha256::digest(&bytes));
+        let new_pin = to_hex(Sha256::digest(&bytes));
         let loaded = answers::load(&dir, &new_pin, &source, &rows);
         let row_check = matches!(change, "uncalibrated" | "padding");
         assert_eq!(loaded.is_err(), row_check, "{change} with a new digest");
@@ -387,7 +388,7 @@ fn private_answers_reuse_only_mcgill_and_keep_every_trial() {
         }
         let bytes = serde_json::to_vec(&bad).unwrap();
         fs::write(&file, &bytes).unwrap();
-        let changed = format!("{:x}", Sha256::digest(&bytes));
+        let changed = to_hex(Sha256::digest(&bytes));
         assert!(answers::load(&dir, &changed, &source, &rows).is_err());
     }
     fs::remove_file(&file).unwrap();
@@ -1725,7 +1726,7 @@ fn only_the_reviewed_mcgill_files_run() {
     // The real names with synthetic contents.
     let names = receipt::MCGILL_FILES.map(|(name, _)| name);
     let content = |name: &str| format!("contents of {name}\n");
-    let digests = names.map(|name| format!("{:x}", Sha256::digest(content(name))));
+    let digests = names.map(|name| to_hex(Sha256::digest(content(name))));
     let files: Vec<_> = names.into_iter().zip(digests.iter().map(String::as_str)).collect();
     let (script, product): (Vec<_>, Vec<_>) = names
         .into_iter()
@@ -1865,7 +1866,7 @@ fn saved_answers_name_what_changed() {
     claim["source"]["files"][driver::SCRIPT] = json!("0".repeat(64));
     let bytes = serde_json::to_vec(&claim).unwrap();
     fs::write(&path, &bytes).unwrap();
-    let new_pin = format!("{:x}", Sha256::digest(&bytes));
+    let new_pin = to_hex(Sha256::digest(&bytes));
     let error = answers::load(&dir, &new_pin, &source, &pairs).err().unwrap().to_string();
     assert!(error.contains(&format!("files/{}", driver::SCRIPT)), "{error}");
     fs::remove_dir_all(&dir).unwrap();
@@ -2304,7 +2305,7 @@ pub(super) fn write_stage_manifest(stage: &Path, pairs: &[Value]) -> String {
     }))
     .unwrap();
     fs::write(stage.join("manifest.json"), &bytes).unwrap();
-    format!("{:x}", Sha256::digest(&bytes))
+    to_hex(Sha256::digest(&bytes))
 }
 
 fn make_study_group_trace(group: &[Value], expected: &Expected) -> Value {
@@ -2708,6 +2709,7 @@ fn study_enforces_toctou_checkout_stability_and_writes_verified_release_receipt(
 fn pass_and_run_orchestrate_compare_reuse_save_answers_and_wheel_only_modes() {
     use sha2::{Digest, Sha256};
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use verify2fmodel::hex::to_hex;
     static NEXT: AtomicUsize = AtomicUsize::new(0);
 
     let root = std::env::temp_dir().join(format!(
@@ -2875,7 +2877,7 @@ fn pass_and_run_orchestrate_compare_reuse_save_answers_and_wheel_only_modes() {
     }));
     run(save_opts, &mut env).unwrap();
     let saved_bytes = fs::read(stage.join("mcgill-answers.json")).unwrap();
-    let saved_pin = format!("{:x}", Sha256::digest(&saved_bytes));
+    let saved_pin = to_hex(Sha256::digest(&saved_bytes));
     let mut reuse_saved = wheel_only_opts();
     reuse_saved.wheel_only = false;
     reuse_saved.extend = true;
@@ -3382,7 +3384,7 @@ fn study_reconciles_observer_inventory_against_authenticated_manifest() {
     fs::create_dir(&dup_stage).unwrap();
     let dup_bytes = br#"{"pairs":[{"id":"DE_0","id":"DE_0","samples_per_channel":2048,"reference_sha256":"a","estimate_sha256":"b"}]}"#;
     fs::write(dup_stage.join("manifest.json"), dup_bytes).unwrap();
-    let dup_pin = format!("{:x}", Sha256::digest(dup_bytes));
+    let dup_pin = to_hex(Sha256::digest(dup_bytes));
     assert_eq!(
         load_stage_manifest(&dup_stage, &dup_pin)
             .unwrap_err()
@@ -3397,7 +3399,7 @@ fn study_reconciles_observer_inventory_against_authenticated_manifest() {
         (r#"{"pairs":[{"samples_per_channel":NaN}]}"#, "unexpected ODAQ manifest"),
     ] {
         fs::write(dup_stage.join("manifest.json"), bytes).unwrap();
-        let pin = format!("{:x}", Sha256::digest(bytes));
+        let pin = to_hex(Sha256::digest(bytes));
         assert_eq!(
             load_stage_manifest(&dup_stage, &pin).unwrap_err().to_string(),
             reason

@@ -110,7 +110,7 @@ pub(super) fn check(opts: &CheckCliOptions, buf: &str) -> Result<String, String>
     }
     let obs: AutogradEdgesObservation<Derivatives> =
         records::decode(buf.as_bytes()).map_err(|e| format!("invalid derivative observation: {e}"))?;
-    let sha = format!("{:x}", Sha256::digest(recipe()));
+    let sha = to_hex(Sha256::digest(recipe()));
     if obs.schema != OBSERVATION_SCHEMA || obs.recipe_sha256 != sha {
         return Err(format!(
             "expected {OBSERVATION_SCHEMA} and weighted recipe {sha}"
@@ -204,7 +204,7 @@ mod tests {
     fn a_positional_derivative_is_not_evidence() {
         let good = serde_json::to_string(&AutogradEdgesObservation {
             schema: OBSERVATION_SCHEMA.into(),
-            recipe_sha256: format!("{:x}", Sha256::digest(recipe())),
+            recipe_sha256: to_hex(Sha256::digest(recipe())),
             python: "3.12".into(),
             torch: "test".into(),
             torch2fmodel_version: VERSION.into(),

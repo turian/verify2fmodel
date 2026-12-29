@@ -202,6 +202,7 @@ fn main() -> ExitCode {
 mod tests {
     use super::*;
     use sha2::{Digest, Sha256};
+    use verify2fmodel::hex::to_hex;
 
     fn results(score_type: &str, score: f64, total: f64) -> Results {
         Results { score_type: score_type.into(), score: float_bits::hex(score), total: float_bits::hex(total) }
@@ -243,7 +244,7 @@ mod tests {
 
     #[test]
     fn we_still_read_older_records() {
-        assert_eq!(format!("{:x}", Sha256::digest(older_recipe())), "9ace9cde2c3a7a340b9f6fa11dd3a9801710aeb47543abb66e5b107d8fd79527");
+        assert_eq!(to_hex(Sha256::digest(older_recipe())), "9ace9cde2c3a7a340b9f6fa11dd3a9801710aeb47543abb66e5b107d8fd79527");
     }
 
     #[test]

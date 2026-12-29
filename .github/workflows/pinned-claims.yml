@@ -21,6 +21,7 @@ on:
       - verification/pinned_observation.rs
       - verification/fixed_release.rs
       - verification/records.rs
+      - src/hex.rs
       - src/json.rs
       - src/lib.rs
       - verification/waveform_gradient.rs

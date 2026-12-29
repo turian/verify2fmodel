@@ -4,6 +4,7 @@ use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use verify2fmodel::hex::to_hex;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const ROOT: &str = env!("CARGO_MANIFEST_DIR");
@@ -18,8 +19,8 @@ fn document(text: &str) -> Result<Value> {
 }
 
 fn check_schema(path: &Path, data: &Value) -> Result<()> {
-    let digest = Sha256::digest(fs::read(path)?);
-    if format!("{digest:x}") != "0b8d22140da702d766df318dcff3a91af2f39521298dcf36d76315fd99cc169b" {
+    let digest = to_hex(Sha256::digest(fs::read(path)?));
+    if digest != "0b8d22140da702d766df318dcff3a91af2f39521298dcf36d76315fd99cc169b" {
         return Err("Unexpected CFF 1.2.0 schema digest.".into());
     }
     let version = Command::new("jsonschema-cli").arg("--version").output()?;
