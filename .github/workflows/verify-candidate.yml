@@ -290,7 +290,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: turian/torch2fmodel
-          ref: f052c6feac5018e76b4a3404a97d079febea7084
+          ref: e36a2571092006c3a998815c5371b108b09e7c9d
           path: odaq-snapshot
           persist-credentials: false
       - name: Reproduce the missing scorer and verify the candidate with the pinned ODAQ driver
